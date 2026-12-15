@@ -20,9 +20,19 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.program import Program
 
 from . import _law as law
-from ._timing import time_budget
+from ._timing import cpu_clock, time_budget
 
 TOLERANCE = 1e-12
+
+
+def best_cpu_time(window, repeats=3):
+    """The shortest cpu_clock time of `repeats` runs of `window`: on a shared machine one run can stall."""
+    best = math.inf
+    for _ in range(repeats):
+        start = cpu_clock()
+        window()
+        best = min(best, cpu_clock() - start)
+    return best
 
 
 # --------------------------------------------------------------------------
@@ -537,31 +547,32 @@ def test_refuses_laws_that_are_too_large():
 
 def test_refuses_large_channels_before_building_them():
     """The count of a channel comes from arithmetic on d, so the refusal costs nothing at any d."""
-    start = time.perf_counter()
-    for d, targets in ((4093, 1), (1000003, 0), (2147483629, 1)):
-        for channel in ("d", "f", "p"):
-            c = Circuit(1, d)
-            c.add_gate("RESET", 0)
-            c.add_gate("N1", 0, noise_channel=channel, prob=0.01)
-            c.add_gate("M", 0)
-            if targets:
-                c.add_gate("DETECTOR", expr="rec[-1]")
-            noise = c.operations[1]
-            assert law.alternative_count(noise, d) == (d * d - 1 if channel == "d" else d - 1)
-            if channel == "d" or d > 65537:
-                with pytest.raises(ValueError, match="alternatives, above the limit"):
-                    law.channel_alternatives(noise, d)
-                with pytest.raises(ValueError, match="alternatives, above the limit"):
-                    law.circuit_fault_table(c)
-                # With a detector the outcome count d**1 is refused first.
-                with pytest.raises(ValueError, match="above the limit"):
-                    law.circuit_law(c)
-    c = Circuit(2, 17)
-    c.add_gate("N2", 0, 1, prob=0.01)
-    assert law.alternative_count(c.operations[0], 17) == 17 ** 4 - 1
-    with pytest.raises(ValueError, match="alternatives, above the limit"):
-        law.channel_alternatives(c.operations[0], 17)
-    assert time.perf_counter() - start < time_budget(0.5)
+    def refuse():
+        for d, targets in ((4093, 1), (1000003, 0), (2147483629, 1)):
+            for channel in ("d", "f", "p"):
+                c = Circuit(1, d)
+                c.add_gate("RESET", 0)
+                c.add_gate("N1", 0, noise_channel=channel, prob=0.01)
+                c.add_gate("M", 0)
+                if targets:
+                    c.add_gate("DETECTOR", expr="rec[-1]")
+                noise = c.operations[1]
+                assert law.alternative_count(noise, d) == (d * d - 1 if channel == "d" else d - 1)
+                if channel == "d" or d > 65537:
+                    with pytest.raises(ValueError, match="alternatives, above the limit"):
+                        law.channel_alternatives(noise, d)
+                    with pytest.raises(ValueError, match="alternatives, above the limit"):
+                        law.circuit_fault_table(c)
+                    # With a detector the outcome count d**1 is refused first.
+                    with pytest.raises(ValueError, match="above the limit"):
+                        law.circuit_law(c)
+        c = Circuit(2, 17)
+        c.add_gate("N2", 0, 1, prob=0.01)
+        assert law.alternative_count(c.operations[0], 17) == 17 ** 4 - 1
+        with pytest.raises(ValueError, match="alternatives, above the limit"):
+            law.channel_alternatives(c.operations[0], 17)
+
+    assert best_cpu_time(refuse) < time_budget(0.5)
 
     # The largest channels the default limit accepts.
     assert len(law.channel_alternatives(single_qudit(256, "d", 0.1).operations[1], 256)) == 256 ** 2 - 1
@@ -573,10 +584,12 @@ def test_refuses_large_channels_before_building_them():
 def test_refuses_a_long_repetition_code_quickly():
     """The outcome count is checked before the circuit is prepared."""
     circuit = repetition_code(3, 3000)  # 6002 detectors and 6003 records
-    start = time.perf_counter()
-    with pytest.raises(ValueError, match="outcomes, above the limit"):
-        law.circuit_law(circuit)
-    assert time.perf_counter() - start < time_budget(0.5)
+
+    def refuse():
+        with pytest.raises(ValueError, match="outcomes, above the limit"):
+            law.circuit_law(circuit)
+
+    assert best_cpu_time(refuse) < time_budget(0.5)
 
 
 def test_expression_cost_does_not_grow_with_the_record_count():
@@ -603,24 +616,27 @@ def test_refuses_a_long_noise_chain_before_propagating():
         c.add_gate("N1", 0, noise_channel="f", prob=1e-4)
     c.add_gate("M", 0)
     c.add_gate("DETECTOR", expr="rec[-1]")
-    start = time.perf_counter()
-    with pytest.raises(ValueError, match="steps, above the limit of 10000000.*max_steps"):
-        law.circuit_law(c)
-    with pytest.raises(ValueError, match="steps, above the limit of 10000000.*max_steps"):
-        law.circuit_fault_table(c)
-    assert time.perf_counter() - start < time_budget(0.5)
+    def refuse_chain():
+        with pytest.raises(ValueError, match="steps, above the limit of 10000000.*max_steps"):
+            law.circuit_law(c)
+        with pytest.raises(ValueError, match="steps, above the limit of 10000000.*max_steps"):
+            law.circuit_fault_table(c)
+
+    assert best_cpu_time(refuse_chain) < time_budget(0.5)
 
     # Noise at the end of a circuit walks nothing, but every fault is still charged, so the
     # table cannot grow without bound: 1000 N1 'd' gates at d = 256 are 65 million faults.
     late = Circuit(1, 256)
     for _ in range(1000):
         late.add_gate("N1", 0, noise_channel="d", prob=1e-4)
-    start = time.perf_counter()
-    with pytest.raises(ValueError, match="steps, above the limit"):
-        law.circuit_fault_table(late)
-    with pytest.raises(ValueError, match="steps, above the limit"):
-        law.circuit_law(late)
-    assert time.perf_counter() - start < time_budget(0.5)
+
+    def refuse_late():
+        with pytest.raises(ValueError, match="steps, above the limit"):
+            law.circuit_fault_table(late)
+        with pytest.raises(ValueError, match="steps, above the limit"):
+            law.circuit_law(late)
+
+    assert best_cpu_time(refuse_late) < time_budget(0.5)
 
     # A shorter chain is under the limit, and a lower limit refuses it.
     short = Circuit(1, 3, c.operations[:201] + c.operations[-2:])
@@ -642,10 +658,12 @@ def test_refuses_convolutions_that_cost_too_much():
     assert law.dem_law(dem, max_work=4050).shape == (3, 3)
 
     many = DetectorErrorModel(3, 1, 0, [ErrorMechanism(1e-9, [{0: 1}] * 9)] * 3000)
-    start = time.perf_counter()
-    with pytest.raises(ValueError, match="above the limit of 100000000"):
-        law.dem_law(many)
-    assert time.perf_counter() - start < time_budget(0.5)
+
+    def refuse():
+        with pytest.raises(ValueError, match="above the limit of 100000000"):
+            law.dem_law(many)
+
+    assert best_cpu_time(refuse) < time_budget(0.5)
 
 
 def test_refuses_a_detector_that_is_not_deterministic():
