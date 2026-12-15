@@ -3492,6 +3492,25 @@ def _all_plain(params: list) -> bool:
             and _PLAIN_TYPE_SET.issuperset(map(type, chain.from_iterable(map(dict.values, params)))))
 
 
+_BLOCK_PARAMS = operator.itemgetter(4)
+
+
+def _store_params_snapshot(store, count: int):
+    """sdim._native's store_params_snapshot of the params of the store's first `count` blocks, or None."""
+    snapshot = getattr(_backend._native(), "store_params_snapshot", None)
+    return None if snapshot is None else snapshot(store.blocks, count)
+
+
+def _listed_params(listed: list) -> list:
+    """The params dicts that a store_params_snapshot lists: per block its size, then its keys and values."""
+    dicts, at = [], 0
+    while at < len(listed):
+        end = at + 1 + 2 * listed[at]
+        dicts.append(dict(zip(listed[at + 1:end:2], listed[at + 2:end:2])))
+        at = end
+    return dicts
+
+
 def _same_value(a, b) -> bool:
     """Whether two parameter values are equal: dicts, lists and tuples item by item, arrays by dtype, shape and entries."""
     if type(a) is not type(b):
@@ -3601,10 +3620,17 @@ def _open_store(circuit):
 
 
 # The last _FrameCache made for a program of one circuit held as a store (see _FrameCache): one
-# slot, so it holds at most one circuit's build besides the programs' own caches.
+# slot, so it holds at most one circuit's build besides the programs' own caches, until the next
+# reference shot on such a circuit lets go of it (see Program._frame_shots).
 _SHARED_FRAME_CACHE = [None]
 # False keeps every program to its own cache (the tests' oracle of a fresh program).
 _SHARE_FRAME_CACHES = True
+# A program's first call of an array sampler keeps its _FrameCache (see Program._frame_shots) where
+# _frame_cache_bytes estimates it at most this size; 0 keeps caches from the second call on only.
+# It ships at 0 until the cost of a first-call cache to a Program used once is measured within
+# bounds; _FIRST_CALL_CACHE_CAP is the cap the first-call cache is tested and documented with.
+_FIRST_CALL_CACHE_CAP = 64 << 20
+_FIRST_CALL_CACHE_BYTES = 0
 # Whether _frame_shots may run its first-call setup in one pass (see Program._fused_reference).
 _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
@@ -3634,18 +3660,28 @@ def _seen_again(slot, circuit, size) -> bool:
     return last is not None and last[0]() is circuit and last[1] == size
 
 
-def _seen_before(slot, circuit, size) -> bool:
-    """What _seen_again(slot, circuit, size) returns, without changing the slot."""
-    last = slot[0]
-    return last is not None and last[0]() is circuit and last[1] == size
-
-
 def _shared_frame_cache(circuits):
     """The shared _FrameCache of `circuits` (a program's list), or None.  The caller checks that it matches."""
     cache = _SHARED_FRAME_CACHE[0]
     if _SHARE_FRAME_CACHES and cache is not None and len(circuits) == 1 and cache.circuits[0][0] is circuits[0]:
         return cache
     return None
+
+
+def _frame_cache_bytes(plan, circuits) -> int:
+    """
+    An upper estimate of the memory a _FrameCache of `plan` holds for a pending default tableau,
+    native buffers included (see its memory paragraph): 4 times the plan's arrays (with the IR,
+    noise tables, detectors and packed layout made from the same operations), about 300 bytes per
+    instruction listed or block of a store (the snapshot), and 128 KiB.  The default tableau of n
+    qudits is made only if asked (see _FrameCache.initial); its 4 n**2 + 2 n int64 are not counted,
+    nor is the affine model, which has its own bound (see sdim._reference_affine).
+    """
+    total = 4 * sum(value.nbytes for value in vars(plan).values() if type(value) is np.ndarray) + (128 << 10)
+    for circuit in circuits:
+        store = _open_store(circuit)
+        total += 300 * (len(store.blocks) if store is not None else len(circuit.operations))
+    return total
 
 
 class _FrameCache:
@@ -3665,23 +3701,37 @@ class _FrameCache:
       store and its number of blocks instead: nothing outside the store holds its blocks or their
       params dicts, so while the store stays the circuit's, open and of that size, its
       instructions are unchanged, and the copies of the params see a change to an object that
-      a params dict holds (a pauli_probs table, a prob_dist).
+      a params dict holds (a pauli_probs table, a prob_dist).  Where every params dict of a store
+      has str keys and values of _PLAIN_PARAM_TYPES, which cannot change, the frame cache holds
+      one list of their sizes, keys and values instead of copies (see snapshot_and_kind), and
+      sdim._native compares the dicts with it, as == does but with a value's type counted.
     * the program's initial tableau, copied (the default tableau, where it was still pending, made
       only when a comparison or a reference shot needs it: see the initial property).
     * the number of qudits and the dimension of the current tableau, which size the IR.
 
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
+    The cache is made at a program's first call where the initial tableau is still the pending
+    default one (no copy of it is made) and _frame_cache_bytes estimates it at most
+    _FIRST_CALL_CACHE_BYTES (0, so never, as shipped; _FIRST_CALL_CACHE_CAP, 64 MiB, when turned
+    on); otherwise at the second call on the same circuits, as before.
     The last cache made for a program of one circuit held as a store is also kept for every
     program (see _shared_frame_cache): a new Program of that circuit uses it under the same check,
-    so `Program(circuit).sample_detectors(...)` in a loop builds once.
+    so `Program(circuit).sample_detectors(...)` in a loop builds once.  That one slot holds the
+    cache and its circuit until a call on another such circuit replaces it.
 
-    Memory: a tuple of fields and a params id per operation, the IR and frame plan (a few int64
-    per operation), the detectors, and a copy of the initial tableau (4 n**2 + 2 n int64 for n
-    qudits; for a pending default tableau, made only when needed).  On the rotated surface code
-    at q = 2, distance 21 (146,414 operations, 881 qudits), that is about 62 MB, 24 MB of it the
-    tableau.  A reused call frees the results and tableau of the shot before it until they are
-    read, so a program that holds the cache holds about 34 MB more than one without it (86
-    against 52 MB), and about 5 MB more at distance 11.
+    Memory: a tuple of fields and a params id per operation (none for a store), a copy of each
+    params dict (for a store of plain params, one list of their sizes, keys and values), the IR, frame
+    plan, noise tables and packed layout (some of them native buffers, outside tracemalloc), the
+    detectors, and a copy of the initial tableau (4 n**2 + 2 n int64 for n qudits; for a pending
+    default tableau, made only when needed).  Measured as RSS after the calls of every sampler on
+    a store at d = 17 and 21, a cache holds 2.4 to 3.3 times the plan's arrays at q = 2 and 1.5
+    to 2.2 times at q = 3: 50 to 56 MB on the unrotated d = 21 surface code at q = 2 (282,414
+    instructions, 17 MB of plan arrays) and 23 to 27 MB at d = 17; a circuit of listed
+    instructions adds 155 to 170 bytes per instruction.  _frame_cache_bytes is 1.3 to 2.9 times
+    those, so no first-call cache is above the cap.  The affine model of the reference shot, which
+    a measurement call adds (see _affine_reference), is bounded by sdim._reference_affine's
+    _MAX_ENTRIES.  A reused call frees the results and tableau of the shot before it until they
+    are read.
 
     The reference shot draws `random.choice(range(q))` once per random measurement (q the
     dimension), and how many measurements are random does not depend on the outcomes.  The cache
@@ -3701,6 +3751,9 @@ class _FrameCache:
         self.fields = fields              # per circuit, _INSTRUCTION_FIELDS and params ids (see snapshot)
         self.params = params              # the distinct params objects, and their copies
         self.param_copies = param_copies
+        # Per circuit, the store_params_snapshot of an open store whose params it lists, which are not
+        # in params (see snapshot_and_kind), else None; () where there is none.
+        self.store_params = ()
         # The params that are dicts of plain values (compared with ==), and the others.  all_plain,
         # where given, is _all_plain(params), from snapshot_and_kind.
         if all_plain is None:
@@ -3723,7 +3776,9 @@ class _FrameCache:
         self.plan = plan
         self.draws = draws                # random.choice(range(q)) calls of the reference shot
         self.state_before = state_before  # random.getstate() before the reference shot it ran
-        self.state_key = None             # its _random_state_key, set by Program._new_frame_cache
+        # Its _random_state_key, made when the cache is used (see Program._cached_frame_shots):
+        # False until then, True after a first use that left _mt_reader unchecked.
+        self.state_key = False
         self.reference = reference        # its outcome of each record mod q
         self.detector_program = None      # the _DetectorProgram of the cached detectors
         # What the samplers make of the plan whatever the number of shots: _FrameStream.noise,
@@ -3769,9 +3824,13 @@ class _FrameCache:
         return _FrameCache.snapshot_and_kind(circuits)[:4]
 
     @staticmethod
-    def snapshot_and_kind(circuits) -> tuple:
-        """snapshot(circuits) and whether all its params are dicts of plain values (see __init__)."""
-        entries, fields = [], []
+    def snapshot_and_kind(circuits, listed: bool = False) -> tuple:
+        """
+        snapshot(circuits), whether all its params are dicts of plain values (see __init__), and,
+        where `listed`, the store_params_snapshot of each open store that has one, else None: those
+        params are left out of the snapshot's params and copies (see the class docstring).
+        """
+        entries, fields, store_params = [], [], []
         distinct = {}
         for circuit in circuits:
             entries.append((circuit, circuit.num_qudits, circuit.dimension, circuit.gate_data))
@@ -3779,10 +3838,14 @@ class _FrameCache:
             if store is not None:
                 # The store and its number of blocks (see the class docstring).
                 count = len(store.blocks)
-                params = [block[4] for block in store.blocks[:count]]
-                distinct.update(zip(map(id, params), params))
                 fields.append((store, count))
+                held = _store_params_snapshot(store, count) if listed else None
+                store_params.append(held)
+                if held is None:
+                    params = list(map(_BLOCK_PARAMS, store.blocks[:count]))
+                    distinct.update(zip(map(id, params), params))
                 continue
+            store_params.append(None)
             operations = circuit.operations
             params = list(map(_INSTRUCTION_PARAMS, operations))
             ids = list(map(id, params))
@@ -3794,7 +3857,7 @@ class _FrameCache:
             copies = list(map(dict.copy, params))
         else:
             copies = [p.copy() if _plain_params(p) else copy.deepcopy(p) for p in params]
-        return entries, fields, params, copies, plain
+        return entries, fields, params, copies, plain, (store_params if any(store_params) else ())
 
     def matches(self, program) -> bool:
         """Whether nothing the cached build read has changed since (see the class docstring)."""
@@ -3837,19 +3900,33 @@ class _FrameCache:
                 return False            # a field whose != raises
             if list(map(id, map(_INSTRUCTION_PARAMS, operations))) != ids:
                 return False
-        # Params dicts of plain values compare with == in C, the others value by value.
+        # Params dicts of plain values compare with == in C, the others value by value, and those of a
+        # store that store_params lists in sdim._native (see snapshot_and_kind).
         plain, plain_copies, other, other_copies = self.params_by_kind
-        return plain == plain_copies and all(map(_same_value, other, other_copies))
+        if not (plain == plain_copies and all(map(_same_value, other, other_copies))):
+            return False
+        if self.store_params:
+            same = _backend._native().store_params_same
+            for (fields, count), held in zip(self.fields, self.store_params):
+                if held is not None and not same(fields.blocks, count, held):
+                    return False
+        return True
 
     def frozen_circuits(self) -> list:
         """The circuits as the snapshot holds them: new instructions with the snapshot's fields and params."""
         copies = {id(params): params_copy for params, params_copy in zip(self.params, self.param_copies)}
+        store_params = self.store_params or [None] * len(self.circuits)
         circuits = []
-        for (circuit, num_qudits, dimension, gate_data), (fields, ids) in zip(self.circuits, self.fields):
+        for (circuit, num_qudits, dimension, gate_data), (fields, ids), held in zip(self.circuits, self.fields,
+                                                                                    store_params):
             if type(fields) is _OperationStore:
                 # The store's first `ids` blocks, with the copies of their params.  The circuit is
                 # not copied with copy.copy, which would make its own instructions.
-                blocks = [block[:4] + (copies[id(block[4])],) + block[5:] for block in fields.blocks[:ids]]
+                if held is not None:
+                    blocks = [block[:4] + (params,) + block[5:]
+                              for block, params in zip(fields.blocks[:ids], _listed_params(held))]
+                else:
+                    blocks = [block[:4] + (copies[id(block[4])],) + block[5:] for block in fields.blocks[:ids]]
                 frozen = object.__new__(type(circuit))
                 frozen.__dict__.update(circuit.__dict__)
                 frozen.__dict__.update(num_qudits=num_qudits, dimension=dimension, gate_data=gate_data,
@@ -3925,8 +4002,15 @@ def _fast_choice_draws(rng, d: int, count: int) -> np.ndarray:
     return np.concatenate(parts).astype(np.int64) if parts else np.zeros(0, dtype=np.int64)
 
 
-# Whether _fast_choice_draws gives what random.choice does, checked on first use: None until then.
+# Whether _fast_choice_draws gives what random.choice does: None until checked.
 _FAST_CHOICE = None
+
+# _choice_draws makes its draws with the calls themselves (about 1 us each) while _FAST_CHOICE is
+# unchecked, until they would pass _REPLAY_CALLS in all; then it checks (about 2 ms, some 2000
+# calls' worth).  So a process that draws little never pays for the check, and one that draws
+# much pays at most about twice what the better choice would cost it.
+_REPLAY_CALLS = 2048
+_SLOW_DRAWS = 0
 
 
 def _choice_draws(rng, d: int, count: int) -> np.ndarray:
@@ -3934,7 +4018,7 @@ def _choice_draws(rng, d: int, count: int) -> np.ndarray:
     The draws [rng.choice(range(d)) for _ in range(count)] of a reference shot as an int64 array,
     with rng (a random.Random, or the `random` module) left as those calls leave it.
     """
-    global _FAST_CHOICE
+    global _FAST_CHOICE, _SLOW_DRAWS
     if rng is random:
         inst = getattr(random, "_inst", None)
         # The module's functions, unless replaced, are its generator's methods.
@@ -3942,6 +4026,9 @@ def _choice_draws(rng, d: int, count: int) -> np.ndarray:
             return _slow_choice_draws(random, d, count)
         rng = inst
     if type(rng) is not random.Random or type(d) is not int or not 2 <= d < 2 ** 32:
+        return _slow_choice_draws(rng, d, count)
+    if _FAST_CHOICE is None and _SLOW_DRAWS + count <= _REPLAY_CALLS:
+        _SLOW_DRAWS += count            # racing threads may miscount: it only moves the check
         return _slow_choice_draws(rng, d, count)
     if _FAST_CHOICE is None:
         same = True
@@ -5119,11 +5206,14 @@ class Program:
                   and source.dimension in _PACKED_DIMENSIONS
                   and (program is None or not (program.other[False] or program.other[True])))
         native_packed = None
-        if packed and _NATIVE_PACKED_SETUP and self._frame_cache is None:
+        cache = self._frame_cache
+        if packed and _NATIVE_PACKED_SETUP and (cache is None or cache.packed_layout is None):
             frame_packed = _sdim_module("frame_packed")
             native_packed = frame_packed.native_setup(source.stream, source.reference, program, widths)
             if native_packed is False:
                 packed = False
+            elif native_packed and cache is not None:
+                native_packed = self._keep_packed_setup(cache, source, program, *native_packed)
         if packed and native_packed is None:
             packed = _packing_pays(source.stream)
         if events is not None:
@@ -5158,6 +5248,22 @@ class Program:
         sampler = sampler_type(source, compute, widths, dtype, piece)
         sampler.chunk_size = chunk_size
         return sampler
+
+    @staticmethod
+    def _keep_packed_setup(cache, source: _FrameShots, program, packed, targets) -> tuple:
+        """
+        Keeps in `cache` what native_setup made of its plan that does not depend on the number of
+        shots, as _packed_frame keeps what it makes (native_setup makes the same objects), and
+        returns (packed, targets) for this call.
+        """
+        if source.stream.plan.op is not cache.plan.op:
+            return packed, targets
+        if cache.packed_layout is None:
+            cache.packed_layout = packed.layout
+        if targets is not None and cache.packed_targets is None and cache.detector_program is program:
+            cache.packed_targets = targets
+            targets = tuple(target.fresh() for target in targets)
+        return packed, targets
 
     @staticmethod
     def _packed_frame(source: _FrameShots, program, widths, bit_packed: bool, cache=None) -> tuple:
@@ -5249,21 +5355,30 @@ class Program:
         return packed, compute
 
     def _frame_shots(self, shots: int) -> tuple:
-        """Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler)."""
+        """
+        Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler).
+        Keeps what it built as the program's _FrameCache: at the program's first call where its
+        initial tableau is the pending default one and the cache is estimated at most
+        _FIRST_CALL_CACHE_BYTES, else at a call on the circuits of the call before it.  Results
+        and random draws are those of a call that keeps nothing.
+        """
         size = self._tableau_size()
-        # Whether this call keeps a cache (see below), which alone needs the states of `random`.
         compile_operations = _backend.compile_operations
         signature = (tuple(map(id, self.circuits)), tuple(len(compile_operations(circuit)) for circuit in self.circuits))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
                          and _open_store(self.circuits[0]) is not None)
-        keeps = signature == self._frame_signature or (
-            store_circuit and _seen_before(_LAST_FRAME_STORE, self.circuits[0], signature[1][0]))
-        state_before = random.getstate() if keeps else None
+        if store_circuit:
+            # The shared cache, which this call did not use, goes before the reference shot rather
+            # than when this call's cache replaces it below: the call then reuses its memory instead
+            # of growing the process by a second cache.  No cache changes a result.
+            _SHARED_FRAME_CACHE[0] = None
+        # The states of `random` around the reference shot, which a cache keeps (see below).
+        state_before = random.getstate()
         fused = self._fused_reference(shots)
         if fused is not None:
             records, ir_array, detector_info, noise_model, plan, noise, reference = fused
             dimension = plan.dimension
-            state_after = random.getstate() if keeps else None
+            state_after = random.getstate()
         else:
             noise = None
             self._tableau_noise_enabled = False
@@ -5271,7 +5386,7 @@ class Program:
                 records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
             finally:
                 self._tableau_noise_enabled = True
-            state_after = random.getstate() if keeps else None
+            state_after = random.getstate()
             if records is None:
                 reference_array = self._results_to_array(self.measurement_results)
                 max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
@@ -5292,22 +5407,25 @@ class Program:
                 [results[q][m][0].measurement_value % dimension
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                 dtype=np.int64)
-        # A call on the circuits of the call before it, by identity and number of instructions, keeps
-        # what it built for the calls after it (see _FrameCache).  A first call, or one after the
-        # circuits grew, does not, so it costs what it always did.  So does a call of any program
-        # on a single circuit held as a store, unchanged in size since the last such call, and that
-        # one keeps it for every program of the circuit (see _shared_frame_cache).
+        # The call keeps what it built for the calls after it (see _FrameCache): a first call where the
+        # cache is estimated at most _FIRST_CALL_CACHE_BYTES (see _frame_cache_bytes), and any call
+        # on the circuits of the call before it, by identity and number of instructions.  A larger
+        # first call, or one after the circuits grew, keeps nothing, so it costs what it always did.
+        # The cache of a program of one circuit held as a store is also kept for every program of
+        # the circuit (see _shared_frame_cache); so is a larger one at a call of any program on that
+        # circuit, unchanged in size since the last such call.
         share = False
         if store_circuit:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
-        # `keeps` was false (no states of `random` taken) only if another thread used the slot meanwhile.
-        if (signature == self._frame_signature or share) and keeps:
+        again = signature == self._frame_signature or share
+        if again or _FIRST_CALL_CACHE_BYTES > 0:
             cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
-                                          noise_model, plan, reference)
+                                          noise_model, plan, reference,
+                                          limit=None if again else _FIRST_CALL_CACHE_BYTES)
             if cache is not None:
                 cache.stream_noise = stream.noise
             self._frame_cache = cache
-            if cache is not None and share:
+            if cache is not None and store_circuit:
                 _SHARED_FRAME_CACHE[0] = cache
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
@@ -5441,15 +5559,21 @@ class Program:
         return records, ir_array, detector_info, noise_model, plan, noise, reference
 
     def _new_frame_cache(self, size, state_before, state_after, ir_array, detector_info, noise_model, plan,
-                         reference):
+                         reference, limit=None):
         """
         A _FrameCache of what _frame_shots built, or None where its model of the reference shot's
         draws does not hold: a tableau other than the int64-free prime-dimension ExtendedTableau, a
         current tableau of another size than the initial one, or draws that are not
-        random.choice(range(q)) once per random measurement, q being the dimension.
+        random.choice(range(q)) once per random measurement, q being the dimension.  Also None
+        where `limit` is given (a first call) and the initial tableau is not the pending default
+        one, whose copy the cache would make, or _frame_cache_bytes estimates the cache above it.
         """
         initial = self._shot_initial()
         pending = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+        # A first call that keeps nothing leaves the program as the uncached call does: it checks
+        # before self.initial_tableau, which would make a pending tableau that a copy hook then copies.
+        if limit is not None and (not pending or _frame_cache_bytes(plan, self.circuits) > limit):
+            return None
         if not pending:
             initial = self.initial_tableau
         if type(initial) is not ExtendedTableau and not pending or (initial.num_qudits, initial.dimension) != size:
@@ -5461,13 +5585,15 @@ class Program:
         else:
             draws = sum(1 for rounds in self._measurement_results for shots in rounds for result in shots
                         if not result.deterministic)
-        replay = random.Random()
+        # A generator set to state_before: made without __init__, which would seed it from
+        # os.urandom first (about 15 us) for setstate to overwrite.
+        replay = random.Random.__new__(random.Random)
         replay.setstate(state_before)
         _choice_draws(replay, d, draws)
         if replay.getstate() != state_after:
             return None
         try:
-            entries, fields, params, copies, plain = _FrameCache.snapshot_and_kind(self.circuits)
+            entries, fields, params, copies, plain, store_params = _FrameCache.snapshot_and_kind(self.circuits, True)
             # A deep copy of the initial tableau; the tableau a PendingIdentity stands for is made
             # when first asked (see _FrameCache.initial).
             initial_copy = None if pending else copy.deepcopy(initial)
@@ -5476,7 +5602,7 @@ class Program:
         cache = _FrameCache(entries, fields, params, copies,
                             None if pending else (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))),
                             size, ir_array, detector_info, noise_model, plan, draws, state_before, reference, plain)
-        cache.state_key = _random_state_key(state_before)
+        cache.store_params = store_params
         if pending:
             cache.pending_size = (initial.num_qudits, initial.dimension)
         if records is not None and np.array_equal(records.slots, plan.record_qudit):
@@ -5499,7 +5625,16 @@ class Program:
         sdim._reference_affine), which the first such call makes and checks against the cached
         shot; where there is no model, the shot runs as in _frame_shots.
         """
-        same = _random_matches(cache.state_key)
+        key = cache.state_key
+        if key is False and _MT_READER is None:
+            # The cache's first use compares random.getstate() and leaves _mt_reader's check
+            # (about 2 ms, once per process) to a cache used again.
+            cache.state_key = True
+            key = None
+        elif key is False or key is True:
+            # Every thread that gets here makes the same key, so racing assignments agree.
+            key = cache.state_key = _random_state_key(cache.state_before)
+        same = _random_matches(key)
         if same is None:
             state = random.getstate()
             same = state == cache.state_before
