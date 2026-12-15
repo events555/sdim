@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from itertools import compress, repeat
 from array import array
 from bisect import bisect_right
-from _thread import RLock
+from _thread import RLock, allocate_lock
 import math
 import os
 import numpy as np
@@ -686,6 +686,29 @@ def operations_of(circuit):
     return circuit.__dict__.get("operations")
 
 
+_RUN_LOCK_MADE = allocate_lock()
+
+
+def _run_lock_of(circuit):
+    """
+    circuit._run_lock, made here once for a Circuit that has none: one made without __post_init__
+    or __setstate__ (with object.__new__, or by a subclass whose __init__ does not call Circuit's),
+    which bc3bd5d ran as any other.  As __post_init__ makes it: the store's lock, else a new one.
+    """
+    try:
+        return circuit._run_lock
+    except AttributeError:
+        pass
+    with _RUN_LOCK_MADE:
+        try:
+            return circuit._run_lock
+        except AttributeError:
+            operations = circuit.__dict__.get("operations")
+            lock = operations.lock if type(operations) is _OperationStore else RLock()
+            object.__setattr__(circuit, "_run_lock", lock)
+            return lock
+
+
 @dataclass
 class Circuit:
     """
@@ -872,7 +895,7 @@ class Circuit:
             # A subclass may answer get_gate_id and get_gate_name in its own way, every time, and
             # the instructions made before one of them raises stay in the circuit.
             for c, t in zip(control, repeat(None) if target is None else target):
-                with self._run_lock:
+                with _run_lock_of(self):
                     self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
             return
         if not control:
@@ -899,10 +922,10 @@ class Circuit:
             instruction.gate_id = gate_id
             instruction.name = name
             instruction.params = kwargs
-            with self._run_lock:
+            with _run_lock_of(self):
                 self.operations.append(instruction)
         else:
-            with self._run_lock:
+            with _run_lock_of(self):
                 self.operations.extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
 
     def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
@@ -1154,7 +1177,7 @@ class Circuit:
         if controls[0] is not None and targets is None:
             targets = [None] * len(controls)
         # The fields in add_gate's order, so the pickles are those of the instructions it makes.
-        with self._run_lock:
+        with _run_lock_of(self):
             self.operations.extend(_make_instructions(head, gate_name_upper, controls, targets, params))
 
     def __mul__(self, repetitions:int):

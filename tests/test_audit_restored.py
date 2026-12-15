@@ -11,6 +11,7 @@ import math
 import random
 import threading
 
+import numpy as np
 import pytest
 
 from sdim import Circuit, Program
@@ -159,6 +160,68 @@ def test_program_of_deleted_operations_fails_as_at_bc3bd5d(materialized):
     assert _raised(lambda: Program(circuit)) == (TypeError, "'NoneType' object is not iterable")
     assert _raised(lambda: Program(Circuit(2, 3)).append_circuit(circuit)) == (
         TypeError, "'NoneType' object is not iterable")
+
+
+class _NoCircuitInit(Circuit):
+    def __init__(self, source):         # does not call Circuit.__init__
+        self.num_qudits, self.dimension, self.gate_data = source.num_qudits, source.dimension, source.gate_data
+        self.operations = list(source.operations)
+
+
+class _Slotted:
+    __slots__ = ("num_qudits", "dimension", "operations", "gate_data")
+
+    def __init__(self, source):
+        self.num_qudits, self.dimension, self.gate_data = source.num_qudits, source.dimension, source.gate_data
+        self.operations = list(source.operations)
+
+
+def _without_init(source):
+    circuit = object.__new__(Circuit)
+    circuit.num_qudits, circuit.dimension, circuit.gate_data = source.num_qudits, source.dimension, source.gate_data
+    circuit.operations = list(source.operations)
+    return circuit
+
+
+def _namespace(source):
+    import types
+    return types.SimpleNamespace(num_qudits=source.num_qudits, dimension=source.dimension,
+                                 gate_data=source.gate_data, operations=list(source.operations))
+
+
+def _circuit_fields():
+    circuit = Circuit(3, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gates("N1", [0, 1, 2], prob=0.1)
+    circuit.add_gate("M", [0, 1, 2])
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    return circuit
+
+
+def _samples(program):
+    random.seed(5)
+    np.random.seed(5)
+    out = [program.sample_measurements(100), program.sample_detectors(100)[0], program.sample_measurements(100)]
+    results, _ = program.simulate(shots=20)
+    return out, [[[(m.qudit_index, m.measurement_value) for m in s] for s in shot] for shot in results]
+
+
+@pytest.mark.parametrize("make", [_NoCircuitInit, _without_init, _namespace, _Slotted],
+                         ids=["subclass-without-super-init", "object-new", "namespace", "slotted"])
+def test_program_runs_circuits_made_without_circuit_init(make):
+    """bc3bd5d's Program read only the fields of its circuit: a Circuit made without __post_init__ (by
+    object.__new__, or a subclass whose __init__ does not call Circuit's), and an object with the
+    same fields, ran as the Circuit.  They have no _run_lock, which Program took."""
+    expected = _samples(Program(_circuit_fields()))
+    got = _samples(Program(make(_circuit_fields())))
+    assert all(np.array_equal(a, b) for a, b in zip(got[0], expected[0])) and got[1] == expected[1]
+    if isinstance(make, type) and issubclass(make, Circuit):
+        circuit = make(_circuit_fields())
+        circuit.add_gate("M", 2)            # add_gate took the lock as well
+        assert len(circuit.operations) == len(_circuit_fields().operations) + 1
+    assert _raised(lambda: Program([_circuit_fields()])) == (
+        AttributeError, "'list' object has no attribute 'operations'")
 
 
 @pytest.mark.parametrize("cls", [Program, _SubProgram])

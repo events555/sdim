@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
-from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions
+from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
@@ -4178,10 +4178,16 @@ class _DemShots:
         return first
 
 
+_NO_LOCK = contextlib.nullcontext()
+
+
 def _circuit_lock(circuit):
-    # The store and its materialized list use the same RLock.
-    operations = circuit.__dict__.get("operations")
-    return operations if type(operations) is _OperationStore else circuit._run_lock
+    # The store and its materialized list use the same RLock.  An object that is not a Circuit,
+    # which bc3bd5d ran as one when it had the fields Program reads, has no lock, as none had then.
+    operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(operations) is _OperationStore:
+        return operations
+    return _run_lock_of(circuit) if isinstance(circuit, Circuit) else _NO_LOCK
 
 
 @contextlib.contextmanager
