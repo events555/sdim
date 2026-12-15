@@ -8,9 +8,9 @@ version = "0.1.0"
 description = "Simulating and benchmarking high-dimensional (d > 2) quantum stabilizer circuits."
 readme = "README.md"
 requires-python = ">=3.11"
-# sdim is pinned to 1.5.x: a release that changes DEM text changes every task id, so results
+# sdim is pinned to 2.0.x: a release that changes DEM text changes every task id, so results
 # files would silently start over. Widen deliberately.
-dependencies = ["sdim>=1.5,<1.6", "numpy"]
+dependencies = ["sdim>=2.0,<2.1", "numpy"]
 
 [project.optional-dependencies]
 mwpm = ["pymatching"]

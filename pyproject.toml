@@ -1,6 +1,6 @@
 [project]
 name = "sdim"
-version = "1.5.0"
+version = "2.0.0"
 description = "A fast stabilizer simulator for qudits, with Pauli frame sampling and detector error models"
 authors = [
     { name = "Steven Nguyen", email = "steven.n.nguyen@rutgers.edu" },
