@@ -441,6 +441,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     lock so concurrent first reads share one list. Evidence: a test runs uncached calls at q = 2
     and 3 with a batch for every circuit, checks that the field is pending until read and that
     the read, copies and later reads share one list equal (values and types) to the eager build's.
+  - `prepare_frame` makes the frame plan in two passes over the IR (sizes, then the arrays with
+    their checks) and the z-liveness pass, instead of about a dozen, and writes its outputs once
+    into uninitialised buffers. Its errors keep their order (qudit, target, rounds, then a MUL
+    factor without an inverse). `frame_reference_prep` runs it on the store IR's rows directly
+    instead of copying them into four columns first. Evidence: the random-IR native/Python test
+    (valid and invalid IR) still passes, and a new test compares the fused path's plan, gate ids
+    and use of Z with `prepare_frame` on the IR's columns at every tested dimension.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now

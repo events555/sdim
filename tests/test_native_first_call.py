@@ -363,6 +363,50 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
     assert any(hits)
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_fused_prep_plan_matches_prepare_frame_on_ir_columns(q, monkeypatch):
+    """frame_reference_prep reads the plan straight from the IR's rows: the same arrays, gate ids and
+    use of Z as prepare_frame on the IR's columns."""
+    import sdim.program as program_module
+    native = _backend._native()
+    monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
+    seen = {}
+
+    def spy(name):
+        real = getattr(native, name)
+
+        def call(*args, **kwargs):
+            result = real(*args, **kwargs)
+            seen[name] = (args, result)
+            return result
+        return call
+
+    def arrays(values):
+        return [(a.dtype, a.shape, a.tobytes()) if isinstance(a, np.ndarray) else a for a in values]
+
+    checked = 0
+    for seed in range(8):
+        circuit = _ir_circuit(q, 7000 * q + seed, plain=seed % 2 == 0)
+        seen.clear()
+        with monkeypatch.context() as m:
+            m.setattr(native, "frame_reference_prep", spy("frame_reference_prep"))
+            m.setattr(native, "prepare_frame", spy("prepare_frame"))
+            Program(circuit).sample_detectors(3)
+            with monkeypatch.context() as step:
+                step.setattr(program_module, "_NATIVE_FUSED_PREP", False)
+                Program(circuit).sample_detectors(3)
+        if seen.get("frame_reference_prep", (None, None))[1] is None:
+            continue
+        _, _, _, gate_ids, plan, z_used = seen["frame_reference_prep"][1]
+        columns, expected = seen["prepare_frame"]
+        assert arrays([gate_ids]) == arrays([columns[0]])
+        assert arrays(plan) == arrays(expected)
+        assert z_used == bool(expected[5].any() or expected[6].any())
+        checked += 1
+    assert checked
+
+
 def _tableau_state(program):
     tableau = program.stabilizer_tableau
     return [(key, (value.dtype, value.shape, value.tobytes()) if isinstance(value, np.ndarray) else
