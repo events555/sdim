@@ -24,6 +24,12 @@ from sdim._backend import _native
 DIMENSIONS = (2, 3, 5, 65537, 1000003, 2147483629)
 
 
+@pytest.fixture(autouse=True)
+def _first_call_caches(monkeypatch):
+    """The first-call cache ships off (_FIRST_CALL_CACHE_BYTES = 0); these tests pin it at its cap."""
+    monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_BYTES", sdim_program._FIRST_CALL_CACHE_CAP)
+
+
 def _memory(d, rounds=3, n=4, p=0.02):
     """A repetition code memory with X-basis checks, so the reference shot has random outcomes."""
     data, anc = list(range(n)), list(range(n, 2 * n - 1))

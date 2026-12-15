@@ -3543,7 +3543,10 @@ _SHARED_FRAME_CACHE = [None]
 _SHARE_FRAME_CACHES = True
 # A program's first call of an array sampler keeps its _FrameCache (see Program._frame_shots) where
 # _frame_cache_bytes estimates it at most this size; 0 keeps caches from the second call on only.
-_FIRST_CALL_CACHE_BYTES = 64 << 20
+# It ships at 0 until the cost of a first-call cache to a Program used once is measured within
+# bounds; _FIRST_CALL_CACHE_CAP is the cap the first-call cache is tested and documented with.
+_FIRST_CALL_CACHE_CAP = 64 << 20
+_FIRST_CALL_CACHE_BYTES = 0
 # Whether _frame_shots may run its first-call setup in one pass (see Program._fused_reference).
 _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
@@ -3625,7 +3628,8 @@ class _FrameCache:
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
     The cache is made at a program's first call where the initial tableau is still the pending
     default one (no copy of it is made) and _frame_cache_bytes estimates it at most
-    _FIRST_CALL_CACHE_BYTES (64 MiB); otherwise at the second call on the same circuits, as before.
+    _FIRST_CALL_CACHE_BYTES (0, so never, as shipped; _FIRST_CALL_CACHE_CAP, 64 MiB, when turned
+    on); otherwise at the second call on the same circuits, as before.
     The last cache made for a program of one circuit held as a store is also kept for every
     program (see _shared_frame_cache): a new Program of that circuit uses it under the same check,
     so `Program(circuit).sample_detectors(...)` in a loop builds once.  That one slot holds the

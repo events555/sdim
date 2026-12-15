@@ -360,19 +360,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The jumps of the event sampler's generator no longer find its characteristic polynomial at
     first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
     All jump polynomials come from one kernel call that makes no arrays.
-  - A Program's first frame call keeps its cache, which before was kept from the second call on,
-    so its second call skips the reference shot and the build. This applies only when the
+  - A Program's first frame call can keep its cache, which before was kept from the second call
+    on, so its second call skips the reference shot and the build. This ships turned off
+    (`_FIRST_CALL_CACHE_BYTES = 0`): its cost to a Program used only once is not yet measured
+    within bounds, so caching starts at the second call, as before. Turned on (the tests set
+    `_FIRST_CALL_CACHE_CAP`, 64 MiB), it applies only when the
     initial tableau is still the lazily created identity (no `copyreg` entry for
-    `ExtendedTableau`) and the cache is estimated at most 64 MiB (`_FIRST_CALL_CACHE_BYTES`).
+    `ExtendedTableau`) and the cache is estimated at most that cap.
     Otherwise caching starts at the second call, as before. The estimate (4 times the frame
     plan's arrays, plus 300 bytes per instruction or store block, plus 128 KiB) is 1.3 to 2.9
     times the RSS measured for caches at d = 17 and 21, q = 2 and 3, after every kind of call.
-    The cache of a single-circuit store is also published to the one shared slot, which then
-    keeps it and its circuit until the next call that runs a reference shot on such a circuit;
-    that call lets go of it before its reference shot, so a process that samples many circuits once
-    each holds one cache at a time. The old rule published it from the second call. A first call
-    that keeps nothing leaves the Program as before, and results and random draws are the same on
-    every call.
+    Such a cache of a single-circuit store is also published to the one shared slot (the old rule
+    published from the second call). The slot keeps a cache and its circuit until the next call
+    that runs a reference shot on such a circuit, which now lets go of it before its reference
+    shot, so a process that samples many circuits holds one cache at a time. A first call that
+    keeps nothing leaves the Program as before, and results and random draws are the same on
+    every call, on or off.
   - One-time checks of a process move to where they pay off. `_choice_draws` makes a process's
     first 2048 reference-shot draws with `random.choice` itself, and checks its batched draws
     (about 2 ms) only after that. A cache's first use compares `random.getstate()`; its later uses

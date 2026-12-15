@@ -17,6 +17,12 @@ from sdim import Circuit, Program
 from sdim import program as sdim_program
 
 
+@pytest.fixture(autouse=True)
+def _first_call_caches(monkeypatch):
+    """The first-call cache ships off (_FIRST_CALL_CACHE_BYTES = 0); these tests pin it at its cap."""
+    monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_BYTES", sdim_program._FIRST_CALL_CACHE_CAP)
+
+
 def _memory(d, rounds=8, n=12):
     """A repetition code memory with X-basis checks, so the reference shot has random outcomes."""
     data, anc = list(range(n)), list(range(n, 2 * n - 1))
