@@ -360,6 +360,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The jumps of the event sampler's generator no longer find its characteristic polynomial at
     first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
     All jump polynomials come from one kernel call that makes no arrays.
+  - The q = 2 event sampler computes the logarithms of its geometric skips four at a time with
+    AVX2 when the extension's instruction set is avx2 (before, only avx512 had a vector path; CPUs
+    without AVX-512, such as AMD Zen 3, ran them one at a time). The operations are the scalar
+    `ln_fast`'s, each correctly rounded, in the same order, without FMA, so the values are the
+    same bits: a harness compared them over 125,152 edge inputs and 400 million random generator
+    outputs, and a test runs the sampler under every instruction set against the non-native kernel.
+    Packed detector samples with depolarizing noise on the benchmark node (AMD Zen 3, avx2; median
+    of 5 interleaved fresh processes on one core under its lock), µs per shot before and after:
+    rotated surface code d = 9 0.248 to 0.210, d = 13 0.789 to 0.676, d = 17 1.876 to 1.622;
+    unrotated d = 9 0.482 to 0.412, d = 13 1.558 to 1.344, d = 17 3.347 to 2.911; repetition
+    d = 81 1.205 to 1.069 (xtim, packed: 0.195, 0.601, 1.376, 0.366, 1.110, 2.876, 0.869).
   - A Program's first frame call can keep its cache, which before was kept from the second call
     on, so its second call skips the reference shot and the build. It applies only when the
     initial tableau is still the lazily created identity (no `copyreg` entry for
