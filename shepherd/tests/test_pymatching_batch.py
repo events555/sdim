@@ -878,6 +878,72 @@ def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
     assert compiled._certified
 
 
+def test_a_long_first_call_learns_its_seconds_per_shot_from_small_blocks(monkeypatch):
+    """
+    With the native kernels, a fresh decoder's call of a whole block or more first decodes
+    `_block_shots`' probes of `step >> _PROBE_SHIFT` shots, and then makes the tables when the
+    rest of the call pays for them. The timed probe is skipped when the first one's seconds per
+    shot say that the tables could not pay, and the numba kernels take whole blocks. The
+    predictions are the same for any blocks.
+    """
+    if not _decoders._native_tables():
+        pytest.skip("sdim._native has no native decoder tables")
+    monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
+    compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
+    step = _decoders._BLOCK_ENTRIES // compiled.num_detectors
+    probe = step >> _decoders._PROBE_SHIFT
+    sampled, _ = dem.sample(3 * step, seed=4)
+    detections = np.asarray(sampled, dtype=np.uint8)
+    expected = per_shot(compiled).decode_shots(detections)
+
+    def blocks_of(decoder):
+        blocks, batch = [], decoder._decode_batch
+        monkeypatch.setattr(decoder, "_decode_batch", lambda fired, out: blocks.append(len(fired)) or batch(fired, out))
+        assert decoder.decode_shots(detections).tobytes() == expected.tobytes()
+        return blocks
+
+    fresh = pickle.loads(pickle.dumps(compiled))
+    assert blocks_of(fresh) == [probe, probe]     # the rest of the call decoded with the tables
+    assert fresh._certified
+    monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1e9)     # tables that would never pay
+    fresh = pickle.loads(pickle.dumps(compiled))
+    assert blocks_of(fresh) == [probe, step, step, step - probe]
+    assert fresh._certified is None
+    # Blocks that PyMatching refuses are decoded by the lift, each alone, and are not timed: the
+    # decoder still gets only two probes.
+    monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
+    fresh = pickle.loads(pickle.dumps(compiled))
+    refused = []
+    monkeypatch.setattr(fresh, "_decode_batch", lambda fired, out: refused.append(len(fired)) or False)
+    assert fresh.decode_shots(detections).tobytes() == expected.tobytes()
+    assert fresh.decode_shots(detections).tobytes() == expected.tobytes()
+    assert refused == [probe, probe, step, step, step - 2 * probe, step, step, step]
+    monkeypatch.setattr(_decoders, "_native_tables", lambda: False)
+    assert pickle.loads(pickle.dumps(compiled))._block_shots(step, 3 * step) == step
+
+
+def test_the_short_last_block_of_a_call_does_not_set_the_seconds_per_shot(monkeypatch):
+    """
+    The short last block of a call of more than one block is mostly the fixed cost of a call,
+    so its seconds per shot must not make the next call choose the slower decoding. A clock
+    that advances by one second per reading makes every block take one second, whatever its
+    shots: 16 shots then take far longer a shot than the whole blocks.
+    """
+    compiled, dem = compare_decoder("repetition", True, 5, 2, "dep", 0.003)
+    wide = _decoders._BLOCK_ENTRIES // compiled.num_detectors * _decoders._CERTIFIED_BLOCK
+    sampled, _ = dem.sample(2 * wide + 16, seed=5)
+    detections = np.asarray(sampled, dtype=np.uint8)
+    expected = per_shot(compiled).decode_shots(detections)
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._certified and compiled._costs[3]
+    clock = iter(range(1, 1 << 30))
+    monkeypatch.setattr(_decoders, "time", type("Clock", (), {"perf_counter": staticmethod(lambda: next(clock))}))
+    compiled._costs[:3] = [0.0, 1e-3, 1]            # `_decode_certified` measured as faster
+    assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    assert compiled._costs[0] == 1 / wide           # the whole blocks' seconds per shot, not 1/16
+    assert compiled._costs[2] == 3                  # the two whole blocks
+
+
 @pytest.mark.parametrize("noise", ["dep", "dep1"])
 def test_threads_that_decode_together_from_the_first_call_get_the_single_threaded_predictions(noise):
     """
