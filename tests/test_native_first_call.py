@@ -1120,10 +1120,35 @@ def test_native_block_states_and_sum_match_numpy(monkeypatch):
             m.setattr(_backend, "_native_module", False)
             expected = dem_module._block_states(key, first, count)
         assert got.dtype == expected.dtype and got.shape == expected.shape and np.array_equal(got, expected)
+    # NumPy before 2.3 adds the sums of buffers of np.getbufsize() items in turn, so x.sum() is the
+    # one pairwise sum of numpy_sum only up to a buffer there; dem._pairwise_sum is it everywhere.
+    whole = np.lib.NumpyVersion(np.__version__) >= "2.3.0"
     nrng = np.random.default_rng(3)
     for size in list(range(0, 300)) + [1000, 4097, 8191, 8192, 8193, 50001]:
         x = nrng.random(size) * nrng.integers(1, 60, size)
-        assert native.numpy_sum(x) == float(x.sum())
+        assert native.numpy_sum(x) == dem_module._pairwise_sum(x)
+        if whole or size <= np.getbufsize():
+            assert native.numpy_sum(x) == float(x.sum())
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_sampler_cost_matches_numpy_past_one_buffer(monkeypatch):
+    """The cost of a sampler with more live mechanisms than a NumPy buffer holds is the same bits
+    from DemSamplerCore as from `_sampler_arrays`' own steps, on NumPy before 2.3 as well (where
+    the seed gives costs that differ in the last bits at each size without `dem._pairwise_sum`)."""
+    import sdim.dem as dem_module
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+    rng = random.Random(11)
+    for n in (8193, 3 * 8192 + 5, 50001):
+        mechs = [ErrorMechanism(rng.random() * rng.choice([1, 1e-2, 1e-5]), [{rng.randrange(6): rng.randrange(1, 3)}],
+                                f"m{k}") for k in range(n)]
+        dem = DetectorErrorModel(3, 6, 0, mechs)
+        sampler = dem.compile_sampler(n)
+        assert sampler._core is not None
+        with monkeypatch.context() as m:
+            m.setattr(dem_module, "_native_sampler_plan", lambda *args: None)
+            expected = dem_module._sampler_arrays(dem)
+        assert float(sampler._arrays[0]).hex() == float(expected[0]).hex(), n
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
