@@ -140,8 +140,8 @@ ask for an administrator password. Perlmutter does not accept it for you.
 
 With `--arch x86_64`, the kit starts every compiler, Python and test process with
 `arch -x86_64`. The compiler then produces an x86_64 wheel (`macosx_10_15_x86_64`), which the
-kit tests under Rosetta. Use a **universal2** Python for this (python.org's installer, or
-`uv python install cpython-3.13-macos-x86_64`). Typing `arch -x86_64 python3 ...` in front of
+kit tests under Rosetta. Use either python.org's **universal2** Python or an x86_64 Python
+installed with `uv python install cpython-3.13-macos-x86_64`. Typing `arch -x86_64 python3 ...` in front of
 the command works too.
 
 On one Apple-silicon Mac, please run **both** macOS commands, one after the other. Each
@@ -289,7 +289,8 @@ the block and zip before sharing them. The kit sends nothing anywhere: you decid
   links MSVC's runtime statically (/MT), so the expected result is
   `no VCRUNTIME140*/MSVCP140* imports`. An import of either is a FAIL.
 - `--wheel PATH` validates an existing wheel instead of building one. Add `--repair` to also run
-  the repair step on it.
+  the repair step on it. `--candidate` selects the tests and configuration; it cannot prove an
+  externally supplied wheel was built from that commit. Check the wheel's provenance separately.
 - `--candidate SHA` takes a full commit SHA already fetched from the official repository and
   snapshots that commit, including its `pyproject.toml`; local checkout edits are not included.
 - On Linux the default work directory is `/tmp/sdim-xplat-work-<uid>`, not `$HOME`. On Perlmutter,
