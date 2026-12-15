@@ -63,10 +63,10 @@ both; the platforms differ only for a shot weight with weight*scale exactly 2^63
 
 | suite | mode | aarch64 passed / failed / skipped | x86_64 same files | files |
 | --- | --- | --- | --- | --- |
-| sdim tests | native | 6015 / 7 / 28 | 6046 / 0 / 4 | 81 of 82 (test_tomography still running) |
-| sdim tests | numba | 5636 / 8 / 406 | 5668 / 0 / 382 | 81 of 82 (test_tomography still running) |
+| sdim tests | native | 6031 / 7 / 28 | 6062 / 0 / 4 | 82 of 82 |
+| sdim tests | numba | 5652 / 8 / 406 | 5684 / 0 / 382 | 82 of 82 |
 | shepherd tests | native | 1234 / 4 / 2 | 1238 / 0 / 2 | 32 of 32 |
-| shepherd tests | numba | 1000 / 2 / 16 | 1002 / 0 / 16 | 31 of 32 (test_pymatching_batch still running) |
+| shepherd tests | numba | 1158 / 2 / 80 | 1160 / 0 / 80 | 32 of 32 |
 
 Every failure is a wall-clock bound that emulation exceeds (the b9/b11 list, probes 1-11 in the report):
 `test_dem_fast_paths::test_sampler_cost_does_not_grow_with_shots_times_bins`,
@@ -82,7 +82,9 @@ The extra skips (24 per mode) need stim, which the CI job does not install eithe
 modes and test_law_oracle fails only its timing pair.
 shepherd's native-vs-numba decode_tables tests (test_pymatching_batch native: 222 passed in 785 s) pass.
 Long files: test_magic_sampler 49 passed in 3740 s (native) / 3699 s (numba); test_magic_theory 119 passed in 5145 s /
-5046 s; test_circuit_bulk 396 passed in 1247 s / 251 s on the compute node (numba's
+5046 s; test_tomography 16 passed in 7550 s (native, login13) / 7418 s (numba, compute; x86_64 596 s); shepherd
+test_pymatching_batch numba 158 passed, 64 skipped in 9100 s (login13; x86_64 the same counts in 114 s);
+test_circuit_bulk 396 passed in 1247 s / 251 s on the compute node (numba's
 `test_threads_keep_every_call_whole` took 192 s there, and 2792 s on login13 for b12a: every GIL handoff under proot
 is a ptrace-trapped futex, `probe/gil_switch.py`).
 
@@ -99,4 +101,4 @@ sstress native and numba seeds 7/99/1234 (proot, 76-255 s): 320 checks each, 0 m
   SVE2, SVE-512 and without SVE; the new C++ decode_tables equal the numba kernels on aarch64; the cache/thread stress
   set passes; every test failure is a known wall-clock bound. All of it holds for 462192d (same aarch64 object code).
 - Not proven here: real silicon, the wall-clock tests (they need native speed), the other CPython versions (only
-  cp311 b12a ran, see RESULTS-b12a.md), and the files still running when this file was written.
+  cp311 b12a ran, see RESULTS-b12a.md).
