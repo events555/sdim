@@ -342,6 +342,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - later calls: 0.022 / 0.028
 
     Most of the compile gap is importing numba (about 0.17 s).
+- Cheaper repeated q = 2 frame calls (`sample_detectors`, `sample_measurements`) on a cached
+  program; seeded outputs are unchanged.
+  - The sampled noise gates are seeded in C++ (`init_sampled_noise`): splitmix64 fills the stream,
+    then each geometric gate takes one output for its first hit, as the numba kernel does. When
+    the output is far enough from the shot count to need no logarithm, that test replaces it. Any
+    other argument (non-finite or non-negative log q, overlapping arrays) leaves the numba kernel
+    to run.
+  - The packed apply pass copies a pass's events when they are already in gate order (one block
+    per pass), instead of counting them over every noise gate, and checks the plan's ops without
+    a branch per check.
+  - Evidence: a test compares the native seeding with the numba kernel at random seeds, shot
+    counts and gate mixes. Fingerprints (`--check --all-modes`), the frame and tableau tests
+    native and with `SDIM_NO_NATIVE=1`, and the shared and unshared stress runs are unchanged.
+  - `Program(c).sample_detectors(1)` on a cached program, ms per call, fresh processes, median of
+    7 x 5, before / after / stim: rotated d = 11 0.568 / 0.440 / 0.140, rotated d = 17 1.65 /
+    1.17 / 0.509, unrotated d = 11 0.944 / 0.689 / 0.246, unrotated d = 17 3.06 / 2.07 / 0.892.
+    stim's detector sampler takes no reference shot; sdim's API returns one.
+- The q = 2 packed frame run keeps a compact form of the plan's ops with its drawer, so a
+  repeated call checks three bounds instead of every op and its apply pass reads only the ops that
+  change a row; seeded outputs are unchanged.
+  - The form is made when a call's plan and layout arrays are other objects (or other data or
+    lengths) than the kept ones: once per cached program. It holds those arrays, as exact ndarrays.
+    It is used only when every index fits 32 bits and the noise gates' kinds rise with the op, as in
+    the plans sdim makes. Otherwise the arrays are checked and followed as before. Arrays written in
+    place after a call are not read again; sdim never writes them.
+  - The draw pass checks its fill slots against one kept maximum.
+  - Evidence: a test runs `packed_run2` and the Python `_run_native` on copies of real layouts and
+    compares them in four cases: kept arrays, equal copies, permuted noise kinds (the form is not
+    used), and an out-of-range qudit or record (nothing runs). The 24-circuit native/Python loop test,
+    fingerprints, the frame and tableau tests and the stress runs are unchanged.
+  - `Program(c).sample_detectors(1)` on a cached program, ms per call, fresh processes, median of
+    7 x 5, before / after / stim: rotated d = 11 0.745 / 0.502 / 0.258, rotated d = 17 2.10 /
+    1.19 / 0.920, unrotated d = 11 1.23 / 0.759 / 0.445, unrotated d = 17 3.79 / 2.03 / 1.61.
+    Another process ran on the same core's second hardware thread, so every time is about 1.8x the
+    round above; the runs were interleaved, so the ratios hold. The q = 3 path (rotated d = 11,
+    0.757 / 0.767) and uncached calls are unchanged within noise.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
