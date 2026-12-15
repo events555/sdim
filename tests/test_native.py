@@ -262,6 +262,38 @@ def test_native_is_loaded_where_required():
     assert _backend.report().startswith(f"sdim backend: native, isa {_backend.native_isa()} (supported: scalar")
 
 
+def test_every_cpython_symbol_of_the_extension_may_stay_undefined_on_macos():
+    """
+    macOS links the extension without libpython, and ld fails on an undefined CPython symbol that
+    no -U option names: nanobind's cmake/darwin-ld-cpython.sym or SDIM_DARWIN_UNDEFINED in
+    native/CMakeLists.txt. Eight functions used to be in neither, so no macOS wheel linked. The
+    ELF extension imports the same CPython symbols, so this runs where nanobind and binutils' nm are.
+    """
+    _require_native()
+    import importlib.util
+    import re
+    import shutil
+    from sdim import _native
+    nanobind = importlib.util.find_spec("nanobind")
+    cmake = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "CMakeLists.txt")
+    nm = shutil.which("nm")
+    if sys.platform != "linux" or nanobind is None or nm is None or not os.path.exists(cmake):
+        pytest.skip("needs Linux, nanobind, nm and the native/ sources")
+    with open(os.path.join(os.path.dirname(nanobind.origin), "cmake", "darwin-ld-cpython.sym")) as f:
+        allowed = {line.split()[1][1:] for line in f if line.startswith("-U _")}
+    with open(cmake) as f:
+        match = re.search(r"set\(SDIM_DARWIN_UNDEFINED\s([^)]*)\)", f.read())
+    assert match, "native/CMakeLists.txt has no SDIM_DARWIN_UNDEFINED list"
+    listed = set(match.group(1).split())
+    out = subprocess.run([nm, "-D", "--undefined-only", _native.__file__], capture_output=True, text=True,
+                         check=True).stdout
+    used = {line.split()[-1].split("@")[0] for line in out.splitlines() if line.strip()}
+    cpython = {name for name in used if re.match(r"_?Py", name)}
+    assert cpython
+    missing = sorted(cpython - allowed - listed)
+    assert not missing, f"add to SDIM_DARWIN_UNDEFINED in native/CMakeLists.txt: {' '.join(missing)}"
+
+
 def test_sdim_native_isa_selects_and_refuses():
     _require_native()
     code = "from sdim import _backend; print(_backend.native_isa())"
