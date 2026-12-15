@@ -369,11 +369,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     used), and an out-of-range qudit or record (nothing runs). The 24-circuit native/Python loop test,
     fingerprints, the frame and tableau tests and the stress runs are unchanged.
   - `Program(c).sample_detectors(1)` on a cached program, ms per call, fresh processes, median of
-    7 x 5, before / after / stim: rotated d = 11 0.745 / 0.502 / 0.258, rotated d = 17 2.10 /
-    1.19 / 0.920, unrotated d = 11 1.23 / 0.759 / 0.445, unrotated d = 17 3.79 / 2.03 / 1.61.
-    Another process ran on the same core's second hardware thread, so every time is about 1.8x the
-    round above; the runs were interleaved, so the ratios hold. The q = 3 path (rotated d = 11,
-    0.757 / 0.767) and uncached calls are unchanged within noise.
+    7 x 5, before / after / stim: rotated d = 11 0.436 / 0.296 / 0.139, rotated d = 17 1.16 /
+    0.671 / 0.500, unrotated d = 11 0.698 / 0.448 / 0.246, unrotated d = 17 2.08 / 1.10 / 0.896.
+    The q = 3 path and uncached calls are unchanged within noise.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
