@@ -45,7 +45,8 @@ ALLOW = [
     (r"^benchmarks/", "measurement records name the sdim they measured"),
     (r"^poetry\.lock$", "versions of other packages"),
     (r"^CHANGELOG\.md$", "released sections and their links"),
-    (r"^tests/test_pauli_channel\.py$", "documents the file format sdim 1.4.0 wrote"),
+    (r"^tests/test_pauli_channel\.py$", "documents the file format an older sdim wrote"),
+    (r"^\.github/scripts/bump_version\.sh$", "this script's examples"),
     (r"^sdim/tableau/MAGIC\.md$|^tests/_magic_reference\.py$", "section numbers"),
     (r"^shepherd/src/shepherd/decoders/", "timings and exponents"),
 ]
