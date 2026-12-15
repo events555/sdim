@@ -404,17 +404,26 @@ def test_bytecode_scan_matches_dis():
     assert accepted > 500
 
 
-def test_bytecode_scan_is_a_small_part_of_the_symbolic_call():
+def test_bytecode_scan_is_a_small_part_of_the_symbolic_call(monkeypatch):
     """dis.get_instructions made the scan most of the time of reading a long observable."""
     n = 12000
     fn = _compile_detector(_balanced_sum([f"{j % 5 + 1}*rec[{j}]" for j in range(n)]), 1000003)
-    scan, total = [], []
+    scan_times = []
+    original_scan = dem_module._is_straight_line_arithmetic
+
+    def timed_scan(fn):
+        start = cpu_clock()
+        result = original_scan(fn)
+        scan_times.append(cpu_clock() - start)
+        return result
+
+    monkeypatch.setattr(dem_module, "_is_straight_line_arithmetic", timed_scan)
+    ratios = []
     for _ in range(3):
-        for f, times in ((lambda: dem_module._is_straight_line_arithmetic(fn), scan),
-                         (lambda: dem_module._symbolic_coefficients(fn, n, 1000003, {}), total)):
-            # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = cpu_clock()
-            f()
-            times.append(cpu_clock() - t)
+        start = cpu_clock()
+        dem_module._symbolic_coefficients(fn, n, 1000003, {})
+        total = cpu_clock() - start
+        assert len(scan_times) == len(ratios) + 1
+        ratios.append(scan_times[-1] / total)
     # About 0.25 now; it was about 0.9.
-    assert min(scan) / min(total) < 0.4, (min(scan), min(total))
+    assert min(ratios) < 0.4, ratios
