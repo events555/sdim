@@ -1958,6 +1958,11 @@ def _check_record_references(circuits: list) -> None:
     """
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
+    if len(circuits) == 1 and type(circuits[0]) is Circuit:
+        operations = circuits[0].__dict__.get("operations")
+        if type(operations) is list and (native := _native()) is not None:
+            if native.list_records_in_range(operations, CircuitInstruction, _RECORDS_NEEDED, _records_needed_cached):
+                return
     seen_measurements = 0
     counts = {19: 0, 20: 0}
     needed_by_source = {}
@@ -3082,6 +3087,18 @@ def _fresh_tableau(initial):
     tableau.__dict__.update(state)
     tableau._fast_key = (*copies, d, n, (d, d, 1) if d % 2 else (d, 2 * d, 2))
     return tableau
+
+
+class _SingleShotResults:
+    """One result per round, grouped independently of the mutable flat list returned by simulate."""
+
+    __slots__ = ("groups",)
+
+    def __init__(self, groups):
+        self.groups = groups
+
+    def results(self) -> list:
+        return [[[result] for result in group] for group in self.groups]
 
 
 class _ReferenceRecords:
@@ -4525,11 +4542,14 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        _dem = _sdim_module("dem")
         dimension = self._tableau_size()[1]
-        dtype = _dem._sample_dtype(dtype, dimension)
-        if bit_packed:
-            _dem._check_bit_packed(dimension)
+        # int64 already holds every supported residue. Avoid importing the DEM sampler
+        # just to validate the default on the first unpacked tableau call.
+        if dtype is not np.int64 or bit_packed or type(dimension) is not int:
+            _dem = _sdim_module("dem")
+            dtype = _dem._sample_dtype(dtype, dimension)
+            if bit_packed:
+                _dem._check_bit_packed(dimension)
         # simulate's checks, up front.
         _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
         _check_record_references(self.circuits)
@@ -4583,7 +4603,8 @@ class Program:
                     values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
                 return values
         initial = self._shot_initial()
-        if type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None:
+        fresh = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+        if fresh:
             self.stabilizer_tableau = initial.make()
         else:
             self.stabilizer_tableau = copy.deepcopy(self.initial_tableau)
@@ -4592,13 +4613,12 @@ class Program:
             arrays = runner.record_arrays()
             arrays[0].fill(-1)
             try:
-                native_records = runner._native_records(tableau, noise_on, arrays)
+                native_records = runner._native_records(tableau, noise_on, arrays, fresh=fresh)
             except BaseException:
                 written = np.flatnonzero(arrays[0] < 0)
                 self._keep_records(runner, num_qudits, arrays, int(written[0]) if written.size else arrays[0].shape[0])
                 raise
             if native_records is not None:
-                tableau.modulo()
                 return self._keep_records(runner, num_qudits, arrays, native_records[0].shape[0])
             ops, values, deterministic = arrays
             deterministic.fill(True)
@@ -5371,7 +5391,8 @@ class Program:
         # Iterate over each shot.
         for shot in range(options.shots):
             initial = self._shot_initial()
-            if type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None:
+            fresh = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+            if fresh:
                 # What the deep copy of the tableau it stands for is.
                 self.stabilizer_tableau = initial.make()
             else:
@@ -5393,7 +5414,7 @@ class Program:
                 arrays = runner.record_arrays()
                 arrays[0].fill(-1)
                 try:
-                    native_records = runner._native_records(tableau, self._tableau_noise_enabled, arrays)
+                    native_records = runner._native_records(tableau, self._tableau_noise_enabled, arrays, fresh=fresh)
                 except BaseException:
                     # The results before a draw that raised, as the loop below keeps them: the
                     # records are written in order, over operation indices of -1.
@@ -5402,7 +5423,6 @@ class Program:
                                   int(written[0]) if written.size else arrays[0].shape[0])
                     raise
                 if native_records is not None:
-                    tableau.modulo()
                     ops, values, deterministic = native_records
                     flat = _fill_results(results, runner._measured, ops, values, deterministic, ops.shape[0])
                     if options.show_measurement:
@@ -5491,7 +5511,11 @@ class Program:
         self.stabilizer_tableau = None
         self.__dict__["_lazy_tableau"] = lazy
         cls = MeasurementResult
-        flat = runner.run_bits_results(lazy, cls, _fast_result_class(cls), results)
+        flat = runner.run_bits_results(lazy, cls, _fast_result_class(cls), results,
+                                       defer_rounds=not options.show_measurement)
+        if type(flat) is tuple:
+            flat, groups = flat
+            self.__dict__["_reference_records"] = _SingleShotResults(groups)
         if options.show_measurement:
             self._print_shot(0)
         return flat

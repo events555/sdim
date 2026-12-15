@@ -484,6 +484,67 @@ def test_one_native_shot_compiles_small_circuits():
     assert TableauRunner.compile([circuit, circuit], *args[1:]) is None
 
 
+@pytest.mark.parametrize("d", [2, 3])
+def test_one_shot_after_reading_operations_follows_edits(d):
+    from sdim._backend import native_available
+
+    circuit = Circuit(2, d)
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-2]")
+    program = Program(circuit)
+    assert [m.measurement_value for m in program.simulate()] == [1, 0]
+    ops = circuit.operations
+    with counting_runs() as runs:
+        assert [m.measurement_value for m in program.simulate()] == [1, 0]
+        assert program.sample_measurements(1, method="tableau").tolist() == [[1, 0]]
+    assert runs[0] == (2 if native_available() else 0)
+    ops[0].qudit_index = 1
+    assert [m.measurement_value for m in program.simulate()] == [0, 1]
+    ops[1], ops[2] = ops[2], ops[1]
+    assert program.sample_measurements(1, method="tableau").tolist() == [[1, 0]]
+    ops[-1].params["expr"] = "rec[-3]"
+    with pytest.raises(ValueError, match=r"DETECTOR 0 refers to rec\[-3\]"):
+        program.simulate()
+    ops[-1].params["expr"] = "rec[-1]"
+    ops[0] = CircuitInstruction(circuit.gate_data, "I", 0)
+    circuit.add_gate("M", 0)
+    assert program.sample_measurements(1, method="tableau").tolist() == [[0, 0, 0]]
+    ops[-1].gate_id = circuit.gate_data.get_gate_id("T")
+    with pytest.raises(ValueError, match="Clifford"):
+        program.simulate()
+
+
+def test_flat_results_share_objects_but_not_grouping():
+    circuit = Circuit(3, 2)
+    circuit.add_gate("M", [2, 0, 2])
+    program = Program(circuit)
+    flat = program.simulate()
+    assert type(flat) is list
+    first, second, third = flat
+    second.qudit_index = 1
+    second.measurement_value = 7
+    flat.clear()
+    nested = program.measurement_results
+    assert nested == [[[first]], [], [[second], [third]]]
+    assert nested[2][0][0] is second
+    assert program.measurement_results is nested
+    assert pickle.loads(pickle.dumps(program)).measurement_results == nested
+
+
+def test_packed_projection_with_multiple_words_matches_gate_loop():
+    circuit = Circuit(131, 2)
+    for i in range(3):
+        circuit.add_gate("H", [0, 64, 130])
+        circuit.add_gate("P", 64)
+        for q in (0, 64, 130):
+            circuit.add_gate("CNOT", q, 3 + i)
+        circuit.add_gate("M", [3 + i, 64, 64])
+        circuit.add_gate("RESET", [130, 0])
+    circuit.add_gate("M", list(range(131)))
+    assert _simulate(circuit, 271, True) == _simulate(circuit, 271, False)
+
+
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 def test_small_circuits_give_the_gate_loops_shot(d):
     # The small circuits that now take the compiled (native) shot: the same results, tableau,

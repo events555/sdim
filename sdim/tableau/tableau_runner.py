@@ -57,6 +57,7 @@ from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau, PendingIdentity
 from .. import _backend
 from .._backend import compile_operations, instruction_fields, is_store
+from ..circuit import CircuitInstruction
 from .tableau_optimized import (
     JIT_ENABLED, _addmod, _canon, _det_measure_kernel, _exponentiate_kernel, _first_x_kernel,
     _hadamard_kernel, _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel,
@@ -454,16 +455,15 @@ class TableauRunner:
             program = np.ascontiguousarray(np.stack((codes, qs, ts, args_a, args_b), axis=1))
         self._program = program
         self._measured = measured
-        self._num_measurements = int(np.count_nonzero(
-            (codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)))
+        self._num_measurements = len(measured)
         self.dimension = dimension
         self.num_qudits = num_qudits
         self._stretches = None
         self._measured_table = None
-        self._has_noise = bool(np.any(codes == _NOISE))
+        self._has_noise = bool((codes == _NOISE).any())
         # Every stored value is a residue mod the phase order (d, or 4 for d = 2).
         order = 4 if dimension == 2 else dimension
-        self._narrow_dtype = next(t for t in (np.int8, np.int16, np.int32) if order - 1 <= np.iinfo(t).max)
+        self._narrow_dtype = np.int8 if order <= 128 else np.int16 if order <= 32768 else np.int32
 
     @staticmethod
     def supports(tableau) -> bool:
@@ -516,9 +516,8 @@ class TableauRunner:
         so the caller keeps the gate-by-gate loop, which raises the same error at the same gate.
 
         Both loops give the same results, so this also returns None where the gate-by-gate loop is
-        the faster one: for fewer than 64 operations times shots, and for fewer than 512 when noise
-        gates apply (each one returns to Python).  Compiling costs about 0.1 ms plus 0.3 us per
-        operation.
+        the faster one: for fewer than 64 operations times shots (except a single native shot),
+        and for fewer than 512 when noise gates apply (each one returns to Python).
 
         Args:
             circuits (list[Circuit]): The circuits, whose operations run one after the other.
@@ -532,43 +531,47 @@ class TableauRunner:
         Returns:
             TableauRunner | None: The compiled operations, or None if the gate-by-gate loop runs.
         """
-        parts = [compile_operations(circuit) for circuit in circuits]
-        per_shot = sum(map(len, parts))
-        work = per_shot * max(int(shots), 1)
         if not cls.supports(tableau):
-            return None
-        if (work < _MIN_WORK or per_shot < _MIN_PER_SHOT) and not _one_native_shot(parts, shots):
-            return None
-        # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
-        if per_shot * _QUDITS_SQUARED_PER_OPERATION < tableau.num_qudits ** 2:
-            return None
-        if not any(map(is_store, parts)):
-            operations = list(itertools.chain.from_iterable(parts))
-        elif len(parts) == 1:
-            operations = parts[0]
-        else:
-            operations = _Chain(parts)
-        if work < _MIN_WORK_NOISY and noise_on and any(map(_has_noise_gate, parts)):
             return None
         d = tableau.dimension
         n = tableau.num_qudits
+        parts = [compile_operations(circuit) for circuit in circuits]
+        store = parts[0] if len(parts) == 1 and is_store(parts[0]) else None
+        arrays = store.block_arrays() if store is not None else None
+        per_shot = arrays[4] if arrays is not None else sum(map(len, parts))
+        work = per_shot * max(int(shots), 1)
+        # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
+        if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
+            return None
+        if (work < _MIN_WORK or per_shot < _MIN_PER_SHOT) and not _one_native_shot(parts, shots):
+            return None
+        cache_key = None
+        if arrays is not None and per_shot:
+            # Only store rows that compiled without consulting a mutable instruction are cached.
+            cache_key = ("tableau_runner", cls, n, d)
+            tables = _store_tables()
+            kept = store._derived.get(cache_key)
+            if kept is not None and kept[0] is arrays and all(map(operator.is_, kept[1], tables)):
+                runner = kept[2]
+                if work < _MIN_WORK_NOISY and noise_on and runner._has_noise:
+                    return None
+                return runner
+        if work < _MIN_WORK_NOISY and noise_on and any(map(_has_noise_gate, parts)):
+            return None
+        if store is not None:
+            operations = store
+        elif len(parts) == 1 and type(parts[0]) is list:
+            operations = parts[0].copy()
+        elif not any(map(is_store, parts)):
+            operations = list(itertools.chain.from_iterable(parts))
+        else:
+            operations = _Chain(parts)
         count = len(operations)
         program = None
-        cache_key = None
-        if count and len(parts) == 1 and is_store(parts[0]):
+        if cache_key is not None:
             # A store's blocks straight to the rows of the common case below, in one native pass.
             native = _backend._native()
-            arrays = operations.block_arrays()
-            if native is not None and arrays is not None:
-                # What follows only reads the store (whose derived cache goes with its next
-                # append), n, d and the tables, unless an operation needs `qudit_positions`, so a
-                # runner made from them alone is kept there.  Nothing changes a runner once made.
-                cache_key = ("tableau_runner", cls, n, d)
-                tables = _store_tables()
-                kept = operations._derived.get(cache_key)
-                if kept is not None and kept[0] is arrays and all(map(operator.is_, kept[1], tables)):
-                    return kept[2]
-            if native is not None and arrays is not None:
+            if native is not None:
                 program = native.store_runner_program(
                     arrays[0], arrays[1], arrays[2], arrays[5], arrays[6], n, d, _ONE_QUDIT_TABLE,
                     _TWO_QUDIT_TABLE, _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE, _SKIP)
@@ -578,17 +581,10 @@ class TableauRunner:
             fields = (None, arrays[5])
             common = True
         else:
-            codes = np.full(count, -1, dtype=np.int64)
-            qs = np.zeros(count, dtype=np.int64)
-            ts = np.zeros(count, dtype=np.int64)
-            args_a = np.zeros(count, dtype=np.int64)
-            args_b = np.zeros(count, dtype=np.int64)
             # The fields in one pass through sdim._native, as int64 with None masks; else as lists.
             fields = _circuit_fields(parts) if count else None
             common = fields is not None
-        if program is not None:
-            pass
-        elif fields is None:
+        if fields is None:
             gate_ids = [instruction.gate_id for instruction in operations]
             qudits = [instruction.qudit_index for instruction in operations]
             targets = [instruction.target_index for instruction in operations]
@@ -607,7 +603,13 @@ class TableauRunner:
                     _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE, _SKIP)
         if coded is not None:
             codes, qs, ts, args_a, args_b = coded
-        elif common and program is None:
+        elif program is None:
+            codes = np.full(count, -1, dtype=np.int64)
+            qs = np.zeros(count, dtype=np.int64)
+            ts = np.zeros(count, dtype=np.int64)
+            args_a = np.zeros(count, dtype=np.int64)
+            args_b = np.zeros(count, dtype=np.int64)
+        if coded is None and common and program is None:
             # The common case, at once: gates without parameters on plain int indices in range,
             # which Program.apply_gate passes to the gate as they are.  Without the extension None
             # becomes NaN, and an int beyond 2**53 is out of range either way.
@@ -638,7 +640,7 @@ class TableauRunner:
             qs[one | two] = q[one | two]
             ts[two] = t[two]
         measured = {}
-        pending = np.flatnonzero(codes < 0).tolist()
+        pending = (codes < 0).nonzero()[0].tolist()
         if pending:
             cache_key = None
         for i in pending:
@@ -655,10 +657,12 @@ class TableauRunner:
                 measured[i] = measured_index
         # The index MeasurementResult gets from Program.apply_gate for the other measurements: the
         # instruction's own.
-        rest = np.flatnonzero((codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)).tolist()
+        rest = ((codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)).nonzero()[0].tolist()
         if measured:
             rest = [i for i in rest if i not in measured]
-        if type(operations) is list or fields is None:
+        if type(operations) is list and not measured:
+            measured = {i: operations[i].qudit_index for i in rest}
+        elif type(operations) is list or fields is None:
             measured.update(zip(rest, map(_QUDIT_INDEX, map(operations.__getitem__, rest))))
         else:
             # The common case gave these their qudit as it is in the operation, a plain int.
@@ -742,21 +746,26 @@ class TableauRunner:
         """The qudit index that the result of the measurement at operation `op` holds (see `run`)."""
         return self._measured[op]
 
-    def _native_records(self, tableau, noise_on, arrays=None):
+    def _native_records(self, tableau, noise_on, arrays=None, *, fresh=False):
         """
         `run_records` in one call to sdim._native's `tableau_run`, which runs the loop of `_chunks`
         with the noise off, kernel for kernel, and draws each random outcome with the same
         `measurement_outcome(d)` call in the same order.  None (nothing run) without the extension,
         with noise to apply, or for a tableau that `_chunks` refuses (it raises the error then).
         The records go into `arrays` (of `record_arrays`) if given, in order: if a draw raises,
-        those before it are there.
+        those before it are there. With arrays, also finish the shot's reduction. A fresh
+        identity and stock draws need neither reduction: the native loop preserves reduced
+        entries and the generator cannot run user code on the tableau.
         """
         if (bool(noise_on) and self._has_noise) or not _NATIVE_RUN:
             return None
         native = _backend._native()
         if native is None or not self.accepts(tableau):
             return None
-        tableau.modulo()
+        draw = measurement_outcome
+        bits = stock_getrandbits(draw) if fresh else None
+        if bits is None:
+            tableau.modulo()
         d, order, po = tableau._fast_params()
         ops, values, deterministic = self.record_arrays() if arrays is None else arrays
         xcount = np.zeros(self.num_qudits, dtype=np.int64)
@@ -764,9 +773,11 @@ class TableauRunner:
             k = native.tableau_run(self._program, _BIT_CODES, tableau.x_block, tableau.z_block, tableau.phase_vector,
                                    tableau.destab_x_block, tableau.destab_z_block, tableau.destab_phase_vector,
                                    d, order, po, self.dimension == 2 and _BIT_ROWS, ops, values, deterministic,
-                                   xcount, measurement_outcome)
+                                   xcount, draw, bits)
         finally:
             self._last_xcount = xcount
+        if arrays is not None and bits is None:
+            tableau.modulo()
         return ops[:k], values[:k], deterministic[:k]
 
     def bits_shot(self, initial, noise_on):
@@ -806,9 +817,10 @@ class TableauRunner:
         `run_records` into the arrays of `record_arrays`: `lazy.shot.count` of them, also when
         something raises (a draw), with the tableau where the shot stopped, as `run` leaves them.
         """
-        lazy.shot.run(self._program, _BIT_CODES, ops, values, deterministic, measurement_outcome)
+        draw = measurement_outcome
+        lazy.shot.run(self._program, _BIT_CODES, ops, values, deterministic, draw, stock_getrandbits(draw))
 
-    def run_bits_results(self, lazy, cls, fast, results):
+    def run_bits_results(self, lazy, cls, fast, results, *, defer_rounds=False):
         """
         `run_bits_shot`, then Program's _fill_results of its records (`cls` and `fast` as there),
         in one call of sdim._native: returns the flat list of results.  The records before a draw
@@ -822,7 +834,13 @@ class TableauRunner:
                     table[op] = qudit
             self._measured_table = table
         draw = measurement_outcome
-        return lazy.shot.run_results(self._program, _BIT_CODES, draw, stock_getrandbits(draw), cls, fast,
+        bits = stock_getrandbits(draw)
+        if defer_rounds and fast and bits is not None:
+            groups = [[] for _ in range(self.num_qudits)]
+            flat = lazy.shot.run_results(self._program, _BIT_CODES, draw, bits, cls, fast,
+                                         self._measured, table, results, self._num_measurements, groups)
+            return flat, groups
+        return lazy.shot.run_results(self._program, _BIT_CODES, draw, bits, cls, fast,
                                      self._measured, table, results, self._num_measurements)
 
     def _chunks(self, tableau, apply_gate, noise_on):
@@ -1044,12 +1062,14 @@ class LazyTableau:
 
 def _one_native_shot(parts, shots) -> bool:
     """
-    Whether a few operations still compile: one shot of one store, which sdim._native compiles in
-    one pass (kept in the store) and runs at once, which the gate-by-gate loop does not match.
+    A single native shot can pay for compilation even after reading Circuit.operations turned
+    the store into a list. Only stores cache the runner; mutable lists are read anew every time.
     """
-    if int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN or not len(parts[0]) or not is_store(parts[0]):
+    if int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN:
         return False
-    return _backend._native() is not None
+    ops = parts[0]
+    return _backend._native() is not None and (is_store(ops) and bool(ops) or (
+        type(ops) is list and bool(ops) and all(type(op) is CircuitInstruction for op in ops)))
 
 
 _FRESH_KEYS = None

@@ -43,9 +43,51 @@ nb::object store_detector_exprs(ConstInt64Vector ends, ConstInt64Vector block_gi
     return out;
 }
 
+// Check an exposed operations list afresh. Only the number of records needed by an
+// exact string is memoized, never an instruction, params dict, or list position.
+bool list_records_in_range(nb::list operations, nb::handle instruction, nb::dict cache, nb::handle needed) {
+    static PyObject* gate_id = PyUnicode_InternFromString("gate_id");
+    static PyObject* params = PyUnicode_InternFromString("params");
+    static PyObject* expr = PyUnicode_InternFromString("expr");
+    if (!gate_id || !params || !expr) throw nb::python_error();
+    Py_ssize_t measured = 0;
+    for (Py_ssize_t i = 0; i < PyList_GET_SIZE(operations.ptr()); ++i) {
+        nb::object item = nb::borrow(PyList_GET_ITEM(operations.ptr(), i));
+        if (reinterpret_cast<PyObject*>(Py_TYPE(item.ptr())) != instruction.ptr()) return false;
+        nb::object id = nb::steal(PyObject_GetAttr(item.ptr(), gate_id));
+        if (!id.is_valid()) throw nb::python_error();
+        if (!PyLong_CheckExact(id.ptr())) return false;
+        int overflow = 0;
+        long long g = PyLong_AsLongLongAndOverflow(id.ptr(), &overflow);
+        if (overflow) return false;
+        if (g == 14 || g == 15) {
+            ++measured;
+        } else if (g == 19 || g == 20) {
+            nb::object p = nb::steal(PyObject_GetAttr(item.ptr(), params));
+            if (!p.is_valid()) throw nb::python_error();
+            if (!PyDict_CheckExact(p.ptr())) return false;
+            PyObject* source = PyDict_GetItemWithError(p.ptr(), expr);
+            if (PyErr_Occurred()) throw nb::python_error();
+            if (!source || !PyUnicode_CheckExact(source)) return false;
+            PyObject* required = PyDict_GetItemWithError(cache.ptr(), source);
+            if (PyErr_Occurred()) throw nb::python_error();
+            nb::object computed;
+            if (!required) {
+                computed = needed(nb::borrow(source));
+                required = computed.ptr();
+            }
+            if (!PyLong_CheckExact(required) || PyLong_AsLongLongAndOverflow(required, &overflow) > measured ||
+                overflow)
+                return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 void bind_store_checks(nb::module_& m) {
+    m.def("list_records_in_range", &list_records_in_range);
     m.def("store_detector_exprs", &store_detector_exprs, "ends"_a.noconvert(), "block_gid"_a.noconvert(),
           "params"_a, "The 'expr' of each detector block of a store, or None.");
 }
