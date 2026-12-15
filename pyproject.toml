@@ -56,7 +56,7 @@ wheel.packages = ["sdim"]
 # The sdist holds what flit_core's held (the package, README.md, LICENSE, pyproject.toml) plus
 # the C++ sources in native/.
 sdist.exclude = ["/.github", "/benchmarks", "/circuits", "/docs", "/examples", "/shepherd", "/tests",
-                 "/tools", "/CHANGELOG.md", "/CITATION.cff", "/TODO.md", "/poetry.lock", "/.gitignore"]
+                 "/CHANGELOG.md", "/CITATION.cff", "/TODO.md", "/poetry.lock", "/.gitignore"]
 
 # An editable install puts the checkout on sys.path with a plain .pth file that
 # native/CMakeLists.txt writes, so scikit-build-core gets no packages to redirect.

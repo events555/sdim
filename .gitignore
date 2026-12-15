@@ -15,8 +15,6 @@
 !/native/**
 # shepherd: task automation on top of sdim, a separate project (its own .gitignore inside)
 !/shepherd/**
-# Maintenance scripts (not shipped in the sdist)
-!/tools/**
 
 !/README.md
 !/CHANGELOG.md

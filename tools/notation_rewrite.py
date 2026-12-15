@@ -9,7 +9,8 @@ changed twice). It touches:
 - Markdown prose (*.md), outside fenced code, inline code, links, URLs, HTML and the sections that
   a generator rewrites (between ``<!-- BEGIN ...-->`` and ``<!-- END ...-->``);
 - Python docstrings (the first-statement string of a module, class or function) and comments,
-  outside fenced code, doctest lines and inline code.
+  outside fenced code, doctest lines and inline code;
+- native C++ // comments, using the same restricted lexer as the checker.
 
 It never touches identifiers, other string literals, test data or generated files.
 ``tools/check_ast_equiv.py`` proves that for the Python files.
@@ -22,11 +23,10 @@ of comment lines) gets one decision from the symbols it contains, outside code:
 - q and d: either d is already the distance or q means something else (a qudit, a probability),
   so the zone is kept as it is and listed.
 
-In Python, a zone is also kept for a symbol whose name is an identifier in scope (a parameter,
-variable, attribute or keyword of the enclosing functions and classes, or of the function that a
-comment block directly precedes, or the argnames of a pytest parametrize for the comments on and
-in the module-level table it takes): there the text most likely names the variable, and renaming it
-in prose only would desynchronise the two. L -> d is likewise skipped where d is an identifier.
+An identifier in scope is not enough to classify a whole docstring: a method can describe a
+formula mod q even though its parameter is named d. Protect parameter labels and reviewed
+references to code, and use the file's notation for the remaining prose. Review the diff
+against the previous integration head before committing, especially newly introduced formulas.
 
 The reviewed exceptions are the RULES table at the end of this file: per file, a rule selects zones
 (by a substring of the zone or by the Markdown section it is in) and fixes their decision, renames
@@ -42,7 +42,7 @@ Usage::
     python tools/notation_rewrite.py --check            # what would change; exit 1 if anything would
     python tools/notation_rewrite.py --apply            # rewrite the files in place
     python tools/notation_rewrite.py --dump zones.txt   # every zone with a symbol and its decision
-    python tools/notation_rewrite.py --apply --only md  # only Markdown (or: --only py)
+    python tools/notation_rewrite.py --apply --only md  # Markdown (or: --only py, --only cpp)
 
 The CHANGELOG entry records the passes that ran: the Markdown pass adds it, the Python pass adds a
 sentence to it. A pass refuses to run on a tree where it already ran (the rewrite is not idempotent:
@@ -64,6 +64,11 @@ import sys
 import tokenize
 from dataclasses import dataclass, field
 
+if __package__:
+    from .check_ast_equiv import NATIVE_SUFFIXES, docstring_parts, native_comments
+else:
+    from check_ast_equiv import NATIVE_SUFFIXES, docstring_parts, native_comments
+
 # --------------------------------------------------------------------------------------------
 # Symbols
 
@@ -73,14 +78,16 @@ from dataclasses import dataclass, field
 SYMBOL = re.compile(r"(?<![A-Za-z0-9_.'\"`\\])(?<!--)([dLq])(?![A-Za-z0-9_'\"`(])")
 # The dimension as a subscript of a ring or field: Z_d, F_d, \mathbb{Z}_d, \mathbb{F}_d.
 SUBSCRIPT = re.compile(r"(?:(?<![A-Za-z0-9_])[ZF]|\\mathbb\{[ZF]\})_(d)(?![A-Za-z0-9_])")
-# A q after a digit (2q, the X map of qudit q): only counted, so that the zone counts as using q.
+# The X map of qudit q is 2q in the backward kernels.
 Q_AFTER_DIGIT = re.compile(r"(?<=[0-9])(q)(?![A-Za-z0-9_'\"`(])")
+DIMENSION_FACTOR = re.compile(r"(?:(?<=\b2)|(?<=\.\.))(d)\b")
+ARG_LABEL = re.compile(r"(?:^[ \t]*|, )([dLq])(?: \([^\n)]*\))?: ", re.M)
 
 MAP_OLD = {"d": "q", "L": "d"}
 # The CHANGELOG entry records which passes ran: the Markdown pass adds the entry (MARKER), the
 # Python pass adds PY_MARKER to it. Each pass refuses to run twice (the rewrite is not idempotent).
 MARKER = "Documentation notation: q is now the qudit dimension and d the code distance"
-PY_MARKER = "The docstrings and comments of the Python sources use it too"
+PY_MARKER = "Python docstrings and comments use the same notation."
 
 KEEP, OLD, QL, AUTO = "keep", "old", "ql", "auto"
 
@@ -130,14 +137,13 @@ CODE_EDITS: dict[str, list[tuple[str, str, str]]] = {}
 @dataclass
 class Zone:
     path: str
-    kind: str                 # "md", "doc" or "comment"
+    kind: str                 # "md", "doc", "comment" or "cpp"
     line: int                 # first line (1-based)
     text: str                 # the zone's text as it is in the file
     start: int                # offset of text in the file
     protected: list           # [(start, end)] offsets inside text that are not prose
     code_spans: list          # [(start, end, content_start, content_end)] inline code inside text
     section: tuple = ()       # Markdown heading titles enclosing the zone
-    idents: frozenset = frozenset()
     rule: Rule | None = None
     decision: str = ""
     reasons: list = field(default_factory=list)
@@ -254,98 +260,19 @@ def markdown_zones(path: str, text: str) -> list[Zone]:
     return zones
 
 
-# ---- Python
+# ---- Source comments and docstrings
 
 
-DOC_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-
-
-def _names(node: ast.AST) -> set[str]:
-    out = set()
-    for n in ast.walk(node):
-        if isinstance(n, ast.Name):
-            out.add(n.id)
-        elif isinstance(n, ast.Attribute):
-            out.add(n.attr)
-        elif isinstance(n, ast.arg):
-            out.add(n.arg)
-        elif isinstance(n, ast.keyword) and n.arg:
-            out.add(n.arg)
-        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            out.add(n.name)
-        elif isinstance(n, ast.alias):
-            out.add((n.asname or n.name).split(".")[0])
-    return out
-
-
-@dataclass
-class Scope:
-    start: int
-    end: int
-    names: frozenset
-
-
-def python_scopes(tree: ast.Module, lines: list[str]) -> tuple[list[Scope], frozenset]:
-    scopes = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            start = min([node.lineno] + [d.lineno for d in node.decorator_list])
-            # A block of comment lines directly above the definition belongs to it.
-            j = start - 1
-            while j >= 1 and lines[j - 1].lstrip().startswith("#"):
-                j -= 1
-            scopes.append(Scope(j + 1, node.end_lineno, frozenset(_names(node))))
-    # A module-level table passed to pytest's parametrize: its comments describe the entries, whose
-    # fields have the argnames as names.
-    tables = {}
-    for stmt in tree.body:
-        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(
-            stmt, ast.AnnAssign) else []
-        for t in targets:
-            if isinstance(t, ast.Name):
-                tables[t.id] = stmt
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "parametrize" and len(node.args) >= 2
-                and isinstance(node.args[1], ast.Name) and node.args[1].id in tables):
-            continue
-        spec = node.args[0]
-        if isinstance(spec, ast.Constant) and isinstance(spec.value, str):
-            argnames = spec.value.split(",")
-        elif isinstance(spec, (ast.Tuple, ast.List)):
-            argnames = [e.value for e in spec.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-        else:
-            continue
-        stmt = tables[node.args[1].id]
-        j = stmt.lineno - 1
-        while j >= 1 and lines[j - 1].lstrip().startswith("#"):
-            j -= 1
-        scopes.append(Scope(j + 1, stmt.end_lineno, frozenset(a.strip() for a in argnames if a.strip())))
-    top = set()
-    for stmt in tree.body:
-        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            top |= _names(stmt)
-    return scopes, frozenset(top)
-
-
-def idents_at(line: int, scopes: list[Scope], top: frozenset) -> frozenset:
-    out = set(top)
-    for s in scopes:
-        if s.start <= line <= s.end:
-            out |= s.names
-    return frozenset(out)
-
-
-def docstring_tokens(tree: ast.Module) -> dict:
-    found = {}
-    for node in ast.walk(tree):
-        if isinstance(node, DOC_OWNERS) and node.body:
-            first = node.body[0]
-            if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
-                    and isinstance(first.value.value, str)):
-                found[(first.value.lineno, first.value.col_offset)] = (
-                    (first.value.end_lineno, first.value.end_col_offset), node)
-    return found
+def native_zones(path: str, text: str) -> list[Zone]:
+    zones = []
+    line, last = 1, 0
+    for m in native_comments(text):
+        line += text.count("\n", last, m.start())
+        last = m.end()
+        z = Zone(path, "cpp", line, m.group(), m.start(), [], [])
+        protect(z)
+        zones.append(z)
+    return zones
 
 
 DOCTEST = re.compile(r"^\s*(>>>|\.\.\.)(\s|$)")
@@ -382,8 +309,6 @@ def python_zones(path: str, source: str) -> list[Zone]:
     for ln in lines:
         offsets.append(pos)
         pos += len(ln)
-    scopes, top = python_scopes(tree, [ln.rstrip("\n") for ln in lines])
-    docs = docstring_tokens(tree)
     zones = []
     comment_block: list = []
 
@@ -395,14 +320,14 @@ def python_zones(path: str, source: str) -> list[Zone]:
             return
         a = off(comment_block[0].start)
         b = off(comment_block[-1].end)
-        z = Zone(path, "comment", comment_block[0].start[0], source[a:b], a, [], [],
-                 idents=idents_at(comment_block[0].start[0], scopes, top))
+        z = Zone(path, "comment", comment_block[0].start[0], source[a:b], a, [], [])
         protect(z)
         zones.append(z)
         comment_block.clear()
 
     prev_line_code = {}
     toks = list(tokenize.generate_tokens(io.StringIO(source).readline))
+    docs = docstring_parts(tree, source, toks)
     for t in toks:
         if t.type not in (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT,
                           tokenize.DEDENT, tokenize.ENDMARKER):
@@ -423,11 +348,9 @@ def python_zones(path: str, source: str) -> list[Zone]:
         if t.type in (tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT):
             continue
         flush_comments()
-        if t.type == tokenize.STRING and t.start in docs and docs[t.start][0] == t.end:
+        if t.type == tokenize.STRING and t.start in docs:
             a, b = off(t.start), off(t.end)
-            owner = docs[t.start][1]
-            ids = top if isinstance(owner, ast.Module) else idents_at(t.start[0], scopes, top)
-            z = Zone(path, "doc", t.start[0], source[a:b], a, [], [], idents=ids)
+            z = Zone(path, "doc", t.start[0], source[a:b], a, [], [])
             protect(z)
             zones.append(z)
     flush_comments()
@@ -452,7 +375,16 @@ def find_symbols(zone: Zone, extra_code: tuple = ()) -> list[tuple[int, str]]:
         for s in zone.rule.protect:
             prot.extend((m.start(), m.end()) for m in re.finditer(re.escape(s), zone.text))
     out = set()
-    for rx in (SYMBOL, SUBSCRIPT, Q_AFTER_DIGIT):
+    if zone.kind == "doc":
+        # Quotes that delimit the docstring itself are not quotes around a symbol.
+        start = re.match(r"""(?i:[ru]*)(\"\"\"|'''|"|')""", zone.text)
+        if start:
+            value = zone.text[start.end():-len(start[1])]
+            for m in SYMBOL.finditer(value):
+                p = start.end() + m.start(1)
+                if not inside(p, prot):
+                    out.add((p, m.group(1)))
+    for rx in (SYMBOL, SUBSCRIPT, Q_AFTER_DIGIT, DIMENSION_FACTOR):
         for m in rx.finditer(zone.text):
             if not inside(m.start(1), prot):
                 out.add((m.start(1), m.group(1)))
@@ -473,7 +405,6 @@ def decide(zone: Zone):
     if not (has_d or has_L):
         zone.decision = "none"
         return
-    ids = zone.idents
     action = rule.action if rule else AUTO
     conv_d = conv_L = False
     if action == KEEP:
@@ -488,13 +419,6 @@ def decide(zone: Zone):
         else:
             conv_d = has_d
             conv_L = has_L
-        if conv_d and ("d" in ids or "q" in ids):
-            conv_d = False
-            zone.reasons.append("identifier " + " and ".join(x for x in "dq" if x in ids) + " in scope")
-        if conv_L and ("L" in ids or "d" in ids or (has_d and not conv_d)):
-            conv_L = False
-            zone.reasons.append("L kept: " + ("identifier L in scope" if "L" in ids else
-                                              "identifier d in scope" if "d" in ids else "d kept"))
     if conv_d and not has_L and DISTANCE_WORDS.search(zone.text):
         zone.flags.append("d -> q in a zone that talks about codes")
     zone.decision = ("d->q " if conv_d else "") + ("L->d" if conv_L else "")
@@ -511,6 +435,7 @@ def protect(zone: Zone) -> None:
     prot, code = protected_spans(zone.text)
     if zone.kind == "doc":
         prot += docstring_protection(zone.text)
+        prot.extend(m.span(1) for m in ARG_LABEL.finditer(zone.text))
     elif zone.kind == "comment":
         # The indentation before each comment line after the first.
         pos = 0
@@ -518,6 +443,8 @@ def protect(zone: Zone) -> None:
             if i:
                 prot.append((pos, pos + ln.index("#")))
             pos += len(ln)
+    for s in LITERALS.get(zone.path, ()):
+        prot.extend(m.span() for m in re.finditer(re.escape(s), zone.text))
     zone.protected, zone.code_spans = prot, code
 
 
@@ -574,19 +501,37 @@ def select_rule(zone: Zone, rules: list[Rule], problems: list):
 
 
 def tracked_files(root: str) -> list[str]:
-    out = subprocess.run(["git", "-C", root, "ls-files"], check=True, capture_output=True, text=True)
-    return [p for p in out.stdout.splitlines() if p.endswith((".md", ".py"))]
+    out = subprocess.run(["git", "-C", root, "ls-files", "-z"], check=True, capture_output=True, text=True)
+    return [p for p in out.stdout.split("\0") if p.endswith((".md", ".py", *NATIVE_SUFFIXES))]
 
 
 def process_file(root: str, path: str, problems: list) -> tuple[str, str, list[Zone]]:
     with open(os.path.join(root, path), encoding="utf-8", newline="") as fh:
         text = fh.read()
-    zones = markdown_zones(path, text) if path.endswith(".md") else python_zones(path, text)
+    if path.endswith(".md"):
+        zones = markdown_zones(path, text)
+    elif path.endswith(NATIVE_SUFFIXES):
+        zones = native_zones(path, text)
+    else:
+        zones = python_zones(path, text)
     rules = RULES.get(path, [])
+    for s in LITERALS.get(path, ()):
+        if not any(s in z.text for z in zones):
+            problems.append(f"{path}: stale protected reference {s!r}")
     pieces, last = [], 0
     for z in zones:
-        z.rule = select_rule(z, rules, problems) if rules else None
         original = z.text
+        if path == "sdim/tableau/MAGIC.md":
+            # The note uses q both as a qudit index (including subscripts) and, once,
+            # as a probability. Disambiguate these before introducing the dimension q.
+            if "qd/(d-1)" in z.text:
+                z.text = z.text.replace("qd/(d-1)", "t d/(d-1)").replace("$q$", "$t$")
+            else:
+                z.text = (z.text.replace("$q$", r"$\nu$").replace("q_g", r"\nu_g")
+                          .replace(",q}", r",\nu}").replace("(t, q)", r"(t, \nu)"))
+                z.text = re.sub(r"_q\b", r"_{\\nu}", z.text)
+            protect(z)
+        z.rule = select_rule(z, rules, problems) if rules else None
         if z.rule and z.rule.subs:
             apply_subs(z, z.rule, problems)
         if z.rule and z.rule.rename:
@@ -691,7 +636,7 @@ def main(argv=None) -> int:
     mode.add_argument("--check", action="store_true", help="report; exit 1 if anything would change")
     mode.add_argument("--apply", action="store_true", help="rewrite the files")
     mode.add_argument("--dump", metavar="FILE", help="write every zone with a symbol and its decision")
-    ap.add_argument("--only", choices=["md", "py"], help="only Markdown or only Python files")
+    ap.add_argument("--only", choices=["md", "py", "cpp"], help="only Markdown, Python, or native sources")
     ap.add_argument("--force", action="store_true", help="run even if the CHANGELOG entry exists")
     ap.add_argument("paths", nargs="*", help="restrict to these files or globs")
     args = ap.parse_args(argv)
@@ -714,7 +659,7 @@ def main(argv=None) -> int:
             return 2
     files = []
     for p in tracked_files(root):
-        if args.only and not p.endswith("." + args.only):
+        if args.only and not p.endswith(NATIVE_SUFFIXES if args.only == "cpp" else "." + args.only):
             continue
         if args.paths and not any(fnmatch.fnmatch(p, g) for g in args.paths):
             continue
@@ -790,11 +735,14 @@ def main(argv=None) -> int:
     for p in problems:
         print(f"  {p}")
     if args.apply:
+        if problems or unreviewed:
+            print("Review the problems and doubtful zones before applying.", file=sys.stderr)
+            return 1
         for path, (old, new) in changed.items():
             with open(os.path.join(root, path), "w", encoding="utf-8", newline="") as fh:
                 fh.write(new)
         print(f"rewrote {len(changed)} files")
-        return 1 if problems else 0
+        return 0
     if args.check:
         for path in sorted(changed):
             print(f"  would change {path}")
@@ -807,18 +755,11 @@ def main(argv=None) -> int:
 
 CHANGELOG_ENTRY = f"""\
 - {MARKER}
-  (before: d and L), in the README, `sdim/tableau/COMPOSITE.md` and the notes in `benchmarks/`.
-  Unchanged: names in code and on the command line (parameters and fields such as `d`, `L` or
-  `dimension`, options such as `--d`), error messages and other strings, benchmark and fingerprint
-  keys such as `rotated-L3-r3-d65537-...`, the tables and suite titles that
-  `benchmarks/compare/run.py` writes into `benchmarks/COMPARISON.md`, the printed output of the
-  benchmark scripts, and `sdim/tableau/MAGIC.md`, where q names a qudit (a note at its top says
-  so). Earlier entries of this changelog keep the notation of their time.
+  (previously d and L). Parameter names, CLI options, error messages, benchmark and
+  fingerprint keys, generated tables and earlier changelog entries are unchanged.
 """
 CHANGELOG_PY = f"""\
-  {PY_MARKER}, except where they name a variable,
-  parameter or option `d` or `L` of the code, where q names a qudit or a probability next to the
-  dimension d, and in the benchmark scripts whose options, printed output or keys use the old names.
+  {PY_MARKER}
 """
 
 
@@ -828,15 +769,53 @@ CHANGELOG_PY = f"""\
 
 EXCLUDE.update({
     "tools/*": "the notation tools describe both notations",
-    "benchmarks/bench_sampling.py": "L and d are its parameters, and it prints L=",
-    "benchmarks/bench_fault_count.py": "it prints L= for the distance, as its docstring says",
-    "benchmarks/bench_magic_*.py": "--d is the dimension, and the docstring is its --help text",
     "benchmarks/profile_*.py": "already in the new notation (q the dimension, d the distance)",
-    "benchmarks/compare/*.py": "its Spec fields and result keys are L and d; it writes the "
-                               "tables and suite titles of COMPARISON.md",
-    "benchmarks/compare/adapters/*.py": "the adapters' parameters are L and d, and q is a qudit "
-                                        "index in the QuickQudits adapter",
+    "sdim/_class_math.py": "d is a denominator",
+    "sdim/diophantine.py": "d is a denominator and L a matrix",
+    "shepherd/tests/test_study.py": "d is already distance",
+    "shepherd/tests/test_union_find.py": "d is already distance",
+    "shepherd/src/shepherd/codes/surface/rotated_memory_z.py": "d is already distance",
+    "shepherd/src/shepherd/study.py": "L is a variable in the example",
 })
+
+# Literal names, calls, output formats, tuple fields and non-dimensional symbols.
+LITERALS = {
+    "benchmarks/bench_compile_latency.py": ("(code, L, qudit dimension",),
+    "benchmarks/bench_sampling.py": ("surface_code(L, q)",),
+    "benchmarks/compare/circuits.py": ("None for L", "`rounds` or L", "family, L and rotated"),
+    "benchmarks/compare/suite_quickqudits.py": ("speed-L",),
+    "benchmarks/compare/adapters/quickqudits_adapter.py": ("Tableau(n, d)",),
+    "sdim/circuit.py": ("pow(a, -1, d)",),
+    "sdim/dem.py": ("Returns (d, has_tables", "d is read only once", "int(d)", "an int d",
+                    "line_probability(pi, d, 1)", "channel d, f or p", "with d given"),
+    "sdim/gatedata.py": ("t_phase_order(d)", "If d is not an integer", "If k or d is not an integer",
+                         "9 if d == 3, else d"),
+    "sdim/magic.py": ("DIMENSION d", "N1[d]"),
+    "sdim/pauli_channel.py": ("Returns d as a Python int after checking that d", "for a d and num_qudits"),
+    "sdim/program.py": ("ExtendedTableau(n, d)", "default_extended_tableau(n, d)", "_default_tableau(n, d)",
+                        "pow(a, -1, d)", "(a, b, c, d)"),
+    "sdim/tableau/tableau_prime.py": ("(d, order, phase_order", "ExtendedTableau(n, d)", "n >= 0 and d:"),
+    "sdim/tableau/tableau_runner.py": ("ExtendedTableau(n, d)", "n, d and the tables", "(d, order, po)"),
+    "shepherd/src/shepherd/noise_model.py": ("num_qudits, d",),
+    "tests/test_dem_fired.py": ("model_of(d,",),
+    "tests/test_dem_sampler_dtype.py": ("str and an int d",),
+    "tests/_statevector.py": ("itertools.product(range(d), repeat=4)",),
+    "tests/test_frame_cache.py": ("_memory(d)",),
+    "tests/test_magic_dem.py": ("magic_protocol(d)",),
+    "tests/test_pauli_channel.py": ("(key, d, num_qudits",),
+    "tests/test_program_api.py": ("(d, tableau class)", "pow(a, -1, d)", "ExtendedTableau(n, d)"),
+    "tests/test_t_gates.py": ("integers for k and d",),
+    "tests/test_statevector_oracle.py": ("first seed from 7 d",),
+    "tests/test_tableau_runner.py": ("ExtendedTableau(n, d)",),
+    "tests/test_unitary_protocols.py": ("a or d", "pow(a, -1, d)"),
+    "native/src/circuit_append.cpp": ("_remember(table, d, num_qudits)",),
+    "native/src/dem_build.cpp": ("N1 channel d, f or p",),
+    "native/src/dem_sampler.cpp": ("pack, d, thresh",),
+    "native/src/frame_events_q.cpp": ("L lanes", "raw[j L + i]", "bm[(j / 64) L + i]"),
+    "native/src/frame_first.cpp": ("default_extended_tableau(n, d)", "an int d", "a multiple of d"),
+    "native/src/frame_packed_out.cpp": ("2-d array",),
+    "native/src/tableau_run.cpp": ("draw(d)", "choice(range(d))"),
+}
 
 CODE_EDITS.update({
     "README.md": [
@@ -858,6 +837,10 @@ def _ack(path: str, *keys: str) -> None:
 RULES.update({
     "CHANGELOG.md": [Rule("past entries keep the notation of their time", action=KEEP)],
     "README.md": [
+        Rule("define the notation before the examples", contains="The following are relevant details for the project:",
+             post=(("The following are relevant details for the project:",
+                    "Here q is the qudit dimension and d is the code distance. Parameter names and "
+                    "examples follow the API.\n\nThe following are relevant details for the project:"),)),
         Rule("d is the dimension and L the distance; q = 3 is the dimension already",
              contains="`fired` is a `FiredMechanisms`, four", action=OLD),
         Rule("d is the dimension and L the distance; q is the dimension already",
@@ -925,19 +908,54 @@ RULES.update({
              contains="The full suite is `nice", action=OLD),
     ],
     "sdim/tableau/MAGIC.md": [
-        Rule("q names a qudit throughout, as in the kernels; a note says so", action=KEEP),
-        Rule("the notation note", contains="Every formula below is in", action=KEEP,
-             post=(("Section 12 maps formulas to tests.",
-                    "Section 12 maps formulas to tests. Notation: this note writes $d$ for the "
-                    "qudit dimension, which the README and the other notes call $q$, because $q$ "
-                    "names a qudit here, as in the code it explains (`sdim.magic` and the backward "
-                    "kernel of `sdim.dem`)."),)),
+        Rule("d is the dimension throughout the note", action=OLD),
+        Rule("L labels observables, not distance", contains="of the detectors $D$ and the observables $L$",
+             protect=("$L$",)),
     ],
-    "sdim/tableau/COMPOSITE.md": [
-        Rule("$2d$ is twice the dimension", contains="`WeylTableau.measure_z`",
-             subs=(("$2d$", "$2q$"),), action=OLD),
+    "native/src/dem_walk.cpp": [
+        Rule("rotated and repetition d are already distances", contains="At d > 2 the lanes win",
+             action=KEEP, subs=(("At d > 2", "At q > 2"),)),
+    ],
+    "benchmarks/compare/circuits.py": [
+        Rule("Spec.d and Spec.L name the dimension and distance fields",
+             contains="One description of the memory circuits", action=OLD,
+             post=(("at qudit dimension `d`.", "at qudit dimension q and distance d (`Spec.d` and `Spec.L`)."),)),
+    ],
+    "benchmarks/compare/suite_quickqudits.py": [
+        Rule("q already names the dimension in descriptions of the sweep", action=OLD),
+    ],
+    "benchmarks/compare/suite_stim.py": [
+        Rule("second probability in the parity formula", contains="Suite \"stim\": sdim against stim",
+             subs=(("p + q - 2pq", "p + r - 2pr"),)),
+    ],
+    "benchmarks/compare/suite_xtim.py": [
+        Rule("second probability in the parity formula", contains="Suite \"xtim\": sdim against xtim",
+             subs=(("p + q - 2pq", "p + r - 2pr"),)),
+    ],
+    "shepherd/benchmarks/pymatching_long_path_hang.py": [
+        Rule("q is the probability", contains="A graph on which PyMatching", rename=(("q", "r"),)),
+    ],
+    "shepherd/benchmarks/bench_union_find.py": [Rule("d is rounds already", action=QL)],
+    "shepherd/benchmarks/union_find_edges_table.py": [Rule("d is rounds already", action=QL)],
+    "shepherd/src/shepherd/decoders/union_find.py": [
+        Rule("L is distance, d already means distance or edge size", action=QL),
     ],
     # Python docstrings and comments
+    "sdim/unitary.py": [
+        Rule("avoid carrying a trailing space onto the changed line", contains="Generates the phase shift matrix",
+             subs=(("An important distinction is \n", "An important distinction is\n"),)),
+    ],
+    "sdim/circuit_io.py": [
+        Rule("q in the Cirq key is an index", contains="Converts a Circuit object to a Cirq Circuit object",
+             action=KEEP, subs=(("when d is not an odd prime", "when the dimension is not an odd prime"),)),
+    ],
+    "sdim/program.py": [
+        Rule("q in the measurements example is an index, not the modulus",
+             contains="If column r measures qudit q", action=OLD,
+             subs=(("If column r measures qudit q, and m earlier columns measure q, then",
+                    "In the example below, `q` is a qudit index. If column r measures qudit `q`,\n"
+                    "        and m earlier columns measure `q`, then"),)),
+    ],
     "tests/test_circuit_io.py": [
         Rule("`d <dimension>` is the file format's line", contains="Older versions wrote d <dimension>",
              action=KEEP),
@@ -949,16 +967,9 @@ RULES.update({
              action=KEEP),
     ],
     "shepherd/src/shepherd/codes/css.py": [
-        Rule("repetition_code(L, q) and surface_code(L, q) are signatures", contains="css.py -- qudit CSS codes",
-             action=KEEP),
-    ],
-    "tests/_magic_circuits.py": [
-        Rule("lam(d) is a function of its argument d",
-             contains="Test circuits for tests/test_magic_theory.py. Test", action=KEEP),
-    ],
-    "shepherd/src/shepherd/codes/surface/rotated_memory_z.py": [
-        Rule("d is the distance already", contains='rotated_memory_z.py -- the "rotated_memory_z" code:',
-             action=KEEP),
+        Rule("L is the parameter name, d the distance in the code parameters", contains="css.py -- qudit CSS codes",
+             protect=("repetition_code(L, q)", "surface_code(L, q)"), action=QL,
+             post=(("Constructors:", "Constructors (the parameter `L` gives the distance d):"),)),
     ],
     "shepherd/tests/test_pymatching_batch.py": [
         Rule("d is the distance already", contains="The rotated d = 5", action=KEEP),
@@ -969,16 +980,52 @@ RULES.update({
         Rule("reviewed: d is the dimension; the quoted message is left as it is",
              contains="An exact statevector oracle for",
              protect=('"the statevector oracle is a small-d test tool"',)),
+        Rule("axis i indexes the qudit", contains="axis q is qudit q", rename=(("q", "i"),)),
     ],
-    "tests/test_composite_tableau.py": [
-        Rule("2d is twice the dimension", contains="2d - 1, not d", subs=(("2d - 1", "2q - 1"),),
-             action=OLD),
+    "tests/_magic_reference.py": [
+        Rule("q in literal operation tuples is a qudit index", contains="Reference code for sdim/tableau/MAGIC.md",
+             action=OLD, post=(("Circuits are lists of ops:", "In the tuples below, `q` is a qudit index. "
+                                "Circuits are lists of ops:"),)),
+        Rule("q in the fault tuple is a qudit index", contains="Exact joint law of the detectors and observables",
+             action=OLD, subs=(("A fault (pos, q, a, b) is", "A fault `(pos, q, a, b)` is"),
+                               ("on qudit q just before", "on qudit `q` just before"))),
+        Rule("the tensor index is not the dimension", contains="root^phase * tensor_q",
+             subs=(("tensor_q X^x_q Z^z_q", "tensor_i X^x_i Z^z_i"),)),
+    ],
+    "tests/_magic_sparse.py": [
+        Rule("q in the RESET tuple is a qudit index", contains="Sparse reference code for sdim/tableau/MAGIC.md",
+             action=OLD, subs=(('plus ("RESET", q)', 'plus `("RESET", q)`'),)),
+    ],
+    "tests/test_pauli_classes.py": [
+        Rule("L is a log magnitude", contains="the absolute precision of L", protect=(" L",)),
+        Rule("Bell-pair qubit index", contains="Qubit q is in a Bell pair", rename=(("q", "i"),)),
     ],
     "sdim/tableau/tableau_composite.py": [
-        Rule("2d is twice the dimension", contains="Returns (values * k) %", subs=(("mod 2d", "mod 2q"),),
-             action=OLD),
+        Rule("separate the qudit index i and phase r from dimension q",
+             contains="in the linearized formalism", action=OLD,
+             subs=(("e_q", "e_i"), ("qudit q", "qudit i"), ("Z_q", "Z_i"),
+                   ("^{-q}", "^{-r}"), ("b q -", "b r -"))),
+        Rule("Z_i acts on qudit i", contains="With S the stabilizer group", subs=(("Z_q", "Z_i"),)),
+    ],
+    "sdim/tableau/tableau_bits.py": [
+        Rule("use u for the measured qudit", contains="The compiled gate loop of `TableauRunner`",
+             rename=(("q", "u"),)),
+    ],
+    "sdim/fault_count.py": [
+        Rule("q_i are normalized odds, not the dimension", contains="q_i = w_i / sum(w)",
+             subs=(("q_i", "r_i"), ("e_k(q)", "e_k(r)")), action=OLD),
+        *[Rule("same normalized odds as the module docstring", contains=phrase,
+               subs=(("e_k(q)", "e_k(r)"),)) for phrase in
+          ("acceptance (float): Probability that one try", "The acceptance k! e_k(q) is",
+           "The probability that k independent draws")],
     ],
     "sdim/dem.py": [
+        Rule("qudit u indexes the two maps", contains="Map 2q (2q + 1) is the response",
+             rename=(("q", "u"),)),
+        Rule("L is a log magnitude, not distance", contains="call it L. A rate",
+             protect=(" L",)),
+        Rule("q is the group probability", contains="The first-order lines of a table mechanism for a prime",
+             rename=(("q", "r"),)),
         Rule("q is a probability; it becomes r; the formulas in code spans and the plaintext "
              "block use the dimension",
              contains="Compact detector error models (DEMs)", rename=(("q", "r"),), action=OLD,
@@ -994,6 +1041,10 @@ RULES.update({
              contains="Replaces every mechanism by one", rename=(("q", "t"),), action=OLD),
     ],
     "sdim/magic.py": [
+        Rule("qudit u indexes the two maps", contains="Map 2q (2q + 1) is the response",
+             rename=(("q", "u"),)),
+        Rule("q is the total probability", contains="whose table has a row that rotates a live axis",
+             rename=(("q", "t"),)),
         Rule("reviewed: d is the dimension; pow(a, -1, d) is the modular inverse",
              contains="Analysis of qudit Clifford+T circuits:", code=("pow(a, -1, d)",)),
         Rule("q is a probability; it becomes t, as r counts rows (d is a local of "
@@ -1011,6 +1062,7 @@ RULES.update({
              rename=(("q", "r"),), action=OLD),
     ],
     "shepherd/src/shepherd/decoders/pymatching_binarized_qudit_syndromes.py": [
+        Rule("q already names the dimension", contains="on binarized syndromes, lifted back to Z_d", action=OLD),
         Rule("q is a probability; it becomes t, as r is a residual",
              contains='pymatching_binarized_qudit_syndromes.py -- the "pymatching" decoder:',
              rename=(("q", "t"),), action=OLD),
@@ -1069,6 +1121,34 @@ _ack("tests/test_magic_chains.py", "Tests of the chain form")
 _ack("tests/test_magic_verification.py", "Post-selection in the exact magic")
 _ack("tests/test_pauli_classes.py", "The float 2/3 is below")
 _ack("tests/test_tableau_bits.py", "Tests of the bit-packed tableau")
+_ack("benchmarks/bench_magic_rounds.py", "Cost of `sdim.magic` against the number of rounds")
+_ack("benchmarks/compare/adapters/quickqudits_adapter.py", "The QuickQudits adapter: runs")
+_ack("benchmarks/compare/circuits.py", "# The CX orders of a surface-code check")
+_ack("sdim/dem.py", "Samples detector and observable values. Mechanisms are grouped",
+     "Draws the next `shots` samples of the stream. With `return_fired`",
+     "Draws the next `shots` samples of the stream, with the detectors",
+     "# int32 pack entries halve", "A polynomial k + s *", "Pushes unit faults through the circuit",
+     "Lays out the arrays of `DetectorErrorModel._flatten`", "Samples blocks c_lo .. c_hi")
+_ack("sdim/fault_count.py", "Estimates a decoder's logical error rate")
+_ack("sdim/magic.py", "The mechanisms of the model and the axes their law needs",
+     "Packs a model for `sdim.dem._sample_chunks_magic`")
+RULES["sdim/program.py"].append(Rule("record dtype bounds", contains="# Records hold values in [0, d)", many=True))
+_ack("sdim/program.py", "Runs the list of `Circuit` and applies", "Samples detector and observable values with the Pauli",
+     "Samples detector and observable values like `sample_detectors`",
+     "Samples measurement outcomes like `sample_measurements`", "Appends the frame shots of `frame_run`",
+     "# Per expression: its record template", "# pauli_probs tables. Each table object")
+_ack("shepherd/src/shepherd/decoders/pymatching_binarized_qudit_syndromes.py",
+     "The predictions of `_match_and_lift` at d = 2")
+_ack("shepherd/tests/test_pymatching_lift.py", "A decoder on the matching graph of a repetition code",
+     "The batch path is taken only at d = 2")
+_ack("tests/test_dem_table_lines.py", "# The rows of the base model add up", "X with probability t at d = 5")
+_ack("tests/test_dem_tables.py", "Tests of table mechanisms in sdim.dem")
+_ack("tests/test_magic_analysis.py", "No cost in d: the analysis of a distance")
+_ack("tests/test_magic_correction.py", "The repetition memory with a T layer: the coin rows")
+_ack("tests/test_magic_dem.py", "No cost in d: export, text, parse and lines")
+_ack("tests/test_magic_model.py", "No cost in d: the model of a distance")
+_ack("tests/test_magic_sampler.py", "The packed sampler of a noisy memory with a T layer")
+_ack("tests/test_t_gates.py", "A circuit of 30,450 gates")
 
 
 if __name__ == "__main__":
