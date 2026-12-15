@@ -78,6 +78,7 @@ def test_nojit_fork_from_the_resolving_thread():
         finally:
             if pid[0] == 0:
                 os._exit(0)
+        assert pid[0] > 0, "kernel was already resolved; no child was forked"
         os.close(write_fd)
         ready, _, _ = select.select([read_fd], [], [], 60)
         if not ready:
