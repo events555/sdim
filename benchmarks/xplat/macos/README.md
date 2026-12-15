@@ -1,0 +1,39 @@
+# macOS checks without a Mac (no GitHub Actions)
+
+These scripts check the macOS wheels' native code on an x86_64 Linux host. They were written on
+NERSC Perlmutter (SLES 15) for WP7. Nothing here runs macOS code. Running the wheels and the
+fingerprint gate on `macos-15` and `macos-15-intel` still needs a real Mac or the CI.
+
+- `zig c++` 0.17.1 (`pip install ziglang`): clang 21 with libc++ and the macOS libc headers. It
+  targets `aarch64-macos` and `x86_64-macos` at any deployment target.
+- The CPython headers come from python-build-standalone 20261211 `*-apple-darwin-install_only`
+  tarballs: 3.11.18, 3.12.16, 3.13.18 and 3.14.11. Only `include/` is unpacked.
+- nanobind 3.1.0 from pip. It supplies its sources and the `-U` list `cmake/darwin-ld-cpython.sym`.
+
+| script | does |
+| --- | --- |
+| `setup.sh [dir]` | Creates the venv and unpacks the headers into `dir` (default `$SDIM_MAC`, else `/tmp/sdim-mac`). |
+| `compile_tus.sh <repo> <out>` | Compiles every unit of `native/CMakeLists.txt` with the flags that CMake and `nanobind_add_module` give AppleClang in Release, and the same units with `g++`. Both use `-Wall -Wextra`, and the units on the `-ffp-contract=off` list get that flag. The macOS targets also compile nanobind's sources. libc++'s availability markup is turned back on, so a library feature newer than the deployment target fails to compile, as with Apple's SDK. `TARGETS` picks the targets, e.g. `"aarch64-macos.11.0@3.11 x86_64-macos.10.15@3.14 linux-gcc"`. A bare target uses the 3.13 headers. `JOBS` sets the parallelism. |
+| `link_check.sh <native/CMakeLists.txt> <out>/<target>...` | Links each target's objects into a bundle. Lists every undefined CPython symbol that neither nanobind's `-U` list nor `SDIM_DARWIN_UNDEFINED` covers; Apple's ld would reject such a symbol. `NM` must name an `llvm-nm` that reads Mach-O. |
+| `ci_diff.py <dump A> <dump B> <keys>` | Compares two `fingerprints.py --dump` directories key by key. Float arrays and the floats of DEM lines are compared in ulps. Other values are compared line by line. Prints a summary per operation. |
+
+Example:
+
+```sh
+T=benchmarks/xplat/macos; ./$T/setup.sh
+TARGETS="aarch64-macos.11.0 x86_64-macos.10.15 linux-gcc" ./$T/compile_tus.sh $PWD /tmp/mac-out
+NM=llvm-nm ./$T/link_check.sh native/CMakeLists.txt /tmp/mac-out/aarch64-macos.11.0 /tmp/mac-out/x86_64-macos.10.15
+for t in aarch64-macos.11.0 x86_64-macos.10.15; do   # fused multiply-adds in sdim's objects: expect 0
+  ls /tmp/mac-out/$t/*.o | grep -v /nb_ | xargs -n1 llvm-objdump -d | grep -cE '\b(v?f(n)?m(add|sub)|fml[as])'
+done
+```
+
+The same grep finds 2 fused instructions in `double f(double a, double b, double c) { return a * b + c; }` compiled for
+`aarch64-macos.11.0` with clang's default `-ffp-contract=on`. It finds 1 in the same function compiled for
+`x86_64-macos.10.15` with `__attribute__((target("fma")))`. A new floating-point unit must therefore be added to
+the `-ffp-contract=off` list of `native/CMakeLists.txt`.
+
+AppleClang raises an arm64 deployment target below 11.0 to 11.0, so `aarch64-macos.11.0` is the
+arm64 wheel's target. `x86_64-macos.10.15` builds against zig's libc++ 22, which prints a
+"platform no longer supported" `#warning` once per unit. That warning comes from zig's libc++, not
+from Apple's SDK.

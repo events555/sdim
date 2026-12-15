@@ -1,0 +1,65 @@
+#!/bin/bash
+# Cross-compiles every native/src translation unit for macOS with zig c++ (clang + libc++), with
+# the flags that CMake and nanobind_add_module(NB_STATIC NOMINSIZE) give AppleClang in a Release
+# build (the -ffp-contract=off list of native/CMakeLists.txt included), and the same units with the
+# host's g++ and the same warning flags, for comparison.  nanobind's own sources are compiled for
+# the macOS targets too, so that link_check.sh can link a whole bundle.
+# usage: compile_tus.sh <repo-root> <outdir>
+# env:   TARGETS  zig targets, each optionally @<python minor> (default: the wheels' targets at 3.13
+#                 and linux-gcc); JOBS parallel compiles (default 8); SDIM_MAC as for setup.sh;
+#                 LINUX_PY_INC  CPython include dir for linux-gcc (default: that of python3).
+set -u
+ROOT=$(readlink -f "$1"); OUT=$2; mkdir -p "$OUT"; OUT=$(readlink -f "$OUT")
+M=${SDIM_MAC:-/tmp/sdim-mac}
+export ZIG_GLOBAL_CACHE_DIR=$M/zig-cache ZIG_LOCAL_CACHE_DIR=$M/zig-cache
+NB=$("$M/venv/bin/python" -c 'import nanobind, os; print(os.path.dirname(nanobind.__file__))')
+ZIG="$M/venv/bin/python -m ziglang"
+LINUX_PY_INC=${LINUX_PY_INC:-$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["include"])')}
+SRC=$ROOT/native/src
+# The per-source list of native/CMakeLists.txt that gets -ffp-contract=off.
+FPOFF=$(sed -n 's/.*set_source_files_properties(\(.*\) PROPERTIES COMPILE_OPTIONS "-ffp-contract=off").*/\1/p' "$ROOT/native/CMakeLists.txt" | tr ' ' '\n' | sed 's#src/##')
+SOURCES=$(sed -n '/^set(SDIM_SOURCES/,/)/p' "$ROOT/native/CMakeLists.txt" | grep -o 'src/[a-z_0-9]*\.cpp' | sed 's#src/##')
+WARN="-Wall -Wextra"
+# CMAKE_BUILD_TYPE=Release (scikit-build-core's default), CXX_EXTENSIONS OFF -> -std=c++20, MODULE
+# -> -fPIC, nanobind_set_visibility -> -fvisibility=hidden, nanobind_disable_stack_protector.
+MOD="-O3 -DNDEBUG -std=c++20 -fPIC -fvisibility=hidden -fno-stack-protector -D_native_EXPORTS -I$NB/include"
+# libnanobind-static: cxx_std_17 with extensions, -fno-strict-aliasing, NB_BUILD, NB_COMPACT_ASSERTIONS.
+NBLIB="-O3 -DNDEBUG -std=gnu++17 -fPIC -fvisibility=hidden -fno-strict-aliasing -fno-stack-protector -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I$NB/include -I$NB/ext/robin_map/include"
+NBSRC="nb_internals nb_func nb_type nb_enum nb_ndarray nb_static_property nb_datetime common error trampoline implicit"
+# Re-enables libc++'s vendor availability markup (zig turns it off because it links libc++
+# statically), so that a library feature newer than the deployment target is an error, as with
+# Apple's SDK.
+AVAIL="-U_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS -D_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=1"
+# AppleClang raises an arm64 deployment target below 11.0 to 11.0; x86_64 keeps 10.15
+# ([tool.cibuildwheel.macos] of pyproject.toml).
+TARGETS=${TARGETS:-"aarch64-macos.11.0 x86_64-macos.10.15 linux-gcc"}
+echo "$SOURCES" > "$OUT/sources.txt"; echo "$FPOFF" > "$OUT/fpoff.txt"
+
+jobs=()
+for spec in $TARGETS; do
+  tgt=${spec%@*}; ver=3.13; [ "$spec" != "$tgt" ] && ver=${spec#*@}
+  tgt_dir="$OUT/$spec"; inc=$M/pyinc-$ver-${tgt%%-*}/python/include/python$ver
+  mkdir -p "$tgt_dir"
+  for s in $SOURCES; do
+    b=${s%.cpp}; extra=""
+    if echo "$FPOFF" | grep -qx "$s"; then extra="-ffp-contract=off"; fi
+    case $tgt in
+      linux-gcc) cmd="g++ $MOD $extra $WARN -I$LINUX_PY_INC -c $SRC/$s -o $tgt_dir/$b.o";;
+      *) cmd="$ZIG c++ -target $tgt $AVAIL $MOD $extra $WARN -I$inc -c $SRC/$s -o $tgt_dir/$b.o";;
+    esac
+    echo "$cmd" > "$tgt_dir/$b.cmd"
+    jobs+=("cd $tgt_dir && ( $cmd ) > $b.log 2>&1; echo \$? > $b.rc")
+  done
+  if [ "$tgt" != linux-gcc ]; then
+    for s in $NBSRC; do
+      jobs+=("cd $tgt_dir && ( $ZIG c++ -target $tgt $AVAIL $NBLIB -I$inc -c $NB/src/$s.cpp -o nb_$s.o ) > nb_$s.log 2>&1; echo \$? > nb_$s.rc")
+    done
+  fi
+done
+printf '%s\0' "${jobs[@]}" | OMP_NUM_THREADS=1 nice -n 19 xargs -0 -P "${JOBS:-8}" -I{} bash -c '{}'
+
+for tgt in $TARGETS; do
+  fails=$(grep -L '^0$' "$OUT/$tgt"/*.rc 2>/dev/null | xargs -r -n1 basename | sed 's/\.rc$//' | tr '\n' ' ')
+  nw=$(cat "$OUT/$tgt"/*.log | grep -c 'warning:')
+  echo "$tgt: units=$(ls "$OUT/$tgt"/*.rc | wc -l) failed=[${fails}] warnings=$nw"
+done
