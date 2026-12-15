@@ -380,19 +380,6 @@ void skip_pre_avx512(const double* ln, double inv, int64_t* out, int64_t count) 
     }
 }
 
-// Bits to bytes: byte c of the row is bit c of the words (0 or 1).
-SDIM_WALK_TARGET("avx512f,avx512bw")
-void expand_u8_avx512(const uint64_t* words, uint8_t* out, int64_t n) {
-    const __m512i ones = _mm512_set1_epi8(1);
-    int64_t w = 0;
-    for (; 64 * (w + 1) <= n; ++w) _mm512_storeu_si512(out + 64 * w, _mm512_maskz_mov_epi8(words[w], ones));
-    const int64_t rest = n - 64 * w;
-    if (rest > 0) {
-        const __mmask64 keep = (~uint64_t{0}) >> (64 - rest);
-        _mm512_mask_storeu_epi8(out + 64 * w, keep, _mm512_maskz_mov_epi8(words[w], ones));
-    }
-}
-
 bool cpu_has_avx512_walk() {
 #if defined(__GNUC__) || defined(__clang__)
     static const bool ok = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
@@ -403,33 +390,6 @@ bool cpu_has_avx512_walk() {
 #endif
 }
 #endif
-
-// The eight bytes (0 or 1 each) of the bits of a byte, least significant bit first.
-struct ByteLut {
-    uint64_t v[256];
-    constexpr ByteLut() : v() {
-        for (int b = 0; b < 256; ++b) {
-            uint64_t x = 0;
-            for (int j = 0; j < 8; ++j) x |= static_cast<uint64_t>((b >> j) & 1) << (8 * j);
-            v[b] = x;
-        }
-    }
-};
-constexpr ByteLut kByteLut{};
-
-void expand_u8_scalar(const uint64_t* words, uint8_t* out, int64_t n) {
-    const int64_t full = n / 8;
-    for (int64_t j = 0; j < full; ++j) {
-        const uint64_t x = kByteLut.v[(words[j >> 3] >> (8 * (j & 7))) & 255];
-        std::memcpy(out + 8 * j, &x, 8);
-    }
-    for (int64_t c = 8 * full; c < n; ++c) out[c] = static_cast<uint8_t>((words[c >> 6] >> (c & 63)) & 1);
-}
-
-template <typename T>
-void expand_any(const uint64_t* words, T* out, int64_t n) {
-    for (int64_t c = 0; c < n; ++c) out[c] = static_cast<T>((words[c >> 6] >> (c & 63)) & 1);
-}
 
 // A binned mechanism as the first pass reads it, in 4 bytes so that the records of a code stay in
 // the L2 cache: kMetaSlow or its number of generators (at most 32) in the low 6 bits, and the index
@@ -655,57 +615,29 @@ struct BitsOut {
     void end() {}
 };
 
-// Dense rows at d = 2: a bit row (the detectors, then the observables from a word boundary),
-// expanded into the row of the output.
+// Dense rows at d = 2: each value (0 or 1) added in place, as the rows come zeroed (a byte per value,
+// so no bit row to expand: a shot writes only the values its events reach).
 template <typename T>
-struct DenseBitsOut {
+struct DenseFlipOut {
     T* det;
     T* obs;
     int64_t det_stride;
     int64_t obs_stride;
     int64_t nd;
-    int64_t no;
-    bool simd;
-    int64_t obs_shift;  // bit of observable o: nd + obs_shift + o
-    std::vector<uint64_t> words;
     T* drow = nullptr;
     T* orow = nullptr;
-    DenseBitsOut(T* det_, T* obs_, int64_t ds, int64_t os, int64_t nd_, int64_t no_, bool simd_)
-        : det(det_), obs(obs_), det_stride(ds), obs_stride(os), nd(nd_), no(no_), simd(simd_) {
-        const int64_t det_words = (nd + 63) / 64;
-        obs_shift = 64 * det_words - nd;
-        words.assign(static_cast<size_t>(det_words + (no + 63) / 64 + 1), 0);
-    }
     void begin(int64_t shot) {
         drow = det + shot * det_stride;
         orow = obs + shot * obs_stride;
     }
     inline void add(int64_t t, uint64_t inc) {
-        const int64_t p = t < nd ? t : t + obs_shift;
-        words[p >> 6] ^= inc << (p & 63);
-    }
-    void end() {
-        const uint64_t* w = words.data();
-        const uint64_t* wo = w + (nd + 63) / 64;
-        if constexpr (std::is_same_v<T, uint8_t> || std::is_same_v<T, int8_t>) {
-            uint8_t* d8 = reinterpret_cast<uint8_t*>(drow);
-            uint8_t* o8 = reinterpret_cast<uint8_t*>(orow);
-#if SDIM_WALK_X86
-            if (simd) {
-                expand_u8_avx512(w, d8, nd);
-                expand_u8_avx512(wo, o8, no);
-            } else
-#endif
-            {
-                expand_u8_scalar(w, d8, nd);
-                expand_u8_scalar(wo, o8, no);
-            }
+        if (t < nd) {
+            drow[t] ^= static_cast<T>(inc);
         } else {
-            expand_any(w, drow, nd);
-            expand_any(wo, orow, no);
+            orow[t - nd] ^= static_cast<T>(inc);
         }
-        std::memset(words.data(), 0, sizeof(uint64_t) * words.size());
     }
+    void end() {}
 };
 
 // Dense rows at d != 2: a scratch row of the detectors and observables, copied into the output.
@@ -2693,7 +2625,7 @@ bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, const Row
         return true;
     }
     if (m.d == 2) {
-        DenseBitsOut<T> out(dp, op, ds, os, nd, no, level == kLevelAvx512);
+        DenseFlipOut<T> out{dp, op, ds, os, nd};
         if (masked) {
             run_walk<P, true>(m, out, shots, chunk, states, c_lo, c_hi, level);
         } else {
