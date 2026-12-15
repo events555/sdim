@@ -15,6 +15,7 @@ in buffers of a fixed size, whatever the noise.
 
 import random
 
+import numba
 import numpy as np
 import pytest
 from sympy import isprime
@@ -486,8 +487,15 @@ def test_native_noise_seeding_matches_the_numba_kernel():
         before = [a.copy() for a in args]
         assert native.init_sampled_noise(args[0], 5, args[1], args[2], 10, args[3], constants) is None
         assert all(np.array_equal(a, b) for a, b in zip(args, before))
-    # A shot count outside int64, or not an integer, is declined as well, not refused by the binding.
-    for shots in (2 ** 63, 2 ** 64, -(2 ** 63) - 1, -1, 10.0, "10"):
+    # An integer outside int64 raises the OverflowError of the kernel's compiled int64 argument, with
+    # nothing changed, rather than nanobind's TypeError; other shot counts that are not an int64 are
+    # declined.
+    for shots in (2 ** 63, 2 ** 64, -(2 ** 63) - 1, np.uint64(2 ** 63)):
+        state, hits = np.zeros(4, dtype=np.uint64), np.full(2, 9, dtype=np.int64)
+        with pytest.raises(OverflowError, match="^int too big to convert$"):
+            native.init_sampled_noise(state, 5, modes, log_q, shots, hits, constants)
+        assert not state.any() and (hits == 9).all()
+    for shots in (-1, 10.0, "10"):
         state, hits = np.zeros(4, dtype=np.uint64), np.full(2, 9, dtype=np.int64)
         assert native.init_sampled_noise(state, 5, modes, log_q, shots, hits, constants) is None
         assert not state.any() and (hits == 9).all()
@@ -496,25 +504,37 @@ def test_native_noise_seeding_matches_the_numba_kernel():
 
 
 @pytest.mark.skipif(getattr(_backend._native(), "init_sampled_noise", None) is None, reason="needs sdim._native")
-@pytest.mark.parametrize("shots", [2 ** 63, 2 ** 64])
+@pytest.mark.parametrize("shots", [2 ** 63, 2 ** 64, np.uint64(2 ** 63)])
 def test_shot_counts_beyond_int64_raise_as_without_the_extension(shots, monkeypatch):
-    # sample_detectors and sample_measurements raise the error of the numba kernel that seeds the
-    # noise, with the extension or without it, after the same draws.
+    # The four frame samplers raise the OverflowError of the compiled numba kernel that seeds the
+    # noise, with the extension or without it, after the same draws.  The extension's error does not
+    # depend on what ran before, so it is taken first; the kernels, which raise other errors for such
+    # counts before their first compilation, are compiled before the fallback's.  With
+    # NUMBA_DISABLE_JIT=1 the kernel's Python body words the error differently.
     circuit = Circuit(2, 2)
     circuit.add_gates("N1", [0, 1], prob=0.1, noise_channel="d")
     circuit.add_gates("M", [0, 1])
     circuit.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
-    outcomes = []
-    for native in (True, False):
-        with monkeypatch.context() as m:
-            if not native:
-                m.setattr(_backend, "_native_module", False)
-            for run in (lambda p: p.sample_detectors(shots), lambda p: p.sample_measurements(shots)):
-                random.seed(3)
-                np.random.seed(3)
-                with pytest.raises(Exception) as info:
-                    run(Program(circuit))
-                outcomes.append((type(info.value), str(info.value), random.getstate(),
-                                 np.random.get_state()[1].tobytes(), np.random.get_state()[2]))
-    assert outcomes[:2] == outcomes[2:]
-    assert outcomes[0][0] is OverflowError
+    runs = (lambda p, n: p.sample_detectors(n), lambda p, n: p.sample_measurements(n),
+            lambda p, n: list(p.iter_detectors(n)), lambda p, n: list(p.iter_measurements(n)))
+
+    def outcome(run):
+        random.seed(3)
+        np.random.seed(3)
+        with pytest.raises(Exception) as info:
+            run(Program(circuit), shots)
+        return (type(info.value), str(info.value), random.getstate(),
+                np.random.get_state()[1].tobytes(), np.random.get_state()[2])
+
+    native = [outcome(run) for run in runs]
+    with monkeypatch.context() as m:
+        m.setattr(_backend, "_native_module", False)
+        for run in runs:
+            run(Program(circuit), 2)
+        fallback = [outcome(run) for run in runs]
+    if numba.config.DISABLE_JIT:
+        native = [(o[0],) + o[2:] for o in native]
+        fallback = [(o[0],) + o[2:] for o in fallback]
+    assert native == fallback
+    assert all(o[0] is OverflowError for o in native)
+    assert numba.config.DISABLE_JIT or all(o[1] == "int too big to convert" for o in native)
