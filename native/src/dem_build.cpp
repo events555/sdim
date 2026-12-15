@@ -6,6 +6,7 @@
 // sdim.dem._merge_pair merges them (merge_pair_exact, with its ValueError).
 #include "compile.hpp"
 #include "dem_parts.hpp"
+#include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -175,6 +176,15 @@ double merge_pair_exact(double a, double b) {
     return out;
 }
 
+// dem_mechanisms' working vectors (of no Python objects), kept per thread between calls.
+struct MechScratch {
+    std::vector<int64_t> code, ir, q0, q1, rank, scaled, lo, hi;
+    std::vector<char> keep, solo;
+    std::vector<Py_ssize_t> ones;
+    std::vector<std::size_t> first, next, tail;
+    void trim() { trim_vectors(kScratchBound, code, ir, q0, q1, rank, scaled, lo, hi, keep, solo, ones, first, next, tail); }
+};
+
 // See dem_mechanisms below.
 nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                           nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
@@ -211,8 +221,12 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
         if (val[e] <= 0 || val[e] >= d) return nb::none();
 
     // Per gate: code, IR index, qudits, rank, and whether it gives a mechanism.
-    std::vector<int64_t> code(n), ir(n), q0(n), q1(n), rank(n);
-    std::vector<char> keep(n);
+    ScratchLease<MechScratch> lease;
+    MechScratch& w = *lease;
+    std::vector<int64_t>&code = w.code, &ir = w.ir, &q0 = w.q0, &q1 = w.q1, &rank = w.rank;
+    std::vector<char>& keep = w.keep;
+    for (auto* v : {&code, &ir, &q0, &q1, &rank}) v->assign(static_cast<std::size_t>(n), 0);
+    keep.assign(static_cast<std::size_t>(n), 0);
     for (Py_ssize_t i = 0; i < n; ++i) {
         if (!exact_int(PyList_GET_ITEM(lists[0], i), code[i]) || !exact_int(PyList_GET_ITEM(lists[2], i), ir[i]) ||
             !exact_int(PyList_GET_ITEM(lists[3], i), q0[i]) || !exact_int(PyList_GET_ITEM(lists[4], i), q1[i]))
@@ -344,10 +358,14 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
     if (merge) {
         // The rank-1 gates: their one non-empty response, scaled so its first value is 1 (left as it
         // is, and in a line of its own, when that value is not invertible mod d).
-        std::vector<Py_ssize_t> ones;
-        std::vector<int64_t> lo, hi;
-        std::vector<char> solo;
-        std::vector<int64_t> scaled(static_cast<std::size_t>(ptr[n_probes]));
+        std::vector<Py_ssize_t>& ones = w.ones;
+        std::vector<int64_t>&lo = w.lo, &hi = w.hi, &scaled = w.scaled;
+        std::vector<char>& solo = w.solo;
+        ones.clear();
+        lo.clear();
+        hi.clear();
+        solo.clear();
+        scaled.assign(static_cast<std::size_t>(ptr[n_probes]), 0);
         for (Py_ssize_t i = 0; i < n; ++i) {
             if (!keep[i] || rank[i] != 1) continue;
             int64_t k = start[i];
@@ -380,10 +398,14 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
         };
         std::unordered_map<std::size_t, std::size_t, decltype(hash), decltype(equal)> first_of(
             ones.size() * 2 + 1, hash, equal);
-        // Each group: its probability, its first line, and its other lines.
+        // Each group: its probability, its first line, and its other lines (a list through next,
+        // from next[first] to tail, in order; kNone ends it).
+        constexpr std::size_t kNone = ~std::size_t{0};
         std::vector<nb::object> prob;
-        std::vector<std::size_t> first;
-        std::vector<std::vector<std::size_t>> members;
+        std::vector<std::size_t>&first = w.first, &next = w.next, &tail = w.tail;
+        first.clear();
+        tail.clear();
+        next.assign(ones.size(), kNone);
         for (std::size_t j = 0; j < ones.size(); ++j) {
             std::size_t g;
             if (solo[j]) {
@@ -396,13 +418,14 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
             if (g == prob.size()) {
                 prob.push_back(nb::borrow(pj));
                 first.push_back(j);
-                members.emplace_back();
+                tail.push_back(j);
             } else {
                 PyObject* merged = PyFloat_FromDouble(merge_pair_exact(PyFloat_AS_DOUBLE(prob[g].ptr()),
                                                                        PyFloat_AS_DOUBLE(pj)));
                 if (merged == nullptr) throw nb::python_error();
                 prob[g] = nb::steal(merged);
-                members[g].push_back(j);
+                next[tail[g]] = j;
+                tail[g] = j;
             }
         }
         nb::object plus = nb::steal(PyUnicode_FromString("+"));
@@ -413,13 +436,13 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
             if (!gens.is_valid()) throw nb::python_error();
             PyList_SET_ITEM(gens.ptr(), 0, line(lo[j], hi[j], sv));
             nb::object src;
-            if (members[g].empty()) {
+            if (next[j] == kNone) {
                 src = source(ones[j]);
             } else {
                 nb::object parts = nb::steal(PyList_New(0));
                 if (!parts.is_valid()) throw nb::python_error();
                 if (PyList_Append(parts.ptr(), source(ones[j]).ptr()) < 0) throw nb::python_error();
-                for (std::size_t m : members[g])
+                for (std::size_t m = next[j]; m != kNone; m = next[m])
                     if (PyList_Append(parts.ptr(), source(ones[m]).ptr()) < 0) throw nb::python_error();
                 src = nb::steal(PyUnicode_Join(plus.ptr(), parts.ptr()));
                 if (!src.is_valid()) throw nb::python_error();
