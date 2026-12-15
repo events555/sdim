@@ -14,7 +14,7 @@ for v in venv venv-pure; do
   wine "$P" -m pip install -q --no-deps --force-reinstall "$(winpath $whl)"
   wine "$P" -m pip install -q --no-deps --no-index --find-links "$(winpath $WH)" "$(winpath $SRC/shepherd)"
   SP=$WINEPREFIX/drive_c/$v/Lib/site-packages
-  cp $SDIM_WIN/shim/*.dll $H/shim/_wine_ucrt_shim.py $H/shim/_wine_ucrt_perturb.py $H/shim/zz_wine_ucrt_*.pth $SP/
+  cp $SDIM_WIN/shim/*.dll $H/shim/_wine_ucrt_shim.py $H/shim/_wine_ucrt_perturb.py $H/shim/zz_wine_ucrt_*.pth $H/shim/ucrtbase-stubs.txt $SP/
 done
 wine 'C:\venv\Scripts\python.exe' -P -c "import sdim._backend as b; print(b.report())"
 SDIM_NO_NATIVE=1 wine 'C:\venv-pure\Scripts\python.exe' -P -c "import sdim._backend as b; print(b.report())"

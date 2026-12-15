@@ -40,6 +40,8 @@ T=$PWD/benchmarks/xplat/windows; X=$SCRATCH/sdim-xplat
 $T/setup.sh $X/dl $X/wheels-win313 $X/requirements-val.txt
 $T/build_wheel.sh $PWD
 $T/install.sh $PWD $X/wheels-win313
+(source $T/winenv.sh; SDIM_WINE_UCRT_SHIM=1 wine 'C:\venv\Scripts\python.exe' -P \
+  "$(winpath $T/shim/check_shim.py)" "$(winpath $T/shim)" "$(winpath $T/shim/ref-linux.json)")
 SRC=$PWD $T/fp_canon.sh fp                                   # native + all modes
 SRC=$PWD MODES= PY='C:\venv-pure\Scripts\python.exe' SDIM_NO_NATIVE=1 $T/fp_canon.sh fp-pure
 SRC=$PWD SDIM_WINE_UCRT_SHIM=1 SDIM_REQUIRE_NATIVE=1 $T/run_shards.sh tests 12 tests
@@ -52,7 +54,10 @@ SRC=$PWD SDIM_WINE_UCRT_SHIM=1 $T/run_shards.sh shepherd 8 shepherd/tests
   (`cpow`, `cabsf`, `csqrt`, complex trig, ...). Calling a stub aborts the process. NumPy imports
   them for complex ufuncs, so test files that use complex NumPy arithmetic crash under plain Wine.
   `_wine_ucrt_shim.py` jumps each stub to plain implementations in `wineucrtshim.dll`.
-  `check_shim.py` compares them with Linux reference values (`ref-linux.json`).
+  `ucrtbase-stubs.txt` lists the 270 `@ stub` exports of Wine 11.0's `dlls/ucrtbase/ucrtbase.spec`
+  (`awk '$2=="stub"{print $3}' ucrtbase.spec | sort -u`). The shim uses it to check that each
+  stub has room for the 14-byte jump; regenerate it for another Wine version.
+  `check_shim.py` compares the shim's results with Linux reference values (`ref-linux.json`).
   `probes/probe_cpow.py` is the minimal reproducer. sdim's `_native.pyd` imports none of these
   functions.
 - **`SDIM_WINE_LIBM_PERTURB=<salt>`**: a perturbed libm for Windows processes. Wine's ucrtbase
