@@ -537,7 +537,6 @@ _LINK_PATTERNS = [
     re.compile(r"^(?P<msg>(?:\S*/)?(?:clang(?:\+\+)?|c\+\+|cc): error: linker command failed.*)$"),
     re.compile(r"^(?P<msg>collect2: error: .*)$"),
     re.compile(r"(?P<msg>sdim: SDIM_REQUIRE_NATIVE is set, but sdim._native cannot be built.*)$"),
-    re.compile(r"^(?P<msg>CMake Error.*)$"),
 ]
 _FAILED_TU = re.compile(r"^FAILED: (?:\[code=\d+\] )?(?P<obj>\S+)")
 
@@ -548,9 +547,24 @@ def group_errors(text, src_root=None):
     roots = []
     if src_root:
         roots = sorted({src_root, src_root.replace("\\", "/"), src_root.replace("/", "\\")}, key=len, reverse=True)
+    cmake = None  # the lines of a "CMake Error ..." message, which CMake wraps over several lines
+
+    def add_link(msg):
+        if msg not in link:
+            link.append(msg)
+
     for raw in text.splitlines():
         line = re.sub(r"\x1b\[[0-9;]*m", "", raw).rstrip()
         line = re.sub(r"^\s*\d+>", "", line).strip()  # MSBuild's "12>" prefix
+        if cmake is not None:
+            if line and len(cmake) < 8 and not line.startswith(("Call Stack", "-- ", "CMake Error")):
+                cmake.append(line)
+                continue
+            add_link(" ".join(cmake)[:400])
+            cmake = None
+        if line.startswith("CMake Error"):
+            cmake = [line]
+            continue
         m = _FAILED_TU.match(line)
         if m:
             if m.group("obj") not in failed:
@@ -578,9 +592,10 @@ def group_errors(text, src_root=None):
             for pat in _LINK_PATTERNS:
                 m = pat.search(line)
                 if m:
-                    if m.group("msg") not in link:
-                        link.append(m.group("msg"))
+                    add_link(m.group("msg"))
                     break
+    if cmake:
+        add_link(" ".join(cmake)[:400])
     by_file = {}
     for f, _, _ in errors:
         by_file[f] = by_file.get(f, 0) + 1
@@ -811,6 +826,7 @@ class Kit:
         self.state = {"kit": KIT_VERSION, "invocations": [], "phases": {}, "info": {}}
         self.invocation = 0
         self.order = []
+        self.headerless = {}
         self.generator = args.generator
         self.vcvars_env = None
         self.redact = Redactor(extra_paths=[] if self.plat.fake else [self.work, self.project])
@@ -871,7 +887,8 @@ class Kit:
         self.save_state()
         if name not in self.order:
             self.order.append(name)
-        self.say("[%-24s] %-4s %7.1f s  %s" % (name, status, seconds, self.redact(str(detail))[:150]))
+        self.say("[%-24s] %-4s %7.1f s  %s" % (name, status, seconds,
+                                               self.redact(str(detail))[:150 if status in (PASS, SKIP) else 240]))
         return entry
 
     def phase(self, name, fn, *a):
@@ -1077,28 +1094,32 @@ class Kit:
         return env
 
     def check_python(self, argv, ver):
-        """The executable if argv runs a 64-bit, GIL-enabled CPython ver for our arch; else None."""
-        code = ("import sys,platform,struct,sysconfig;print(sys.executable);"
+        """The executable if argv runs a 64-bit, GIL-enabled CPython ver for our arch (with Python.h if we build)."""
+        code = ("import os,sys,platform,struct,sysconfig;print(sys.executable);"
                 "print('%d.%d'%sys.version_info[:2]);print(platform.machine());print(struct.calcsize('P')*8);"
-                "print(sysconfig.get_config_var('Py_GIL_DISABLED') or 0);print(sys.implementation.name)")
+                "print(sysconfig.get_config_var('Py_GIL_DISABLED') or 0);print(sys.implementation.name);"
+                "print(int(os.path.isfile(os.path.join(sysconfig.get_paths()['include'],'Python.h'))))")
         res = self.runner.probe(self.plat.arch_prefix() + argv + ["-c", code])
         if self.plat.fake:
             return argv[0] if len(argv) == 1 else "<%s>" % " ".join(argv)
         if not res or res.rc != 0:
             return None
-        out = res.text.strip().splitlines()[-6:]
-        if len(out) < 6:
+        out = res.text.strip().splitlines()[-7:]
+        if len(out) < 7:
             return None
-        exe, v, mach, bits, nogil, impl = [x.strip() for x in out]
+        exe, v, mach, bits, nogil, impl, headers = [x.strip() for x in out]
         want = {"AMD64": ("AMD64", "x86_64"), "x86_64": ("x86_64", "AMD64"), "arm64": ("arm64", "aarch64"),
                 "aarch64": ("aarch64", "arm64")}.get(self.plat.arch, (self.plat.arch,))
         if v != ver or bits != "64" or mach not in want or nogil not in ("0", "None") or impl != "cpython":
+            return None
+        if headers != "1" and not self.args.wheel:
+            self.headerless.setdefault(ver, exe)
             return None
         return exe
 
     def find_python(self, ver):
         cache = self.state["info"].setdefault("pythons", {})
-        if not self.plat.fake and cache.get(ver) and os.path.exists(cache[ver]):
+        if not self.plat.fake and cache.get(ver) and os.path.exists(cache[ver]) and self.check_python([cache[ver]], ver):
             return cache[ver]
         for argv in self.py_candidates(ver):
             if not self.plat.fake and len(argv) == 1 and not os.path.exists(argv[0]):
@@ -1213,6 +1234,11 @@ class Kit:
                     "darwin": "the python.org installer for %s (universal2; needed for x86_64 under Rosetta), "
                               "or add --install-pythons (uses uv)" % ver,
                     "linux": "python%s from your package manager, or add --install-pythons (uses uv)" % ver}[self.plat.os]
+            if self.headerless.get(ver):
+                fix = ("add --install-pythons, or install its -devel/-dev package" if self.plat.os == "linux"
+                       else "install " + hint)
+                return FAIL, "Python %s at %s has no Python.h, so it cannot build the extension: %s" % (
+                    ver, self.headerless[ver], fix), {}
             return FAIL, "no usable Python %s for %s: install %s" % (ver, self.plat.arch, hint), {}
         venv, py = self.venv_python(tag)
         if not self.dry:
@@ -1268,8 +1294,10 @@ class Kit:
         if r.rc != 0 or not wheels:
             g = group_errors(r.text, self.src)
             extra["errors"] = g
+            if not g["errors"] and not g["failed_targets"] and any(l.startswith("CMake Error") for l in g["link"]):
+                return FAIL, "CMake configuration failed, see the link/cmake lines (SDIM_REQUIRE_NATIVE=1: no pure-Python fallback)", extra
             return FAIL, "build failed: %d errors in %d files, %d failed targets%s (SDIM_REQUIRE_NATIVE=1: no pure-Python fallback)" % (
-                len(g["errors"]), len(g["by_file"]), len(g["failed_targets"]), ", link errors" if g["link"] else ""), extra
+                len(g["errors"]), len(g["by_file"]), len(g["failed_targets"]), ", link/cmake errors" if g["link"] else ""), extra
         warnings = len(re.findall(r"(?m)(: warning[: ]| warning C\d+:)", r.text))
         extra["wheel"] = P.join(out, wheels[0])
         extra["warnings"] = warnings
@@ -1732,7 +1760,8 @@ class Kit:
                     out.append("%-4s %7.1fs %-18s %s" % (PASS, sum(x.get("seconds", 0) for x in ps),
                                                          "%s (%d phases)" % (tag, len(ps)), "; ".join(brief)[:120]))
                 continue
-            out.append("%-4s %7.1fs %-18s %s" % (p["status"], p.get("seconds", 0), n, str(p.get("detail", ""))[:120]))
+            out.append("%-4s %7.1fs %-18s %s" % (p["status"], p.get("seconds", 0), n,
+                                                 str(p.get("detail", ""))[:120 if p["status"] in (PASS, SKIP) else 220]))
         for n in names:
             p = phases[n]
             tag = n.split(":")[0] if ":" in n else None
@@ -1783,7 +1812,8 @@ class Kit:
                     out.append("    ... %d more failed tests in report.md" % (len(pt["failed"]) - 8))
             err = p.get("errors")
             if err:
-                out.append("  errors by file: " + ", ".join("%s x%d" % kv for kv in sorted(err["by_file"].items())))
+                if err["by_file"]:
+                    out.append("  errors by file: " + ", ".join("%s x%d" % kv for kv in sorted(err["by_file"].items())))
                 if err["failed_targets"]:
                     out.append("  failed targets: " + " ".join(os.path.basename(t) for t in err["failed_targets"]))
                 budget = 40 - min(5, len(err["link"]))
@@ -1792,7 +1822,7 @@ class Kit:
                 if len(err["errors"]) > budget:
                     out.append("  ... %d more errors in report.md and %s" % (len(err["errors"]) - budget, p.get("log")))
                 for l in err["link"][:5]:
-                    out.append("  link/cmake: " + l[:150])
+                    out.append("  link/cmake: " + l[:240])
                 if any("___cpu_model" in l for l in err["link"]):
                     out.append("!! ld64 cannot resolve ___cpu_model. Run: git apply benchmarks/xplat/macos/apple-cpu-model.patch, "
                                "then the same command with --resume (README troubleshooting 6), and paste both summaries.")

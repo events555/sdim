@@ -415,6 +415,39 @@ class LogTest(unittest.TestCase):
         self.assertEqual(len(g["link"]), 6)
         self.assertIn('"___cpu_model", referenced from:', g["link"])
 
+    def test_group_errors_cmake_configure(self):
+        log = "\n".join([
+            "  -- Could NOT find Python (missing: Development.Module) (found suitable version \"3.11.15\")",
+            "  CMake Error at CMakeLists.txt:40 (message):",
+            "    sdim: SDIM_REQUIRE_NATIVE is set, but sdim._native cannot be built: no",
+            "    Python development headers found",
+            "  Call Stack (most recent call first):",
+            "    CMakeLists.txt:66 (sdim_without_extension)",
+            "",
+            "  -- Configuring incomplete, errors occurred!",
+        ])
+        g = v.group_errors(log)
+        self.assertEqual(g["errors"], [])
+        self.assertEqual(g["link"], ["CMake Error at CMakeLists.txt:40 (message): sdim: SDIM_REQUIRE_NATIVE is set, "
+                                     "but sdim._native cannot be built: no Python development headers found"])
+
+    def test_python_without_headers(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            for extra, want in (([], None), (["--wheel", "x.whl"], "/usr/bin/python3.11")):
+                k = v.Kit(v.parse_args(["--work-dir", tmp] + extra))
+                out = "/usr/bin/python3.11\n3.11\n%s\n64\n0\ncpython\n0\n" % k.plat.arch
+                k.runner.probe = lambda argv, env=None, timeout=120: type("R", (), {"rc": 0, "text": out})()
+                self.assertEqual(k.check_python(["/usr/bin/python3.11"], "3.11"), want)
+            k = v.Kit(v.parse_args(["--work-dir", tmp]))
+            k.headerless["3.11"] = "/usr/bin/python3.11"
+            k.find_python = lambda ver: None
+            status, detail, _ = k.ph_venv("3.11", "cp311")
+            self.assertEqual(status, v.FAIL)
+            self.assertIn("/usr/bin/python3.11 has no Python.h", detail)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_cpu_model_hint_in_summary(self):
         log = 'Undefined symbols for architecture x86_64:\n  "___cpu_model", referenced from:\n'
         k = v.Kit(v.parse_args(["--fake-platform", "darwin-x86_64"]))
