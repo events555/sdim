@@ -183,6 +183,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+Each entry below compares its change with the build before it, so "unchanged" or "byte for byte the
+same" in one entry can be undone by a later one. In particular, the seeded rows of the DEM samplers
+and of `sdim.magic`'s sampler change (see "Seeded outputs change"), the last bit of merged
+probabilities and of some rank >= 2 line probabilities changes (see "Merging independent
+mechanisms"), and seeded results on Windows change once (see "Draw random Pauli exponents").
+
+- shepherd: `get_study("path/to/file.py:NAME")` splits at the last colon, so Windows paths with a
+  drive letter and POSIX paths containing a colon load the file. A name with a colon after `.py:`
+  (such as `x.py:A:B`) is now looked up as a built-in study and raises "unknown study".
+- Reading `Circuit.operations` makes the list of `CircuitInstruction`s, which is the circuit's from
+  then on. Later compilations (DEM, frame sampler) walk that list and are slower than from the
+  packed operations that `add_gate` and `add_gates` keep: 2.8x for the DEM compilation of a 150-round
+  repetition code and 3.2x for the frame sampler's first call, which are still 3.2x and 2.7x
+  faster than before these changes.
+- `Program.initial_tableau` is a property that makes the default initial tableau the first time
+  it is read. Reading, setting, deleting and pickling it work as for the attribute it was.
+
 - `sample_measurements(method="tableau")` now copies a custom initial tableau once per shot,
   just like `simulate()`, even when the compiled runner declines the tableau. A copy hook no
   longer consumes extra randomness or raises one shot early.

@@ -756,8 +756,9 @@ def line_probability(pi: float, dimension: int, subgroup_rank: int) -> float:
     integer arithmetic only). Each step is then the same on every platform and
     every Python version, while the `pow`, `log1p` and `expm1` of a C library
     are not correctly rounded and differ between libraries. Where glibc's
-    log1p and expm1 round correctly, which is almost everywhere, the result is
-    the one glibc gave.
+    log1p and expm1 round correctly the result is the one glibc gave, but they
+    misround often enough that on Linux about 8% of results differ from
+    glibc's in the last bit or two.
 
     Args:
         pi (float): Probability of the rank-k mechanism.
