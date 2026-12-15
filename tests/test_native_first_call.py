@@ -1616,7 +1616,7 @@ def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
     """
     packed_frame_setup with bounds of the expected events in place of the rate gives what it gives
     with the rate that frame_packed computes, or asks for that rate, on random noise near and far
-    from its thresholds.
+    from its thresholds, also where the event cap sets the super-block.
     """
     import sdim.frame_packed as frame_packed
     native = _backend._native()
@@ -1652,7 +1652,7 @@ def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
                     and all(same(x, y, buffers or i == 2) for i, (x, y) in enumerate(zip(a, b))))
         return a == b and type(a) is type(b)
 
-    decided = asked = 0
+    decided = asked = capped = 0
     for case in range(600):
         count = int(rng.integers(0, 40))
         modes = rng.choice([0, 1, 2, 2, 2, 3] if case % 4 == 0 else [0, 1, 2, 2, 2], count).astype(np.int64)
@@ -1664,9 +1664,9 @@ def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
                                  cdf_offset=np.zeros(count, dtype=np.int64))
         with np.errstate(all="ignore"):
             rate = frame_packed._expected_events_per_shot(stream)
-        for super_block in (base[14], 1 << 10):
+        for super_block, cap in ((base[14], base[16]), (1 << 10, base[16]), (base[14], 1 << 10)):
             exact = list(base)
-            exact[11], exact[14], exact[23] = rate, super_block, False
+            exact[11], exact[14], exact[16], exact[23] = rate, super_block, cap, False
             bounded = list(exact)
             bounded[11], bounded[23], bounded[24], bounded[25] = 0.0, True, modes, log_q
             try:
@@ -1680,7 +1680,12 @@ def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
             else:
                 decided += 1
                 assert same(got, expected), (case, rate)
-    assert decided > 300 and asked > 20
+                if type(expected) is tuple and expected[0] is True:
+                    # Decided where the event cap sets the super-block (below what no noise gives).
+                    free = list(exact)
+                    free[11] = 0.0
+                    capped += native.packed_frame_setup(*free)[1][6] != expected[1][6]
+    assert decided > 300 and asked > 20 and capped > 20
 
 
 @pytest.mark.parametrize("q", [2, 3, 7])

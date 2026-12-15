@@ -458,6 +458,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `params_expressions_at` and `params_expressions` with a Python reference on random params
     (odd objects, labels, equal strings that are distinct objects, blocks out of range), and the
     native/loop setup tests and the lazy-entries test, which run the padded entries, still pass.
+  - Bounds of the expected noise events per shot now also decide the packed super-block where
+    the event cap sets it: `packed_frame_setup` takes the super-block that both ends of the
+    bounds give, and asks Python for the exact rate only where they differ. Before, any call where
+    the cap could bind asked for the rate and made a second call, as every unrotated distance-17
+    qubit call did. The layout and every value are unchanged, since the shot capacity is
+    non-decreasing in the rate's quotient. `native_setup` at unrot-17, rot-17 and rot-11 (q = 2)
+    goes from 1.59, 0.85 and 0.27 ms to 0.84, 0.47 and 0.15 ms (login node, pinned). Evidence: the
+    bounded-versus-exact test now also runs with a small event cap and requires more than 20
+    decided cases where the cap sets the super-block (187 at q = 2 and 66 at q = 3; 0 before).
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
