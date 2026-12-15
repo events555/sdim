@@ -32,6 +32,7 @@ Keep it off Lustre.
 | `cmp_dumps.py <CI dump zip> <dump dir>` | Diffs a fingerprint dump made under Wine against CI's `--dump` artifact, file by file. |
 | `stub_exposure.sh <ucrtbase.spec>` | Lists imports of the Windows Python and the venvs that hit functions Wine's ucrtbase only stubs. |
 | `msvc_lint.sh <checkout> [python with nanobind]` | No MSVC needed: compiles every `native/src` file with `g++ -fsyntax-only` after a pre-include that loads the standard, Python and nanobind headers and then switches the predefined macros to MSVC x64's (`_MSC_VER`, `_M_X64`, `_WIN32`; no `__GNUC__`, `__clang__`, `__x86_64__`, `__SIZEOF_INT128__`). It poisons `__int128`, `__attribute__`, `__restrict__` and the `__builtin_*` functions and rejects variable-length arrays. It finds GNU extensions that GCC and clang (llvm-mingw too) accept and MSVC rejects. It does not find MSVC's own conformance gaps or includes that only libstdc++ or libc++ provide transitively. |
+| `strict_includes.py <compile_commands.json> [flags]` | Re-runs each `native/src` compile command of the llvm-mingw build (`ninja -t compdb` in the build directory) with `-fsyntax-only`. libc++ 23 drops its transitive includes by default, so a translation unit that passes includes the standard headers it uses rather than relying on libc++ or libstdc++ to pull them in, which MSVC's STL may not do. |
 | `probes/smoke_sdim.py <scratch dir>` | Import and smoke test of the installed package. After its `platform` lines (C long, NumPy's default integer, encoding) and the backend report, its output must equal a Linux run's line for line (strip the CRs). |
 | `probes/` | Minimal reproducers for each Wine artifact and each Windows finding (see below). |
 
@@ -107,8 +108,12 @@ Known Wine and host artifacts:
 What only real Windows can show:
 
 - That MSVC compiles `native/src` at all. Since d95e5bf, the last real Windows CI run, the
-  extension grew from 3 to 25 translation units, and llvm-mingw's clang accepts GNU extensions
-  that MSVC rejects (`msvc_lint.sh` and `test_native.py` catch the known ones).
+  extension grew from 3 to 25 translation units. Only `cpu.cpp` and `axpy_mod.cpp` are unchanged
+  since then; the other 23 have never been compiled by MSVC or by any MSVC-mode front end.
+  llvm-mingw's clang is GNU-mode and accepts GNU extensions that MSVC rejects (`msvc_lint.sh` and
+  `test_native.py` catch the known ones). clang-cl would need MSVC's STL with the vcruntime and
+  Windows SDK headers, which come under Microsoft's license. llvm-mingw's libc++ does not parse
+  with `--target=x86_64-pc-windows-msvc`.
 - MSVC code generation with `/fp:precise`, and MSVC's STL.
 - Microsoft's UCRT libm.
 - The GetProcessTimes tick.
