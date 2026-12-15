@@ -56,7 +56,7 @@ from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau, PendingIdentity, plain_copies
 from .. import _backend
 from .._backend import compile_operations, instruction_fields, is_store
-from ..circuit import CircuitInstruction
+from ..circuit import CircuitInstruction, _OperationStore
 from .tableau_optimized import (
     JIT_ENABLED, _addmod, _canon, _det_measure_kernel, _exponentiate_kernel, _first_x_kernel,
     _hadamard_kernel, _mulmod, _multiply_kernel, _pauli_kernel, _phase_kernel,
@@ -542,8 +542,15 @@ class TableauRunner:
         # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
         if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
             return None
-        if (work < _MIN_WORK or per_shot < _MIN_PER_SHOT) and not _one_native_shot(parts, shots):
-            return None
+        if work < _MIN_WORK or per_shot < _MIN_PER_SHOT:
+            # compile_operations has already checked native availability for a store. A generator
+            # that is not stock runs its one shot in the gate loop (see _native_records).
+            if (int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN or not per_shot
+                    or stock_getrandbits(measurement_outcome) is None):
+                return None
+            if store is None and (_backend._native() is None or type(parts[0]) is not list
+                                  or not all(type(op) is CircuitInstruction for op in parts[0])):
+                return None
         cache_key = None
         if arrays is not None and per_shot:
             # Only store rows that compiled without consulting a mutable instruction are cached.
@@ -671,7 +678,14 @@ class TableauRunner:
         else:
             # The common case gave these their qudit as it is in the operation, a plain int.
             measured.update(zip(rest, fields[1][rest].tolist()))
-        runner = cls(operations, codes, qs, ts, args_a, args_b, measured, d, n, program)
+        instructions = operations
+        if cache_key is not None:
+            # Keep only the compiled blocks, not a back edge to the store caching this runner
+            # (which would also retain any list later made by Circuit.operations).
+            blocks = len(arrays[0])
+            instructions = _OperationStore(operations.blocks[:blocks])
+            instructions._cache = (blocks, arrays)
+        runner = cls(instructions, codes, qs, ts, args_a, args_b, measured, d, n, program)
         if cache_key is not None and program is not None:
             operations._derived[cache_key] = (arrays, tables, runner)
         return runner
@@ -839,9 +853,9 @@ class TableauRunner:
         table = self._measured_table
         if table is None:
             table = [None] * self._program.shape[0]
+            # Keys are program row numbers from compile, not user-provided qudit indices.
             for op, qudit in self._measured.items():
-                if type(op) is int and 0 <= op < len(table):
-                    table[op] = qudit
+                table[op] = qudit
             self._measured_table = table
         draw = measurement_outcome
         bits = stock_getrandbits(draw)
@@ -1074,19 +1088,6 @@ class LazyTableau:
         # The shot's run and its reduction checked these arrays (see TableauRunner.accepts).
         tableau._fast_params()
         return tableau
-
-
-def _one_native_shot(parts, shots) -> bool:
-    """
-    A single native shot can pay for compilation even after reading Circuit.operations turned
-    the store into a list. Only stores cache the runner; mutable lists are read anew every time.
-    Not for a generator that is not stock, whose shot runs the gate loop (see `_native_records`).
-    """
-    if int(shots) != 1 or len(parts) != 1 or not _NATIVE_RUN or stock_getrandbits(measurement_outcome) is None:
-        return False
-    ops = parts[0]
-    return _backend._native() is not None and (is_store(ops) and bool(ops) or (
-        type(ops) is list and bool(ops) and all(type(op) is CircuitInstruction for op in ops)))
 
 
 _FRESH_KEYS = None
