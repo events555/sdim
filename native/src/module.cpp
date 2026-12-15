@@ -174,8 +174,11 @@ int64_t line_groups(ConstInt64Vector cptr, ConstInt64Vector ctgt, ConstInt64Vect
     // Each slot holds -1 or the first line of a group; its group is group[that line].
     std::vector<int64_t> slot(size, -1);
     int64_t n_groups = 0;
+    // Without the GIL other threads may change the arrays, and out may share memory with them:
+    // every offset is checked again where it is read.
     for (std::size_t i = 0; i < n; ++i) {
         const int64_t a = ptr[i], b = ptr[i + 1];
+        if (a < 0 || a > b || b > entries) return -1;
         uint64_t h = static_cast<uint64_t>(b - a) * 0xD6E8FEB86659FD93ULL;
         for (int64_t e = a; e < b; ++e) {
             uint64_t x = static_cast<uint64_t>(tgt[e]) * 0x9E3779B97F4A7C15ULL;
@@ -193,7 +196,9 @@ int64_t line_groups(ConstInt64Vector cptr, ConstInt64Vector ctgt, ConstInt64Vect
                 group[i] = n_groups++;
                 break;
             }
-            const int64_t c = ptr[j], len = ptr[j + 1] - c;
+            const int64_t c = ptr[j], d = ptr[j + 1];
+            if (c < 0 || c > d || d > entries) return -1;
+            const int64_t len = d - c;
             bool same = len == b - a;
             for (int64_t e = 0; same && e < len; ++e)
                 same = tgt[c + e] == tgt[a + e] && val[c + e] == val[a + e];
