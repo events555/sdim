@@ -154,8 +154,11 @@ def _check_cache() -> None:
     """
     from numba.core.dispatcher import Dispatcher
 
+    from sdim._lazy_jit import _Kernel
     from sdim.program import _rng_seed
 
+    if isinstance(_rng_seed, _Kernel):
+        _rng_seed = _rng_seed.resolve()
     if not isinstance(_rng_seed, Dispatcher):
         raise RuntimeError("numba's JIT is switched off (NUMBA_DISABLE_JIT), so there are no kernels to compile")
     if _rng_seed.stats.cache_path is None:

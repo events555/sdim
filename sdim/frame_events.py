@@ -56,8 +56,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import _backend
 from ._geometric import _skip_unit
-from ._jit import _kernel
+from ._lazy_jit import _kernel
 from .frame_packed import _digits, _pack_rows, _spread, _spread_bytes
 from .program import (
     _MASK32,
@@ -142,14 +143,11 @@ def _charpoly() -> int:
 # The coefficients of x**0 .. x**255 of P, low word first: what _charpoly finds (a test checks
 # them), kept here because finding them takes longer than a first call's jumps.
 _P_LOW_WORDS = (0x9D116F2BB0F0F001, 0x0280002BCEFD1A5E, 0x04B4EDCF26259F85, 0x0003C03C3F3ECB19)
-_P_LOW = None
+_P_LOW = np.array(_P_LOW_WORDS, dtype=np.uint64)
 
 
 def _poly_low() -> np.ndarray:
     """The coefficients of x**0 .. x**255 of P, four uint64 words (P = x**256 + these)."""
-    global _P_LOW
-    if _P_LOW is None:
-        _P_LOW = np.array(_P_LOW_WORDS, dtype=np.uint64)
     return _P_LOW
 
 
@@ -253,6 +251,10 @@ def jump_polys(steps: np.ndarray) -> np.ndarray:
     """(len(steps), 4) uint64: x**n mod P for each n of steps."""
     steps = np.ascontiguousarray(steps, dtype=np.int64)
     out = np.zeros((steps.shape[0], 4), dtype=np.uint64)
+    native = _backend._native()
+    if native is not None:
+        native.jump_polys(steps, _poly_low(), out)
+        return out
     scratch = np.zeros((3, 4), dtype=np.uint64)
     _poly_powers(steps, _poly_low(), out, scratch[0], scratch[1], scratch[2])
     return out
@@ -383,9 +385,24 @@ def _ctz(bit):
     return n
 
 
+def _analyze(op, qa, qb, pa, zf, n_qudits, num_records, rec_off, rec_cols, num_gates, ncols_words,
+             comp_start, comp_end, cols):
+    native = _backend._native()
+    if native is not None:
+        return native.frame_events_analyze_bits(op, qa, qb, pa, zf, n_qudits, ncols_words, rec_off, rec_cols,
+                                                comp_start, comp_end, cols)
+    sx = np.zeros((n_qudits, ncols_words), dtype=np.uint64)
+    sz = np.zeros((n_qudits, ncols_words), dtype=np.uint64)
+    ranges = np.zeros((4, n_qudits), dtype=np.int64)
+    return _analyze_numba(op, qa, qb, pa, zf, np.int64(n_qudits), np.int64(num_records), rec_off,
+                          rec_cols, np.int64(num_gates), sx, sz, ranges[0], ranges[1], ranges[2], ranges[3],
+                          comp_start, comp_end, cols, np.zeros(num_records, dtype=np.bool_),
+                          np.zeros(num_gates, dtype=np.bool_))
+
+
 @_kernel
-def _analyze(op, qa, qb, pa, zf, n_qudits, num_records, rec_off, rec_cols, num_gates, sx, sz, xlo, xhi, zlo, zhi,
-             comp_start, comp_end, cols, written, seen):
+def _analyze_numba(op, qa, qb, pa, zf, n_qudits, num_records, rec_off, rec_cols, num_gates, sx, sz,
+                   xlo, xhi, zlo, zhi, comp_start, comp_end, cols, written, seen):
     """
     Runs the transpose of _packed_apply2 backwards over the ops (see the module docstring) and
     returns the number n of entries of cols it wrote, -1 when a fill or an initial Z row reaches a
@@ -1012,16 +1029,11 @@ class EventModel:
         n_qudits = int(plan.n_qudits)
         cap = 8 * num_gates + _ANALYZE_ROOM
         while True:
-            sx = np.zeros((n_qudits, ncols_words), dtype=np.uint64)
-            sz = np.zeros((n_qudits, ncols_words), dtype=np.uint64)
-            ranges = np.zeros((4, n_qudits), dtype=np.int64)
             comp_start = np.zeros(4 * num_gates, dtype=np.int64)
             comp_end = np.zeros(4 * num_gates, dtype=np.int64)
             cols = np.empty(cap, dtype=np.int32)
-            n = _analyze(op, plan.qa, plan.qb, plan.pa, zf, np.int64(n_qudits), np.int64(num_records), rec_off,
-                         rec_cols, np.int64(num_gates), sx, sz, ranges[0], ranges[1], ranges[2], ranges[3],
-                         comp_start, comp_end, cols, np.zeros(num_records, dtype=np.bool_),
-                         np.zeros(num_gates, dtype=np.bool_))
+            n = _analyze(op, plan.qa, plan.qb, plan.pa, zf, n_qudits, num_records, rec_off,
+                         rec_cols, num_gates, ncols_words, comp_start, comp_end, cols)
             if n != -2:
                 break
             cap *= 4
@@ -1087,7 +1099,12 @@ class _Layout:
         gate[:, _G_KIND] = np.asarray(stream.kinds[:g], dtype=np.int64) | (modes << 8) | (model.runs_before << 16)
         off = model.comp_off.reshape(-1)
         # (Padding toggles column 0 by 0, so there must be a column.)
-        _gate_columns(off, model.comp_cols, model.n_det + model.n_obs > 0, gate, gate.view(np.int32))
+        inline = bool(model.n_det + model.n_obs > 0)
+        native = _backend._native()
+        if native is not None:
+            native.frame_events_gate_columns(off, model.comp_cols, inline, gate)
+        else:
+            _gate_columns(off, model.comp_cols, inline, gate, gate.view(np.int32))
         # The ring's bitsets over the gates stay within about 1 MiB
         # (a power of 2, as is the block).
         ring_size = 2

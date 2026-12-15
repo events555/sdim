@@ -3,6 +3,7 @@ import functools
 import operator
 import os
 import numpy as np
+from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from .tableau.dataclasses import Tableau
 from typing import Optional
 

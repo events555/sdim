@@ -19,6 +19,7 @@
 #include <nanobind/stl/string.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -1108,9 +1109,220 @@ private:
     std::vector<std::unique_ptr<Scratch>> pool_;
 };
 
+// Jump polynomials and the backwards analysis are also needed before the first
+// native EventRunner call. Keep the recurrence of frame_events._poly_powers.
+using std::uint64_t;
+using Poly = std::array<uint64_t, 4>;
+using I64 = EventRunner::I64;
+using U64 = nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Out64 = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Out32 = nb::ndarray<int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Polys = nb::ndarray<uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+
+Poly mulmod(Poly a, const Poly& b, const uint64_t* p) {
+    Poly out{};
+    for (uint64_t word : b) {
+        for (int bit = 0; bit < 64; ++bit) {
+            if ((word >> bit) & 1) {
+                for (int j = 0; j < 4; ++j) out[j] ^= a[j];
+            }
+            const bool reduce = (a[3] >> 63) != 0;
+            for (int j = 3; j > 0; --j) a[j] = (a[j] << 1) | (a[j - 1] >> 63);
+            a[0] <<= 1;
+            if (reduce) {
+                for (int j = 0; j < 4; ++j) a[j] ^= p[j];
+            }
+        }
+    }
+    return out;
+}
+
+void jump_polys(I64 steps, U64 p, Polys out) {
+    if (p.shape(0) != 4 || out.shape(0) != steps.shape(0) || out.shape(1) != 4)
+        throw nb::value_error("jump_polys: inconsistent shapes");
+    // All runs in this block share the successive squares of x.
+    std::array<Poly, 63> powers;
+    powers[0] = Poly{2};
+    int made = 1;
+    for (size_t i = 0; i < steps.shape(0); ++i) {
+        Poly value{1};
+        int k = 0;
+        for (int64_t n = steps(i); n > 0; n >>= 1, ++k) {
+            if (k == made) {
+                powers[k] = mulmod(powers[k - 1], powers[k - 1], p.data());
+                ++made;
+            }
+            if (n & 1) value = mulmod(value, powers[k], p.data());
+        }
+        std::copy(value.begin(), value.end(), out.data() + 4 * i);
+    }
+}
+
+// As in _analyze_numba, [lo, hi) contains exactly the span of nonzero words.
+struct BitRow {
+    std::vector<uint64_t> bits;
+    size_t lo = 0, hi = 0;
+
+    void trim() {
+        while (lo < hi && bits[lo] == 0) ++lo;
+        while (lo < hi && bits[hi - 1] == 0) --hi;
+        if (lo == hi) lo = hi = 0;
+    }
+
+    void add(const BitRow& src) {
+        if (!src.hi) return;
+        for (size_t j = src.lo; j < src.hi; ++j) bits[j] ^= src.bits[j];
+        lo = hi ? std::min(lo, src.lo) : src.lo;
+        hi = std::max(hi, src.hi);
+        trim();
+    }
+
+    void clear() {
+        std::fill(bits.begin() + lo, bits.begin() + hi, 0);
+        lo = hi = 0;
+    }
+};
+
+int64_t analyze_bits(I64 op, I64 qa, I64 qb, I64 pa, I64 zf, int64_t qudits, int64_t words, I64 off, I64 rec,
+                     Out64 start, Out64 end, Out32 cols) {
+    const size_t ops = op.shape(0), gates = start.shape(0) / 4;
+    if (qa.shape(0) != ops || qb.shape(0) != ops || pa.shape(0) != ops || zf.shape(0) != ops ||
+        qudits < 0 || words < 0 || words > (1 << 25) || start.shape(0) % 4 || end.shape(0) != start.shape(0) ||
+        !off.shape(0) || off(0) != 0 || off(off.shape(0) - 1) != static_cast<int64_t>(rec.shape(0)))
+        throw nb::value_error("analyze_bits: inconsistent arguments");
+    std::vector<uint8_t> written(off.shape(0) - 1), seen(gates);
+    for (size_t r = 0; r < written.size(); ++r) {
+        if (off(r) > off(r + 1)) throw nb::value_error("analyze_bits: inconsistent record offsets");
+    }
+    std::vector<BitRow> x(qudits), z(qudits);
+    for (int64_t i = 0; i < qudits; ++i) {
+        x[i].bits.resize(words);
+        z[i].bits.resize(words);
+    }
+    size_t n = 0;
+    for (size_t i = ops; i-- > 0;) {
+        const int64_t a = qa(i), b = qb(i), k = pa(i), gate = op(i);
+        if (a < 0 || a >= qudits || b < 0 || b >= qudits) return -1;
+        const bool za = (zf(i) & 1) != 0, zb = (zf(i) & 2) != 0;
+        switch (gate) {
+            case 9: case 10:  // CNOT
+                x[a].add(x[b]);
+                if (za) z[b].add(z[a]);
+                break;
+            case 17: case 18: {  // noise
+                if (k < 0 || static_cast<size_t>(k) >= gates || seen[k]) return -1;
+                seen[k] = 1;
+                const BitRow* parts[] = {&x[a], za ? &z[a] : nullptr, &x[b], zb ? &z[b] : nullptr};
+                for (int j = 0; j < 4; ++j) {
+                    start(4 * k + j) = static_cast<int64_t>(n);
+                    const BitRow* row = parts[j];
+                    if (row) {
+                        for (size_t w = row->lo; w < row->hi; ++w) {
+                            for (uint64_t v = row->bits[w]; v; v &= v - 1) {
+                                if (n == cols.shape(0)) return -2;
+                                cols(n++) = static_cast<int32_t>(64 * w + std::countr_zero(v));
+                            }
+                        }
+                    }
+                    end(4 * k + j) = static_cast<int64_t>(n);
+                }
+                break;
+            }
+            case 14: case 15: case 16: {  // M, M_X, RESET
+                if (k < 0 || static_cast<size_t>(k) >= written.size()) return -1;
+                if (gate == 15 ? x[a].hi != 0 : (za && z[a].hi)) return -1;
+                if (gate == 16) x[a].clear();
+                if (written[k]) break;
+                written[k] = 1;
+                BitRow& row = gate == 15 ? z[a] : x[a];
+                const int64_t first = off(k), last = off(k + 1);
+                if (first < 0 || last > static_cast<int64_t>(rec.shape(0))) return -1;
+                for (int64_t t = first; t < last; ++t) {
+                    const int64_t c = rec(t);
+                    if (c < 0 || c >= words * 64) return -1;
+                    const size_t w = static_cast<size_t>(c) >> 6;
+                    row.bits[w] ^= uint64_t{1} << (c & 63);
+                    row.lo = row.hi ? std::min(row.lo, w) : w;
+                    row.hi = std::max(row.hi, w + 1);
+                }
+                row.trim();
+                break;
+            }
+            case 5: case 6:  // H
+                if (za) std::swap(x[a], z[a]);
+                else {
+                    z[a].add(x[a]);
+                    x[a].clear();
+                }
+                break;
+            case 7: case 8:  // P
+                if (za) x[a].add(z[a]);
+                break;
+            case 11: case 12:  // CZ
+                if (zb) x[a].add(z[b]);
+                if (za) x[b].add(z[a]);
+                break;
+            case 13:  // SWAP
+                if (a != b) {
+                    std::swap(x[a], x[b]);
+                    std::swap(z[a], z[b]);
+                }
+                break;
+        }
+    }
+    for (const auto& row : z) if (row.hi) return -1;
+    for (size_t r = 0; r < written.size(); ++r) if (!written[r] && off(r) != off(r + 1)) return -1;
+    if (std::find(seen.begin(), seen.end(), 0) != seen.end()) return -1;
+    return static_cast<int64_t>(n);
+}
+
+// frame_events._gate_columns: the ends (field 3) and start (field 4) of each gate's record, or
+// its inline code and int32 columns 8 .. 15, written byte for byte as the int32 view would.
+using Gates = nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using Cols32 = nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+void gate_columns(I64 off, Cols32 comp_cols, bool inline_ok, Gates gate) {
+    const size_t g = gate.shape(0);
+    if (gate.shape(1) != 8 || off.shape(0) != 4 * g + 1)
+        throw nb::value_error("frame_events_gate_columns: inconsistent shapes");
+    const int64_t n_cols = static_cast<int64_t>(comp_cols.shape(0));
+    for (size_t i = 0; i < g; ++i) {
+        const int64_t start = off(4 * i);
+        const int64_t e0 = off(4 * i + 1) - start;
+        const int64_t e1 = off(4 * i + 2) - start;
+        const int64_t e2 = off(4 * i + 3) - start;
+        const int64_t e3 = off(4 * i + 4) - start;
+        int64_t* row = gate.data() + 8 * i;
+        if (inline_ok && e3 <= 8) {
+            if (e3 > 0 && (start < 0 || start + e3 > n_cols))
+                throw nb::value_error("frame_events_gate_columns: columns out of range");
+            uint64_t code = uint64_t{1} << 63;
+            for (int64_t t = 0; t < 8; ++t) {
+                const uint64_t comp = static_cast<uint64_t>(t >= e0) + static_cast<uint64_t>(t >= e1) +
+                                      static_cast<uint64_t>(t >= e2) + static_cast<uint64_t>(t >= e3);
+                code |= comp << (3 * t);
+                const int32_t value = t < e3 ? comp_cols(start + t) : 0;
+                std::memcpy(reinterpret_cast<char*>(row) + 4 * (8 + t), &value, sizeof value);
+            }
+            row[3] = static_cast<int64_t>(code);
+        } else {
+            row[3] = static_cast<int64_t>(static_cast<uint64_t>(e0) | (static_cast<uint64_t>(e1) << 16) |
+                                          (static_cast<uint64_t>(e2) << 32) | (static_cast<uint64_t>(e3) << 48));
+            row[4] = start;
+        }
+    }
+}
+
 }  // namespace
 
 void bind_frame_events(nb::module_& m) {
+    m.def("jump_polys", &jump_polys, "steps"_a.noconvert(), "p"_a.noconvert(), "out"_a.noconvert());
+    m.def("frame_events_analyze_bits", &analyze_bits, "op"_a.noconvert(), "qa"_a.noconvert(),
+          "qb"_a.noconvert(), "pa"_a.noconvert(), "zf"_a.noconvert(), "qudits"_a, "words"_a,
+          "off"_a.noconvert(), "rec"_a.noconvert(), "start"_a.noconvert(), "end"_a.noconvert(),
+          "cols"_a.noconvert());
+    m.def("frame_events_gate_columns", &gate_columns, "off"_a.noconvert(), "comp_cols"_a.noconvert(),
+          "inline"_a, "gate"_a.noconvert());
     nb::class_<EventRunner>(m, "EventRunner",
                             "The event-driven q = 2 frame sampler of sdim.frame_events for one layout.")
         .def(nb::init<EventRunner::I64M, EventRunner::I32, EventRunner::I64, EventRunner::I64, EventRunner::F64,

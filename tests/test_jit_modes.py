@@ -25,6 +25,7 @@ from numba.core.registry import CPUDispatcher
 
 import sdim
 from sdim._jit import _kernel
+from sdim._lazy_jit import _Kernel
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel
 from sdim.program import Program
@@ -56,6 +57,8 @@ def _package_kernels():
         if module is None or (module_name != "sdim" and not module_name.startswith("sdim.")):
             continue
         for name, obj in vars(module).items():
+            if isinstance(obj, _Kernel):
+                obj = obj.resolve()
             if isinstance(obj, CPUDispatcher) and obj.py_func.__module__ == module_name:
                 kernels.append((f"{module_name}.{name}", obj))
     return kernels

@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._jit import _kernel
+from ._lazy_jit import _kernel
 from . import _backend
 from .program import (_NOISE_ALWAYS, _NOISE_GEOMETRIC, _NOISE_N1_D, _NOISE_N1_F, _NOISE_N1_P,
                       _NOISE_NEVER, _NOISE_PAULI_CLASS, _NOISE_PAULI_TABLE, _NOISE_PER_SHOT, _Z_A, _Z_B,

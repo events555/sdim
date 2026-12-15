@@ -50,7 +50,7 @@ import random
 import numpy as np
 from .._primes import isprime
 
-from .._jit import _kernel
+from .._lazy_jit import _kernel
 from ._draws import measurement_outcome, stock_getrandbits
 from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau, PendingIdentity, plain_copies

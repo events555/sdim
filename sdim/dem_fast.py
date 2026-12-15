@@ -61,12 +61,9 @@ import sys
 from decimal import Decimal, localcontext
 from fractions import Fraction
 
-import numba
 import numpy as np
-from numba import types
-from numba.extending import intrinsic, overload
 
-from ._jit import _kernel
+from ._lazy_jit import _kernel
 
 # The shots of a block, as in sdim.dem (_SAMPLE_CHUNK), so the blocks have the same states.
 _BLOCK = 256
@@ -164,24 +161,6 @@ def _clz64(x):
     return np.uint64(64 - int(x).bit_length())
 
 
-@intrinsic
-def _ctlz(typingctx, x):
-    sig = types.uint64(types.uint64)
-
-    def codegen(context, builder, signature, args):
-        # False: a zero input is defined and gives 64, instead of poison.
-        return builder.ctlz(args[0], context.get_constant(types.boolean, False))
-
-    return sig, codegen
-
-
-@overload(_clz64)
-def _clz64_jit(x):
-    def impl(x):
-        return _ctlz(x)
-    return impl
-
-
 def _load8(a, i):
     """The 8 bytes a[i:i + 8] of a uint8 array as one uint64, in the machine's byte order."""
     return np.frombuffer(a[i:i + 8].tobytes(), dtype=np.uint64)[0]
@@ -190,47 +169,6 @@ def _load8(a, i):
 def _store8(a, i, v):
     """Writes the uint64 v into the 8 bytes a[i:i + 8] of a uint8 array, in the machine's byte order."""
     a[i:i + 8] = np.array([v], dtype=np.uint64).view(np.uint8)
-
-
-@intrinsic
-def _load8_jit(typingctx, a, i):
-    sig = types.uint64(a, i)
-
-    def codegen(context, builder, signature, args):
-        array = context.make_array(signature.args[0])(context, builder, args[0])
-        address = builder.gep(array.data, [args[1]])
-        word = context.get_value_type(types.uint64).as_pointer()
-        return builder.load(builder.bitcast(address, word), align=1)
-
-    return sig, codegen
-
-
-@intrinsic
-def _store8_jit(typingctx, a, i, v):
-    sig = types.void(a, i, v)
-
-    def codegen(context, builder, signature, args):
-        array = context.make_array(signature.args[0])(context, builder, args[0])
-        address = builder.gep(array.data, [args[1]])
-        word = context.get_value_type(types.uint64).as_pointer()
-        builder.store(args[2], builder.bitcast(address, word), align=1)
-        return context.get_dummy_value()
-
-    return sig, codegen
-
-
-@overload(_load8)
-def _load8_overload(a, i):
-    def impl(a, i):
-        return _load8_jit(a, i)
-    return impl
-
-
-@overload(_store8)
-def _store8_overload(a, i, v):
-    def impl(a, i, v):
-        _store8_jit(a, i, v)
-    return impl
 
 
 @_kernel(inline="always")

@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._jit import _kernel
+from ._lazy_jit import _kernel, jit_enabled
 
 # The frame shots' seed (any seed gives the same model) and the shots beyond the number of draws,
 # which make a shift space short of every column unlikely (about q**-slack) and check the model.
@@ -368,8 +368,7 @@ def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> Affine
     None where it does not apply.
     """
     try:
-        from numba import config
-        if config.DISABLE_JIT:
+        if not jit_enabled():
             return None
     except ImportError:
         return None
