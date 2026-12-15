@@ -50,8 +50,8 @@ cortex-a57 (ARMv8.0) and neoverse-v1 (SVE-256); b11 -> b12a changes no SIMD code
 
 | suite | mode | aarch64 passed / failed / skipped | x86_64 same files | files |
 | --- | --- | --- | --- | --- |
-| sdim tests | native | 5520 / 7 / 28 | 5551 / 0 / 4 | 80 of 82 (test_circuit_bulk, test_tomography still running) |
-| sdim tests | numba | 5581 / 8 / 361 | 5613 / 0 / 337 | 81 of 82 (test_tomography still running) |
+| sdim tests | native | 5931 / 7 / 28 | 5962 / 0 / 4 | 82 of 82 |
+| sdim tests | numba | 5597 / 8 / 361 | 5629 / 0 / 337 | 82 of 82 |
 | shepherd tests | native | 1187 / 5 / 2 | 1192 / 0 / 2 | 32 of 32 |
 | shepherd tests | numba | 1157 / 3 / 34 | 1160 / 0 / 34 | 32 of 32 |
 
@@ -68,9 +68,10 @@ shepherd `test_benchmarks::test_parent_stops_a_slow_stage`, `test_edges::...[lin
 `test_pymatching_batch::test_small_first_calls_do_not_make_the_certified_tables`, native only
 `test_bulk_build::test_apply_with_all_different_params_costs_what_the_per_gate_path_costs[3|2147483629]`.
 The extra skips (24 per mode) need stim, which the CI job does not install either.
-Long files: test_magic_theory 119 passed in 5318 s (native) / 5307 s (numba); numba test_circuit_bulk 395 passed in
-2858 s, 2792 s of it `test_threads_keep_every_call_whole` (threads under proot: every GIL handoff is a ptrace-trapped
-futex, `probe/gil_switch.py`).
+Long files: test_magic_theory 119 passed in 5318 s (native) / 5307 s (numba); test_tomography 16 passed in 7151 s
+(native, compute) / 7779 s (numba, login13); test_circuit_bulk 395 passed in 7964 s (native, login13) / 2858 s (numba),
+2792 s of the numba run `test_threads_keep_every_call_whole` (threads under proot: every GIL handoff is a
+ptrace-trapped futex, `probe/gil_switch.py`). The queue finished at 00:53:42 PST (242/242 jobs).
 
 ## Cache and thread stress (`stress_cache.py`, 8 threads, `sys.setswitchinterval(1e-6)`)
 
@@ -89,5 +90,4 @@ cp312/cp314 were stopped for the compute cap (the coordinator's 48 emulated proc
 - Proven (emulated): the b12a aarch64 wheel reproduces every x86_64 fingerprint bit for bit in all three CI modes, also
   with a perturbed libm; native neon, native scalar and numba give the x86_64 bits on 4872 directed cases on CPUs with
   SVE2, SVE-512 and without SVE; the cache/thread stress set passes; every test failure is a known wall-clock bound.
-- Not proven here: real silicon, the wall-clock tests (they need native speed), and the three test files still running
-  when this file was written.
+- Not proven here: real silicon and the wall-clock tests (they need native speed).
