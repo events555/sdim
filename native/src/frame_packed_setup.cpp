@@ -157,22 +157,31 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
     const int64_t bits = planes * (2 * n_qudits + num_slots);
     int64_t shots_fit = super_block_bytes * 8 / (bits > 1 ? bits : 1);
     if (shots_fit < 1) shots_fit = 1;
+    // _make_layout: shots_fit lowered to int(cap / (2 * rate)) where that is below it, then the
+    // super-block, both non-decreasing in the quotient.
+    auto capped_fit = [shots_fit](double fit) { return fit < static_cast<double>(shots_fit) ? static_cast<int64_t>(fit) : shots_fit; };
+    auto super_block_of = [&](int64_t fit_shots) {
+        const int64_t capped = (fit_shots < super_block_shots ? fit_shots : super_block_shots) / block * block;
+        return block > capped ? block : capped;
+    };
+    int64_t super_block;
     if (bounded && hi > 0) {
-        // The quotient below stays at least shots_fit (and finite) for every rate in [lo, hi].
+        // Every rate in [lo, hi] has its quotient in [cap / (2 * hi), cap / (2 * lo)] (correctly
+        // rounded division is monotonic), so where both ends give one super-block, so does the rate.
         const double fit_lo = static_cast<double>(event_cap) / (2 * hi);
         const double fit_hi = static_cast<double>(event_cap) / (2 * lo);
-        if (!(lo > 0) || !(fit_lo >= static_cast<double>(shots_fit) + 1)
-            || !(fit_hi <= std::numeric_limits<double>::max()))
-            return nb::str("rate");
-    } else if (!bounded && rate > 0) {
-        // int(cap / (2 * rate)) where it is below shots_fit: the quotient is finite and at least 0.
-        const double fit = static_cast<double>(event_cap) / (2 * rate);
-        // An infinite quotient (a subnormal rate) is the OverflowError of Python's int(): its set-up raises it.
-        if (fit > std::numeric_limits<double>::max()) return nb::none();
-        if (fit < static_cast<double>(shots_fit)) shots_fit = static_cast<int64_t>(fit);
+        if (!(lo > 0) || !(fit_hi <= std::numeric_limits<double>::max())) return nb::str("rate");
+        super_block = super_block_of(capped_fit(fit_lo));
+        if (super_block != super_block_of(capped_fit(fit_hi))) return nb::str("rate");
+    } else {
+        if (!bounded && rate > 0) {
+            const double fit = static_cast<double>(event_cap) / (2 * rate);
+            // An infinite quotient (a subnormal rate) is the OverflowError of Python's int(): its set-up raises it.
+            if (fit > std::numeric_limits<double>::max()) return nb::none();
+            shots_fit = capped_fit(fit);
+        }
+        super_block = super_block_of(shots_fit);
     }
-    const int64_t capped = (shots_fit < super_block_shots ? shots_fit : super_block_shots) / block * block;
-    const int64_t super_block = block > capped ? block : capped;
     const int64_t record_bits = planes * num_records;
     const int64_t piece_fit = piece_bytes * 8 / (record_bits > 1 ? record_bits : 1);
     const int64_t piece_blocks = piece_fit / super_block * super_block;
@@ -227,7 +236,9 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
                                        nb::int_(num_slots));
     nb::object buffers = nb::none();
     if (shots) {
-        const int64_t rounded = (shots + 63) / 64 * 64;
+        // Rounding a count within 63 of 2**63 - 1 up to whole words would overflow int64; the
+        // buffers stop at a super-block anyway.
+        const int64_t rounded = shots < super_block ? (shots + 63) / 64 * 64 : super_block;
         const size_t words = static_cast<size_t>((super_block < rounded ? super_block : rounded) / 64);
         const size_t nq = static_cast<size_t>(n_qudits);
         const size_t slots = static_cast<size_t>(num_slots);

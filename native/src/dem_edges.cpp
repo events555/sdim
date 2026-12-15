@@ -192,8 +192,8 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
                 if (form == kLinesForm) return false;
                 over = true;
             }
-            power *= d;
-            if (power > max_lines * d) power = max_lines * d;
+            // min(power * d, max_lines * d) without overflow (the entry refuses max_lines > INT64_MAX / (d + 1)).
+            power = power > max_lines ? max_lines * d : power * d;
         }
         for (Py_ssize_t j = 0; j < k; ++j) {
             PyObject* gen = PyList_GET_ITEM(gens.ptr(), j);
@@ -285,6 +285,8 @@ struct Field {
 Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
     const auto n_mech = static_cast<int64_t>(mm.gen_ptr.size()) - 1;
     const Field field(d);
+    // More lines or entries than memory holds are refused before they overflow the sums or `size`.
+    constexpr int64_t kMostLines = int64_t{1} << 40;
     int64_t capacity = 0, max_k = 0, max_e = 0, entries = 0;
     for (int64_t i = 0; i < n_mech; ++i) {
         const int64_t k = mm.gen_ptr[i + 1] - mm.gen_ptr[i];
@@ -292,9 +294,11 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
         int64_t lines_k = 0, power = 1;
         for (int64_t j = 0; j < k; ++j) {
             lines_k += power;
-            power *= d;
+            if (lines_k > kMostLines) return kRefuse;
+            power = power > kMostLines / d ? kMostLines + 1 : power * d;
         }
         capacity += lines_k;
+        if (capacity > kMostLines || (n_e > 0 && lines_k > (kMostLines - entries) / n_e)) return kRefuse;
         entries += lines_k * n_e;
         max_k = std::max(max_k, k);
         max_e = std::max(max_e, n_e);
@@ -871,8 +875,8 @@ nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, 
 
 nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                           nb::handle line_probability, int hyper_mode, double min_q, double max_weight) {
-    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || max_lines < 1 || hyper_mode < 0 ||
-        hyper_mode > 2)
+    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
+        max_lines > INT64_MAX / (d + 1) || hyper_mode < 0 || hyper_mode > 2 || !(min_q > 0.0))
         return nb::none();
     Mechanisms mm;
     if (!read_mechanisms(mechanisms.ptr(), d, max_lines, line_probability.ptr(), mm)) return nb::none();
@@ -1002,8 +1006,9 @@ nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, 
 nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                           nb::handle line_probability, int hyper_mode, double min_q, double max_weight,
                           int form) {
-    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || max_lines < 1 || hyper_mode < 0 ||
-        hyper_mode > 2 || !(max_weight >= 0) || form < kLinesForm || form > kGeneratorsForm)
+    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
+        max_lines > INT64_MAX / (d + 1) || hyper_mode < 0 || hyper_mode > 2 || !(min_q > 0.0) ||
+        !(max_weight >= 0) || form < kLinesForm || form > kGeneratorsForm)
         return nb::none();
     Mechanisms mm;
     bool generators = false;
@@ -1056,7 +1061,8 @@ nb::object graph_columns(I64 u, I64 cu, I64 v, I64 cv, F64 w, I64 obs, int64_t n
     if (u.ndim() != 1 || cu.ndim() != 1 || v.ndim() != 1 || cv.ndim() != 1 ||
         static_cast<int64_t>(cu.size()) != m || static_cast<int64_t>(v.size()) != m ||
         static_cast<int64_t>(cv.size()) != m || static_cast<int64_t>(w.size()) != m || obs.ndim() < 1 ||
-        static_cast<int64_t>(obs.shape(0)) != m || static_cast<int64_t>(obs.size()) != m * no)
+        static_cast<int64_t>(obs.shape(0)) != m || no < 0 || (m > 0 && no > INT64_MAX / m) ||
+        static_cast<int64_t>(obs.size()) != m * no)
         return nb::none();
     return columns_of(u.data(), cu.data(), v.data(), cv.data(), w.data(), obs.data(), m, nd, no, binary, max_weight);
 }

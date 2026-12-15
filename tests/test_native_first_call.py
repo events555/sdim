@@ -312,6 +312,52 @@ def test_native_ir_matches_the_python_build(q, monkeypatch):
         assert native[2][:2] == python[2][:2]
 
 
+def _detector_program(groups, rows, q):
+    import sdim.program as program_module
+    program = program_module._DetectorProgram.__new__(program_module._DetectorProgram)
+    program._from_groups(*groups, rows, q)
+    linear = {k: None if v is None else [(a.dtype, a.shape, a.flags.c_contiguous, a.tobytes()) for a in v]
+              for k, v in program.linear.items()}
+    return linear, program.other
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_linear_groups_match_the_numpy_gather(q, monkeypatch):
+    """_DetectorProgram._from_groups: the rows of native.linear_groups are those NumPy gathers."""
+    native = _backend._native()
+    taken = []
+
+    def linear_groups(*args):
+        made = native.linear_groups(*args)
+        taken.append(made is not None)
+        return made
+
+    rng = random.Random(7 * q)
+    expressions = ["rec[-1]", "rec[-1] - rec[-2]", f"{q + 2}*rec[-3] + rec[-1] + 1", "rec[0]",
+                   "rec[-1] * rec[-2]", "(rec[-2] + 1) ** 2"]
+    for seed in range(8):
+        c = Circuit(4, q)
+        for _ in range(80):
+            c.add_gate("M", [0, 1, 2, 3])
+            for _ in range(4):
+                c.add_gate(rng.choice(["DETECTOR"] * 4 + ["LOGICAL_OBSERVABLE"]),
+                           expr=rng.choice(expressions[:1 + seed % 6]))
+        _, _, info, _ = Program._build_ir([c], 3, sample_noise=False, num_qudits=c.num_qudits)
+        groups = info._groups
+        rows = np.array(rng.sample(range(10 ** 6), info.total_measurements), dtype=np.int64)
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native", lambda: SimpleNamespace(linear_groups=linear_groups))
+            made = _detector_program(groups, rows, q)
+        with monkeypatch.context() as m:
+            m.setattr(_backend, "_native", lambda: None)
+            gathered = _detector_program(groups, rows, q)
+        assert made == gathered
+        assert taken.pop() is True
+        assert _detector_program(groups, rows.astype(np.int32), q) == gathered   # NumPy alone for int32 rows
+        assert not taken
+
+
 def _frame_run(circuit, seed, shots):
     random.seed(seed)
     np.random.seed(seed)
@@ -429,36 +475,46 @@ def test_lazy_reference_matches_the_dense_reference(monkeypatch):
     monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
     outcome = runner.measurement_outcome
     rng = random.Random(41)
+    wrapped_seen = []
     for seed in range(24):
         circuit = _ir_circuit(2, 5000 + seed, plain=seed % 3 != 2)
         shots = rng.choice([1, 9, 300])
         fail_at = rng.choice([None, None, 0, 1, 3])
-        runs = []
-        for lazy in (True, False):
-            draws = [0]
+        # The stock draw runs the lazy or the dense reference shot; a wrapped one (counting, raising
+        # at fail_at) is not stock, so it runs the gate loop whatever _LAZY_REFERENCE says.
+        for wrapped in (False, True):
+            runs = []
+            for lazy in (True, False):
+                draws = [0]
+                taken = len(lazy_seen)
 
-            def draw(d):
-                if draws[0] == fail_at:
-                    raise RuntimeError("draw")
-                draws[0] += 1
-                return outcome(d)
+                def draw(d):
+                    if draws[0] == fail_at:
+                        raise RuntimeError("draw")
+                    draws[0] += 1
+                    return outcome(d)
 
-            with monkeypatch.context() as m:
-                m.setattr(program_module, "_LAZY_REFERENCE", lazy)
-                m.setattr(runner, "measurement_outcome", draw)
-                random.seed(seed)
-                np.random.seed(seed)
-                program = Program(circuit)
-                try:
-                    result = [(a.dtype, a.shape, a.tobytes())
-                              for a in map(np.asarray, program.sample_detectors(shots=shots, dtype="auto"))]
-                except Exception as error:
-                    result = (type(error), str(error))
-                records = [[[(r.qudit_index, r.deterministic, r.measurement_value) for r in s] for s in rounds]
-                           for rounds in program.measurement_results]
-                runs.append((result, random.getstate(), records, _tableau_state(program), draws[0]))
-        assert runs[0] == runs[1]
+                with monkeypatch.context() as m:
+                    m.setattr(program_module, "_LAZY_REFERENCE", lazy)
+                    if wrapped:
+                        m.setattr(runner, "measurement_outcome", draw)
+                    random.seed(seed)
+                    np.random.seed(seed)
+                    program = Program(circuit)
+                    try:
+                        result = [(a.dtype, a.shape, a.tobytes())
+                                  for a in map(np.asarray, program.sample_detectors(shots=shots, dtype="auto"))]
+                    except Exception as error:
+                        result = (type(error), str(error))
+                    records = [[[(r.qudit_index, r.deterministic, r.measurement_value) for r in s] for s in rounds]
+                               for rounds in program.measurement_results]
+                    runs.append((result, random.getstate(), records, _tableau_state(program), draws[0]))
+                assert not (wrapped and any(lazy_seen[taken:]))
+                if wrapped:
+                    wrapped_seen.extend(lazy_seen[taken:])
+            assert runs[0] == runs[1]
     assert sum(lazy_seen) > 5 and lazy_seen.count(False) >= sum(lazy_seen)
+    assert wrapped_seen     # the wrapped draws reached _fused_reference, which took neither shot
 
 
 _EXTRA_EXPRESSIONS = ["rec[-1] * rec[-2]", "2 * rec[-1] + 3", "(rec[-1] - rec[-2]) % 2", "rec[-1] ** 2",
@@ -809,6 +865,33 @@ def test_fused_reference_draws_with_getrandbits_as_with_draw(q, lazy, monkeypatc
         assert fast == slow
         drew += fast[1] != start
     assert drew > 10 and sum(seen) > 4 and all(seen)
+
+
+def test_stock_getrandbits_reads_this_threads_generator():
+    import threading
+    from sdim.tableau._draws import measurement_outcome, private_draws, stock_getrandbits
+
+    class Odd(random.Random):
+        def getrandbits(self, k):
+            return 0
+
+    def bits():
+        made = stock_getrandbits(measurement_outcome)
+        return None if made is None else made.__self__
+
+    private, odd, other = random.Random(1), Odd(2), []
+    assert bits() is random.choice.__self__
+    with private_draws(private):
+        assert bits() is private
+        thread = threading.Thread(target=lambda: other.append(bits()))
+        thread.start()
+        thread.join()
+        with private_draws(odd):
+            assert bits() is None
+        assert bits() is private
+    assert other == [random.choice.__self__]
+    assert bits() is random.choice.__self__
+    assert stock_getrandbits(lambda d: 0) is None
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
@@ -1616,7 +1699,7 @@ def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
     """
     packed_frame_setup with bounds of the expected events in place of the rate gives what it gives
     with the rate that frame_packed computes, or asks for that rate, on random noise near and far
-    from its thresholds.
+    from its thresholds, also where the event cap sets the super-block.
     """
     import sdim.frame_packed as frame_packed
     native = _backend._native()
@@ -1652,7 +1735,7 @@ def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
                     and all(same(x, y, buffers or i == 2) for i, (x, y) in enumerate(zip(a, b))))
         return a == b and type(a) is type(b)
 
-    decided = asked = 0
+    decided = asked = capped = 0
     for case in range(600):
         count = int(rng.integers(0, 40))
         modes = rng.choice([0, 1, 2, 2, 2, 3] if case % 4 == 0 else [0, 1, 2, 2, 2], count).astype(np.int64)
@@ -1664,9 +1747,9 @@ def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
                                  cdf_offset=np.zeros(count, dtype=np.int64))
         with np.errstate(all="ignore"):
             rate = frame_packed._expected_events_per_shot(stream)
-        for super_block in (base[14], 1 << 10):
+        for super_block, cap in ((base[14], base[16]), (1 << 10, base[16]), (base[14], 1 << 10)):
             exact = list(base)
-            exact[11], exact[14], exact[23] = rate, super_block, False
+            exact[11], exact[14], exact[16], exact[23] = rate, super_block, cap, False
             bounded = list(exact)
             bounded[11], bounded[23], bounded[24], bounded[25] = 0.0, True, modes, log_q
             try:
@@ -1680,7 +1763,12 @@ def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
             else:
                 decided += 1
                 assert same(got, expected), (case, rate)
-    assert decided > 300 and asked > 20
+                if type(expected) is tuple and expected[0] is True:
+                    # Decided where the event cap sets the super-block (below what no noise gives).
+                    free = list(exact)
+                    free[11] = 0.0
+                    capped += native.packed_frame_setup(*free)[1][6] != expected[1][6]
+    assert decided > 300 and asked > 20 and capped > 20
 
 
 @pytest.mark.parametrize("q", [2, 3, 7])

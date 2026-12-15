@@ -47,8 +47,8 @@ without SVE, a combination no Linux aarch64 server has; not sdim.)
 
 | suite | mode | aarch64 passed / failed / skipped | x86_64 same files | files |
 | --- | --- | --- | --- | --- |
-| sdim tests | native | 5902 / 7 / 28 | 5933 / 0 / 4 | 80 of 81 (tomography running; CI ignores it) |
-| sdim tests | numba | 5572 / 8 / 357 | 5604 / 0 / 333 | 80 of 81 (tomography running; CI ignores it) |
+| sdim tests | native | 5918 / 7 / 28 | 5949 / 0 / 4 | 81 of 81 (test_tomography: 16 passed in 7555 s vs 588 s on x86_64; CI ignores it) |
+| sdim tests | numba | 5588 / 8 / 357 | 5620 / 0 / 333 | 81 of 81 (test_tomography: 16 passed in 7581 s vs 563 s on x86_64) |
 | shepherd tests | native | 1185 / 5 / 2 | 1190 / 0 / 2 | 31 of 31 |
 | shepherd tests | numba | 1155 / 3 / 34 | 1158 / 0 / 34 | 31 of 31 |
 

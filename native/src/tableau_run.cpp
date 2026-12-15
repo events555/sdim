@@ -761,10 +761,14 @@ template <typename Record>
 I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw, Record record) {
     for (I64 i = 0; i < g; ++i) {
         const I64* op = prog + 5 * i;
-        const I64 code = op[0], q = op[1];
+        const I64 code = op[0], q = op[1], tq = op[2];
+        // The caller checked every row, but draw(d) runs Python code that can change the program,
+        // and the program can share memory with the tableau or output arrays: each row's qudits are
+        // read once and checked here.
+        if (q < 0 || q >= t.n || tq < 0 || tq >= t.n) throw nb::value_error("qudit out of range");
         if (code == k.skip || code == k.noise) continue;
         if (code == k.cnot || code == k.cnot_inv) {
-            t.cnot(q, op[2], code == k.cnot_inv);
+            t.cnot(q, tq, code == k.cnot_inv);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
             if (code == k.measure_x) t.hadamard(q, true);
             const I64* xq = t.row(t.x, q);
@@ -808,12 +812,10 @@ I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw
         } else if (code == k.p || code == k.p_inv) {
             t.phase(q, code == k.p_inv);
         } else if (code == k.cz || code == k.cz_inv) {
-            const I64 tq = op[2];
             t.hadamard(tq, true);
             t.cnot(q, tq, code == k.cz_inv);
             t.hadamard(tq, false);
         } else if (code == k.swap) {
-            const I64 tq = op[2];
             t.cnot(q, tq, false);
             t.hadamard(q, false);
             t.hadamard(tq, false);
@@ -834,10 +836,12 @@ template <typename Record>
 void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw, Record record) {
     for (I64 i = 0; i < g; ++i) {
         const I64* op = prog + 5 * i;
-        const I64 code = op[0], q = op[1];
+        const I64 code = op[0], q = op[1], tq = op[2];
+        // As in run_dense: draw(d) can change the program after the caller checked it.
+        if (q < 0 || q >= t.n || tq < 0 || tq >= t.n) throw nb::value_error("qudit out of range");
         if (code == k.skip || code == k.noise || code == k.multiply) continue;
         if (code == k.cnot || code == k.cnot_inv) {
-            t.cnot(q, op[2]);
+            t.cnot(q, tq);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
             if (code == k.measure_x) t.h(q);
             I64 outcome = t.known_z.empty() ? -1 : t.known_z[q];
@@ -867,12 +871,10 @@ void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw,
         } else if (code == k.p_inv) {
             t.p(q, true);
         } else if (code == k.cz || code == k.cz_inv) {
-            const I64 tq = op[2];
             t.h(tq);
             t.cnot(q, tq);
             t.h(tq);
         } else if (code == k.swap) {
-            const I64 tq = op[2];
             t.cnot(q, tq);
             t.h(q);
             t.h(tq);
@@ -1094,8 +1096,9 @@ nb::object BitsShot::run_reference(Program program, ConstVector codes, I64 cap, 
 // order, `results[measured[op]].append([MeasurementResult(measured[op], deterministic, value)])`,
 // then the flat list `[rounds[0] for per_qudit in results for rounds in per_qudit]`.  With `fast`
 // (the caller checked that `cls` is the unchanged dataclass, whose __init__ only sets the four
-// fields in order) a result is `object.__new__(cls)` with the four attributes set as __init__ sets
-// them; else `cls(qudit_index, deterministic, value)` is called.  `table`, a list or None, is
+// fields in order) a result is `object.__new__(cls)` on which `cls.__init__` is then called with
+// the four fields, all results after the first allocated once the first is initialized; else
+// `cls(qudit_index, deterministic, value)` is called.  `table`, a list or None, is
 // `measured` by operation index (None where an operation is not in it), read before `measured`.
 // Lists of lists are read in place; anything else as Python reads it. With defer_rounds the
 // caller supplied private lists: keep the actual objects and wrap each in [result] on first read.
@@ -1103,15 +1106,24 @@ template <typename Det>
 nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle table, const I64* op,
                    const I64* value, const Det* is_det, I64 count, nb::handle results, bool defer_rounds = false) {
     if (fast && !PyType_Check(cls.ptr())) throw nb::type_error("fast needs a class");
+    // object.__new__ called from C skips the check that refuses a class with another C base (a dict
+    // made so has no keys table): fast needs the class's own tp_new to be object.__new__.
+    if (fast && reinterpret_cast<PyTypeObject*>(cls.ptr())->tp_new != PyBaseObject_Type.tp_new)
+        throw nb::type_error("fast needs a class made by object.__new__");
     if (!PyDict_Check(measured.ptr())) throw nb::type_error("measured must be a dict");
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();
     PyTypeObject* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
-    static PyObject* qudit_index = PyUnicode_InternFromString("qudit_index");
-    static PyObject* deterministic = PyUnicode_InternFromString("deterministic");
-    static PyObject* measurement_value = PyUnicode_InternFromString("measurement_value");
-    static PyObject* stabilizer_tableau = PyUnicode_InternFromString("stabilizer_tableau");
-    if (!qudit_index || !deterministic || !measurement_value || !stabilizer_tableau) throw nb::python_error();
+    nb::object init;
+    // With `fast`, the first result is made and initialized as `cls(...)` would, then all the
+    // others are allocated before their __init__ runs: the collection those allocations schedule
+    // then runs once, at the second __init__, rather than between results (which would promote
+    // the results made so far). The first __init__ comes first because each new instance shrinks
+    // the class's shared attribute keys (CPython 3.12): allocated before any instance stored its
+    // fields, they would leave no room for the field names, and every instance from then on would
+    // hold a dict of its own.
+    std::vector<nb::object> made;
+    if (fast) init = cls.attr("__init__");
     PyObject* tab = table.is_valid() && PyList_CheckExact(table.ptr()) ? table.ptr() : nullptr;
     PyObject* res = results.ptr();
     for (I64 k = 0; k < count; ++k) {
@@ -1135,12 +1147,19 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
         PyObject* d = is_det[k] ? Py_True : Py_False;
         nb::object result;
         if (fast) {
-            result = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
-            if (!result.is_valid() || PyObject_SetAttr(result.ptr(), qudit_index, qudit.ptr()) < 0 ||
-                PyObject_SetAttr(result.ptr(), deterministic, d) < 0 ||
-                PyObject_SetAttr(result.ptr(), measurement_value, v.ptr()) < 0 ||
-                PyObject_SetAttr(result.ptr(), stabilizer_tableau, Py_None) < 0)
-                throw nb::python_error();
+            if (k == 0) result = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
+            else result = std::move(made[static_cast<size_t>(k)]);
+            if (!result.is_valid()) throw nb::python_error();
+            PyObject* args[] = {result.ptr(), qudit.ptr(), d, v.ptr(), Py_None};
+            nb::object done = nb::steal(PyObject_Vectorcall(init.ptr(), args, 5, nullptr));
+            if (!done.is_valid()) throw nb::python_error();
+            if (k == 0 && count > 1) {
+                made.resize(static_cast<size_t>(count));
+                for (I64 j = 1; j < count; ++j) {
+                    made[static_cast<size_t>(j)] = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
+                    if (!made[static_cast<size_t>(j)].is_valid()) throw nb::python_error();
+                }
+            }
         } else {
             result = nb::steal(PyObject_CallFunctionObjArgs(cls.ptr(), qudit.ptr(), d, v.ptr(), nullptr));
             if (!result.is_valid()) throw nb::python_error();
@@ -1189,17 +1208,25 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
         if (plain) {
             nb::object flat = nb::steal(PyList_New(total));
             if (!flat.is_valid()) throw nb::python_error();
+            // On Python 3.11 PyList_New can run the cyclic GC, whose finalizers can change `results`:
+            // fill only while it keeps the shape counted above, else make the list as below.
             Py_ssize_t at = 0;
-            for (Py_ssize_t i = 0; i < PyList_GET_SIZE(res); ++i) {
+            bool same = true;
+            for (Py_ssize_t i = 0; same && i < PyList_GET_SIZE(res); ++i) {
                 PyObject* per = PyList_GET_ITEM(res, i);
+                if (!PyList_CheckExact(per)) { same = false; break; }
                 for (Py_ssize_t j = 0; j < PyList_GET_SIZE(per); ++j) {
                     PyObject* x = PyList_GET_ITEM(per, j);
-                    if (!defer_rounds) x = PyList_GET_ITEM(x, 0);
+                    if (!defer_rounds) {
+                        if (!PyList_CheckExact(x) || PyList_GET_SIZE(x) < 1) { same = false; break; }
+                        x = PyList_GET_ITEM(x, 0);
+                    }
+                    if (at == total) { same = false; break; }
                     Py_INCREF(x);
                     PyList_SET_ITEM(flat.ptr(), at++, x);
                 }
             }
-            return nb::steal<nb::list>(flat.release());
+            if (same && at == total) return nb::steal<nb::list>(flat.release());
         }
     }
     nb::list flat;

@@ -349,6 +349,39 @@ def test_simulate_one_shot_runs_an_initializer_replaced_before_program_is_import
     assert int(count) > 0 and marked == count and same == "True"
 
 
+_FIRST_RESULTS = """
+import gc, random, sys
+from sdim import Circuit, Program
+from sdim.tableau.dataclasses import MeasurementResult
+rng = random.Random(9)
+c = Circuit(9, 2)
+for _ in range(400):
+    a, b = rng.sample(range(9), 2)
+    r = rng.random()
+    c.add_gate("CNOT", a, b) if r < 0.3 else c.add_gate("H", a) if r < 0.6 else c.add_gate("M", a)
+random.seed(4)
+flat = [MeasurementResult(0, True, 0)] if sys.argv[1] == "constructed" else Program(c).simulate(shots=1)
+print(len(flat), sorted({type(o).__name__ for r in flat for o in gc.get_referents(r)}))
+"""
+
+
+def test_the_first_results_of_a_process_hold_their_fields_like_a_constructed_one():
+    """Results made before any other in the process must not use up the class's shared attribute
+    keys, after which every instance (any later one too) would hold a dict of its own."""
+    import sdim
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+    seen = {}
+    for how in ("constructed", "simulated"):
+        out = subprocess.run([sys.executable, "-c", _FIRST_RESULTS, how], env=env, capture_output=True,
+                             text=True, timeout=600, cwd=os.path.dirname(root))
+        assert out.returncode == 0, out.stderr
+        count, kinds = out.stdout.split(" ", 1)
+        seen[how] = kinds.strip()
+    assert int(count) > 64
+    assert seen["simulated"] == seen["constructed"]
+
+
 @pytest.mark.parametrize("array", [False, True])
 @pytest.mark.parametrize("replaced", ["subclass", "class property"])
 def test_one_shot_calls_replaced_result_and_tableau_setters(array, replaced, monkeypatch):
@@ -587,6 +620,59 @@ def test_ir_and_plan_match_the_python_path(d, monkeypatch):
                 assert a.dtype == b.dtype and a.tobytes() == b.tobytes(), field.name
             else:
                 assert a == b, field.name
+
+
+def _expressions_reference(items, labels):
+    """What params_expressions gives on the params objects `items`, in Python: (out, expression_of) or None."""
+    if any(type(p) is not dict for p in items):
+        return None
+    ids = {}
+    of = []
+    for p in items:
+        expr = p.get("expr")
+        if type(expr) is not str:
+            return None
+        of.append(ids.setdefault(expr, len(ids)))
+    return (list(ids), [p.get("label", "") for p in items] if labels else None), of
+
+
+def test_params_expressions_at_reads_the_blocks_params():
+    """
+    params_expressions_at(params, blocks, ...) is params_expressions on [params[b] for b in blocks]
+    without that list (the same expressions, labels and indices, equal strings sharing an index),
+    and None for a block outside params or params that is not a list.
+    """
+    native = _native()
+    rng = random.Random(17)
+    odd = [None, [], {"expr": 5}, {"label": "x"}, {"expr": b"rec[-1]"}]
+    seen_none = seen_value = 0
+    for _ in range(300):
+        params = []
+        for _ in range(rng.randint(1, 10)):
+            if rng.random() < 0.03:
+                params.append(rng.choice(odd))
+                continue
+            p = {"expr": "".join(["rec[-", str(rng.randint(1, 4)), "]"])}    # equal strings, new objects
+            if rng.random() < 0.4:
+                p["label"] = rng.choice(["", "x", 5])
+            params.append(p)
+        blocks = np.array([rng.randrange(len(params)) for _ in range(rng.randint(1, 25))], dtype=np.int64)
+        items = [params[b] for b in blocks.tolist()]
+        for labels in (False, True):
+            want = _expressions_reference(items, labels)
+            for call in (lambda of: native.params_expressions_at(params, blocks, of, labels),
+                         lambda of: native.params_expressions(items, of, labels)):
+                of = np.full(blocks.shape[0], -7, dtype=np.int64)
+                assert call(of) == (None if want is None else want[0])
+                if want is not None:
+                    assert of.tolist() == want[1]
+            seen_none += want is None
+            seen_value += want is not None
+    assert seen_none > 10 and seen_value > 100
+    one = [{"expr": "rec[-1]"}]
+    for blocks, params in (([1], one), ([-1], one), ([0], tuple(one))):
+        assert native.params_expressions_at(params, np.array(blocks, dtype=np.int64),
+                                            np.empty(1, dtype=np.int64), True) is None
 
 
 def test_detector_errors_match_the_python_path(monkeypatch):

@@ -23,8 +23,11 @@ ZIG="$M/venv/bin/python -m ziglang"
 LINUX_PY_INC=${LINUX_PY_INC:-$("$M/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')}
 SRC=$ROOT/native/src
 # The per-source options of native/CMakeLists.txt for GCC and Clang (-ffp-contract=off, -fwrapv,
-# ...), as "<source> <option>" lines; MSVC's /options are left out.
-PEROPT=$(sed -n 's/.*set_source_files_properties(\(.*\) PROPERTIES COMPILE_OPTIONS "\(-[^"]*\)").*/\2 \1/p' "$ROOT/native/CMakeLists.txt" |
+# ...), as "<source> <option>" lines; MSVC's /options are left out.  Both forms count:
+# set_source_files_properties(<files> PROPERTIES COMPILE_OPTIONS "<opt>") and
+# set_property(SOURCE <files> APPEND PROPERTY COMPILE_OPTIONS "<opt>").
+PEROPT=$(sed -n -e 's/.*set_source_files_properties(\(.*\) PROPERTIES COMPILE_OPTIONS "\(-[^"]*\)").*/\2 \1/p' \
+  -e 's/.*set_property(SOURCE \(.*\) APPEND PROPERTY COMPILE_OPTIONS "\(-[^"]*\)").*/\2 \1/p' "$ROOT/native/CMakeLists.txt" |
   while read -r opt files; do for f in $files; do echo "${f#src/} $opt"; done; done)
 FPOFF=$(echo "$PEROPT" | awk '$2 == "-ffp-contract=off" {print $1}')
 SOURCES=$(sed -n '/^set(SDIM_SOURCES/,/)/p' "$ROOT/native/CMakeLists.txt" | grep -o 'src/[a-z_0-9]*\.cpp' | sed 's#src/##')
@@ -36,8 +39,12 @@ MOD="-O3 -DNDEBUG -std=c++20 -fPIC -fvisibility=hidden -fno-stack-protector -D_n
 NBLIB="-O3 -DNDEBUG -std=gnu++17 -fPIC -fvisibility=hidden -fno-strict-aliasing -fno-stack-protector -DNB_BUILD -DNB_COMPACT_ASSERTIONS -I$NB/include -I$NB/ext/robin_map/include"
 NBSRC="nb_internals nb_func nb_type nb_enum nb_ndarray nb_static_property nb_datetime common error trampoline implicit"
 # Re-enables libc++'s vendor availability markup (zig turns it off because it links libc++
-# statically), so that a library feature newer than the deployment target is an error, as with
-# Apple's SDK.
+# statically), so that a library feature newer than the deployment target is an error.  zig's
+# libc++ is newer than Xcode's, and libc++ drops the markup of features that its oldest supported
+# macOS (11 for libc++ 22, zig 0.17) already has, so this catches only features of macOS 12.3 and
+# later (e.g. floating-point to_chars); std::filesystem below 10.15 or atomic wait below 11.0
+# still compile.  An Apple-like check needs the libc++ release that the Xcode ships (19 for
+# Xcode 16.3/16.4), with Apple's __config_site, compiled by a clang of that release.
 AVAIL="-U_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS -D_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=1"
 # AppleClang raises an arm64 deployment target below 11.0 to 11.0; x86_64 keeps 10.15
 # ([tool.cibuildwheel.macos] of pyproject.toml).

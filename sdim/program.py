@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
-from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions
+from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
@@ -27,7 +27,6 @@ import numpy as np
 import ast
 import contextlib
 import copy
-import copyreg
 import dataclasses
 import functools
 import gc
@@ -95,6 +94,14 @@ class _PendingEntries(tuple):
 
     def make(self) -> list:
         return self[0](*self[1:])
+
+
+def _padded_entries(make, padded, expression_of, offsets, lengths, labels, logical, base) -> list:
+    """
+    sdim._native's detector_entries `make` on the arguments of _detector_batch's detectors of
+    several functions: each detector's row of its expression in `padded`, moved by its offset.
+    """
+    return make(padded[expression_of] + offsets[:, None], lengths, labels, np.ascontiguousarray(logical), base)
 
 
 _PENDING_ENTRIES_LOCK = RLock()
@@ -1813,7 +1820,12 @@ def _detector_expressions(operations: list, positions: np.ndarray, labels: bool)
         return None
     expression_of = np.empty(positions.shape[0], dtype=np.int64)
     if is_store(operations):
-        out = native.params_expressions(operations.params_at(positions), expression_of, labels)
+        arrays = operations.block_arrays()
+        if arrays is None:
+            out = native.params_expressions(operations.params_at(positions), expression_of, labels)
+        else:
+            blocks = np.ascontiguousarray(np.searchsorted(arrays[0], positions, side="right"), dtype=np.int64)
+            out = native.params_expressions_at(arrays[3], blocks, expression_of, labels)
     else:
         out = native.detector_expressions(operations, np.ascontiguousarray(positions, dtype=np.int64),
                                           expression_of, labels)
@@ -1901,10 +1913,12 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         source_functions.append(function)
     # Each expression's arguments at `needed` records, padded to one width, and each detector's
     # shift from there: rec[-k] moves with the records before the detector, rec[k] does not.
-    width = max(map(len, argument_lists))
+    # The mask holds the first len(arguments) places of each row, in the order of the chain.
+    counts = np.fromiter(map(len, argument_lists), dtype=np.int64, count=len(argument_lists))
+    width = int(counts.max())
     padded = np.zeros((len(argument_lists), width), dtype=np.int64)
-    for row, arguments in zip(padded, argument_lists):
-        row[:len(arguments)] = arguments
+    padded[np.arange(width) < counts[:, None]] = np.fromiter(
+        chain.from_iterable(argument_lists), dtype=np.int64, count=int(counts.sum()))
     offsets = np.array(shifts, dtype=np.int64)[expression_of] * (seen - needed)
     source_of = np.array(source_of, dtype=np.int64)[expression_of]
     groups = []
@@ -1921,14 +1935,21 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
             groups.append((source_functions[source_id], indices,
                            padded[expression_of[indices], :count] + offsets[indices, None]))
         lengths = np.array([count for _, count in sources], dtype=np.int64)[source_of]
-    functions = list(map(source_functions.__getitem__, source_of.tolist()))
+    if len(source_functions) == 1:
+        functions = source_functions * expression_of.shape[0]
+    else:
+        table = np.empty(len(source_functions), dtype=object)
+        for source_id, function in enumerate(source_functions):
+            table[source_id] = function
+        functions = table[source_of].tolist()
     logical = gate_ids[positions] == 20
     if params is None:
         from ._backend import _native
+        make = _native().detector_entries
         if full is None:
-            full = padded[expression_of] + offsets[:, None]
-        entries = (_native().detector_entries, np.ascontiguousarray(full), lengths, labels,
-                   np.ascontiguousarray(logical), base)
+            entries = (_padded_entries, make, padded, expression_of, offsets, lengths, labels, logical, base)
+        else:
+            entries = (make, np.ascontiguousarray(full), lengths, labels, np.ascontiguousarray(logical), base)
         entries = _PendingEntries(entries) if lazy else entries[0](*entries[1:])
         return entries, functions, groups, logical
     if lengths is None:
@@ -1945,6 +1966,10 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
 
 # Who refuses T and T_INV when a Program is built or run.
 _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
+# Program() makes a default tableau of this many qudits or more itself, as at bc3bd5d: its n x n
+# blocks (8 TiB each at 2**20) fail to allocate there at once, while a pending one is made only after
+# a shot has built its per-qudit result lists, which take all memory from about 2**31 qudits on.
+_PENDING_MAX_QUDITS = 1 << 20
 _NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
 # Up to this many gate ids, _refuse_non_clifford_gates looks them up in the set above.
 _SMALL_ID_SCAN = 256
@@ -1998,7 +2023,10 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         elif fields is not None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
-            first = -2 if native is None else native.first_gate_in(operations, _NON_CLIFFORD_SCAN)
+            # first_gate_in gives -2 for any other kind of sequence, and its binding refuses None (a deleted
+            # Circuit.operations), which must raise TypeError on iterating it, as at bc3bd5d.
+            first = (-2 if native is None or type(operations) is not list
+                     else native.first_gate_in(operations, _NON_CLIFFORD_SCAN))
             if first == -2:
                 found = not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations))
             else:
@@ -2945,6 +2973,11 @@ def _records_by_shot(shifts, reference, d, out):
 _FIRST = operator.itemgetter(0)
 
 
+def _detector_columns(logical: np.ndarray) -> np.ndarray:
+    """Each detector's column among the detectors, or among the observables where logical."""
+    return np.where(logical, np.cumsum(logical) - 1, np.cumsum(~logical) - 1)
+
+
 class _DetectorProgram:
     """
     The detectors and observables of a program, ready to be evaluated on pieces of shot records.
@@ -3010,11 +3043,10 @@ class _DetectorProgram:
         the detectors of one expression share its function and linear form, and their arguments
         are the rows of an array, so the rows and coefficients of a group come in one gather.
         """
-        # Each detector's column among the detectors or among the observables.
-        columns = np.where(logical, np.cumsum(logical) - 1, np.cumsum(~logical) - 1)
         self.other = {False: [], True: []}
-        parts = {False: [], True: []}
+        columns = None
         forms = {}
+        linear = []
         for function, indices, table in groups:
             compiled_from = getattr(function, 'compiled_from', None)
             form = None
@@ -3025,24 +3057,40 @@ class _DetectorProgram:
                 form = forms[source]
                 if form is not None and any(j >= table.shape[1] for j in form[1]):
                     form = None  # the function itself raises the error for such a reference
+            if form is not None:
+                terms = list(form[1].items())
+                linear.append((indices, table, np.array([j for j, _ in terms], dtype=np.int64),
+                               np.array([c for _, c in terms], dtype=np.int64), form[0]))
+                continue
+            if columns is None:
+                columns = _detector_columns(logical)
+            for col, is_logical, arguments in zip(columns[indices].tolist(), logical[indices].tolist(),
+                                                  measurement_rows[table].tolist()):
+                self.other[is_logical].append((col, function, arguments))
+        for is_logical in (False, True):
+            self.other[is_logical].sort(key=_FIRST)
+        # The rows in one native pass where it takes them, else gathered by NumPy: the same arrays.
+        native = _backend._native()
+        if (native is not None and type(logical) is np.ndarray and logical.dtype == np.bool_
+                and type(measurement_rows) is np.ndarray and measurement_rows.dtype == np.int64):
+            made = native.linear_groups(logical, linear, measurement_rows)
+            if made is not None:
+                self.linear = {False: made[0], True: made[1]}
+                return
+        if columns is None:
+            columns = _detector_columns(logical)
+        parts = {False: [], True: []}
+        for indices, table, places, coefs, const in linear:
+            rows = measurement_rows[table[:, places]].astype(np.int64, copy=False)
+            const = np.array(const, dtype=np.int64)
             group_logical = logical[indices]
             group_columns = columns[indices]
-            if form is None:
-                for col, is_logical, arguments in zip(group_columns.tolist(), group_logical.tolist(),
-                                                      measurement_rows[table].tolist()):
-                    self.other[is_logical].append((col, function, arguments))
-                continue
-            terms = list(form[1].items())
-            rows = measurement_rows[table[:, [j for j, _ in terms]]].astype(np.int64, copy=False)
-            coefs = np.array([c for _, c in terms], dtype=np.int64)
-            const = np.array(form[0], dtype=np.int64)
             for is_logical in (False, True):
                 mask = group_logical == is_logical
                 if mask.any():
                     parts[is_logical].append((group_columns[mask], rows[mask], coefs, const))
         self.linear = {}
         for is_logical, pieces in parts.items():
-            self.other[is_logical].sort(key=_FIRST)
             if not pieces:
                 self.linear[is_logical] = None
                 continue
@@ -3135,7 +3183,7 @@ def _fresh_default_tableau(n: int, d: int):
     tableau's arrays: nothing else holds that tableau, so its own arrays are those of a copy.
     None where _fresh_tableau would not take it this way (the caller then does both).
     """
-    if (not _tableau_prime.JIT_ENABLED or copyreg.dispatch_table.get(ExtendedTableau) is not None
+    if (not _tableau_prime.JIT_ENABLED or not _tableau_prime.plain_copies()
             or type(n) is not int or type(d) is not int or not 2 <= d < 2 ** 31 or (d % 2 == 0 and d != 2)):
         return None
     native = _backend._native()
@@ -3154,13 +3202,13 @@ def _fresh_default_tableau(n: int, d: int):
 def _fresh_tableau(initial):
     """
     copy.deepcopy(initial), with the answer of its _fast_params cached, when that answer is the
-    kernels' parameters: the kernels on, an ExtendedTableau without a copyreg entry, an int dimension that they take,
+    kernels' parameters: the kernels on, an ExtendedTableau whose copies run no hook (plain_copies), an int dimension that they take,
     an int number of qudits n, and a state of its six arrays, distinct, C-contiguous, int64 and of
     _fast_params' shapes, besides values that deepcopy keeps as they are.  The copies are then
     distinct, writeable and aligned too.  Else None, and the caller deep-copies.
     """
     if (not _tableau_prime.JIT_ENABLED or type(initial) is not ExtendedTableau
-            or copyreg.dispatch_table.get(ExtendedTableau) is not None):
+            or not _tableau_prime.plain_copies()):
         return None
     state = initial.__getstate__()
     native = _backend._native()
@@ -3627,10 +3675,13 @@ _SHARED_FRAME_CACHE = [None]
 _SHARE_FRAME_CACHES = True
 # A program's first call of an array sampler keeps its _FrameCache (see Program._frame_shots) where
 # _frame_cache_bytes estimates it at most this size; 0 keeps caches from the second call on only.
-# It ships at 0 until the cost of a first-call cache to a Program used once is measured within
-# bounds; _FIRST_CALL_CACHE_CAP is the cap the first-call cache is tested and documented with.
+# _FIRST_CALL_CACHE_CAP is the cap it ships, is tested and is documented with.
 _FIRST_CALL_CACHE_CAP = 64 << 20
-_FIRST_CALL_CACHE_BYTES = 0
+_FIRST_CALL_CACHE_BYTES = _FIRST_CALL_CACHE_CAP
+# A first call keeps its cache only where the arrays of its frame plan take at least this many
+# bytes (see _frame_plan_bytes): a smaller plan comes from a call of about 2 ms or less, where the
+# cache's fixed cost (about 0.05 ms) would be a larger share of a single use than 3%.
+_FIRST_CALL_CACHE_MIN_PLAN_BYTES = 512 << 10
 # Whether _frame_shots may run its first-call setup in one pass (see Program._fused_reference).
 _FUSED_FRAME = True
 # Whether that pass makes its runner program, IR and frame plan in one native call (else in one
@@ -3660,6 +3711,21 @@ def _seen_again(slot, circuit, size) -> bool:
     return last is not None and last[0]() is circuit and last[1] == size
 
 
+def _seen_last(slot, circuit, size) -> bool:
+    """Whether `slot` holds (circuit, size), as _seen_again tells, without changing it."""
+    last = slot[0]
+    return last is not None and last[0]() is circuit and last[1] == size
+
+
+def _frame_plan_bound(counts, num_qudits) -> int:
+    """
+    An upper bound of _frame_plan_bytes for circuits of `counts` instructions on `num_qudits`
+    qudits, known before the IR is built: the IR has at most one row per instruction, and each of
+    the plan's arrays has at most one entry of at most 8 bytes per row, or per qudit (z_live0).
+    """
+    return 8 * (12 * sum(counts) + int(num_qudits))
+
+
 def _shared_frame_cache(circuits):
     """The shared _FrameCache of `circuits` (a program's list), or None.  The caller checks that it matches."""
     cache = _SHARED_FRAME_CACHE[0]
@@ -3668,7 +3734,7 @@ def _shared_frame_cache(circuits):
     return None
 
 
-def _frame_cache_bytes(plan, circuits) -> int:
+def _frame_cache_bytes(plan, circuits, plan_bytes=None) -> int:
     """
     An upper estimate of the memory a _FrameCache of `plan` holds for a pending default tableau,
     native buffers included (see its memory paragraph): 4 times the plan's arrays (with the IR,
@@ -3677,10 +3743,22 @@ def _frame_cache_bytes(plan, circuits) -> int:
     qudits is made only if asked (see _FrameCache.initial); its 4 n**2 + 2 n int64 are not counted,
     nor is the affine model, which has its own bound (see sdim._reference_affine).
     """
-    total = 4 * sum(value.nbytes for value in vars(plan).values() if type(value) is np.ndarray) + (128 << 10)
+    if plan_bytes is None:
+        plan_bytes = _frame_plan_bytes(plan)
+    return 4 * plan_bytes + (128 << 10) + 300 * _frame_cache_items(circuits)
+
+
+def _frame_plan_bytes(plan) -> int:
+    """The bytes of the arrays of a frame plan."""
+    return sum(value.nbytes for value in vars(plan).values() if type(value) is np.ndarray)
+
+
+def _frame_cache_items(circuits) -> int:
+    """The instructions listed, or blocks of a store, in `circuits`: what a _FrameCache snapshots."""
+    total = 0
     for circuit in circuits:
         store = _open_store(circuit)
-        total += 300 * (len(store.blocks) if store is not None else len(circuit.operations))
+        total += len(store.blocks) if store is not None else len(circuit.operations)
     return total
 
 
@@ -3711,9 +3789,10 @@ class _FrameCache:
 
     A later call uses the cache only when all of these are unchanged, and then builds nothing.
     The cache is made at a program's first call where the initial tableau is still the pending
-    default one (no copy of it is made) and _frame_cache_bytes estimates it at most
-    _FIRST_CALL_CACHE_BYTES (0, so never, as shipped; _FIRST_CALL_CACHE_CAP, 64 MiB, when turned
-    on); otherwise at the second call on the same circuits, as before.
+    default one (no copy of it is made), the frame plan's arrays take at least
+    _FIRST_CALL_CACHE_MIN_PLAN_BYTES (512 KiB), and _frame_cache_bytes estimates it at most
+    _FIRST_CALL_CACHE_BYTES (_FIRST_CALL_CACHE_CAP, 64 MiB; 0 turns first-call caches off);
+    otherwise at the second call on the same circuits, as before.
     The last cache made for a program of one circuit held as a store is also kept for every
     program (see _shared_frame_cache): a new Program of that circuit uses it under the same check,
     so `Program(circuit).sample_detectors(...)` in a loop builds once.  That one slot holds the
@@ -3722,7 +3801,8 @@ class _FrameCache:
     Memory: a tuple of fields and a params id per operation (none for a store), a copy of each
     params dict (for a store of plain params, one list of their sizes, keys and values), the IR, frame
     plan, noise tables and packed layout (some of them native buffers, outside tracemalloc), the
-    detectors, and a copy of the initial tableau (4 n**2 + 2 n int64 for n qudits; for a pending
+    detectors, the states of `random` before and after the reference shot (about 25 KB each), and a
+    copy of the initial tableau (4 n**2 + 2 n int64 for n qudits; for a pending
     default tableau, made only when needed).  Measured as RSS after the calls of every sampler on
     a store at d = 17 and 21, a cache holds 2.4 to 3.3 times the plan's arrays at q = 2 and 1.5
     to 2.2 times at q = 3: 50 to 56 MB on the unrotated d = 21 surface code at q = 2 (282,414
@@ -3735,14 +3815,16 @@ class _FrameCache:
 
     The reference shot draws `random.choice(range(q))` once per random measurement (q the
     dimension), and how many measurements are random does not depend on the outcomes.  The cache
-    checks that model once, when it is made: the draws, replayed on a copy of the state the
-    reference shot started from, end in the state it left.  A later call then replays the same draws, so the `random` module ends
-    in the state the reference shot would leave.  Detectors and observables are computed from the
-    frame's shifts, which the reference outcomes do not enter, so their values are those of a call
-    that ran the reference shot.  The reference outcomes themselves (`measurement_results`, the
-    final `stabilizer_tableau`, and the records of `sample_measurements`) are computed when they are
-    read (see Program._settle_reference), from the snapshot and the state of `random` before the
-    call, so they are exactly the outcomes the call would have computed.
+    checks that model once, at its first use (see draws_hold), so a call that is never followed
+    does not pay for it: the draws, replayed on a copy of the state the reference shot started
+    from, end in the state it left; a cache that fails is not used.  A call using it then replays
+    the same draws, so the `random` module ends in the state the reference shot would leave.
+    Detectors and observables are computed from the frame's shifts, which the reference outcomes
+    do not enter, so their values are those of a call that ran the reference shot.  The reference
+    outcomes themselves (`measurement_results`, the final `stabilizer_tableau`, and the records of
+    `sample_measurements`) are computed when they are read (see Program._settle_reference), from
+    the snapshot and the state of `random` before the call, so they are exactly the outcomes the
+    call would have computed.
     """
 
     def __init__(self, circuits, fields, params, param_copies, initial, size, ir_array, detector_info,
@@ -3776,6 +3858,10 @@ class _FrameCache:
         self.plan = plan
         self.draws = draws                # random.choice(range(q)) calls of the reference shot
         self.state_before = state_before  # random.getstate() before the reference shot it ran
+        # random.getstate() after it, and whether replaying the draws on state_before ends there:
+        # None until the cache's first use checks it (see draws_hold).
+        self.state_after = None
+        self.draws_held = None
         # Its _random_state_key, made when the cache is used (see Program._cached_frame_shots):
         # False until then, True after a first use that left _mt_reader unchecked.
         self.state_key = False
@@ -3789,8 +3875,11 @@ class _FrameCache:
         # The records of the reference shot's random measurements, in the order of its draws (None
         # where unknown), and the model of its outcomes as a function of the draws, made at the
         # first call that needs other outcomes (an AffineReference, False where there is none;
-        # see sdim._reference_affine): made whole, then set by one assignment.
+        # see sdim._reference_affine): made whole, then set by one assignment.  The rows come from
+        # record_flags, the (slots, deterministic) arrays of the shot's _ReferenceRecords, when the
+        # model is made (see model_rows).
         self.random_rows = None
+        self.record_flags = None
         self.affine = None
         # (num_qudits, dimension) of the PendingIdentity the initial tableau was when the cache was
         # made, else None: a program whose initial tableau is still a PendingIdentity of that size
@@ -3859,17 +3948,46 @@ class _FrameCache:
             copies = [p.copy() if _plain_params(p) else copy.deepcopy(p) for p in params]
         return entries, fields, params, copies, plain, (store_params if any(store_params) else ())
 
+    def draws_hold(self) -> bool:
+        """
+        Whether the reference shot drew `draws` times random.choice(range(q)) and nothing else: the
+        draws, replayed on a generator set to state_before, end in state_after.  Checked at the
+        cache's first use rather than when it is made, so a call that is never followed pays
+        nothing for it; a cache that fails is not used.  Every thread gets the same answer.
+        """
+        held = self.draws_held
+        if held is None:
+            # A generator set to state_before: made without __init__, which would seed it from
+            # os.urandom first (about 15 us) for setstate to overwrite.
+            replay = random.Random.__new__(random.Random)
+            replay.setstate(self.state_before)
+            _choice_draws(replay, int(self.size[1]), self.draws)
+            held = self.draws_held = replay.getstate() == self.state_after
+        return held
+
+    def model_rows(self):
+        """random_rows, made from record_flags where it is not set yet (see __init__)."""
+        rows = self.random_rows
+        if rows is None and self.record_flags is not None:
+            slots, deterministic = self.record_flags
+            if np.array_equal(slots, self.plan.record_qudit):
+                rows = np.flatnonzero(~deterministic.astype(bool))
+                if rows.shape[0] != self.draws:
+                    rows = None
+            self.random_rows = rows
+        return rows
+
     def matches(self, program) -> bool:
         """Whether nothing the cached build read has changed since (see the class docstring)."""
         if program._tableau_size() != self.size or not self.same_circuits(program.circuits):
             return False
         initial = program.__dict__.get("initial_tableau")
         if (type(initial) is PendingIdentity and self.pending_size is not None
-                and copyreg.dispatch_table.get(ExtendedTableau) is None
+                and _tableau_prime.plain_copies()
                 and (initial.num_qudits, initial.dimension) == self.pending_size):
             # The default tableau of (n, d) is made the same every time (see Program._make_identity), so
-            # it is left pending rather than made and compared.  Under a copyreg entry registered since,
-            # it is made (through the entry, as an uncached call copies it) and compared.
+            # it is left pending rather than made and compared.  Under a copyreg entry or a copy hook on
+            # the class set since, it is made (through them, as an uncached call copies it) and compared.
             return True
         return _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1])
 
@@ -3953,7 +4071,8 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
     `reference`, the outcomes the shot computed from the state `state` of `random`; else False.
     """
     model = None
-    if cache.random_rows is not None and cache.reference is not None:
+    rows = cache.model_rows()
+    if rows is not None and cache.reference is not None:
         noise = cache.stream_noise
         if noise is None:
             stream = object.__new__(_FrameStream)
@@ -3961,7 +4080,7 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
             noise = stream.noise
         from ._reference_affine import build
         try:
-            model = build(cache.plan, noise, cache.random_rows, cache.reference)
+            model = build(cache.plan, noise, rows, cache.reference)
         except Exception:
             model = None
     if model is None:
@@ -4177,10 +4296,16 @@ class _DemShots:
         return first
 
 
+_NO_LOCK = contextlib.nullcontext()
+
+
 def _circuit_lock(circuit):
-    # The store and its materialized list use the same RLock.
-    operations = circuit.__dict__.get("operations")
-    return operations if type(operations) is _OperationStore else circuit._run_lock
+    # The store and its materialized list use the same RLock.  An object that is not a Circuit,
+    # which bc3bd5d ran as one when it had the fields Program reads, has no lock, as none had then.
+    operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(operations) is _OperationStore:
+        return operations
+    return _run_lock_of(circuit) if isinstance(circuit, Circuit) else _NO_LOCK
 
 
 @contextlib.contextmanager
@@ -4249,7 +4374,7 @@ class Program:
         if tableau is None:
             if isprime(circuit.dimension):
                 n, d = circuit.num_qudits, circuit.dimension
-                if type(n) is int and type(d) is int and n >= 0:
+                if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS:
                     # ExtendedTableau(n, d) and its copy, made when one of them is first read.
                     pending = PendingIdentity(n, d)
                     if type(self) is Program:
@@ -4284,7 +4409,7 @@ class Program:
             self.initial_tableau = pending
         else:
             tableau = self._stabilizer_tableau
-            if type(tableau) is ExtendedTableau and copyreg.dispatch_table.get(ExtendedTableau) is None:
+            if type(tableau) is ExtendedTableau and _tableau_prime.plain_copies():
                 # What copy.copy makes through ExtendedTableau.__copy__, without the calls.
                 initial = object.__new__(ExtendedTableau)
                 state = initial.__dict__
@@ -5162,11 +5287,12 @@ class Program:
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):
-        # the program's own, or the one kept for its circuit.
+        # the program's own, or the one kept for its circuit.  Its first use checks the reference
+        # shot's draws (see _FrameCache.draws_hold).
         cache = self._frame_cache
         if cache is None:
             cache = _shared_frame_cache(self.circuits)
-        if cache is not None and not cache.matches(self):
+        if cache is not None and not (cache.matches(self) and cache.draws_hold()):
             cache = None
         self._frame_cache = cache
         # Every mode checks the detector record references up front, before simulating anything.
@@ -5359,7 +5485,8 @@ class Program:
         """
         Runs the reference shot and prepares the frame simulator's `shots` shots (see _array_sampler).
         Keeps what it built as the program's _FrameCache: at the program's first call where its
-        initial tableau is the pending default one and the cache is estimated at most
+        initial tableau is the pending default one, its frame plan's arrays take at least
+        _FIRST_CALL_CACHE_MIN_PLAN_BYTES, and the cache is estimated at most
         _FIRST_CALL_CACHE_BYTES, else at a call on the circuits of the call before it.  Results
         and random draws are those of a call that keeps nothing.
         """
@@ -5373,13 +5500,20 @@ class Program:
             # than when this call's cache replaces it below: the call then reuses its memory instead
             # of growing the process by a second cache.  No cache changes a result.
             _SHARED_FRAME_CACHE[0] = None
-        # The states of `random` around the reference shot, which a cache keeps (see below).
-        state_before = random.getstate()
+        # The states of `random` around the reference shot, which a cache keeps (see below): taken
+        # only where this call may keep one, since random.getstate() copies 625 ints (about 10 us,
+        # a share of a small call's cost).  A first call keeps one only where its plan takes at
+        # least _FIRST_CALL_CACHE_MIN_PLAN_BYTES, which _frame_plan_bound bounds from above.
+        keep_states = (signature == self._frame_signature
+                       or store_circuit and _seen_last(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
+                       or _FIRST_CALL_CACHE_BYTES > 0
+                       and _frame_plan_bound(signature[1], size[0]) >= _FIRST_CALL_CACHE_MIN_PLAN_BYTES)
+        state_before = random.getstate() if keep_states else None
         fused = self._fused_reference(shots)
         if fused is not None:
             records, ir_array, detector_info, noise_model, plan, noise, reference = fused
             dimension = plan.dimension
-            state_after = random.getstate()
+            state_after = random.getstate() if keep_states else None
         else:
             noise = None
             self._tableau_noise_enabled = False
@@ -5387,7 +5521,7 @@ class Program:
                 records = self._simulate_tableau(SimulationOptions(shots=1), records=True)
             finally:
                 self._tableau_noise_enabled = True
-            state_after = random.getstate()
+            state_after = random.getstate() if keep_states else None
             if records is None:
                 reference_array = self._results_to_array(self.measurement_results)
                 max_rounds = reference_array.shape[1] if reference_array.ndim > 1 else 0
@@ -5408,10 +5542,11 @@ class Program:
                 [results[q][m][0].measurement_value % dimension
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                 dtype=np.int64)
-        # The call keeps what it built for the calls after it (see _FrameCache): a first call where the
-        # cache is estimated at most _FIRST_CALL_CACHE_BYTES (see _frame_cache_bytes), and any call
-        # on the circuits of the call before it, by identity and number of instructions.  A larger
-        # first call, or one after the circuits grew, keeps nothing, so it costs what it always did.
+        # The call keeps what it built for the calls after it (see _FrameCache): a first call whose
+        # plan's arrays take at least _FIRST_CALL_CACHE_MIN_PLAN_BYTES where the cache is estimated
+        # at most _FIRST_CALL_CACHE_BYTES (see _frame_cache_bytes), and any call on the circuits of
+        # the call before it, by identity and number of instructions.  A smaller or larger first
+        # call, or one after the circuits grew, keeps nothing, so it costs what it always did.
         # The cache of a program of one circuit held as a store is also kept for every program of
         # the circuit (see _shared_frame_cache); so is a larger one at a call of any program on that
         # circuit, unchanged in size since the last such call.
@@ -5419,7 +5554,7 @@ class Program:
         if store_circuit:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
         again = signature == self._frame_signature or share
-        if again or _FIRST_CALL_CACHE_BYTES > 0:
+        if keep_states and (again or _FIRST_CALL_CACHE_BYTES > 0):
             cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
                                           noise_model, plan, reference,
                                           limit=None if again else _FIRST_CALL_CACHE_BYTES)
@@ -5448,7 +5583,10 @@ class Program:
         native = _native()
         # A pending default tableau stays pending: the shot starts from a tableau made like it.
         initial = self._shot_initial()
-        if native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial):
+        # A generator that is not stock runs the reference shot in the gate loop, as _native_records
+        # does: the native loop keeps each draw as an int64.
+        if (native is None or not runner._NATIVE_RUN or not runner.TableauRunner.supports(initial)
+                or runner.stock_getrandbits(runner.measurement_outcome) is None):
             return None
         circuit = self.circuits[0]
         operations = compile_operations(circuit)
@@ -5563,36 +5701,35 @@ class Program:
                          reference, limit=None):
         """
         A _FrameCache of what _frame_shots built, or None where its model of the reference shot's
-        draws does not hold: a tableau other than the int64-free prime-dimension ExtendedTableau, a
-        current tableau of another size than the initial one, or draws that are not
-        random.choice(range(q)) once per random measurement, q being the dimension.  Also None
-        where `limit` is given (a first call) and the initial tableau is not the pending default
-        one, whose copy the cache would make, or _frame_cache_bytes estimates the cache above it.
+        draws does not hold: a tableau other than the int64-free prime-dimension ExtendedTableau, or
+        a current tableau of another size than the initial one.  Whether the draws are
+        random.choice(range(q)) once per random measurement, q being the dimension, is checked at
+        the cache's first use (see _FrameCache.draws_hold).  Also None where `limit` is given (a
+        first call) and the frame plan's arrays take less than _FIRST_CALL_CACHE_MIN_PLAN_BYTES,
+        the initial tableau is not the pending default one, whose copy the cache would make, or
+        _frame_cache_bytes estimates the cache above it.
         """
+        plan_bytes = None
+        if limit is not None:
+            plan_bytes = _frame_plan_bytes(plan)
+            if plan_bytes < _FIRST_CALL_CACHE_MIN_PLAN_BYTES:
+                return None
         initial = self._shot_initial()
-        pending = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+        pending = type(initial) is PendingIdentity and _tableau_prime.plain_copies()
         # A first call that keeps nothing leaves the program as the uncached call does: it checks
         # before self.initial_tableau, which would make a pending tableau that a copy hook then copies.
-        if limit is not None and (not pending or _frame_cache_bytes(plan, self.circuits) > limit):
+        if limit is not None and (not pending or _frame_cache_bytes(plan, self.circuits, plan_bytes) > limit):
             return None
         if not pending:
             initial = self.initial_tableau
         if type(initial) is not ExtendedTableau and not pending or (initial.num_qudits, initial.dimension) != size:
             return None
-        d = int(size[1])
         records = self.__dict__.get("_reference_records")
         if records is not None:
             draws = records.draws()
         else:
             draws = sum(1 for rounds in self._measurement_results for shots in rounds for result in shots
                         if not result.deterministic)
-        # A generator set to state_before: made without __init__, which would seed it from
-        # os.urandom first (about 15 us) for setstate to overwrite.
-        replay = random.Random.__new__(random.Random)
-        replay.setstate(state_before)
-        _choice_draws(replay, d, draws)
-        if replay.getstate() != state_after:
-            return None
         try:
             entries, fields, params, copies, plain, store_params = _FrameCache.snapshot_and_kind(self.circuits, True)
             # A deep copy of the initial tableau; the tableau a PendingIdentity stands for is made
@@ -5604,17 +5741,17 @@ class Program:
                             None if pending else (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))),
                             size, ir_array, detector_info, noise_model, plan, draws, state_before, reference, plain)
         cache.store_params = store_params
+        cache.state_after = state_after
         if pending:
             cache.pending_size = (initial.num_qudits, initial.dimension)
-        if records is not None and np.array_equal(records.slots, plan.record_qudit):
-            cache.random_rows = np.flatnonzero(~records.deterministic.astype(bool))
-        elif records is None:
+        if records is not None:
+            cache.record_flags = (records.slots, records.deterministic)
+        else:
             results = self._measurement_results
-            cache.random_rows = np.flatnonzero(np.array(
+            rows = np.flatnonzero(np.array(
                 [not results[q][m][0].deterministic
                  for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())], dtype=bool))
-        if cache.random_rows is not None and cache.random_rows.shape[0] != draws:
-            cache.random_rows = None
+            cache.random_rows = rows if rows.shape[0] == draws else None
         return cache
 
     def _cached_frame_shots(self, cache: _FrameCache, shots: int, detectors: bool) -> tuple:
@@ -5810,6 +5947,9 @@ class Program:
         # properties, and nothing in a shot replaces the objects.
         results = self._measurement_results
 
+        # Before the lazy single shot, which only runs with sdim._native: a shot count that is not an
+        # integer (1.0 == 1) raises TypeError there as in the shot loop below and at bc3bd5d.
+        shot_range = range(options.shots)
         if options.shots == 1 and not records and runner is not None:
             lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
@@ -5832,9 +5972,9 @@ class Program:
             length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
 
         # Iterate over each shot.
-        for shot in range(options.shots):
+        for shot in shot_range:
             initial = self._shot_initial()
-            fresh = type(initial) is PendingIdentity and copyreg.dispatch_table.get(ExtendedTableau) is None
+            fresh = type(initial) is PendingIdentity and _tableau_prime.plain_copies()
             if fresh:
                 # What the deep copy of the tableau it stands for is.
                 self.stabilizer_tableau = initial.make()
