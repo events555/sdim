@@ -768,6 +768,41 @@ def test_fused_reference_draws_with_getrandbits_as_with_draw(q, lazy, monkeypatc
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3])
+def test_fused_detector_entries_are_made_when_read(q, monkeypatch):
+    # An uncached frame call leaves the entries of a native detector batch unmade; the first read
+    # (or a copy) makes the eager build's list, which every later read and the copy share.
+    import sdim.program as program_module
+    fused, infos = program_module.Program._fused_reference, []
+
+    def spy(self, shots):
+        out = fused(self, shots)
+        if out is not None:
+            infos.append(out[2])
+        return out
+
+    monkeypatch.setattr(program_module.Program, "_fused_reference", spy)
+    monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
+    pending = 0
+    for seed in range(30):
+        circuit = _ir_circuit(q, 7000 * q + seed, plain=True)
+        infos.clear()
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_BATCH_MIN_DETECTORS", 1)   # a batch for every circuit
+            _frame_run(circuit, seed, 3)
+        eager = Program._build_ir([circuit], 3, sample_noise=False, num_qudits=circuit.num_qudits)[2]
+        for info in infos:
+            pending += type(vars(info)["detector_data"]) is program_module._PendingEntries
+            copied = copy.copy(info)
+            assert type(vars(info)["detector_data"]) is list
+            assert copied.detector_data is info.detector_data is info.detector_data
+            assert info.detector_data == eager.detector_data
+            assert ([type(x) for e in info.detector_data for x in e]
+                    == [type(x) for e in eager.detector_data for x in e])
+    assert pending >= 10
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 def test_fresh_default_tableau_is_the_copy_of_the_default(q):
     import sdim.program as program_module

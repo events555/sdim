@@ -83,14 +83,63 @@ MEASUREMENT_DTYPE = np.dtype([
 
 noise_gate_indices = {17, 18}
 
+
+class _PendingEntries(tuple):
+    """
+    (detector_entries, its arguments) of sdim._native for the entries of a batch of detectors
+    (see _detector_batch), which DetectorData.detector_data makes when it is first read.
+    """
+    __slots__ = ()
+
+    def make(self) -> list:
+        return self[0](*self[1:])
+
+
+_PENDING_ENTRIES_LOCK = RLock()
+
+
+class _DetectorEntries:
+    """
+    DetectorData.detector_data: the value set, kept in the instance's __dict__ under the field's
+    name.  A _PendingEntries value becomes its list on the first read, kept from then on, so every
+    reader (and ==, repr, copies and pickles, see DetectorData.__getstate__) sees the same list as
+    when it is made with the rest of the DetectorData.
+    """
+
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return None     # the field's default
+        state = obj.__dict__
+        value = state.get("detector_data")
+        if type(value) is _PendingEntries:
+            with _PENDING_ENTRIES_LOCK:
+                value = state["detector_data"]
+                if type(value) is _PendingEntries:
+                    value = state["detector_data"] = value.make()
+        return value
+
+    def __set__(self, obj, value):
+        obj.__dict__["detector_data"] = value
+
+    def __delete__(self, obj):
+        try:
+            del obj.__dict__["detector_data"]
+        except KeyError:
+            raise AttributeError("detector_data") from None
+
+
 # TODO: Clean up typing to expose the now hidden structure of detector_data
 @dataclass
 class DetectorData:
-    detector_data : np.ndarray | None = None # Format is (unique_detector_function_index, label, arguments, is_logical)
+    detector_data : np.ndarray | None = _DetectorEntries() # Format is (unique_detector_function_index, label, arguments, is_logical)
     detector_functions : list = None
     total_measurements : int = 1
     num_detector_events : int = 0
     num_logical_operators : int = 0
+
+    def __getstate__(self):
+        self.detector_data      # pending entries are made first: a copy or pickle holds the list
+        return self.__dict__
 
 @dataclass
 class DetectorResults:
@@ -1416,12 +1465,14 @@ def _add_detector_entry(instruction, seen_measurements: int, num_detectors: int,
 
 
 def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndarray, dimension: int,
-                     frame=None):
+                     frame=None, lazy: bool = False):
     """
     The DetectorData of Program._build_ir for the detectors and observables at detector_at of a
     store (store_ir's positions, with the measurements before each), in a batch or one by one.
     With `frame`, (dimension, measurement rows) of a frame plan, sdim._native also gives the
     linear rows of _DetectorProgram on them where it takes every detector (else None), last.
+    With `lazy`, the detector data of a native batch may be a _PendingEntries (see
+    _detector_batch), for a DetectorData to make when it is read.
     """
     record_templates, compiled_detectors = _detector_caches()
     if frame is not None and 0 < detector_at.shape[0] < _BATCH_MIN_DETECTORS:
@@ -1444,7 +1495,7 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
     if detector_at.shape[0] >= _BATCH_MIN_DETECTORS:
         ends, gate_ids = operations.block_arrays()[:2]
         batch = _detector_batch(operations, detector_at, np.repeat(gate_ids, np.diff(ends, prepend=0)),
-                                detector_seen, record_templates, compiled_detectors, dimension, 0)
+                                detector_seen, record_templates, compiled_detectors, dimension, 0, lazy)
     if batch is None:
         if detector_at.shape[0]:
             detector_groups = None
@@ -1479,7 +1530,10 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
                 num_logical_operators += 1
     else:
         entries, functions, groups, logical = batch
-        detector_data.extend(entries)
+        if type(entries) is _PendingEntries:
+            detector_data = entries
+        else:
+            detector_data.extend(entries)
         detector_list.extend(functions)
         detector_groups.extend(groups)
         detector_logical.append(logical)
@@ -1490,7 +1544,7 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
 
 
 def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra_shots: int, fast=None,
-                    frame=None, ir=True):
+                    frame=None, ir=True, lazy_entries=False):
     """
     Program._build_ir of one circuit held as a store, with lazy noise or without noise gates (the
     DEM's circuit without its noise gates): sdim._native builds the IR and the noise rows from the
@@ -1498,7 +1552,9 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     through Python.  None where the Python build takes the circuit.  `frame`, (dimension,
     measurement rows) of the frame plan of the IR, lets sdim._native make the linear rows of
     _DetectorProgram there too (see _store_detectors), which the detector data keeps for it.  With
-    ir false, the IR array (the first item) is None: for a caller that does not read it.
+    ir false, the IR array (the first item) is None: for a caller that does not read it.  With
+    lazy_entries, the entries of the detector data of a native batch are made when first read (see
+    _DetectorEntries): for a caller that may not read them.
     """
     if fast is None:
         fast = _store_ir(circuit, num_qudits, dimension)
@@ -1508,7 +1564,8 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
         return None         # noise to sample here
     ir_rows, noise_kind, noise_mode, noise_log_q, detector_at, detector_seen, seen_measurements, operations = fast
     (detector_data, detector_list, detector_groups, detector_logical, num_detector_events,
-     num_logical_operators, linear) = _store_detectors(operations, detector_at, detector_seen, dimension, frame)
+     num_logical_operators, linear) = _store_detectors(operations, detector_at, detector_seen, dimension, frame,
+                                                       lazy_entries)
     detection_info = DetectorData(
         detector_data=detector_data,
         detector_functions=detector_list,
@@ -1756,7 +1813,8 @@ def _detector_expressions(operations: list, positions: np.ndarray, labels: bool)
 
 
 def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarray, seen: np.ndarray,
-                    record_templates: dict, compiled_detectors: dict, dimension: int, base: int):
+                    record_templates: dict, compiled_detectors: dict, dimension: int, base: int,
+                    lazy: bool = False):
     """
     The detector_data entries of Program._build_ir for the DETECTOR and LOGICAL_OBSERVABLE
     instructions at `positions` of `operations`, `seen` being the number of records before each,
@@ -1769,6 +1827,7 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         tuple: The entries (base + k, label, arguments, is_logical), the function of
             each, the groups (function, positions among these detectors, (detectors, arguments)
             int64 array) of the detectors of each function, and whether each is an observable.
+            With `lazy`, the entries sdim._native makes are a _PendingEntries that makes them.
     """
     native = _detector_expressions(operations, positions, True)
     if native is not None:
@@ -1858,8 +1917,9 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         from ._backend import _native
         if full is None:
             full = padded[expression_of] + offsets[:, None]
-        entries = _native().detector_entries(np.ascontiguousarray(full), lengths, labels,
-                                             np.ascontiguousarray(logical), base)
+        entries = (_native().detector_entries, np.ascontiguousarray(full), lengths, labels,
+                   np.ascontiguousarray(logical), base)
+        entries = _PendingEntries(entries) if lazy else entries[0](*entries[1:])
         return entries, functions, groups, logical
     if lengths is None:
         arguments_of = full.tolist()
@@ -5288,8 +5348,10 @@ class Program:
         self._tableau_noise_enabled = True
         frame = (int(d), out[10]) if _NATIVE_FRAME_DETECTORS else None
         # No IR array: the plan above is made without it, and a frame cache does not read it.
+        # Nor are the detector entries made until read: no frame call reads them (_DetectorProgram
+        # takes the linear rows or the groups).
         ir_array, _, detector_info, noise_model = _store_build_ir(circuit, n, circuit.dimension, True, shots, fast,
-                                                                  frame, ir=False)
+                                                                  frame, ir=False, lazy_entries=True)
         plan = _FramePlan(int(d), int(n), int(shots), gate_ids, *out)
         if z_used is not None:
             # _FrameStream's block size, from what sdim._native saw of zf and z_live0.

@@ -419,6 +419,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     every uncached unrotated d = 17 call does) no longer builds them twice. The replies and the
     final setup are unchanged. Evidence: the existing bounded-versus-exact rate test (600 cases,
     q = 2 and 3) still passes.
+  - The fused native path keeps the native detector batch's entry list (`DetectorData.detector_data`)
+    unmade: the frame sampler reads only the batch's linear rows, so the list of `(index, label,
+    args, is_logical)` tuples is made the first time anything reads the field (or copies the
+    `DetectorData`), from the same arrays and with the same function as the eager build, under a
+    lock so concurrent first reads share one list. Evidence: a test runs uncached calls at q = 2
+    and 3 with a batch for every circuit, checks that the field is pending until read and that
+    the read, copies and later reads share one list equal (values and types) to the eager build's.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
