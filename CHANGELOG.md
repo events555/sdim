@@ -183,6 +183,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Known behaviour: for a shot count of 2**63 or more, which no array can hold, the frame samplers
+  (`sample_detectors`, `sample_measurements`, `iter_detectors`, `iter_measurements`) raise an
+  exception whose type depends on whether the numba kernel that seeds the noise has already been
+  compiled in the process (in a fresh process ValueError, OverflowError or numba's TypingError,
+  depending on the sampler and the count; after any ordinary call, OverflowError "int too big to
+  convert").  This predates the extension and is identical with and without it, after the same
+  draws: with the extension, such a call in a process whose ordinary calls have not yet seeded the
+  noise runs, in the calling thread, as without the extension, and afterwards it raises that
+  OverflowError (before, the extension raised OverflowError or a nanobind TypeError in a fresh process).
+
 - `sample_measurements(method="tableau")` now copies a custom initial tableau once per shot,
   just like `simulate()`, even when the compiled runner declines the tableau. A copy hook no
   longer consumes extra randomness or raises one shot early.

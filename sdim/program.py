@@ -20,6 +20,7 @@ from itertools import product, repeat
 from ._primes import isprime
 from numba import prange
 from numba.core import types
+from numba.core.dispatcher import Dispatcher
 from numba.typed import Dict
 import numpy as np
 import ast
@@ -642,13 +643,21 @@ def _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
             next_hit[k] = _rng_next_hit(rng, log_q[k], before_first, shots)
 
 
+# A successful native seed stands in for the JIT's first int64 specialisation, process-wide.
+# Only counts outside int64 can observe the difference (see Program._array_sampler).
+_native_seeded_int64 = False
+
+
 def _seed_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
     """_init_sampled_noise, by sdim._native's init_sampled_noise where it takes the arrays (the same numbers)."""
+    global _native_seeded_int64
     native = _backend._native()
     init = None if native is None else getattr(native, "init_sampled_noise", None)
     if init is None or init(rng, int(seed), modes, log_q, shots, next_hit,
                             _sdim_module("frame_packed")._draw_constants()) is None:
         _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit)
+    elif not _native_seeded_int64 and isinstance(_init_sampled_noise, Dispatcher):
+        _native_seeded_int64 = True
 
 
 @_kernel
@@ -3276,6 +3285,10 @@ def _bit_packed_compute(compute, widths):
     return packed_compute
 
 
+# The first shot count that no int64 holds (see Program._array_sampler).
+_BEYOND_INT64 = 2 ** 63
+
+
 class _ArraySampler:
     """
     Returns the rows of a call's shots in order, `take(count)` at a time, for the array samplers.
@@ -3340,6 +3353,13 @@ class _ArraySampler:
         while self.returned < self.shots:
             outs = self.take(min(chunk_size, self.shots - self.returned))
             yield outs if len(outs) > 1 else outs[0]
+
+
+class _FallbackArraySampler(_ArraySampler):
+    def take(self, count: int) -> tuple:
+        # Iterators take their first chunk after setup, possibly on another thread.
+        with _backend._without_native():
+            return super().take(count)
 
 
 @dataclass
@@ -4921,16 +4941,22 @@ class Program:
 
     def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False) -> _ArraySampler:
         # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
-        shared_instruction_fields = _backend.shared_instruction_fields
-        with shared_instruction_fields():
-            return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed)
+        with _backend.shared_instruction_fields():
+            shots = operator.index(shots)
+            if shots < _BEYOND_INT64 or _native_seeded_int64:
+                return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed)
+            # Without an earlier signed specialisation (or with the JIT off), numba can
+            # accept an unsigned count and fail later. Let the fallback decide where and how.
+            with _backend._without_native():
+                return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
+                                                 _FallbackArraySampler)
 
-    def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool) -> _ArraySampler:
+    def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool,
+                             sampler_type=_ArraySampler) -> _ArraySampler:
         """
         Checks the arguments of the array samplers, runs the reference shot and prepares the
         noisy shots, with the random draws of `simulate(shots=shots + 1)` up to its frame run.
         """
-        shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
         if chunk_size is not None:
@@ -5018,7 +5044,7 @@ class Program:
             chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, alignment)
         else:
             piece = min(piece, max(alignment, chunk_size // alignment * alignment))
-        sampler = _ArraySampler(source, compute, widths, dtype, piece)
+        sampler = sampler_type(source, compute, widths, dtype, piece)
         sampler.chunk_size = chunk_size
         return sampler
 
