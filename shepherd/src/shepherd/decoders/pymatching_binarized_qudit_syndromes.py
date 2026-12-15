@@ -280,31 +280,61 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # "disallow" above refuses a second edge on the same pair, so the lookup is unique.
         edge_u = np.ascontiguousarray(self.edge_u, dtype=np.int64)
         edge_v = np.ascontiguousarray(self.edge_v, dtype=np.int64)
-        inner = np.flatnonzero(edge_v >= 0)
-        ends = np.concatenate([edge_u, edge_v[inner]])
-        order = np.argsort(ends, kind="stable")
-        adj_start = np.zeros(self.num_detectors + 1, dtype=np.int64)
-        np.cumsum(np.bincount(ends, minlength=self.num_detectors), out=adj_start[1:])
-        # Coefficients reduced mod d (the same residues as the stored ones, so every product in
-        # the kernel is below d**2 < 2**62), and each edge's inverse coefficient at both ends, 0
-        # where there is none (the boundary end, or a coefficient that shares a factor with d).
-        coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
-        coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
+        lift = self._native_lift(edge_u, edge_v)
+        if lift is None:
+            inner = np.flatnonzero(edge_v >= 0)
+            ends = np.concatenate([edge_u, edge_v[inner]])
+            order = np.argsort(ends, kind="stable")
+            adj_start = np.zeros(self.num_detectors + 1, dtype=np.int64)
+            np.cumsum(np.bincount(ends, minlength=self.num_detectors), out=adj_start[1:])
+            # Coefficients reduced mod d (the same residues as the stored ones, so every product
+            # in the kernel is below d**2 < 2**62), and each edge's inverse coefficient at both
+            # ends, 0 where there is none (the boundary end, or a coefficient that shares a
+            # factor with d).
+            coef_u = np.ascontiguousarray(np.asarray(self.edge_cu, dtype=np.int64) % d)
+            coef_v = np.ascontiguousarray(np.asarray(self.edge_cv, dtype=np.int64) % d)
+            lift = (adj_start, np.concatenate([edge_v, edge_u[inner]])[order],
+                    np.concatenate([np.arange(len(edge_u), dtype=np.int64), inner])[order],
+                    coef_u, coef_v, _inverses_of(coef_u, d), _inverses_of(coef_v, d),
+                    np.ascontiguousarray(
+                        np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d))
         # Every array is finished before any is published, and all are published by one
         # dict update, so a thread that reads them sees none of them or all of them, complete.
+        adj_start, adj_other, adj_edge, coef_u, coef_v, inv_u, inv_v, obs = lift
         self.__dict__.update({
-            "_adj_other": np.concatenate([edge_v, edge_u[inner]])[order],
-            "_adj_edge": np.concatenate([np.arange(len(edge_u), dtype=np.int64), inner])[order],
+            "_adj_other": adj_other,
+            "_adj_edge": adj_edge,
             "_adj_start": adj_start,
             "_edge_u": edge_u,
             "_edge_v": edge_v,
             "_coef_u": coef_u,
             "_coef_v": coef_v,
-            "_inv_u": _inverses_of(coef_u, d),
-            "_inv_v": _inverses_of(coef_v, d),
-            "_obs": np.ascontiguousarray(
-                np.asarray(self.edge_obs, dtype=np.int64).reshape(len(edge_u), self.num_observables) % d),
+            "_inv_u": inv_u,
+            "_inv_v": inv_v,
+            "_obs": obs,
         })
+
+    def _native_lift(self, edge_u: np.ndarray, edge_v: np.ndarray):
+        """
+        `_build_lift`'s arrays after edge_u and edge_v (contiguous int64) from sdim's native module
+        (`decode_lift`, the same values), or None: no such kernel, arguments it does not take, or
+        an edge with an end out of range, which the NumPy steps refuse as before.
+        """
+        native = _native_lift()
+        d, nd, no = self.dimension, self.num_detectors, self.num_observables
+        cu, cv, obs = self.edge_cu, self.edge_cv, self.edge_obs
+        m = len(edge_u)
+        if (native is None or type(d) is not int or not 0 < d < 1 << 63 or type(nd) is not int
+                or not 0 <= nd < 1 << 62 or type(no) is not int or not 0 <= no < 1 << 62
+                or edge_u.ndim != 1 or edge_v.shape != (m,)
+                or not all(isinstance(a, np.ndarray) and a.dtype == np.int64 and a.flags.c_contiguous
+                           for a in (cu, cv, obs))
+                or cu.shape != (m,) or cv.shape != (m,) or obs.size != m * no):
+            return None
+        found = native(nd, d, edge_u, edge_v, cu, cv, obs.reshape(-1))
+        if found is None:
+            return None
+        return found[:7] + (found[7].reshape(m, no),)
 
     @staticmethod
     def _key(u: int, v: int) -> tuple[int, int]:
@@ -1246,6 +1276,11 @@ def _native_certify():
 def _native_inverses():
     """`_inverses` in sdim's native module (`decode_inverses`, for d >= 1), or None."""
     return getattr(_sdim_native(), "decode_inverses", None)
+
+
+def _native_lift():
+    """`_build_lift`'s NumPy steps in sdim's native module (`decode_lift`, for d >= 1), or None."""
+    return getattr(_sdim_native(), "decode_lift", None)
 
 
 def _native_tables() -> bool:

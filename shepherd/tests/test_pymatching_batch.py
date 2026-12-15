@@ -517,7 +517,7 @@ def numba_kernels():
     """`_certify` and the decoder with numba's kernels alone, as without sdim's native module."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(_certify, "_native", lambda name: None)
-        for name in ("_native_presolve", "_native_certify", "_native_inverses"):
+        for name in ("_native_presolve", "_native_certify", "_native_inverses", "_native_lift"):
             patch.setattr(_decoders, name, lambda: None)
         yield
 
@@ -755,6 +755,146 @@ def test_native_inverses_give_numba_inverses(d):
                              [-1, -d + 1, 2 ** 63 - 1, -2 ** 63]]).astype(np.int64)
     assert_identical(kernels["decode_inverses"](values, d), _decoders._inverses(values, d), str(d))
     assert_identical(_decoders._inverses_of(values, d), _decoders._inverses(values, d), str(d))
+
+
+def lift_outcomes(compiled) -> tuple:
+    """
+    `_build_lift`'s arrays (in `_LIFT` order) of compiled with sdim's `decode_lift` and with NumPy
+    alone, or the exception (type and message) each raises, and whether `decode_lift` gave them.
+    """
+    found, used = [], []
+    real = _decoders._native_lift()
+
+    def spy(*args):
+        made = real(*args)
+        used.append(made is not None)
+        return made
+
+    for native in (True, False):
+        for name in _decoders._LIFT:
+            compiled.__dict__.pop(name, None)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(_decoders, "_native_lift", (lambda: spy) if native else (lambda: None))
+            try:
+                with np.errstate(all="ignore"):
+                    compiled._build_lift()
+                found.append(tuple(compiled.__dict__[name] for name in _decoders._LIFT))
+            except Exception as error:      # noqa: BLE001 - the type and message are what is compared
+                found.append((type(error), str(error)))
+    return found[0], found[1], used == [True]
+
+
+def unbuilt_decoder(d, nd, no, u, cu, v, cv, obs):
+    """A CompiledMatchingDecoder with only the fields `_build_lift` reads (no PyMatching graph)."""
+    compiled = object.__new__(_decoders.CompiledMatchingDecoder)
+    compiled.__dict__.update(dimension=d, num_detectors=nd, num_observables=no, edge_u=u, edge_cu=cu, edge_v=v,
+                             edge_cv=cv, edge_obs=obs)
+    return compiled
+
+
+LIFT_KINDS = ("random", "empty", "no-edges", "single", "boundary-only", "far-boundary", "isolated", "parallel",
+              "self-loops", "unreduced", "no-observables", "65-observables")
+
+
+def random_lift(kind: str, d: int, seed: int):
+    """An unbuilt decoder of the given kind for `lift_outcomes`, its residues below d."""
+    rng = np.random.default_rng(seed)
+    nd = {"empty": 0, "single": 1}.get(kind, int(rng.integers(2, 40)))
+    m = 0 if kind in ("empty", "no-edges") else int(rng.integers(1, 120))
+    no = {"no-observables": 0, "65-observables": 65}.get(kind, int(rng.integers(1, 5)))
+    top = nd // 2 if kind == "isolated" else nd
+    u = rng.integers(0, max(top, 1), size=m)
+    v = rng.integers(-1, max(top, 1), size=m)
+    if kind in ("boundary-only", "single"):
+        v[:] = -1
+    elif kind == "far-boundary":
+        far = rng.random(m) < 0.5
+        v[far] = -rng.integers(2, 2 ** 62, size=int(far.sum()))
+        v[::3] = -(2 ** 63)
+    elif kind == "self-loops":
+        v[::2] = u[::2]
+    elif kind == "parallel":
+        u, v = np.repeat(u, 2), np.repeat(v, 2)
+        m *= 2
+    if kind == "unreduced":
+        cu, cv = (rng.integers(-2 ** 63, 2 ** 63 - 1, size=m, endpoint=True) for _ in range(2))
+        obs = rng.integers(-2 ** 63, 2 ** 63 - 1, size=(m, no), endpoint=True)
+    else:
+        cu, cv = (rng.integers(0, d, size=m) for _ in range(2))
+        obs = rng.integers(0, d, size=(m, no))
+    return unbuilt_decoder(d, nd, no, u, cu, v, cv, obs)
+
+
+@pytest.mark.parametrize("d", [1, 2, 3, 4, 6, 9, 1024, 1025, 65537, 2 ** 61 - 1, 2 ** 63 - 1])
+def test_native_lift_gives_numpy_lift(d):
+    """
+    `_build_lift` with sdim's `decode_lift` against its NumPy steps, on random edges of every kind
+    (no edges, no detectors, boundary-only, boundaries below -1, isolated detectors, parallel
+    edges, self-loops, unreduced coefficients, no or 65 observables): the same arrays, and the
+    native kernel is the one that made them.
+    """
+    if _decoders._native_lift() is None:
+        pytest.skip("sdim._native has no decode_lift")
+    for kind in LIFT_KINDS:
+        for seed in range(3):
+            native, numpy, used = lift_outcomes(random_lift(kind, d, seed))
+            assert_identical(native, numpy, f"{kind} seed {seed}")
+            assert used, (kind, seed)
+
+
+@pytest.mark.parametrize("case", ["repetition-3-2", "rotated-5-2", "rotated-5-2-dep1", "unrotated-3-3", "rotated-3-5",
+                                  "hand-repetition-3", "hand-surface-2"])
+def test_native_lift_of_built_decoders(case):
+    """`decode_lift` against NumPy on the decoders of benchmarks/compare and hand-built ones."""
+    if _decoders._native_lift() is None:
+        pytest.skip("sdim._native has no decode_lift")
+    if case.startswith("hand"):
+        _, code, q = case.split("-")
+        compiled = hand_built(code, int(q), seed=4)
+    else:
+        name, L, q, *noise = case.split("-")
+        family = "repetition" if name == "repetition" else "surface"
+        compiled = compare_decoder(family, name != "unrotated", int(L), int(q), (noise or ["dep"])[0], 0.01)[0]
+    native, numpy, used = lift_outcomes(compiled)
+    assert_identical(native, numpy, case)
+    assert used, case
+
+
+def test_native_lift_refuses_and_skips_as_numpy_does():
+    """
+    Edges with an end out of range raise the NumPy steps' exception either way, and fields
+    `decode_lift` does not take (lists, other dtypes, strided or misshapen arrays, a NumPy int
+    dimension) give the NumPy steps' arrays.
+    """
+    if _decoders._native_lift() is None:
+        pytest.skip("sdim._native has no decode_lift")
+    good = random_lift("random", 3, 9)
+    f = good.__dict__
+    m = len(f["edge_u"])
+
+    def variant(**changes):
+        return unbuilt_decoder(**{"d": f["dimension"], "nd": f["num_detectors"], "no": f["num_observables"],
+                                  "u": f["edge_u"], "cu": f["edge_cu"], "v": f["edge_v"], "cv": f["edge_cv"],
+                                  "obs": f["edge_obs"], **changes})
+
+    bad_u, big_u, big_v = f["edge_u"].copy(), f["edge_u"].copy(), f["edge_v"].copy()
+    bad_u[3], big_u[5], big_v[7] = -1, f["num_detectors"], f["num_detectors"]
+    for where, compiled in (("u < 0", variant(u=bad_u)), ("u = nd", variant(u=big_u)), ("v = nd", variant(v=big_v))):
+        native, numpy, used = lift_outcomes(compiled)
+        assert isinstance(numpy[0], type) and issubclass(numpy[0], Exception), (where, numpy)
+        assert native == numpy, where
+    others = {"list ends": (variant(u=f["edge_u"].tolist(), v=f["edge_v"].astype(np.int32)), True),
+              "flat obs": (variant(obs=f["edge_obs"].reshape(-1)), True),
+              "list fields": (variant(cu=f["edge_cu"].tolist(), obs=f["edge_obs"].tolist()), False),
+              "int32": (variant(cu=f["edge_cu"].astype(np.int32), obs=f["edge_obs"].astype(np.int8)), False),
+              "strided": (variant(cv=np.repeat(f["edge_cv"], 2)[::2]), False),
+              "fortran obs": (variant(obs=np.asfortranarray(f["edge_obs"])), False),
+              "numpy d": (variant(d=np.int64(3)), False),
+              "short cu": (variant(cu=f["edge_cu"][: m - 1]), False)}
+    for where, (compiled, native_used) in others.items():
+        native, numpy, used = lift_outcomes(compiled)
+        assert_identical(native, numpy, where)
+        assert used == native_used, where
 
 
 @pytest.mark.parametrize("case", ["repetition-3", "repetition-11", "rotated-5", "rotated-5-dep1", "unrotated-5"])
