@@ -124,14 +124,14 @@ test-command = [
 ]
 
 [[tool.cibuildwheel.overrides]]
-# On macOS and Windows the fingerprints still differ from Linux in the last bits of probabilities
-# that sdim.dem computes with the C library's log1p, expm1, log and pow. The open fixes:
+# The fingerprints differed from Linux on macOS and Windows in the last bits of probabilities that
+# sdim.dem computed with the C library's log1p, expm1, log and pow. The fixes are merged:
 # test-wp7-xplat-exact-merge (merges of probabilities, line probabilities of rank 2 and more),
 # test-wp7-xplat-class-split (the class split of Pauli tables), test-wp7-xplat-det-log (the
-# logarithm of the geometric skips of the samplers) and test-wp7-xplat-text-io. Until the last
-# of them is merged the check runs and uploads its values there but does not fail the job; the
-# commit that merges it drops --no-fail.
-select = "cp313-macosx_* cp313-win_amd64"
+# logarithm of the geometric skips of the samplers) and test-wp7-xplat-text-io. macOS therefore
+# runs the failing check of the cp313-* override above. On Windows the check still runs and
+# uploads its values without failing the job, until the commit that drops this override.
+select = "cp313-win_amd64"
 test-command = [
     'python -P -c "import sdim._backend as b; print(b.report())"',
     "python -m pip install --no-deps {project}/shepherd",
