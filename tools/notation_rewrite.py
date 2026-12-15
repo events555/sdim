@@ -619,9 +619,23 @@ def anchor_references(root: str, anchors: list[tuple[str, str, str]]) -> list[st
 def add_changelog_entry(text: str, md: bool, py: bool) -> str:
     """Add the entry (Markdown pass) and its Python sentence (Python pass) to CHANGELOG.md."""
     if md and MARKER not in text:
-        head = "## Unreleased\n\n"
-        i = text.index(head) + len(head)
-        text = text[:i] + CHANGELOG_ENTRY + text[i:]
+        # The entries run oldest first. The entry goes at the top of "Unreleased" or, once a
+        # release script has renamed that to "## [x.y.z] - date", of the last release.
+        heads = list(re.finditer(r"^## (?:Unreleased|\[\d+\.\d+\.\d+[^\]\n]*\] - \d{4}-\d{2}-\d{2})\n\n",
+                                 text, re.M))
+        if not heads:
+            raise SystemExit("CHANGELOG.md has no '## Unreleased' or '## [x.y.z] - date' section")
+        unreleased = [m for m in heads if m.group(0).startswith("## Unreleased")]
+        i = (unreleased[0] if unreleased else heads[-1]).end()
+        # After the section's introductory paragraphs, before its first entry: an entry put
+        # directly above a paragraph would swallow it as a lazy continuation line.
+        while i < len(text) and not text.startswith(("- ", "#"), i):
+            j = text.find("\n\n", i)
+            if j < 0:
+                break
+            i = j + 2
+        entry = CHANGELOG_ENTRY if text.startswith("- ", i) else CHANGELOG_ENTRY + "\n"
+        text = text[:i] + entry + text[i:]
     if py and PY_MARKER not in text:
         lines = text.splitlines(keepends=True)
         i = next(k for k, ln in enumerate(lines) if MARKER in ln) + 1
@@ -961,9 +975,9 @@ RULES.update({
     "sdim/program.py": [
         Rule("q in the measurements example is an index, not the modulus",
              contains="If column r measures qudit q", action=OLD,
+             # Same number of lines, so the line numbers of the code below do not move.
              subs=(("If column r measures qudit q, and m earlier columns measure q, then",
-                    "In the example below, `q` is a qudit index. If column r measures qudit `q`,\n"
-                    "        and m earlier columns measure `q`, then"),)),
+                    "If column r measures qudit index q, and m earlier columns measure q, then"),)),
     ],
     "tests/test_circuit_io.py": [
         Rule("`d <dimension>` is the file format's line", contains="Older versions wrote d <dimension>",
@@ -1164,6 +1178,27 @@ _ack("tests/test_magic_dem.py", "No cost in d: export, text, parse and lines")
 _ack("tests/test_magic_model.py", "No cost in d: the model of a distance")
 _ack("tests/test_magic_sampler.py", "The packed sampler of a noisy memory with a T layer")
 _ack("tests/test_t_gates.py", "A circuit of 30,450 gates")
+
+
+# Added by the b13 to b17 streams (absent on b12a and earlier heads).
+# Dated run records and reviews keep the notation of their time, like past CHANGELOG entries:
+# they quote benchmark keys, section letters ("(d) correctness cross-checks") and logs.
+EXCLUDE.update({
+    "benchmarks/compare/review/*": "dated fairness review and its scripts (notation of their time)",
+    "benchmarks/sanitize/RESULTS-*.md": "dated sanitizer run records",
+    "benchmarks/xplat/*/RESULTS-*.md": "dated platform run records",
+    "benchmarks/xplat/pymatrix/reports/*": "dated Python-matrix run records",
+    "benchmarks/xplat/macos/TRIAGE.md": "dated macOS triage record",
+})
+LITERALS["benchmarks/sanitize/b12m/public_probe.py"] = ("draw(d)",)
+for _path, _contains, _literal, _why in (
+    ("sdim/dem.py", "NumPy integers and 0-d arrays, which lack", "0-d arrays", "0-d is zero-dimensional"),
+    ("sdim/dem.py", "a NumPy integer or 0-d array", "0-d array", "0-d is zero-dimensional"),
+    ("tests/test_exact_merge.py", "NumPy integers and 0-d arrays merge", "0-d arrays", "0-d is zero-dimensional"),
+    ("sdim/program.py", "generator state as draw(d)", "draw(d)", "draw(d) is the literal call"),
+    ("tests/test_native_first_call.py", "generator state as with draw(d)", "draw(d)", "draw(d) is the literal call"),
+):
+    RULES.setdefault(_path, []).append(Rule(_why, contains=_contains, protect=(_literal,), optional=True))
 
 
 if __name__ == "__main__":
