@@ -18,23 +18,19 @@ def _after_fork_child():
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork_child)
 
-# Whether numba's registries may lack the overloads `_jit` registers (`_jit_words`): numba loads
-# them when a compile starts, and a compile that reaches a kernel here can import `_jit` midway.
-_registries_pending = True
-
 
 def _refresh_registries():
     # Numba reaches a kernel here through __getattr__ while it compiles a caller (types it, or
-    # inlines it into an outside @njit), holding its compiler lock. The caller's contexts were
-    # loaded before `_jit` registered its overloads, so load them now, once. Contexts exist whenever
-    # a compile or cache load holds the lock, so this makes none that would not be made anyway.
-    global _registries_pending
+    # inlines it into an outside @njit), holding its compiler lock. Making the kernel can register
+    # overloads midway through that compile (importing `_jit` registers `_jit_words`; shepherd's
+    # first kernel registers `_certify`'s), after the caller's contexts were loaded, so load them
+    # now. Contexts exist whenever a compile or cache load holds the lock, so this makes none that
+    # would not be made anyway.
     from numba.core.compiler_lock import global_compiler_lock
     if global_compiler_lock.is_locked():
         from numba.core.registry import cpu_target
         cpu_target.typing_context.refresh()
         cpu_target.target_context.refresh()
-        _registries_pending = False
 
 
 def _resolution_lock(jit):
@@ -114,8 +110,9 @@ class _Kernel:
         # Includes _numba_type_ when another kernel references this one.
         if name.startswith("__"):
             raise AttributeError(name)
+        fresh = self._dispatcher is None
         dispatcher = self.resolve()
-        if _registries_pending:
+        if fresh:
             _refresh_registries()
         return getattr(dispatcher, name)
 

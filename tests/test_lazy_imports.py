@@ -80,6 +80,31 @@ def test_an_outside_njit_can_inline_a_kernel_before_any_kernel_is_made():
     assert lines == ["False", "True"]
 
 
+def test_an_outside_njit_sees_overloads_each_new_kernel_registers():
+    # As shepherd's first kernel registers _certify's overload: a kernel whose making registers an
+    # overload, inlined into an outside @njit after another outside @njit already made a kernel.
+    lines = _run("\n".join([
+        "import numba, numpy as np",
+        "from numba.extending import overload",
+        "import sdim.dem_fast as fm",
+        "from sdim import _lazy_jit",
+        "r = np.uint64(3 << 61)",
+        "print(numba.njit(lambda r: fm._log_unit(r))(r) == fm._log_unit.__wrapped__(r))",
+        "def helper(x):",
+        "    return x + 1",
+        "class Kernel(_lazy_jit._Kernel):",
+        "    def resolve(self):",
+        "        if self._dispatcher is None:",
+        "            overload(helper)(lambda x: lambda x: x + 1)",
+        "        return super().resolve()",
+        "def twice(x):",
+        "    return 2 * helper(x)",
+        "twice = Kernel(twice, {'inline': 'always'}, False)",
+        "print(numba.njit(lambda x: twice(x))(3))",
+    ]))
+    assert lines == ["True", "8"]
+
+
 def test_concurrent_first_import_and_first_kernel():
     _run("""
 import sys
