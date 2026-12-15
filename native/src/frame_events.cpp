@@ -424,14 +424,14 @@ public:
                 }
                 int64_t off = table_offset.data()[k], size = table_size.data()[k];
                 if (off < 0 || size < 1 ||
-                    off + size > static_cast<int64_t>(table_cdf.shape(0)) ||
-                    off + size > static_cast<int64_t>(table_exponents.shape(0))) {
+                    off > static_cast<int64_t>(table_cdf.shape(0)) - size ||
+                    off > static_cast<int64_t>(table_exponents.shape(0)) - size) {
                     throw nb::value_error("EventRunner: a gate's table is out of range");
                 }
             }
             if (r.mode == kPerShot) {
                 if (k >= static_cast<int64_t>(cdf_offset.shape(0)) || cdf_len < 1 || cdf_offset.data()[k] < 0 ||
-                    cdf_offset.data()[k] + cdf_len > static_cast<int64_t>(cdf_data.shape(0))) {
+                    cdf_offset.data()[k] > static_cast<int64_t>(cdf_data.shape(0)) - cdf_len) {
                     throw nb::value_error("EventRunner: a gate's distribution is out of range");
                 }
             }
