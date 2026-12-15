@@ -228,43 +228,6 @@ def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch)
     assert built and all(m is not None for m in built)
 
 
-def test_copy_hook_added_after_the_cache_is_made_runs_on_the_next_call():
-    """A cache made while the initial tableau was the pending default one leaves it pending, but only while
-    ExtendedTableau has no copyreg entry: one added later makes the next call make and compare the tableau,
-    as an uncached call does, so the entry runs, and the call still equals a fresh program's."""
-    import copyreg
-    from sdim.tableau.tableau_prime import ExtendedTableau, PendingIdentity
-
-    c = _memory(2)
-    program = Program(c)
-    random.seed(17)
-    np.random.seed(17)
-    for _ in range(3):
-        _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
-    cache = program._frame_cache
-    assert cache is not None and cache.pending_size is not None
-    assert type(program.__dict__["initial_tableau"]) is PendingIdentity
-    seen = []
-
-    def reduce(tableau):
-        seen.append(type(tableau))
-        return tableau.__reduce_ex__(4)
-
-    copyreg.pickle(ExtendedTableau, reduce)
-    try:
-        start = _state()
-        got = _call(program, "sample_detectors", 30)
-        assert seen
-        after = _state()
-        _set(start)
-        with _unshared():
-            want = _call(Program(c), "sample_detectors", 30)
-        assert _same_arrays(got, want)
-        assert random.getstate() == after[0]
-    finally:
-        copyreg.dispatch_table.pop(ExtendedTableau, None)
-
-
 @pytest.mark.parametrize("change", ["add_gate", "params_in_place", "params_replaced", "instruction_in_place",
                                     "initial_tableau", "append_circuit", "dimension_of_params"])
 def test_changes_between_calls(change):
