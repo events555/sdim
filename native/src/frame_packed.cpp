@@ -1065,7 +1065,9 @@ void packed_apply2(const int64_t* op, const int64_t* qa, const int64_t* qb, cons
 // once and never writes them afterwards, as PackedDraw2 already keeps its own copy of the layout's
 // draw_fill and draw_arg.  Made only when every index fits 32 bits and the noise gates' kinds rise
 // strictly with the op (the plans sdim makes); otherwise `usable` is false and packed_run2 checks
-// and follows the arrays themselves, as before.
+// and follows the arrays themselves, as before.  A first run of a plan and layout within one
+// super-block only marks them (`pending`): a drawer that runs once, as an uncached call's does,
+// never pays for the ops.
 struct ApplyOps {
     static constexpr int kArrays = 9;
     struct Op {
@@ -1081,6 +1083,7 @@ struct ApplyOps {
     const void* data[kArrays] = {};
     size_t len[kArrays] = {};
     bool usable = false;
+    bool pending = false;       // a mark of the arrays only, without ops
     std::vector<Op> ops;        // the ops 5 to 16 that change a row, in op order
     std::vector<uint32_t> at;   // the op index of ops[j]
     std::vector<Noise> noise;   // by kind
@@ -1095,9 +1098,10 @@ struct ApplyOps {
         return true;
     }
 
-    // Null where an array is not an exact ndarray (not kept), else the ops, usable or not.
+    // Null where an array is not an exact ndarray (not kept), else the mark of the arrays (`pending`,
+    // with `mark`) or the ops, usable or not.
     static std::shared_ptr<const ApplyOps> make(const nb::object* objects, const HeldView* const* v,
-                                                size_t n_kinds) {
+                                                size_t n_kinds, bool mark = false) {
         if (!fast_layout()) return nullptr;
         PyTypeObject* array_type = numpy_out_detail::numpy().array_type;
         for (int i = 0; i < kArrays; ++i)
@@ -1108,7 +1112,9 @@ struct ApplyOps {
             made->data[i] = v[i]->data;
             made->len[i] = v[i]->n();
         }
-        if (made->fill(v, n_kinds)) {
+        if (mark) {
+            made->pending = true;
+        } else if (made->fill(v, n_kinds)) {
             made->usable = true;
         } else {
             made->ops = {};
@@ -1386,13 +1392,16 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
     const int64_t* op = pv[0].p<int64_t>();
     const int64_t *qa = pv[1].p<int64_t>(), *qb = pv[2].p<int64_t>(), *pa = pv[3].p<int64_t>();
     const int64_t *zf = pv[4].p<int64_t>(), *fill_slot = lv[0].p<int64_t>();
-    // The compact ops of this plan and layout, kept by the drawer: the per-op checks below then
-    // are three bounds, and the apply pass reads 16 bytes per op that changes a row.
+    // The compact ops of this plan and layout, kept by the drawer: the per-op checks below then are
+    // three bounds, and the apply pass reads 16 bytes per op that changes a row.  A first run of
+    // them within one super-block (as an uncached call's) only marks the arrays and follows them;
+    // the next run of the same arrays, or a first run of several super-blocks, makes the ops.
     const HeldView* views[ApplyOps::kArrays] = {&pv[0], &pv[1], &pv[2], &pv[3], &pv[4],
                                                 &lv[0], &lv[1], &lv[2], &lv[3]};
     std::shared_ptr<const ApplyOps> compact = drawer->apply_ops();
-    if (!compact || !compact->same(arrays, views)) {
-        compact = ApplyOps::make(arrays, views, drawer->num_kinds());
+    const bool seen = compact && compact->same(arrays, views);
+    if (!seen || compact->pending) {
+        compact = ApplyOps::make(arrays, views, drawer->num_kinds(), !seen && last - first <= super_block);
         if (compact) drawer->set_apply_ops(compact);
     }
     const bool fast = compact && compact->usable;
@@ -1490,15 +1499,17 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
 // of sdim.frame_packed._draw_constants: splitmix64 fills rng from seed (_rng_seed), then each
 // geometric gate (mode 2), in gate order, draws its first hit with next_hit, which takes one
 // output and skips as _rng_next_hit does.  True, or None (nothing changed) where an argument is
-// not as _FrameStream makes it; the numba kernel then runs.  shots is taken as an object so that
-// a count outside int64 is declined too, and the kernel raises its own error for it, rather than
-// failing nanobind's argument conversion with a TypeError.
+// not as _FrameStream makes it; the numba kernel then runs.  For a count outside int64 use the
+// compiled kernel's conversion (OverflowError), not nanobind's overload error (TypeError).
+// Program._array_sampler leaves the first, unspecialised call to the fallback instead.
 nb::object init_sampled_noise(nb::handle rng, uint64_t seed, nb::handle modes, nb::handle log_q, nb::handle shots_obj,
                               nb::handle hits_obj, nb::tuple constants) {
-    int overflow = 0;
-    const int64_t shots = PyLong_AsLongLongAndOverflow(shots_obj.ptr(), &overflow);
-    if (shots == -1 && PyErr_Occurred()) PyErr_Clear();
-    if (overflow || constants.size() != 7 || shots < 0) return nb::none();
+    const int64_t shots = PyLong_AsLongLong(shots_obj.ptr());
+    if (shots == -1 && PyErr_Occurred()) {
+        if (PyErr_ExceptionMatches(PyExc_OverflowError)) throw nb::python_error();
+        PyErr_Clear();
+    }
+    if (constants.size() != 7 || shots < 0) return nb::none();
     HeldView st, md, lq, hits, c[5];
     if (!st.take(rng.ptr(), 'Q', 1, true) || !md.take(modes.ptr(), 'q', 1) || !lq.take(log_q.ptr(), 'd', 1) ||
         !hits.take(hits_obj.ptr(), 'q', 1, true) || st.n() != 4 || lq.n() != md.n() || hits.n() != md.n())

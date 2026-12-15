@@ -226,3 +226,11 @@ class MeasurementResult:
         if self.stabilizer_tableau is None:
             raise ValueError("Stabilizer tableau not recorded during measurement")
         return self.stabilizer_tableau
+
+
+# The generated class, initializer and its code, recorded where they are defined, because sdim.program
+# is imported lazily and user code may replace any of them first.  sdim._native sets the four
+# fields itself only while all three are unchanged (see sdim.program._fast_result_class).
+_MEASUREMENT_RESULT = MeasurementResult
+_MEASUREMENT_RESULT_INIT = MeasurementResult.__init__
+_MEASUREMENT_RESULT_CODE = MeasurementResult.__init__.__code__

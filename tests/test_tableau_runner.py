@@ -218,16 +218,36 @@ def test_matches_gate_loop_on_random_circuits(always_compile, d, mode):
     assert runs[0] > 0
 
 
+def _compile_seconds(buffer):
+    """The wall time of the compiles in a numba "numba:compile" recorder's buffer, nested ones counted once."""
+    total, depth, begin = 0.0, 0, None
+    for stamp, event in buffer:
+        if event.is_start:
+            if depth == 0:
+                begin = stamp
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                total += stamp - begin
+    return total
+
+
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("d", LARGE_PRIMES)
 def test_matches_gate_loop_at_large_dimension(always_compile, d, mode):
-    start = time.perf_counter()
-    with counting_runs() as runs:
-        for seed in range(6):
-            circuit = build_circuit(d, 2 + seed % 5, 60, 100 + seed)
-            assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
+    from numba.core import event
+    # numba compiles the kernels for the int32 copy of the tableau on their first call, 15 to 30 s on
+    # a cold cache, so the time bound leaves out the compiles (not the loads from numba's cache).
+    with event.install_recorder("numba:compile") as compiles:
+        start = time.time()
+        with counting_runs() as runs:
+            for seed in range(6):
+                circuit = build_circuit(d, 2 + seed % 5, 60, 100 + seed)
+                assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
+        elapsed = time.time() - start
     assert runs[0] > 0
-    assert time.perf_counter() - start < 20
+    assert elapsed - _compile_seconds(compiles.buffer) < 20
 
 
 @pytest.mark.parametrize("d", [2, 3] + LARGE_PRIMES)

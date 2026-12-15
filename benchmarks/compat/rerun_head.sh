@@ -1,16 +1,17 @@
 #!/bin/bash
 # Re-runs the Part B harnesses (pickles, then the differential corpus) on a new head.
 #
-#   benchmarks/compat/rerun_head.sh TAG [CASES]
+#   [JOBS=N] benchmarks/compat/rerun_head.sh TAG [CASES]
 #
 # TAG names a validated build in $HOME/sdim-wp7-val/dist/TAG (wheels/{native,pure}, repo.tar.gz, COMMIT).
 # It makes /tmp/sdim-audit/venv-TAG-{native,pure} with the pinned requirements, the wheels and the head's
 # shepherd (no deps), then compares against OLD (venv-test-pure, bc3bd5d). Outputs:
 # /tmp/sdim-audit/{pk,dc}-TAG/ with report.txt and compare-*.txt; a summary at the end.
-# Run it on the login node with at most 12 processes; it is niced and single-threaded per process.
+# Run it on the login node with at most 12 processes (JOBS corpus workers, default 12); it is niced and single-threaded per process.
 set -eu
 TAG=$1
 CASES=${2:-600}
+JOBS=${JOBS:-12}
 export OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 UV_CACHE_DIR=$HOME/.cache/uv
 W=/tmp/sdim-audit
 D=$HOME/sdim-wp7-val/dist/$TAG
@@ -43,7 +44,7 @@ cd /tmp
 nice -n 19 $NEW $HERE/pickle_compat.py run --env old=$OLD --env new=$NEW --env new-pure=$PURE:SDIM_NO_NATIVE=1 \
   --out $W/pk-$TAG > $W/pk-$TAG.out 2>&1 || echo "pickle_compat exit $?"
 nice -n 19 $NEW $HERE/diff_corpus.py run --env old=$OLD --env new=$NEW --env new-pure=$PURE:SDIM_NO_NATIVE=1 \
-  --cases $CASES --jobs 12 --out $W/dc-$TAG > $W/dc-$TAG.out 2>&1 || echo "diff_corpus exit $?"
+  --cases $CASES --jobs $JOBS --out $W/dc-$TAG > $W/dc-$TAG.out 2>&1 || echo "diff_corpus exit $?"
 echo "== pickles"; grep "^counts" $W/pk-$TAG/report.txt
 grep "FINDING" $W/pk-$TAG/report.txt | sed -E 's/: differs in (\[[^]]*\]).*/: \1/' | sort | uniq -c || true
 for f in $W/dc-$TAG/compare-*.txt; do echo "== $(basename $f)"; grep "^counts\|^## " $f; done

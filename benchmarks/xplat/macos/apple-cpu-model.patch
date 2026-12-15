@@ -1,0 +1,139 @@
+diff --git a/native/src/cpu.cpp b/native/src/cpu.cpp
+index ccb7d12..17796fd 100644
+--- a/native/src/cpu.cpp
++++ b/native/src/cpu.cpp
+@@ -87,6 +87,7 @@ bool sysctl_flag(const char* name) {
+ 
+ struct X86Features {
+     bool sse2 = false, avx2 = false, avx512 = false;
++    bool avx512dq = false, avx512cd = false, avx512bw = false;
+ };
+ 
+ X86Features detect_x86() {
+@@ -113,12 +114,27 @@ X86Features detect_x86() {
+ #endif
+     f.avx2 = avx2 && ymm_state;
+     f.avx512 = f.avx2 && avx512f && zmm_state;
++    f.avx512dq = f.avx512 && ((l7.b >> 17) & 1);
++    f.avx512cd = f.avx512 && ((l7.b >> 28) & 1);
++    f.avx512bw = f.avx512 && ((l7.b >> 30) & 1);
+     return f;
+ }
+ #endif
+ 
+ }  // namespace
+ 
++bool x86_avx512(bool dq, bool cd, bool bw) {
++#if SDIM_X86_64
++    static const X86Features f = detect_x86();
++    return f.avx512 && (!dq || f.avx512dq) && (!cd || f.avx512cd) && (!bw || f.avx512bw);
++#else
++    (void)dq;
++    (void)cd;
++    (void)bw;
++    return false;
++#endif
++}
++
+ bool isa_supported(Isa isa) {
+     if (isa == Isa::scalar) {
+         return true;
+diff --git a/native/src/cpu.hpp b/native/src/cpu.hpp
+index 8623998..da5094b 100644
+--- a/native/src/cpu.hpp
++++ b/native/src/cpu.hpp
+@@ -25,4 +25,9 @@ std::vector<Isa> supported_isas();
+ // The most capable supported instruction set, chosen once per process.
+ Isa best_isa();
+ 
++// x86-64: whether the CPU and the operating system support AVX-512 F, as isa_supported(Isa::avx512)
++// requires, and each of DQ, CD and BW that is asked for. False on other architectures. The macOS
++// build calls it instead of __builtin_cpu_supports, which links ___cpu_model from libclang_rt.
++bool x86_avx512(bool dq, bool cd, bool bw);
++
+ }  // namespace sdim_native
+diff --git a/native/src/dem_walk.cpp b/native/src/dem_walk.cpp
+index 9ff9f6b..6298df6 100644
+--- a/native/src/dem_walk.cpp
++++ b/native/src/dem_walk.cpp
+@@ -24,6 +24,8 @@
+ // do not depend on the order of their terms, so the rows are those of the kernel.
+ #include "dem_walk.hpp"
+ 
++#include "cpu.hpp"
++
+ #if defined(__x86_64__) || defined(_M_X64)
+ #include <immintrin.h>
+ #define SDIM_WALK_X86 1
+@@ -318,7 +320,10 @@ void expand_u8_avx512(const uint64_t* words, uint8_t* out, int64_t n) {
+ }
+ 
+ bool cpu_has_avx512_walk() {
+-#if defined(__GNUC__) || defined(__clang__)
++#if defined(__APPLE__)
++    static const bool ok = sdim_native::x86_avx512(true, true, true);
++    return ok;
++#elif defined(__GNUC__) || defined(__clang__)
+     static const bool ok = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
+                            __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512bw");
+     return ok;
+diff --git a/native/src/frame_events.cpp b/native/src/frame_events.cpp
+index 1573802..6f8f6ba 100644
+--- a/native/src/frame_events.cpp
++++ b/native/src/frame_events.cpp
+@@ -116,7 +116,10 @@ void ln_batch_scalar(const LogTables& T, const uint64_t* raw, double* ln, int n)
+ 
+ #if SDIM_FE_X86
+ bool has_avx512_ln() {
+-#if defined(__GNUC__) || defined(__clang__)
++#if defined(__APPLE__)
++    static const bool yes = x86_avx512(true, true, false);
++    return yes;
++#elif defined(__GNUC__) || defined(__clang__)
+     static const bool yes = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
+                             __builtin_cpu_supports("avx512cd");
+     return yes;
+@@ -194,7 +197,10 @@ void StreamBuf::refill(int n) {
+ 
+ #if SDIM_FE_X86
+ bool has_avx512bw() {
+-#if defined(__GNUC__) || defined(__clang__)
++#if defined(__APPLE__)
++    static const bool yes = x86_avx512(false, false, true);
++    return yes;
++#elif defined(__GNUC__) || defined(__clang__)
+     static const bool yes = __builtin_cpu_supports("avx512bw");
+     return yes;
+ #else
+diff --git a/native/src/frame_events_q.cpp b/native/src/frame_events_q.cpp
+index b360538..4a46eda 100644
+--- a/native/src/frame_events_q.cpp
++++ b/native/src/frame_events_q.cpp
+@@ -110,7 +110,10 @@ int64_t gen_lanes(Rng* lanes, int64_t S, uint64_t* raw, uint64_t* bm, uint64_t n
+ 
+ #if SDIM_FE_X86
+ bool has_avx512f() {
+-#if defined(__GNUC__) || defined(__clang__)
++#if defined(__APPLE__)
++    static const bool yes = x86_avx512(false, false, false);
++    return yes;
++#elif defined(__GNUC__) || defined(__clang__)
+     static const bool yes = __builtin_cpu_supports("avx512f");
+     return yes;
+ #else
+diff --git a/native/src/frame_packed.cpp b/native/src/frame_packed.cpp
+index 3929e34..08f5272 100644
+--- a/native/src/frame_packed.cpp
++++ b/native/src/frame_packed.cpp
+@@ -378,7 +378,10 @@ SDIM_FE_INLINE void spread_scalar(uint64_t v, uint8_t* out, int n) {
+ 
+ #if SDIM_FE_X86
+ bool has_avx512bw_fp() {
+-#if defined(__GNUC__) || defined(__clang__)
++#if defined(__APPLE__)
++    static const bool yes = x86_avx512(false, false, true);
++    return yes;
++#elif defined(__GNUC__) || defined(__clang__)
+     static const bool yes = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw");
+     return yes;
+ #else

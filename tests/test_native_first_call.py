@@ -8,6 +8,7 @@ and 2147483629.
 
 import copy
 import copyreg
+import functools
 import random
 from types import SimpleNamespace
 
@@ -362,6 +363,50 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
     assert any(hits)
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_fused_prep_plan_matches_prepare_frame_on_ir_columns(q, monkeypatch):
+    """frame_reference_prep reads the plan straight from the IR's rows: the same arrays, gate ids and
+    use of Z as prepare_frame on the IR's columns."""
+    import sdim.program as program_module
+    native = _backend._native()
+    monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
+    seen = {}
+
+    def spy(name):
+        real = getattr(native, name)
+
+        def call(*args, **kwargs):
+            result = real(*args, **kwargs)
+            seen[name] = (args, result)
+            return result
+        return call
+
+    def arrays(values):
+        return [(a.dtype, a.shape, a.tobytes()) if isinstance(a, np.ndarray) else a for a in values]
+
+    checked = 0
+    for seed in range(8):
+        circuit = _ir_circuit(q, 7000 * q + seed, plain=seed % 2 == 0)
+        seen.clear()
+        with monkeypatch.context() as m:
+            m.setattr(native, "frame_reference_prep", spy("frame_reference_prep"))
+            m.setattr(native, "prepare_frame", spy("prepare_frame"))
+            Program(circuit).sample_detectors(3)
+            with monkeypatch.context() as step:
+                step.setattr(program_module, "_NATIVE_FUSED_PREP", False)
+                Program(circuit).sample_detectors(3)
+        if seen.get("frame_reference_prep", (None, None))[1] is None:
+            continue
+        _, _, _, gate_ids, plan, z_used = seen["frame_reference_prep"][1]
+        columns, expected = seen["prepare_frame"]
+        assert arrays([gate_ids]) == arrays([columns[0]])
+        assert arrays(plan) == arrays(expected)
+        assert z_used == bool(expected[5].any() or expected[6].any())
+        checked += 1
+    assert checked
+
+
 def _tableau_state(program):
     tableau = program.stabilizer_tableau
     return [(key, (value.dtype, value.shape, value.tobytes()) if isinstance(value, np.ndarray) else
@@ -679,35 +724,126 @@ def test_native_packed_run_keeps_compact_ops_only_for_the_same_arrays(monkeypatc
     monkeypatch.setattr(frame_packed.PackedFrameShots, "_drawer", drawer_spy)
     for seed in range(12):
         _packed_run(_ir_circuit(2, 9300 + seed), seed, [63, 300, 5000][seed % 3], ("detectors", False, None))
-    permuted = 0
+    permuted = marked = 0
     for packed, made, state in seen.values():
         plan = packed.stream.plan
+        # The kept ops (the same arrays: made at the latest by the second run of them), then the ops
+        # of equal copies, which a first run only marks.
+        done, native, python = _forked_runs(packed, made, state)
         size = made._apply_ops_size()
         assert isinstance(size, int)
-        # The kept ops (the same arrays), then the ops of equal copies.
+        assert done is True and native == python
         done, native, python = _forked_runs(packed, made, state)
         assert done is True and native == python and made._apply_ops_size() == size
         copies = {name: getattr(plan, name).copy() for name in ("op", "qa", "qb", "pa", "zf")}
         done, native, python = _forked_runs(packed, made, state, **copies)
+        # A first run of new arrays makes their ops only if it spans several super-blocks.
+        first = size if plan.shots > packed.super_block else None
+        assert done is True and native == python and made._apply_ops_size() == first
+        marked += first is None
+        done, native, python = _forked_runs(packed, made, state, **copies)
         assert done is True and native == python and made._apply_ops_size() == size
-        # Noise kinds that do not rise with the op: the arrays themselves are followed.
+        # Noise kinds that do not rise with the op: the arrays themselves are followed, also on a
+        # second run of them.
         noise = np.flatnonzero((plan.op == 17) | (plan.op == 18))
         if len(noise) > 1:
             pa = plan.pa.copy()
             pa[noise] = pa[noise[::-1]]
-            done, native, python = _forked_runs(packed, made, state, pa=pa)
-            assert done is True and native == python and made._apply_ops_size() is None
+            for _ in range(2):
+                done, native, python = _forked_runs(packed, made, state, pa=pa)
+                assert done is True and native == python and made._apply_ops_size() is None
             permuted += 1
-        # A qudit or a record out of range: nothing runs or changes.
+        # A qudit or a record out of range: nothing runs or changes, on a first run (the per-op
+        # checks) and on a second (the bounds of the compact ops).
         for name, gates, bound in (("qa", (5, 18), packed.xl.shape[0]), ("pa", (14, 16), packed.num_records)):
             at = np.flatnonzero((plan.op >= gates[0]) & (plan.op <= gates[1]))
             if len(at):
                 bad = getattr(plan, name).copy()
                 bad[at[-1]] = bound
-                done, native, _ = _forked_runs(packed, made, state, python=False, **{name: bad})
-                assert done is None
-                assert native == (bytes(len(native[0])), state[0].tobytes(), state[1].tobytes())
-    assert len(seen) > 8 and permuted > 4
+                for _ in range(2):
+                    done, native, _ = _forked_runs(packed, made, state, python=False, **{name: bad})
+                    assert done is None
+                    assert native == (bytes(len(native[0])), state[0].tobytes(), state[1].tobytes())
+    assert len(seen) > 8 and permuted > 4 and marked > 4
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q, lazy", [(2, True), (2, False), (3, False)])
+def test_fused_reference_draws_with_getrandbits_as_with_draw(q, lazy, monkeypatch):
+    # The reference shot of an uncached call reads the stock generator's getrandbits in the native
+    # code: the same results, records, tableau and generator state as with draw(d).
+    import sdim.program as program_module
+    import sdim.tableau.tableau_runner as runner
+    stock, inside, seen = runner.stock_getrandbits, [False], []
+    fused = program_module.Program._fused_reference
+
+    def spy(self, shots):
+        inside[0] = True
+        try:
+            return fused(self, shots)
+        finally:
+            inside[0] = False
+
+    def stock_spy(draw):
+        bits = stock(draw)
+        if inside[0]:
+            seen.append(bits is not None)
+        return bits
+
+    monkeypatch.setattr(program_module.Program, "_fused_reference", spy)
+    monkeypatch.setattr(runner, "stock_getrandbits", stock_spy)
+    monkeypatch.setattr(program_module, "_LAZY_REFERENCE", lazy)
+    monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
+    rng = random.Random(53 * q + lazy)
+    drew = 0
+    for seed in range(20):
+        make = _detector_circuit if seed % 2 else functools.partial(_ir_circuit, plain=True)
+        circuit = make(q, 6000 * q + seed)
+        shots = rng.choice([1, 9, 300])
+        random.seed(seed)
+        start = random.getstate()
+        fast = _frame_run(circuit, seed, shots)
+        with monkeypatch.context() as m:
+            m.setattr(runner, "stock_getrandbits", lambda draw: None)
+            slow = _frame_run(circuit, seed, shots)
+        assert fast == slow
+        drew += fast[1] != start
+    assert drew > 10 and sum(seen) > 4 and all(seen)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3])
+def test_fused_detector_entries_are_made_when_read(q, monkeypatch):
+    # An uncached frame call leaves the entries of a native detector batch unmade; the first read
+    # (or a copy) makes the eager build's list, which every later read and the copy share.
+    import sdim.program as program_module
+    fused, infos = program_module.Program._fused_reference, []
+
+    def spy(self, shots):
+        out = fused(self, shots)
+        if out is not None:
+            infos.append(out[2])
+        return out
+
+    monkeypatch.setattr(program_module.Program, "_fused_reference", spy)
+    monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
+    pending = 0
+    for seed in range(30):
+        circuit = _ir_circuit(q, 7000 * q + seed, plain=True)
+        infos.clear()
+        with monkeypatch.context() as m:
+            m.setattr(program_module, "_BATCH_MIN_DETECTORS", 1)   # a batch for every circuit
+            _frame_run(circuit, seed, 3)
+        eager = Program._build_ir([circuit], 3, sample_noise=False, num_qudits=circuit.num_qudits)[2]
+        for info in infos:
+            pending += type(vars(info)["detector_data"]) is program_module._PendingEntries
+            copied = copy.copy(info)
+            assert type(vars(info)["detector_data"]) is list
+            assert copied.detector_data is info.detector_data is info.detector_data
+            assert info.detector_data == eager.detector_data
+            assert ([type(x) for e in info.detector_data for x in e]
+                    == [type(x) for e in eager.detector_data for x in e])
+    assert pending >= 10
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")

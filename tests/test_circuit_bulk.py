@@ -177,6 +177,23 @@ def test_add_gates_refuses_what_add_gate_refuses(d, name, args, kwargs):
     assert len(bulk.operations) == 1          # nothing was appended
 
 
+def test_add_gates_leaves_the_collector_as_it_found_it():
+    """Enabled after a call and after a refused call, and still disabled when the caller disabled it."""
+    c = Circuit(4, 3)
+    assert gc.isenabled()
+    c.add_gates("H", [0, 1, 2])
+    assert gc.isenabled()
+    with pytest.raises(ValueError):
+        c.add_gates("CNOT", [0, 1], [0, 2])
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        c.add_gates("H", [0, 1, 2])
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
 @pytest.mark.parametrize("initially_enabled", (True, False))
 def test_interrupted_bulk_allocation_leaves_gc_under_caller_control(monkeypatch, initially_enabled):
     c = Circuit(4, 3)
