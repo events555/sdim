@@ -1694,6 +1694,62 @@ def test_native_tableau_identity_copies_and_basis_check_match_numpy():
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_modulo_decides_as_the_kernel_after_an_array_changes(monkeypatch):
+    """
+    ExtendedTableau.modulo reduces in C++ with the parameters that _fast_params cached for the
+    arrays' identities.  An array changed in place after that gets the same values, error and later
+    decision as from the numba kernel that modulo runs without the extension.
+    """
+    import warnings
+    names = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
+
+    def change(array, what):
+        # NumPy 2.5 deprecates setting shape and dtype; a NumPy without the setters skips the case.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            if what == "read-only":
+                array.flags.writeable = False
+            elif what == "unaligned":
+                array.flags.aligned = False
+            elif what == "one row":
+                array.shape = (1, array.size)
+            elif what == "one column":
+                array.shape = (array.size, 1)
+            elif what == "big-endian":
+                array.dtype = np.dtype(">i8")
+
+    def run(n, d, name, what, python):
+        rng = np.random.default_rng([n, d])
+        tableau = ExtendedTableau(n, d)
+        for key in names:
+            getattr(tableau, key)[...] = rng.integers(-3 * d, 3 * d, getattr(tableau, key).shape)
+        assert tableau._fast_params() is not None
+        try:
+            change(getattr(tableau, name), what)
+        except AttributeError:
+            return None
+        with monkeypatch.context() as m:
+            if python:
+                m.setattr(_backend, "_native", lambda: None)
+            try:
+                tableau.modulo()
+                outcome = None
+            except Exception as error:
+                outcome = (type(error), str(error))
+        arrays = [(a.dtype.str, a.shape, a.flags.writeable, a.tobytes()) for a in tableau._arrays()]
+        return outcome, arrays, tableau._fast_params()
+
+    cases = [("x_block", what) for what in ("unchanged", "read-only", "unaligned", "one row", "big-endian")]
+    cases += [("phase_vector", what) for what in ("read-only", "unaligned", "one column")]
+    for n, d in ((1, 2), (3, 3), (4, 5)):
+        for name, what in cases:
+            got = run(n, d, name, what, False)
+            assert got == run(n, d, name, what, True), (n, d, name, what)
+            if what == "unchanged":
+                assert got[0] is None and all(np.frombuffer(a[3], np.int64).min() >= 0 for a in got[1])
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", [2, 3])
 def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
     """

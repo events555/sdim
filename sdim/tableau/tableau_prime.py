@@ -280,9 +280,15 @@ class ExtendedTableau(Tableau):
         if fast is not None:
             from .._backend import _native
             native = _native()
-            if native is not None and self._check_fast_params(self._arrays()) is not None:
-                native.tableau_reduce(*self._arrays(), fast[0], fast[1])
-                return
+            if native is not None:
+                try:
+                    native.tableau_reduce(*self._arrays(), fast[0], fast[1])
+                    return
+                except TypeError:
+                    # _fast_params' cached answer outlives a change to one of its arrays, such as
+                    # flags.writeable = False.  The extension refuses such an array before writing
+                    # anything, and the numba kernel below decides as it always did.
+                    pass
             try:
                 _reduce_kernel(self.x_block, self.z_block, self.phase_vector,
                                self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
