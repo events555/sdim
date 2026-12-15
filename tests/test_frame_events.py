@@ -103,6 +103,15 @@ def test_jump_equals_steps():
         assert tuple(int(s) for s in jumped) == stepped
 
 
+def test_kept_polynomial_is_the_characteristic_polynomial():
+    """The words of P kept in the module are those Berlekamp-Massey finds."""
+    p = frame_events._charpoly()
+    assert p >> 256 == 1
+    assert frame_events._P_LOW_WORDS == tuple((p >> (64 * w)) & ((1 << 64) - 1) for w in range(4))
+    low = frame_events._poly_low()
+    assert low.dtype == np.uint64 and low.tolist() == list(frame_events._P_LOW_WORDS)
+
+
 @pytest.mark.parametrize("p", [0.001, 0.05, 0.5])
 @pytest.mark.parametrize("kwargs", [dict(shots=1000), dict(shots=777, dtype="auto"), dict(shots=513, bit_packed=True),
                                     dict(shots=1, dtype="auto"), dict(shots=4099, dtype=np.int32)])
@@ -150,6 +159,29 @@ def test_toggle_buffer_overflow(monkeypatch):
         _check(_memory(5, 8, 0.4), monkeypatch, shots=5000, dtype="auto")
         _check(_memory(5, 8, 0.4), monkeypatch, shots=3000, bit_packed=True)
     assert built and all(b is not None for b in built)
+
+
+def test_analysis_runs_again_with_more_room(monkeypatch):
+    """Noise whose effects reach more columns than the analysis first makes room for: it runs again
+    (twice here) with more, and the values are those of the frame kernels."""
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(frame_events, "_ANALYZE_ROOM", 1)
+    calls = []
+    original = frame_events._analyze
+
+    def spy(*args):
+        calls.append(original(*args))
+        return calls[-1]
+
+    monkeypatch.setattr(frame_events, "_analyze", spy)
+    built = _spy(monkeypatch)
+    circuit = _memory(2, 3, 0.2)
+    for _ in range(60):
+        circuit.add_gate("DETECTOR", expr="rec[-1] + rec[-3]")
+    _check(circuit, monkeypatch, shots=1000, dtype="auto")
+    _check(circuit, monkeypatch, shots=333, bit_packed=True)
+    assert built and all(b is not None for b in built)
+    assert calls.count(-2) >= 2 and calls[-1] > 0
 
 
 @pytest.mark.parametrize("seed", range(6))
