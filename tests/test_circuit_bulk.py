@@ -1193,9 +1193,12 @@ assert os.waitstatus_to_exitcode(status) == 0, status
     assert proc.returncode == 0, proc.stderr
 
 
+# The scripts run the calls of their forked child once before the fork, so that with an empty numba
+# cache the child does not compile JIT kernels under its alarm (tens of seconds on a loaded machine).
+# The child still has 60 s, and the script 240 s for its waits.
 def _fork_script_passes(tmp_path, script):
     proc = subprocess.run([sys.executable, "-P", "-c", script], cwd=tmp_path,
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, timeout=240)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
@@ -1204,7 +1207,7 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
     pid = os.fork()
 if pid == 0:
-    signal.alarm(20)
+    signal.alarm(60)
     blocking[0] = False
     check()
     os._exit(0)
@@ -1241,16 +1244,25 @@ class Blocking(Program):
         return super().apply_gate(instruction)
 
 
-held = types.SimpleNamespace(circuit=Circuit(2, 3))
-held.circuit.add_gate("H", 0)
-held.circuit.add_gate("CNOT", 0, 1)
-held.circuit.add_gate("M", [0, 1])
+def build():
+    circuit = Circuit(2, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 1])
+    return circuit
+
+
+# The child's calls run first on another circuit: with an empty numba cache, the child would
+# compile their kernels within its alarm.
+Program(build()).simulate()
+Program(build()).sample_measurements(4)
+held = types.SimpleNamespace(circuit=build())
 if {materialized}:
     held.circuit.operations
 held.program = Blocking(held.circuit)
 thread = threading.Thread(target=held.program.simulate, kwargs={{"show_gate": True}})
 thread.start()
-assert entered.wait(10)
+assert entered.wait(60)
 
 
 def check():
@@ -1292,7 +1304,7 @@ def slow(blocks):
 module._block_instructions = slow
 thread = threading.Thread(target=lambda: held.circuit.operations)
 thread.start()
-assert entered.wait(10)
+assert entered.wait(60)
 
 
 def check():
@@ -1313,6 +1325,9 @@ import warnings
 from sdim import Circuit, Program
 import sdim.circuit as module
 
+warm = Circuit(1, 2)
+warm.add_gate("H", 0)
+Program(warm).simulate()        # the child's simulate, first on another circuit
 circuit = Circuit(1, 2)
 circuit.operations
 program = Program(circuit)
@@ -1330,7 +1345,7 @@ def hold():
 
 thread = threading.Thread(target=hold)
 thread.start()
-assert entered.wait(10)
+assert entered.wait(60)
 
 
 def check():
@@ -1357,12 +1372,20 @@ from sdim import Circuit, Program
 import sdim.program as module
 
 entered, release, blocking = threading.Event(), threading.Event(), [False]
-circuit = Circuit(3, 3)
-for q in range(3):
-    circuit.add_gate("H", q)
-circuit.add_gate("CNOT", 0, 1)
-circuit.add_gate("N1", 1, prob=0.2)
-circuit.add_gate("M", [0, 1, 2])
+
+
+def build():
+    circuit = Circuit(3, 3)
+    for q in range(3):
+        circuit.add_gate("H", q)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("N1", 1, prob=0.2)
+    circuit.add_gate("M", [0, 1, 2])
+    return circuit
+
+
+Program(build()).simulate()     # the child's simulate, first on another circuit
+circuit = build()
 program = Program(circuit)
 for _ in range(5):      # a later call keeps a frame cache and leaves its reference shot pending
     program.sample_measurements(10)
@@ -1385,7 +1408,7 @@ module.private_draws = slow
 blocking[0] = True
 thread = threading.Thread(target=lambda: program.measurement_results)
 thread.start()
-assert entered.wait(10)
+assert entered.wait(60)
 
 
 def check():
