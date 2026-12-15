@@ -70,10 +70,10 @@ except ImportError as e:
         "The 'pymatching_keppens' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
     ) from e
 
-from sdim._jit import _kernel
 from sdim.dem import merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoders._jit import _kernel
 from shepherd.decoders.edges import has_tables
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
     HYPEREDGE_MODES, _MIN_Q, _canonical, _check_shape, _decompose)

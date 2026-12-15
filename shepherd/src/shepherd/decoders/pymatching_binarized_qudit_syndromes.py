@@ -85,12 +85,10 @@ except ImportError as e:
         "The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
     ) from e
 
-import numba
-
-from sdim._jit import _kernel
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
 from shepherd.decoders.edges import edge_sources
@@ -535,7 +533,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         soon after them. The estimates are those of a slow shared machine; they change only
         when the tables are made.
         """
-        if numba.config.DISABLE_JIT or self.num_observables > 64:
+        if not jit_enabled() or self.num_observables > 64:
             self._certified = False
             return False
         costs = self._costs
@@ -911,7 +909,7 @@ def _batch_applies(decoder: CompiledMatchingDecoder) -> bool:
     if decoder.dimension != 2 or decoder.num_observables == 0 or len(decoder.edge_u) == 0:
         return False
     arrays = (decoder.edge_cu, decoder.edge_v, decoder.edge_cv, decoder.edge_weight)
-    if (not numba.config.DISABLE_JIT and all(type(a) is np.ndarray and a.ndim == 1 for a in arrays)
+    if (jit_enabled() and all(type(a) is np.ndarray and a.ndim == 1 for a in arrays)
             and arrays[0].dtype == arrays[1].dtype == arrays[2].dtype == np.int64
             and arrays[3].dtype == np.float64 and len({a.shape[0] for a in arrays}) == 1):
         return bool(_batch_edges(*arrays))     # the same test in one pass
@@ -959,7 +957,7 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     leaves out of its graph, or numba's JIT switched off, which would make `certify` slower than
     decoding).
     """
-    if numba.config.DISABLE_JIT or decoder.num_observables > 64:
+    if not jit_enabled() or decoder.num_observables > 64:
         return False
     if not bool(np.all(np.abs(decoder.edge_weight) <= _MAX_EDGE_WEIGHT)):
         return False
@@ -1140,7 +1138,7 @@ def _graph_from_columns(decoder: CompiledMatchingDecoder, faulted: bool) -> pyma
     are not 1-D int64 nodes, float64 weights and (for `faulted`) int64 observables of one length,
     or numba's JIT is off: `_graph_from_check_matrix` then decides.
     """
-    if numba.config.DISABLE_JIT:
+    if not jit_enabled():
         return None
     u, v, w = decoder.edge_u, decoder.edge_v, decoder.edge_weight
     obs = decoder.edge_obs if faulted else _NO_OBS

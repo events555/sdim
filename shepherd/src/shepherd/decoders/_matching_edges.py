@@ -37,10 +37,9 @@ import math
 import operator
 
 import numpy as np
-from numba import njit
-
-from sdim._jit import _kernel
 from sdim.dem import _merge_certified, _mod_inverse
+
+from shepherd.decoders._jit import _kernel, njit
 
 from shepherd.decoders.edges import _has_tables
 

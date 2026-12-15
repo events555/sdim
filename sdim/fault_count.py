@@ -178,7 +178,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._geometric import _skip_unit, log_keep as _log_keep, log_unit as _log_unit
-from ._jit import _kernel
+from ._lazy_jit import _kernel
 from .dem import (_BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
 

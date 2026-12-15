@@ -165,6 +165,58 @@ def test_dem_walk_plan_refuses_a_block_past_the_pack():
     assert r.stdout.strip() == "plan None"
 
 
+_BINS = (
+    "import numpy as np; from sdim import dem as D; from sdim.dem import DetectorErrorModel, ErrorMechanism; "
+    "n = D._native_walk(); d = DIM; "
+    "dem = DetectorErrorModel(d, 10, 1, [ErrorMechanism(0.3, [{0: 1, 9: 1, 10: 1}], 'm')] * 3); "
+    "_, a = D._sampler_arrays(dem); bin_ptr, info, always_off, pack, tab_info = a[0], a[3], a[5], a[6], a[10]; "
+    "assert bin_ptr.tolist() == [0, 3] and n.dem_walk_plan(info, pack, tab_info, always_off, bin_ptr, d); "
+    "print([n.dem_walk_plan(info, pack, tab_info, always_off, np.array(b, np.int64), d) "
+    "for b in ([0, 7, 3], [0, 1 << 20, 3], [0, 2, 1, 3])])")
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_dem_walk_plan_refuses_bins_past_the_mechanisms(d):
+    # bin_ptr [0, 7, 3] with 3 mechanisms: make_plan read meta[k] and wrote meta8[k] for k up to 6
+    # before the second bin, which falls, made it refuse.
+    _walk()
+    r = _child(_BINS.replace("DIM", str(d)))
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.strip() == "[None, None, None]"
+
+
+_CHANGED = (
+    "import numpy as np; from sdim import dem as D; from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable; "
+    "n = D._native_walk(); d = DIM; big = {t: 1 for t in range(9)}; big[12] = 1; "
+    "table = PauliTable(2, [[1, 0], [0, 1], [1, 1]], [0.2, 0.3, 0.1]); "
+    "dem = DetectorErrorModel(d, 12, 1, [ErrorMechanism(0.45, [big], 'm')] * 3 "
+    "+ [ErrorMechanism(0.6, [{0: 1}, {2: 1}], table=table)] * 3); "
+    "_, a = D._sampler_arrays(dem); (bin_ptr, bin_pmax, bin_log_keep, info, _, always_off, pack, dd, thresh, nprime, "
+    "tab_info, tab_keep, tab_alias, tab_coef) = a; "
+    "plan = n.dem_walk_plan(info, pack, tab_info, always_off, bin_ptr, int(dd)); "
+    "states = D._BlockStream(5).states(0, 1); "
+    "rows = lambda: (np.zeros((256, 12), np.uint8), np.zeros((256, 1), np.uint8)); "
+    "call = lambda det, obs: (n.dem_walk(plan, 0, 1, det, obs, 256, states, bin_ptr, bin_pmax, bin_log_keep, "
+    "always_off, pack, int(dd), int(thresh), int(nprime), tab_info, tab_keep, tab_alias, tab_coef, -1, 'avx2'), "
+    "det.tobytes() + obs.tobytes()); "
+    "before = call(*rows()); CHANGE; after = call(*rows()); "
+    "print(before[0], after == before)")
+
+
+@pytest.mark.parametrize("d", [2, 3])
+@pytest.mark.parametrize("change", ["pack[pack == 8] = 3012", "tab_keep[...] = 0; tab_alias[...] = 1 << 40"],
+                         ids=["pack", "tables"])
+def test_dem_walk_reads_the_arrays_it_checked(d, change):
+    # Arrays changed in place after dem_walk_plan (the pack) or after a first dem_walk (the tables)
+    # kept their data pointer, which was all run compared: at d = 3 the walk wrote target 3012 into
+    # its 13-entry row, and alias 2**40 read tab_coef far past its end (SIGSEGV). The walk reads
+    # the copies it checked, so the rows are those of the arrays as they were.
+    _walk()
+    r = _child(_CHANGED.replace("DIM", str(d)).replace("CHANGE", change))
+    assert r.returncode == 0, r.stderr[-500:]
+    assert r.stdout.strip() == "True True"
+
+
 _RESPONSES = r"""
 import numpy as np
 from sdim import _native as N
@@ -333,6 +385,22 @@ def test_decode_tables_refuses_sizes_that_overflow(call):
                        timeout=120)
     assert r.returncode == 0, r.stderr[-500:]
     assert r.stdout.startswith("ValueError"), r.stdout
+
+
+@pytest.mark.parametrize("ball", [(2 ** 64 + 2) // 3, 2 ** 63 - 1])
+def test_decode_tables_large_ball_matches_node_bound(ball):
+    try:
+        from sdim import _native
+    except ImportError:
+        _missing()
+    empty = np.array([], dtype=np.int64)
+    masks = np.array([], dtype=np.uint64)
+    starts = np.zeros(4, dtype=np.int64)
+    args = (3, empty, empty, empty, masks, starts, empty, empty)
+    expected = _native.decode_tables(*args, 3, 8, 16, 16)
+    actual = _native.decode_tables(*args, ball, 8, 16, 16)
+    for x, y in zip(actual, expected):
+        np.testing.assert_array_equal(x, y)
 
 
 @pytest.mark.parametrize("int32_pack, n_targets, refused", [

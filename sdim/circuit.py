@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from itertools import compress, repeat
 from array import array
 from bisect import bisect_right
-from _thread import RLock, allocate_lock
+from _thread import RLock, get_ident
 import math
 import os
 import sys
@@ -148,6 +148,18 @@ def _no_append_known(circuit, gate_name, control, target, kwargs) -> bool:
 # The C++ version when the extension is loaded, _no_append_known otherwise.
 _append_known = _first_append_known
 
+
+def _lookups_replaced(gate_data):
+    """
+    Whether get_gate_id or get_gate_name of this GateData is not sdim.gatedata's: replaced on
+    GateData or set on the table.  bc3bd5d asked both once per instruction (in
+    CircuitInstruction.__post_init__), so add_gate then makes the instructions one by one, as it
+    does for a subclass of GateData.
+    """
+    return (GateData.get_gate_id is not _GET_GATE_ID or GateData.get_gate_name is not _GET_GATE_NAME
+            or "get_gate_id" in gate_data.__dict__ or "get_gate_name" in gate_data.__dict__)
+
+
 def _known_call(gate_data, key, kwargs, dimension):
     """
     What _check_gate and the lookups after it give for a call with this key (whose first item is
@@ -157,8 +169,8 @@ def _known_call(gate_data, key, kwargs, dimension):
     kwargs then unchanged.
 
     An entry holds when the gate table still resolves the name to the same gate (alias, id, arg
-    count and name) with sdim.gatedata's get_gate_id (a get_gate_id replaced on GateData or on the
-    table is asked by the full path, for every call), and, for N1 and N2, whose checks read the
+    count and name) with sdim.gatedata's get_gate_id and get_gate_name (one replaced on GateData or
+    on the table is asked by the full path, for every instruction: see _lookups_replaced), and, for N1 and N2, whose checks read the
     parameter values, when a call with equal values (of the types in _KNOWN_VALUE_TYPES) has
     passed.  _check_gate looks at nothing
     else: the other gates' checks read only the names of the parameters, and the key holds those.
@@ -170,8 +182,7 @@ def _known_call(gate_data, key, kwargs, dimension):
     gate of the table with the id).
     """
     entry = _KNOWN_CALLS.get(key)
-    if (entry is None or type(gate_data) is not GateData or GateData.get_gate_id is not _GET_GATE_ID
-            or "get_gate_id" in gate_data.__dict__):
+    if entry is None or type(gate_data) is not GateData or _lookups_replaced(gate_data):
         return None
     upper, primary, gate_id, name, arg_count, values = entry
     gate_map = gate_data.gateMap
@@ -434,7 +445,8 @@ class _OperationStore:
         with self.lock:
             blocks = self.blocks
             count = len(blocks)
-            if count > self.taken:
+            # No list yet when a fork left materialize unfinished: the next read makes it whole.
+            if count > self.taken and self.made is not None:
                 self.made.extend(_block_instructions(blocks[self.taken:count]))
                 self.taken = count
 
@@ -445,7 +457,9 @@ class _OperationStore:
         has done so already, returns what is there.
         """
         with self.lock:
-            if not self.closed:
+            # Not `closed`: a fork may have copied this store closed by a thread it left behind,
+            # before that thread made the list (see _after_fork_in_child).
+            if self.made is None:
                 self.closed = True
                 blocks = self.blocks
                 count = len(blocks)
@@ -690,7 +704,8 @@ def operations_of(circuit):
     return circuit.__dict__.get("operations")
 
 
-_RUN_LOCK_MADE = allocate_lock()
+# Attribute lookups can re-enter here.  A fork releases it in the child (see _after_fork_in_child).
+_RUN_LOCK_MADE = RLock()
 
 
 def _run_lock_of(circuit):
@@ -897,9 +912,9 @@ class Circuit:
             if any(map(operator.eq, control, target)):
                 raise ValueError(f"{primary_name} needs two different qudits.")
 
-        if type(gate_data) is not GateData:
-            # A subclass may answer get_gate_id and get_gate_name in its own way, every time, and
-            # the instructions made before one of them raises stay in the circuit.
+        if type(gate_data) is not GateData or _lookups_replaced(gate_data):
+            # A subclass, or a replaced get_gate_id or get_gate_name, may answer in its own way,
+            # every time, and the instructions made before one of them raises stay in the circuit.
             for c, t in zip(control, repeat(None) if target is None else target):
                 with _run_lock_of(self):
                     self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
@@ -1342,3 +1357,102 @@ def _del_operations(self) -> None:
 
 Circuit.operations = property(_get_operations, _set_operations, _del_operations, doc=Circuit.__doc__ and
                               "list: The CircuitInstructions of the circuit, in order.")
+
+
+# A forked child has only the thread that called fork, so a lock that another thread held at the
+# fork stays held in the child, and the child's next call on that object would wait forever
+# (bc3bd5d had no locks).  At a fork, _before_fork finds the locks of the objects that the other
+# threads' sdim frames hold in local variables (every frame that holds one of these locks holds
+# its object or circuits there) or that the modules of their frames hold, and the child releases
+# those held by a thread it does not have.  Nothing is recorded or checked outside a fork.
+_SDIM_DIRECTORY = os.path.dirname(os.path.abspath(__file__)) + os.sep
+_FORK_MODULE_LOCKS = [_RUN_LOCK_MADE]   # and sdim.program's
+_FORK_FOUND = {}                        # forking thread's ident -> the locks found at its fork
+# Looked up at each fork, not kept: the fork handlers live as long as the interpreter, and what this
+# module holds would keep sdim.program's globals (and the native objects of its caches) past the
+# clearing of modules at exit.
+_PROGRAM_MODULE = __name__.rpartition(".")[0] + ".program"
+
+
+def _fork_locks_of(value, found: list, nested: bool = False, programs=None) -> None:
+    """
+    Appends the locks of a store, a circuit, a short list or tuple of them, or a Program.  An entry
+    is a lock, or (lock, repair, object): repair(object) runs in the child if the lock was held.
+    """
+    cls = type(value)
+    if cls is _OperationStore:
+        found.append(value.lock)
+    elif issubclass(cls, Circuit):
+        try:
+            found.append(_RUN_LOCK_SLOT.__get__(value))
+        except AttributeError:
+            pass
+        operations = object.__getattribute__(value, "__dict__").get("operations")
+        if type(operations) is _OperationStore:
+            found.append(operations.lock)
+    elif cls is list or cls is tuple:
+        if not nested and len(value) <= 64:
+            for item in value:
+                _fork_locks_of(item, found, True)
+    elif programs is not None:
+        programs(value, found)      # sdim.program._fork_program_locks
+
+
+_RUN_LOCK_SLOT = Circuit.__dict__["_run_lock"]
+
+
+def _before_fork() -> None:
+    found, namespaces, me = [], set(), get_ident()
+    programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
+    try:
+        frames = list(sys._current_frames().items())
+    except Exception:
+        frames = []
+    for ident, frame in frames:
+        while ident != me and frame is not None:
+            try:
+                # Only sdim's locals: before Python 3.13, f_locals keeps a copy alive with the frame.
+                values = list(frame.f_locals.values()) if frame.f_code.co_filename.startswith(_SDIM_DIRECTORY) else []
+                namespace = frame.f_globals
+                if id(namespace) not in namespaces:
+                    namespaces.add(id(namespace))
+                    values.extend(namespace.values())
+                frame = frame.f_back
+            except Exception:
+                break
+            for value in values:
+                try:
+                    _fork_locks_of(value, found, False, programs)
+                except Exception:
+                    pass    # an object that cannot be read here is left as it is
+    _FORK_FOUND[me] = found
+
+
+def _after_fork_in_parent() -> None:
+    _FORK_FOUND.pop(get_ident(), None)
+
+
+def _after_fork_in_child() -> None:
+    found = _FORK_FOUND.pop(get_ident(), ())
+    _FORK_FOUND.clear()
+    held = set()
+    for entry in (*_FORK_MODULE_LOCKS, *found):
+        lock = entry[0] if type(entry) is tuple else entry
+        if id(lock) in held:
+            continue
+        if lock.acquire(False):
+            lock.release()          # free, or held by this thread, which releases it itself
+        else:
+            lock._at_fork_reinit()  # held by a thread the child does not have
+            held.add(id(lock))
+    for entry in found:
+        if type(entry) is tuple and id(entry[0]) in held:
+            try:
+                entry[1](entry[2])  # the object of a call that does not finish in the child
+            except Exception:
+                pass
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=_before_fork, after_in_parent=_after_fork_in_parent,
+                        after_in_child=_after_fork_in_child)

@@ -4,6 +4,7 @@ from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
+from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS
 from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
@@ -14,15 +15,13 @@ from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, 
 from .pauli_channel import pauli_table_sampler
 from .tableau._draws import private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
-from ._jit import _kernel
+from . import _lazy_jit
+from ._lazy_jit import _kernel
 from ._random import randint as _randint
+from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _backend
 from itertools import chain, product, repeat
 from ._primes import isprime
-from numba import prange
-from numba.core import types
-from numba.core.dispatcher import Dispatcher
-from numba.typed import Dict
 import numpy as np
 import ast
 import contextlib
@@ -105,6 +104,7 @@ def _padded_entries(make, padded, expression_of, offsets, lengths, labels, logic
 
 
 _PENDING_ENTRIES_LOCK = RLock()
+_FORK_MODULE_LOCKS.append(_PENDING_ENTRIES_LOCK)
 
 
 class _DetectorEntries:
@@ -713,7 +713,7 @@ def _seed_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
     if init is None or init(rng, int(seed), modes, log_q, shots, next_hit,
                             _sdim_module("frame_packed")._draw_constants()) is None:
         _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit)
-    elif not _native_seeded_int64 and isinstance(_init_sampled_noise, Dispatcher):
+    elif not _native_seeded_int64 and _lazy_jit.jit_enabled():
         _native_seeded_int64 = True
 
 
@@ -4321,6 +4321,38 @@ def _circuit_locks(circuits):
     return _circuit_lock(circuits[0]) if len(circuits) == 1 else _multiple_circuit_locks(circuits)
 
 
+def _fork_program_locks(value, found: list) -> None:
+    # A Program's lock and its circuits' (see sdim.circuit._before_fork): its frames may hold the
+    # circuits' locks through contexts they entered (_multiple_circuit_locks).
+    if issubclass(type(value), Program):
+        try:
+            found.append((Program.__dict__["_lock"].__get__(value), _after_fork_settle, value))
+        except AttributeError:
+            pass
+        for circuit in object.__getattribute__(value, "__dict__").get("circuits") or ():
+            _fork_locks_of(circuit, found, True)
+            operations = getattr(circuit, "__dict__", {}).get("operations")   # circuit-like objects too
+            if type(operations) is _OperationStore:
+                found.append(operations.lock)
+
+
+def _after_fork_settle(program) -> None:
+    # In a forked child, a Program whose lock another thread held: that thread's call does not
+    # finish there, and may have left its tableau and results unset (a run sets them at its end)
+    # or its run-time switches set.  As between calls: those switches as __init__ sets them, and a
+    # tableau and results with nothing to make them from are the initial ones.
+    state = program.__dict__
+    state["_tableau_noise_enabled"] = True
+    state["_pauli_samplers"] = None
+    if state.get("_pending_reference") is None:
+        if state.get("_stabilizer_tableau") is None and "_lazy_tableau" not in state:
+            initial = state.get("initial_tableau")
+            state["_stabilizer_tableau"] = initial if type(initial) is PendingIdentity else copy.copy(initial)
+        if state.get("_measurement_results") is None and state.get("_reference_records") is None:
+            state["_measurement_results"] = []
+
+
+
 def _serialized(method):
     @functools.wraps(method)
     def call(self, *args, **kwargs):
@@ -5065,13 +5097,11 @@ class Program:
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         dimension = self._tableau_size()[1]
-        # int64 already holds every supported residue. Avoid importing the DEM sampler
-        # just to validate the default on the first unpacked tableau call.
+        # int64 already holds every supported residue.
         if dtype is not np.int64 or bit_packed or type(dimension) is not int:
-            _dem = _sdim_module("dem")
-            dtype = _dem._sample_dtype(dtype, dimension)
+            dtype = _sample_dtype(dtype, dimension)
             if bit_packed:
-                _dem._check_bit_packed(dimension)
+                _check_bit_packed(dimension)
         # simulate's checks, up front.
         _check_simulation(self.circuits)
         out = None
@@ -5091,7 +5121,7 @@ class Program:
             count = sum(instruction.gate_id in (14, 15, 16)
                         for circuit in self.circuits for instruction in circuit.operations)
             out = np.empty((0, count), dtype=dtype)
-        return _dem._bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
+        return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
 
     def _keep_records(self, runner, num_qudits: int, arrays, count: int) -> np.ndarray:
         """Keeps the first `count` records of `arrays` as the shot's measurement_results; returns the outcomes."""
@@ -5196,7 +5226,7 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        from .dem import _SAMPLE_CHUNK, _BlockStream, _check_bit_packed, _sample_dtype
+        from .dem import _SAMPLE_CHUNK, _BlockStream
         size = self._tableau_size()
         dtype = _sample_dtype(dtype, size[1])
         if bit_packed:
@@ -5299,10 +5329,6 @@ class Program:
         # The cached call checked them on the same circuits.
         if cache is None:
             _check_record_references(self.circuits)
-        # The dtype rule of every sampler of residues mod d.  sdim.dem imports this module, so the
-        # helper is imported here.
-        _dem = _sdim_module("dem")
-        _check_bit_packed, _sample_dtype = _dem._check_bit_packed, _dem._sample_dtype
         dimension = cache.size[1] if cache is not None else self._tableau_size()[1]
         dtype = _sample_dtype(dtype, dimension)
         if bit_packed:

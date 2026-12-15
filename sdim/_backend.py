@@ -22,7 +22,7 @@ import threading
 
 import numpy as np
 
-from ._jit import _kernel
+from ._lazy_jit import _kernel
 from .circuit import _OperationStore
 
 # The values of `backend` in the kernels.
