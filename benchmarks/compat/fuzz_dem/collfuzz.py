@@ -144,6 +144,8 @@ def cmd_resume(lo, hi, outdir, workers, shots, sampling):
             for t in (t for _, t, err in tasks if t is not None):
                 sid = t.strong_id(sampling)[:16]
                 if sid not in before:
+                    # The other version wrote this task under another id (its DEM text differs): no resume.
+                    rec.setdefault("missing", []).append(t.decoder)
                     continue
                 try:
                     same = _totals(_collect([t], workers, shots, path, sampling)).get(sid)
