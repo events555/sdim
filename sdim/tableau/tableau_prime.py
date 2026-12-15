@@ -14,7 +14,12 @@ from sdim.tableau.tableau_optimized import (
     _hadamard_kernel, _multiply_kernel, _pauli_kernel, _phase_kernel, _random_measure_kernel,
     _reduce_kernel,
 )
-from numba.core.errors import TypingError
+
+
+def _typing_error():
+    # Only a failed kernel call needs the exception class.
+    from numba.core.errors import TypingError
+    return TypingError
 
 _INT64 = np.dtype(np.int64)
 
@@ -202,7 +207,7 @@ class ExtendedTableau(Tableau):
             _pauli_kernel(self.x_block, self.z_block, self.phase_vector,
                           self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                           q, a, b, d, order, po)
-        except TypingError:
+        except _typing_error():
             self._drop_fast()
             return False
         return True
@@ -273,12 +278,17 @@ class ExtendedTableau(Tableau):
         """
         fast = self._fast()
         if fast is not None:
+            from .._backend import _native
+            native = _native()
+            if native is not None and self._check_fast_params(self._arrays()) is not None:
+                native.tableau_reduce(*self._arrays(), fast[0], fast[1])
+                return
             try:
                 _reduce_kernel(self.x_block, self.z_block, self.phase_vector,
                                self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                                fast[0], fast[1])
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         super().modulo()
         self.destab_x_block %= self.dimension
@@ -329,7 +339,7 @@ class ExtendedTableau(Tableau):
                                  self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                                  q, d, order, po, False)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         hadamard_optimized(
             self.x_block, self.z_block, self.phase_vector,
@@ -360,7 +370,7 @@ class ExtendedTableau(Tableau):
                                  self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                                  q, d, order, po, True)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         hadamard_inv_optimized(
             self.x_block, self.z_block, self.phase_vector,
@@ -408,7 +418,7 @@ class ExtendedTableau(Tableau):
                               self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                               q, d, order, po, False)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         phase_optimized(self.x_block, self.z_block, self.phase_vector,
                        self.destab_x_block, self.destab_z_block,
@@ -449,7 +459,7 @@ class ExtendedTableau(Tableau):
                               self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                               q, d, order, po, True)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         phase_inv_optimized(self.x_block, self.z_block, self.phase_vector,
                        self.destab_x_block, self.destab_z_block,
@@ -485,7 +495,7 @@ class ExtendedTableau(Tableau):
                              self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                              c, t, d, order, False)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         cnot_optimized(self.x_block, self.z_block, self.destab_x_block, self.destab_z_block,
                        self.num_qudits, self.dimension,
@@ -525,7 +535,7 @@ class ExtendedTableau(Tableau):
                              self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                              c, t, d, order, True)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         cnot_inv_optimized(self.x_block, self.z_block, self.destab_x_block, self.destab_z_block,
                        self.num_qudits, self.dimension,
@@ -551,7 +561,7 @@ class ExtendedTableau(Tableau):
                 _multiply_kernel(self.x_block, self.z_block, self.destab_x_block, self.destab_z_block,
                                  fast[3], scalar, inverse, fast[0])
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         self.z_block[qudit_index, :] = (self.z_block[qudit_index, :] * inverse) % self.dimension
         self.x_block[qudit_index, :] = (self.x_block[qudit_index, :] * scalar) % self.dimension

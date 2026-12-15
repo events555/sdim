@@ -26,6 +26,23 @@ export COMPARE_PYTHON_QUICKQUDITS=/root/venv-qq/bin/python
 A tool with no Python given, or whose Python is missing, gets `unavailable` cells, and the
 reason says how to set it.
 
+### Fresh-process first calls
+
+`python benchmarks/compare/first_process.py > first.jsonl` replays the comparable
+default speed cells from the full run. Each side gets five fresh adapter processes,
+alternating sdim and the competitor. Each process runs just that step. The timer
+still excludes interpreter startup, imports before the step and preparation outside
+the timed callable. Disk caches can persist. Sampling and decoding start with the
+usual 16 shots; the script shortens and discards post-first work. It does not replace
+the warm-process `first` columns of the full comparison.
+
+The [b12a first-call medians](results/b12a_first_process.json) are a separate
+snapshot at `9e22103` (comparison harness `96ca9ba`), not results for later wheels.
+On 2026-12-15 UTC, nid004963 CPU 0, job 63198521 holding `/tmp/sdim-bench.lock`
+(PID 660168), sdim was slower on 99/192 first calls against Stim, 94/228 against
+xtim and 24/128 against QuickQudits. These compare the default sdim API to each
+tool's native output, including packed samples for Stim and xtim.
+
 ### Separate packed and tableau runs
 
 After the full run, `python benchmarks/compare/supplement.py` uses the same environments,

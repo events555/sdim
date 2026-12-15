@@ -38,7 +38,7 @@ from fractions import Fraction
 import numpy as np
 
 from . import _class_math
-from ._jit import _kernel
+from ._lazy_jit import _kernel
 from .dem_fast import _INV_C, _LN2, _LN_C, _clz64
 
 # ln(1 + (2 i + 1) / 512) - _LN_C[i], rounded: the low parts of the double-double logarithms of the

@@ -69,24 +69,26 @@ Measured qudit (3) as (1) and was deterministic
 
 """
 
-from .circuit_io import read_circuit, write_circuit, circuit_to_cirq_circuit, cirq_statevector_from_circuit
-from .random_circuit import generate_random_clifford_circuit, generate_and_write_random_circuit
-from .circuit import Circuit
-from .tableau.tableau_composite import WeylTableau
-from .tableau.dataclasses import MeasurementResult, Tableau
-
-# Program and ExtendedTableau run numba kernels, and numba takes about 0.2 s to import, which
-# building, reading and writing circuits never needs.  They load on first access through
-# __getattr__, and so do the submodules that `import sdim` used to bind, so `from sdim import
-# Program`, `sdim.program` and `from sdim import *` work as before.  `sdim.unitary` defines Cirq
-# gates, and Cirq takes about a second to import.  A failed import (Cirq missing, or interrupted)
-# leaves nothing behind, so the next access tries again.
-_LAZY_NAMES = {"Program": "program", "ExtendedTableau": "tableau.tableau_prime"}
-_LAZY_SUBMODULES = ("_jit", "program", "unitary")
-# What `from sdim import *` gives: the public names bound above and the lazy ones. Fixed here, since
-# the star import loads `program`, which binds further submodules (such as `dem_fast`) on the package.
-_STAR_NAMES = sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES)
-                     | {n for n in _LAZY_SUBMODULES if not n.startswith("_")})
+# Import the defining module, not a proxy for a class or function. The import machinery
+# serializes its initialization; only a successful lookup is published on the package.
+_LAZY_NAMES = {
+    "Circuit": "circuit",
+    "Program": "program",
+    "ExtendedTableau": "tableau.tableau_prime",
+    "WeylTableau": "tableau.tableau_composite",
+    "MeasurementResult": "tableau.dataclasses",
+    "Tableau": "tableau.dataclasses",
+    "read_circuit": "circuit_io",
+    "write_circuit": "circuit_io",
+    "circuit_to_cirq_circuit": "circuit_io",
+    "cirq_statevector_from_circuit": "circuit_io",
+    "generate_random_clifford_circuit": "random_circuit",
+    "generate_and_write_random_circuit": "random_circuit",
+}
+_LAZY_SUBMODULES = ("_jit", "_primes", "circuit", "circuit_io", "dem", "gatedata",
+                    "pauli_channel", "program", "random_circuit", "tableau", "unitary")
+# Keep the original star import independent of which submodules have been used.
+_STAR_NAMES = sorted(set(_LAZY_NAMES) | {n for n in _LAZY_SUBMODULES if not n.startswith("_") and n != "dem"})
 
 
 def __getattr__(name):

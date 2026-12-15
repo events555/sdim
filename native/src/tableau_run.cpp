@@ -1288,6 +1288,16 @@ void reduce_entries(I64* a, size_t size, I64 m) {
         if (a[i] < 0 || a[i] >= m) a[i] = floor_mod(a[i], m);
 }
 
+void tableau_reduce(Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph, I64 d, I64 order) {
+    if (d < 2 || order < 2) throw nb::value_error("bad dimension or phase order");
+    reduce_entries(x.data(), x.size(), d);
+    reduce_entries(z.data(), z.size(), d);
+    reduce_entries(ph.data(), ph.size(), order);
+    reduce_entries(dx.data(), dx.size(), d);
+    reduce_entries(dz.data(), dz.size(), d);
+    reduce_entries(dph.data(), dph.size(), order);
+}
+
 // The reference shot of Program._fused_reference on a tableau whose arrays _fast_params accepts:
 // tableau.modulo(), tableau_run with room for `cap` measurements, tableau.modulo() again (the
 // second one only when the run returns).  Returns (ops, values, deterministic, the program's qudit
@@ -1302,12 +1312,7 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
     const size_t blocks = x.shape(0) * x.shape(1);
     for (auto* a : {&x, &z, &dx, &dz})
         if (a->shape(0) * a->shape(1) != blocks) throw nb::value_error("the tableau blocks must be n x n");
-    reduce_entries(x.data(), blocks, d);
-    reduce_entries(z.data(), blocks, d);
-    reduce_entries(ph.data(), ph.shape(0), order);
-    reduce_entries(dx.data(), blocks, d);
-    reduce_entries(dz.data(), blocks, d);
-    reduce_entries(dph.data(), dph.shape(0), order);
+    tableau_reduce(x, z, ph, dx, dz, dph, d, order);
     std::vector<I64> ops(static_cast<size_t>(cap)), values(static_cast<size_t>(cap)), xcount(n);
     std::unique_ptr<bool[]> det(new bool[static_cast<size_t>(cap) + 1]);
     const size_t shape_cap[1] = {static_cast<size_t>(cap)};
@@ -1316,12 +1321,7 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
                                   Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
                                   BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw,
                                   getrandbits);
-    reduce_entries(x.data(), blocks, d);
-    reduce_entries(z.data(), blocks, d);
-    reduce_entries(ph.data(), ph.shape(0), order);
-    reduce_entries(dx.data(), blocks, d);
-    reduce_entries(dz.data(), blocks, d);
-    reduce_entries(dph.data(), dph.shape(0), order);
+    tableau_reduce(x, z, ph, dx, dz, dph, d, order);
     return reference_records(program, std::move(ops), std::move(values), det.get(), count, qudits, record_qudit, d);
 }
 
@@ -1374,6 +1374,8 @@ void bind_shot(nb::class_<Shot>& cls) {
 }  // namespace
 
 void bind_tableau_run(nb::module_& m) {
+    m.def("tableau_reduce", &tableau_reduce, "x"_a.noconvert(), "z"_a.noconvert(), "ph"_a.noconvert(),
+          "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert(), "d"_a, "order"_a);
     m.def("tableau_run_reference", &tableau_run_reference, "program"_a.noconvert(), "codes"_a.noconvert(),
           "x"_a.noconvert(), "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(),
           "dph"_a.noconvert(), "d"_a, "order"_a, "po"_a, "bits"_a, "cap"_a, "qudits"_a.noconvert(),
