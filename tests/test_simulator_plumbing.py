@@ -442,8 +442,9 @@ def test_frame_kernels_compile_once_without_literal_specializations(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("expose", [False, True])
 @pytest.mark.parametrize("array", [False, True])
-def test_warm_simulation_rechecks_detector_params_and_refuses_appended_t_first(array):
+def test_warm_simulation_rechecks_detector_params_and_refuses_appended_t_first(array, expose):
     from sdim import _backend
 
     circuit = Circuit(1, 3)
@@ -453,6 +454,9 @@ def test_warm_simulation_rechecks_detector_params_and_refuses_appended_t_first(a
     run = (lambda: program.sample_measurements(1, method="tableau")) if array else program.simulate
     run()
     run()
+    if expose:
+        _ = circuit.operations
+        run()
     store = _backend.compile_operations(circuit)
     params = store.blocks[1][4] if _backend.is_store(store) else store[1].params
     params["expr"] = "rec[-2]"
@@ -464,6 +468,19 @@ def test_warm_simulation_rechecks_detector_params_and_refuses_appended_t_first(a
     params["expr"] = "rec[-2]"
     with pytest.raises(ValueError, match="Clifford"):
         run()
+
+
+def test_exposed_checks_refuse_t_before_parsing_earlier_detector(monkeypatch):
+    circuit = Circuit(1, 3)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(circuit)
+    circuit.operations[1].params["expr"] = "rec[-1] + 100001"
+    circuit.add_gate("T_INV", 0)
+    monkeypatch.setattr(program_module, "_RECORDS_NEEDED", {})
+    monkeypatch.setattr(program_module, "_records_needed_cached", lambda expr: pytest.fail(expr))
+    with pytest.raises(ValueError, match="Clifford"):
+        program.simulate()
 
 
 def test_the_kept_record_reference_check_follows_the_params_and_appends():

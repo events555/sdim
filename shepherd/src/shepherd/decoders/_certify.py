@@ -58,6 +58,11 @@ at once; the others go through the shares above.
 The distances come from a ball around every node: its nearest `_BALL` nodes of G with their
 exact distances, and the radius R(x) that every node outside it is at least away. Shares start
 at half the nearest distance and grow by coordinate ascent, which keeps them feasible.
+
+sdim's C++ extension has the same kernels (native/src/decode_tables.cpp and decode_presolve.cpp):
+`tables` and `coboundary` call them when it has them, and the decoder calls its `certify` and
+`presolve`. They give the same results; the numba kernels here are the fallback (no extension,
+an older one, or SDIM_NO_NATIVE set).
 """
 
 from __future__ import annotations
@@ -1250,8 +1255,21 @@ def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, ad
     n = int(num_nodes)
     edge_u = np.ascontiguousarray(edge_u, dtype=np.int64)
     edge_v = np.ascontiguousarray(edge_v, dtype=np.int64)
+    native = _native("decode_tables")
+    adjacency = _int64s(adj_start, adj_other, adj_edge) if native is not None and n >= 0 else None
+    wint = None
+    if adjacency is not None:
+        wint, scale = integer_weights(edge_weight)
+        if wint.ndim == 1:
+            found = native(n, edge_u, edge_v, wint, masks, *adjacency, _BALL, _HEAD, _WIDE, _CYCLE_EDGES)
+            if found is None:
+                return None
+            head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary, ties = found
+            return (n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, np.int64(cycle), p,
+                    to_boundary, ties)
     ok, p = _potentials(n, edge_u, edge_v, masks, adj_start, adj_other, adj_edge)
-    wint, scale = integer_weights(edge_weight)
+    if wint is None:
+        wint, scale = integer_weights(edge_weight)
     if ok:
         cycle = _INF
         boundary = edge_v < 0
@@ -1296,9 +1314,37 @@ def _masks(edge_obs, m, num_observables):
 def coboundary(num_nodes, edge_u, edge_v, edge_obs, num_observables, adj_start, adj_other, adj_edge):
     """Whether the observables of G's edges are a coboundary (see `tables`; num_observables <= 64)."""
     masks = _masks(edge_obs, len(edge_u), num_observables)
-    return bool(_potentials(int(num_nodes), np.ascontiguousarray(edge_u, dtype=np.int64),
-                            np.ascontiguousarray(edge_v, dtype=np.int64), masks, adj_start, adj_other,
-                            adj_edge)[0])
+    n = int(num_nodes)
+    edge_u = np.ascontiguousarray(edge_u, dtype=np.int64)
+    edge_v = np.ascontiguousarray(edge_v, dtype=np.int64)
+    native = _native("decode_coboundary")
+    adjacency = _int64s(adj_start, adj_other, adj_edge) if native is not None and n >= 0 else None
+    if adjacency is not None:
+        return native(n, masks, *adjacency)
+    return bool(_potentials(n, edge_u, edge_v, masks, adj_start, adj_other, adj_edge)[0])
+
+
+def _native(name):
+    """
+    The kernel `name` of sdim's native module (`decode_tables`, `decode_coboundary`), or None: no
+    native module, one built before it had the kernel, or SDIM_NO_NATIVE set. The native `tables`
+    and `coboundary` take the masks and integer weights made here and give the same results as
+    the numba kernels, which stay the fallback.
+    """
+    from sdim._backend import _native as module
+
+    return getattr(module(), name, None)
+
+
+def _int64s(*arrays):
+    """
+    The adjacency arrays as the native kernels take them (C-contiguous), or None unless each is
+    a 1-D int64 array, as `_build_lift` makes them: numba then decides, so that other inputs
+    behave (and fail) as they did.
+    """
+    if not all(isinstance(a, np.ndarray) and a.ndim == 1 and a.dtype == np.int64 for a in arrays):
+        return None
+    return tuple(np.ascontiguousarray(a) for a in arrays)
 
 
 def tie_words(m1, m2):
