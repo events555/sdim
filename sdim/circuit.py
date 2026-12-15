@@ -148,6 +148,18 @@ def _no_append_known(circuit, gate_name, control, target, kwargs) -> bool:
 # The C++ version when the extension is loaded, _no_append_known otherwise.
 _append_known = _first_append_known
 
+
+def _lookups_replaced(gate_data):
+    """
+    Whether get_gate_id or get_gate_name of this GateData is not sdim.gatedata's: replaced on
+    GateData or set on the table.  bc3bd5d asked both once per instruction (in
+    CircuitInstruction.__post_init__), so add_gate then makes the instructions one by one, as it
+    does for a subclass of GateData.
+    """
+    return (GateData.get_gate_id is not _GET_GATE_ID or GateData.get_gate_name is not _GET_GATE_NAME
+            or "get_gate_id" in gate_data.__dict__ or "get_gate_name" in gate_data.__dict__)
+
+
 def _known_call(gate_data, key, kwargs, dimension):
     """
     What _check_gate and the lookups after it give for a call with this key (whose first item is
@@ -157,8 +169,8 @@ def _known_call(gate_data, key, kwargs, dimension):
     kwargs then unchanged.
 
     An entry holds when the gate table still resolves the name to the same gate (alias, id, arg
-    count and name) with sdim.gatedata's get_gate_id (a get_gate_id replaced on GateData or on the
-    table is asked by the full path, for every call), and, for N1 and N2, whose checks read the
+    count and name) with sdim.gatedata's get_gate_id and get_gate_name (one replaced on GateData or
+    on the table is asked by the full path, for every instruction: see _lookups_replaced), and, for N1 and N2, whose checks read the
     parameter values, when a call with equal values (of the types in _KNOWN_VALUE_TYPES) has
     passed.  _check_gate looks at nothing
     else: the other gates' checks read only the names of the parameters, and the key holds those.
@@ -170,8 +182,7 @@ def _known_call(gate_data, key, kwargs, dimension):
     gate of the table with the id).
     """
     entry = _KNOWN_CALLS.get(key)
-    if (entry is None or type(gate_data) is not GateData or GateData.get_gate_id is not _GET_GATE_ID
-            or "get_gate_id" in gate_data.__dict__):
+    if entry is None or type(gate_data) is not GateData or _lookups_replaced(gate_data):
         return None
     upper, primary, gate_id, name, arg_count, values = entry
     gate_map = gate_data.gateMap
@@ -897,9 +908,9 @@ class Circuit:
             if any(map(operator.eq, control, target)):
                 raise ValueError(f"{primary_name} needs two different qudits.")
 
-        if type(gate_data) is not GateData:
-            # A subclass may answer get_gate_id and get_gate_name in its own way, every time, and
-            # the instructions made before one of them raises stay in the circuit.
+        if type(gate_data) is not GateData or _lookups_replaced(gate_data):
+            # A subclass, or a replaced get_gate_id or get_gate_name, may answer in its own way,
+            # every time, and the instructions made before one of them raises stay in the circuit.
             for c, t in zip(control, repeat(None) if target is None else target):
                 with _run_lock_of(self):
                     self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
