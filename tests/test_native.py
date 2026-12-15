@@ -297,6 +297,50 @@ def test_tableau_runs_check_each_row_where_draw_can_change_it():
         assert results == [[[(0, False, 0)]], []]
 
 
+@pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
+@pytest.mark.parametrize("offset", range(9))
+def test_fill_results_checks_results_again_after_its_flat_list_allocation(offset):
+    # The finalizer of a garbage cycle runs at the GC allocation `offset` after the second result;
+    # at one offset that is the flat list's, after `results` was counted and before it is read.
+    _require_native()
+    import gc
+
+    from sdim import _native
+
+    results, keep = [[], []], []
+
+    class Bomb:
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            if results[0]:
+                results[0][0] = []
+
+    calls = []
+
+    def make(q, det, v):
+        calls.append(q)
+        if len(calls) == 2:
+            keep.extend([] for _ in range(200))      # empties the list free list
+            Bomb()
+            gc.set_threshold(gc.get_count()[0] + offset)
+        return (q, det, v)
+
+    ops = np.array([0, 1], dtype=np.int64)
+    values = np.zeros(2, dtype=np.int64)
+    det = np.zeros(2, dtype=np.bool_)
+    threshold = gc.get_threshold()
+    gc.collect()
+    try:
+        flat = _native.fill_results(make, False, {0: 0, 1: 1}, ops, values, det, 2, results)
+        assert flat == [(0, False, 0), (1, False, 0)]
+    except IndexError:                               # emptied before the flat list: as Python reads it
+        assert results[0] == [[]]
+    finally:
+        gc.set_threshold(*threshold)
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 @pytest.mark.parametrize("shift", [1, -1, 3, -8])
 def test_overlapping_views_give_the_same_bytes_on_every_backend(q, shift):

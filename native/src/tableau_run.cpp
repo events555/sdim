@@ -1152,17 +1152,25 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
         if (plain) {
             nb::object flat = nb::steal(PyList_New(total));
             if (!flat.is_valid()) throw nb::python_error();
+            // On Python 3.11 PyList_New can run the cyclic GC, whose finalizers can change `results`:
+            // fill only while it keeps the shape counted above, else make the list as below.
             Py_ssize_t at = 0;
-            for (Py_ssize_t i = 0; i < PyList_GET_SIZE(res); ++i) {
+            bool same = true;
+            for (Py_ssize_t i = 0; same && i < PyList_GET_SIZE(res); ++i) {
                 PyObject* per = PyList_GET_ITEM(res, i);
+                if (!PyList_CheckExact(per)) { same = false; break; }
                 for (Py_ssize_t j = 0; j < PyList_GET_SIZE(per); ++j) {
                     PyObject* x = PyList_GET_ITEM(per, j);
-                    if (!defer_rounds) x = PyList_GET_ITEM(x, 0);
+                    if (!defer_rounds) {
+                        if (!PyList_CheckExact(x) || PyList_GET_SIZE(x) < 1) { same = false; break; }
+                        x = PyList_GET_ITEM(x, 0);
+                    }
+                    if (at == total) { same = false; break; }
                     Py_INCREF(x);
                     PyList_SET_ITEM(flat.ptr(), at++, x);
                 }
             }
-            return nb::steal<nb::list>(flat.release());
+            if (same && at == total) return nb::steal<nb::list>(flat.release());
         }
     }
     nb::list flat;
