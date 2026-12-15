@@ -409,7 +409,9 @@ public:
                 r.n_inline = kList;
                 uint64_t start = static_cast<uint64_t>(row[4]);
                 uint64_t e = static_cast<uint64_t>(ends);
-                if (start + ((e >> 48) & 0xFFFF) > list_.size()) {
+                // toggle walks component i from end(i - 1) to end(i) of the list at start.
+                const uint64_t e0 = e & 0xFFFF, e1 = (e >> 16) & 0xFFFF, e2 = (e >> 32) & 0xFFFF, e3 = e >> 48;
+                if (e0 > e1 || e1 > e2 || e2 > e3 || start > list_.size() || e3 > list_.size() - start) {
                     throw nb::value_error("EventRunner: a gate's columns are out of range");
                 }
                 std::memcpy(&r.cols[0], &start, 8);
