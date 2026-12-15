@@ -654,6 +654,32 @@ def test_store_ir_reads_its_params_again_after_probability_mode_runs():
     assert ir(False)[0].tolist() == [[17, 0, -1, -1], [17, 0, -1, -1]]
 
 
+def test_dem_sampler_plan_reads_its_mechanisms_again_after_a_field_runs_python():
+    # The mechanisms' type is the caller's: a property that empties the list must not leave the plan
+    # reading it.
+    _require_native()
+    from sdim import _native
+
+    mechs = []
+
+    class Mech:
+        table = None
+        generators = [{0: 1}]
+        clear = True
+
+        @property
+        def probability(self):
+            if Mech.clear:
+                mechs.clear()
+            return 0.125
+
+    mechs.extend(Mech() for _ in range(3))
+    assert _native.dem_sampler_plan(mechs, Mech, 3, 1, True) is None
+    Mech.clear = False
+    mechs.extend(Mech() for _ in range(3))
+    assert _native.dem_sampler_plan(mechs, Mech, 3, 1, True)[0].tolist() == [0.125] * 3
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_detector_entries_holds_its_labels_across_its_allocations(offset):

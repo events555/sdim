@@ -146,8 +146,6 @@ bool build_parts(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, in
     if (!PyList_CheckExact(list) || !PyType_Check(mechanism_type.ptr()) || d < 1 || !names.ok()) return false;
     auto* type = reinterpret_cast<PyTypeObject*>(mechanism_type.ptr());
     const auto n_mech = static_cast<size_t>(PyList_GET_SIZE(list));
-    // Every item is an instance of the dataclass itself, so reading its fields runs no Python code
-    // and the list cannot change while it is read: one pass reads them all.
     for (size_t i = 0; i < n_mech; ++i)
         if (Py_TYPE(PyList_GET_ITEM(list, static_cast<Py_ssize_t>(i))) != type) return false;
     std::vector<double> prob(n_mech);
@@ -159,7 +157,12 @@ bool build_parts(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, in
     std::vector<uint8_t> has_entries(n_mech);
     const bool odd = d % 2 == 1;
     for (size_t i = 0; i < n_mech; ++i) {
+        // mechanism_type is the caller's: reading a field can run Python code (a property or
+        // __getattribute__) that changes the list, so read it again for each mechanism and hold it.
+        if (static_cast<size_t>(PyList_GET_SIZE(list)) != n_mech) return false;
         PyObject* mech = PyList_GET_ITEM(list, static_cast<Py_ssize_t>(i));
+        if (Py_TYPE(mech) != type) return false;
+        nb::object hold_mech = nb::borrow(mech);
         PyObject* p = PyObject_GetAttr(mech, names.probability);
         if (p == nullptr || !PyFloat_CheckExact(p)) {
             Py_XDECREF(p);
