@@ -202,7 +202,11 @@ worker() {
             [ -n "${TAKEN[$i]+x}" ] && continue
             c=${E_CELL[$i]}; job=${E_JOB[$i]}
             [ -n "${BROKEN[$c]+x}" ] && continue
-            [[ $job == big:* && $BIG != 1 ]] && { pending=1; continue; }
+            if [[ $job == big:* && $BIG != 1 ]]; then
+                # Another host's big worker takes it; once claimed, this worker need not wait for it.
+                [ -d $M/cells/$c/claims/${E_NAME[$i]} ] && { TAKEN[$i]=1; continue; }
+                pending=1; continue
+            fi
             if [ ${E_PH[$i]} = post ] && [ -z "${BOPEN[$c]+x}" ]; then
                 pending=1
                 now=$(date +%s)

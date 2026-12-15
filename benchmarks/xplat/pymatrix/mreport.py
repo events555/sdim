@@ -51,6 +51,15 @@ KNOWN = [
          test=r"^tests/test_dem_robustness\.py::test_bytecode_scan_is_a_small_part_of_the_symbolic_call$",
          text="asserts scan/total CPU time < 0.4; the ratio is 0.33-0.36 on 3.14 (0.24 on 3.12) whatever the "
               "dependencies, so a rare outlier fails it (b11 matrix: 1 failure, 0 in ~600 reruns)"),
+    dict(id="A", cls="dependency version (cirq-core >= 1.8) + thin test tolerance", cond=lambda v: v["cirq-core"] >= (1, 8),
+         test=r"^tests/test_tomography\.py::test_random_circuits\[", log=r"The sum of the amplitudes is not approximately 1",
+         text="cirq-core 1.8 no longer renormalizes final_state_vector, so the complex64 reference drifts up to 1.14e-5 "
+              "against the 1.1e-5 bound (about 15% per run of [1000-3]); fixed on wp7-pyver 15afa36 (complex128)"),
+    dict(id="B", cls="test bug (time bound includes numba's first compile)",
+         test=r"^tests/test_tableau_runner\.py::test_matches_gate_loop_at_large_dimension\[narrow-",
+         log=r"assert time\.perf_counter\(\) - start < 20",
+         text="a cold numba cache compiles the int32 narrow-copy kernels inside the 20 s bound (20-31 s; warm 0.03 s); "
+              "fixed on wp7-pyver 803da9b (the bound leaves numba's compile events out)"),
 ]
 SKIP_KNOWN = [
     dict(id="locator", file=r"tests/test_jit_modes\.py", reason=r"no NUMBA_CACHE_LOCATOR_CLASSES",
