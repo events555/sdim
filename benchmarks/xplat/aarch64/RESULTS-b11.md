@@ -26,13 +26,11 @@ Expected and found: `failed: none` in every mode. Keys: q=2 262, every other q 2
 | neoverse-n2 | numba (`SDIM_NO_NATIVE=1`, pure wheel) | 2 3 5 7 65537 1000003 2147483629 | all equal / 0 / 0 / 0 | none |
 | a64fx (SVE-512) | native neon, numba | all 7 | all equal / 0 / 0 / 0 | none |
 | neoverse-n1 (no SVE) | native neon, numba | all 7 | all equal / 0 / 0 / 0 | none |
-| neoverse-n2 + libm perturbation (XLIBM modes 1, 2) | native neon | 2 3 5 65537 1000003 2147483629 | all equal / 0 / 0 / 0 | none |
-| neoverse-n2 + libm perturbation (XLIBM modes 1, 2) | numba | 2 3 5 1000003 2147483629 | all equal / 0 / 0 / 0 | none |
+| neoverse-n2 + libm perturbation (XLIBM modes 1, 2) | native neon, numba | all 7 | all equal / 0 / 0 / 0 | none |
 
 Walls: neoverse-n2 clean 2820 s (q=2 137-405 s, q=3/5/1000003/2147483629 370-524 s, q=65537 2388-2720 s, q=7 2604-2820 s);
 a64fx + neoverse-n1 2952 s; XLIBM 100-270 s per light q (warm numba cache; cache file counts before = after, so nothing
-was compiled under the shim), q=65537 2380-2407 s. XLIBM neon q=7 and numba q=7/65537 were still running at the time of
-writing: see the report.
+was compiled under the shim), q=65537 2380-2458 s, q=7 2529-2631 s; XLIBM wall 5453 s (28 runs).
 
 ## ISA digests (`isa_digest.py`)
 
