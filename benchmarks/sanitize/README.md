@@ -10,6 +10,8 @@ These scripts are not part of the wheel or the sdist. They were used for the WP7
 | `suite.sh <variant> [P]` | Runs every test file of sdim and shepherd, one pytest process per file and P files in parallel. Writes `logs/<variant>/summary.tsv`. |
 | `tsan_jobs.sh` | The TSan workload. It runs the test files that start threads, at numba thread counts 1 and 4, then `stress_cache.py` (one Program shared between threads, and one Program per thread), then shepherd `-k thread`. |
 | `tsan_control.py` | Positive control. It runs a deliberate race in `scatter_rows` (GIL released) that TSan must report. |
+| `fuzz_native.py <cases> <seed>` | Randomized differential fuzz of the public sampling API: random q, width and shot counts around word boundaries. It prints one digest per call. Diff a native run under a sanitizer against `SDIM_NO_NATIVE=1`; the outputs must be identical. |
+| `stress_cache.py <rounds> <seed>` | Threads hammer one shared Program (`STRESS_SHARED=1`) or one Program per thread, then check every seeded serial result against a fresh Program. |
 | `canary/canary.cpp` | Harness check. It shows that a heap overflow, a signed overflow and a race in a library loaded with ctypes are each reported under the uninstrumented python. |
 | `tsan.supp` | TSan suppressions. It is empty, because no suppression was needed. |
 
@@ -20,6 +22,8 @@ SAN_REQ=requirements.txt JOBS=8 benchmarks/sanitize/build.sh asan
 benchmarks/sanitize/suite.sh asan 8
 SDIM_NATIVE_ISA=avx2 benchmarks/sanitize/run.sh asan python -P benchmarks/fingerprints.py --check --quiet --q 2 3 5 65537
 grep -lE "ERROR: AddressSanitizer|runtime error:" /tmp/sdim-sanitize/logs/asan/*.log
+SDIM_NO_NATIVE=1 python -P benchmarks/sanitize/fuzz_native.py 1500 5 > pure.txt
+benchmarks/sanitize/run.sh asan python -P benchmarks/sanitize/fuzz_native.py 1500 5 > native.txt && diff native.txt pure.txt
 ```
 
 Some failures under the sanitizers are expected:
