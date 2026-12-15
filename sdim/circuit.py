@@ -1,4 +1,4 @@
-from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension, _GET_GATE_NAME
+from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME
 from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -128,7 +128,7 @@ def _first_append_known(*args):
         try:
             from . import _native
             _native.circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, globals(),
-                                             _GET_GATE_NAME)
+                                             _GET_GATE_NAME, _GET_GATE_ID)
             found = _native.append_known
         except (ImportError, AttributeError):
             pass
@@ -156,8 +156,10 @@ def _known_call(gate_data, key, kwargs, dimension):
     kwargs then unchanged.
 
     An entry holds when the gate table still resolves the name to the same gate (alias, id, arg
-    count and name), and, for N1 and N2, whose checks read the parameter values, when a call with
-    equal values (of the types in _KNOWN_VALUE_TYPES) has passed.  _check_gate looks at nothing
+    count and name) with sdim.gatedata's get_gate_id (a get_gate_id replaced on GateData or on the
+    table is asked by the full path, for every call), and, for N1 and N2, whose checks read the
+    parameter values, when a call with equal values (of the types in _KNOWN_VALUE_TYPES) has
+    passed.  _check_gate looks at nothing
     else: the other gates' checks read only the names of the parameters, and the key holds those.
     An N1 or N2 call with pauli_probs alone (_PAULI_PROBS in place of the values) stores what
     _reuse_or_canonical makes of a dict given there at the circuit's dimension, as _check_gate
@@ -167,7 +169,8 @@ def _known_call(gate_data, key, kwargs, dimension):
     gate of the table with the id).
     """
     entry = _KNOWN_CALLS.get(key)
-    if entry is None or type(gate_data) is not GateData:
+    if (entry is None or type(gate_data) is not GateData or GateData.get_gate_id is not _GET_GATE_ID
+            or "get_gate_id" in gate_data.__dict__):
         return None
     upper, primary, gate_id, name, arg_count, values = entry
     gate_map = gate_data.gateMap
