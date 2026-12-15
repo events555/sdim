@@ -1463,18 +1463,17 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
 // of sdim.frame_packed._draw_constants: splitmix64 fills rng from seed (_rng_seed), then each
 // geometric gate (mode 2), in gate order, draws its first hit with next_hit, which takes one
 // output and skips as _rng_next_hit does.  True, or None (nothing changed) where an argument is
-// not as _FrameStream makes it; the numba kernel then runs.  shots is taken as an object: an
-// integer outside int64 raises, with nothing changed, the OverflowError of PyLong_AsLongLong, which
-// the kernel's compiled int64 argument raises for it too.  (Before its first compilation the kernel
-// raises other errors for it, depending on which kernel runs first.)  This also keeps the error
-// from being nanobind's argument conversion TypeError.
+// not as _FrameStream makes it; the numba kernel then runs.  For a count outside int64 use the
+// compiled kernel's conversion (OverflowError), not nanobind's overload error (TypeError).
+// Program._array_sampler leaves the first, unspecialised call to the fallback instead.
 nb::object init_sampled_noise(nb::handle rng, uint64_t seed, nb::handle modes, nb::handle log_q, nb::handle shots_obj,
                               nb::handle hits_obj, nb::tuple constants) {
-    int overflow = 0;
-    const int64_t shots = PyLong_AsLongLongAndOverflow(shots_obj.ptr(), &overflow);
-    if (shots == -1 && PyErr_Occurred()) PyErr_Clear();
-    if (overflow && PyLong_AsLongLong(shots_obj.ptr()) == -1 && PyErr_Occurred()) throw nb::python_error();
-    if (overflow || constants.size() != 7 || shots < 0) return nb::none();
+    const int64_t shots = PyLong_AsLongLong(shots_obj.ptr());
+    if (shots == -1 && PyErr_Occurred()) {
+        if (PyErr_ExceptionMatches(PyExc_OverflowError)) throw nb::python_error();
+        PyErr_Clear();
+    }
+    if (constants.size() != 7 || shots < 0) return nb::none();
     HeldView st, md, lq, hits, c[5];
     if (!st.take(rng.ptr(), 'Q', 1, true) || !md.take(modes.ptr(), 'q', 1) || !lq.take(log_q.ptr(), 'd', 1) ||
         !hits.take(hits_obj.ptr(), 'q', 1, true) || st.n() != 4 || lq.n() != md.n() || hits.n() != md.n())
