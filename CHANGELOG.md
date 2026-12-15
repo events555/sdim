@@ -330,6 +330,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - later calls: 0.022 / 0.028
 
     Most of the compile gap is importing numba (about 0.17 s).
+- Cheaper repeated q = 2 frame calls (`sample_detectors`, `sample_measurements`) on a cached
+  program; seeded outputs are unchanged.
+  - The sampled noise gates are seeded in C++ (`init_sampled_noise`): splitmix64 fills the stream,
+    then each geometric gate takes one output for its first hit, as the numba kernel does. When
+    the output is far enough from the shot count to need no logarithm, that test replaces it. Any
+    other argument (non-finite or non-negative log q, overlapping arrays) leaves the numba kernel
+    to run.
+  - The packed apply pass copies a pass's events when they are already in gate order (one block
+    per pass), instead of counting them over every noise gate, and checks the plan's ops without
+    a branch per check.
+  - Evidence: a test compares the native seeding with the numba kernel at random seeds, shot
+    counts and gate mixes. Fingerprints (`--check --all-modes`), the frame and tableau tests
+    native and with `SDIM_NO_NATIVE=1`, and the shared and unshared stress runs are unchanged.
+  - `Program(c).sample_detectors(1)` on a cached program, ms per call, fresh processes, median of
+    7 x 5, before / after / stim: rotated d = 11 0.568 / 0.440 / 0.140, rotated d = 17 1.65 /
+    1.17 / 0.509, unrotated d = 11 0.944 / 0.689 / 0.246, unrotated d = 17 3.06 / 2.07 / 0.892.
+    stim's detector sampler takes no reference shot; sdim's API returns one.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now

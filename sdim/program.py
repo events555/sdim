@@ -642,6 +642,15 @@ def _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
             next_hit[k] = _rng_next_hit(rng, log_q[k], before_first, shots)
 
 
+def _seed_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
+    """_init_sampled_noise, by sdim._native's init_sampled_noise where it takes the arrays (the same numbers)."""
+    native = _backend._native()
+    init = None if native is None else getattr(native, "init_sampled_noise", None)
+    if init is None or init(rng, int(seed), modes, log_q, shots, next_hit,
+                            _sdim_module("frame_packed")._draw_constants()) is None:
+        _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit)
+
+
 @_kernel
 def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, records, first, last, shots,
                noise, kinds, modes, log_q, next_hit, cdf_offset, cdf_data, cdf_len,
@@ -1064,7 +1073,7 @@ class _FrameStream:
         if plan.shots:
             self.rng = np.zeros(4, dtype=np.uint64)
             self.next_hit = np.zeros(self.kinds.shape[0], dtype=np.int64)
-            _init_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
+            _seed_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
 
     @property
     def noise(self) -> tuple:
