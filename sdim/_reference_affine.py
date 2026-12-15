@@ -24,6 +24,14 @@ a shot whose entries there reduce to zero must reduce to zero on every record, w
 Then o(r) = o(r0) + A (r - r0) mod q, exactly the outcomes the tableau would compute for draws r,
 whatever the seed of the frame shots: A is unique.
 
+At q = 2 the shots stay packed by record (bit s of a record's words is shot s), as the packed frame
+kernel writes them, with no transpose.  The elimination runs on the shots' small matrix of entries on
+the random records, augmented with the identity: the pivot rows give, for each draw j, a combination
+c_j of shots whose entries there are the unit draw e_j, so column j of A is the sum of those shots'
+records; the other rows give combinations whose entries there are zero, so the same sum of records
+must be zero on every record (the check above).  One product of the records (bits) with the
+combinations (Four Russians, 8 shots per table) gives every column and every check at once.
+
 `build` makes the model, or returns None where it does not apply (no record order, too large,
 NUMBA_DISABLE_JIT); the caller also checks one prediction against the tableau before using it.
 """
@@ -45,66 +53,146 @@ _MAX_ENTRIES = 6 * 10 ** 7
 
 
 @_kernel
-def _pack_columns(records, out):
-    """out[s] = the bits of column s of records (0/1 values), record i at bit i % 64 of word i // 64."""
-    n, m = records.shape
-    for s in range(m):
-        for w in range(out.shape[1]):
-            out[s, w] = 0
-    for i in range(n):
-        w = i >> 6
-        bit = np.uint64(1) << np.uint64(i & 63)
-        for s in range(m):
-            if records[i, s] != 0:
-                out[s, w] |= bit
-
-
-@_kernel
-def _transpose_words(rec, n, m, out):
-    """out[s] = the bits of shot s of rec (record i's shots as bits of the words rec[i]), as _pack_columns."""
-    for s in range(m):
-        for w in range(out.shape[1]):
-            out[s, w] = 0
-    for i in range(n):
-        w = i >> 6
-        sh = np.uint64(i & 63)
-        for s in range(m):
-            out[s, w] |= ((rec[i, s >> 6] >> np.uint64(s & 63)) & np.uint64(1)) << sh
-
-
-@_kernel
-def _eliminate_bits(shots, rows):
+def _solve_bits(rec, rows, m, mw, out):
     """
-    Gauss-Jordan elimination over GF(2) of the packed shots on the records `rows`: on success,
-    shots[j] is 1 on rows[j] and 0 on the other rows, for j < len(rows), and every other shot is 0.
+    From the noiseless shots of rec (record i's shot s at bit s % 64 of rec[i, s // 64]), the
+    matrix M (mw * 64, mw words) by shot of _model_bits: column j < k of M is the combination c_j
+    of shots whose entries on the records rows sum to the unit vector e_j, column k + t a
+    combination whose entries there sum to zero (and so must be zero on every record), for
+    k = len(rows); False where the shots' entries on the rows do not span GF(2)**k.
     """
-    m, nw = shots.shape
     k = rows.shape[0]
+    kw = (k + 63) >> 6
+    width = kw + mw
+    # Row s: the entries of shot s on the rows (kw words), then the unit vector of s (mw words).
+    aug = np.zeros((m, width), dtype=np.uint64)
     for j in range(k):
         r = rows[j]
-        w = r >> 6
-        bit = np.uint64(1) << np.uint64(r & 63)
+        bit = np.uint64(1) << np.uint64(j & 63)
+        for s in range(m):
+            if (rec[r, s >> 6] >> np.uint64(s & 63)) & np.uint64(1):
+                aug[s, j >> 6] |= bit
+    for s in range(m):
+        aug[s, kw + (s >> 6)] = np.uint64(1) << np.uint64(s & 63)
+    for j in range(k):
+        w = j >> 6
+        bit = np.uint64(1) << np.uint64(j & 63)
         p = -1
         for s in range(j, m):
-            if shots[s, w] & bit:
+            if aug[s, w] & bit:
                 p = s
                 break
         if p < 0:
             return False
         if p != j:
-            for t in range(nw):
-                v = shots[p, t]
-                shots[p, t] = shots[j, t]
-                shots[j, t] = v
+            for t in range(width):
+                v = aug[p, t]
+                aug[p, t] = aug[j, t]
+                aug[j, t] = v
         for s in range(m):
-            if s != j and (shots[s, w] & bit):
-                for t in range(nw):
-                    shots[s, t] ^= shots[j, t]
-    for s in range(k, m):
-        for t in range(nw):
-            if shots[s, t] != 0:
-                return False
+            if s != j and (aug[s, w] & bit):
+                for t in range(w, width):
+                    aug[s, t] ^= aug[j, t]
+    # Rows j < k are (e_j, c_j), rows k.. (0, a combination of zero sum): M is their second half by column.
+    for s in range(out.shape[0]):
+        for t in range(mw):
+            out[s, t] = 0
+    for c in range(m):
+        cbit = np.uint64(1) << np.uint64(c & 63)
+        cw = c >> 6
+        for t in range(mw):
+            v = aug[c, kw + t]
+            while v:
+                low = v & (~v + np.uint64(1))
+                s = (t << 6) + _bit_index(low)
+                out[s, cw] |= cbit
+                v ^= low
     return True
+
+
+@_kernel
+def _bit_index(low):
+    """The index of the one set bit of `low`."""
+    i = 0
+    if low & np.uint64(0xFFFFFFFF00000000):
+        i += 32
+    if low & np.uint64(0xFFFF0000FFFF0000):
+        i += 16
+    if low & np.uint64(0xFF00FF00FF00FF00):
+        i += 8
+    if low & np.uint64(0xF0F0F0F0F0F0F0F0):
+        i += 4
+    if low & np.uint64(0xCCCCCCCCCCCCCCCC):
+        i += 2
+    if low & np.uint64(0xAAAAAAAAAAAAAAAA):
+        i += 1
+    return i
+
+
+@_kernel
+def _model_bits(rec, n, mw, matrix, k, out):
+    """
+    out[i] = the first k bits of record i's row of rec times `matrix` (_solve_bits) over GF(2), by
+    eight shots at a time from tables of their 256 combinations; False if any of its other bits
+    (the shots' combinations of zero sum on the random records) is not zero.
+    """
+    ow = matrix.shape[1]
+    kw = out.shape[1]
+    groups = mw * 8
+    tables = np.zeros((groups, 256, ow), dtype=np.uint64)
+    for g in range(groups):
+        for b in range(8):
+            row = g * 8 + b
+            step = 1 << b
+            for c in range(step, 2 * step):
+                for t in range(ow):
+                    tables[g, c, t] = tables[g, c - step, t] ^ matrix[row, t]
+    acc = np.zeros(ow, dtype=np.uint64)
+    last = np.uint64(0) if (k & 63) == 0 else ~((np.uint64(1) << np.uint64(k & 63)) - np.uint64(1))
+    for i in range(n):
+        for t in range(ow):
+            acc[t] = 0
+        nonzero = False
+        for w in range(mw):
+            v = rec[i, w]
+            if v:
+                nonzero = True
+                for b in range(8):
+                    byte = (v >> np.uint64(8 * b)) & np.uint64(0xFF)
+                    if byte:
+                        g = w * 8 + b
+                        for t in range(ow):
+                            acc[t] ^= tables[g, byte, t]
+        for t in range(kw):
+            out[i, t] = acc[t] if nonzero else np.uint64(0)
+        if nonzero:
+            if acc[kw - 1] & last:
+                return False
+            for t in range(kw, ow):
+                if acc[t]:
+                    return False
+    return True
+
+
+@_kernel
+def _apply_rows(rows, base, draws, out):
+    """out[i] = base[i] + (row i of A) . draws mod 2, A by record (_model_bits)."""
+    kw = rows.shape[1]
+    packed = np.zeros(kw, dtype=np.uint64)
+    for j in range(draws.shape[0]):
+        if draws[j] & 1:
+            packed[j >> 6] |= np.uint64(1) << np.uint64(j & 63)
+    for i in range(out.shape[0]):
+        acc = np.uint64(0)
+        for t in range(kw):
+            acc ^= rows[i, t] & packed[t]
+        acc ^= acc >> np.uint64(32)
+        acc ^= acc >> np.uint64(16)
+        acc ^= acc >> np.uint64(8)
+        acc ^= acc >> np.uint64(4)
+        acc ^= acc >> np.uint64(2)
+        acc ^= acc >> np.uint64(1)
+        out[i] = (base[i] + np.int64(acc & np.uint64(1))) & 1
 
 
 @_kernel
@@ -119,7 +207,13 @@ def _inverse_mod(a, q):
 
 @_kernel
 def _eliminate_mod(shots, rows, q):
-    """_eliminate_bits over GF(q), q prime below 2**31, on shots of int64 entries in [0, q)."""
+    """
+    Gauss-Jordan elimination over GF(q), q prime below 2**31, on shots (m, n) of int64 entries in [0, q):
+    for each of the k random rows in turn a pivot shot is moved to row j, scaled to 1 at that row and
+    cleared from every other shot. Afterwards shots[j] is the shift of the unit draw e_j for j < k, and
+    shots[k:] must be zero (else the shifts are not linear in the draws and False is returned); False
+    also if a random row has no pivot.
+    """
     m, n = shots.shape
     k = rows.shape[0]
     for j in range(k):
@@ -154,19 +248,6 @@ def _eliminate_mod(shots, rows, q):
 
 
 @_kernel
-def _apply_bits(columns, base, draws, out):
-    """out[i] = bit i of base XOR the columns of the draws that are 1."""
-    nw = base.shape[0]
-    acc = base.copy()
-    for j in range(draws.shape[0]):
-        if draws[j] & 1:
-            for t in range(nw):
-                acc[t] ^= columns[j, t]
-    for i in range(out.shape[0]):
-        out[i] = np.int64((acc[i >> 6] >> np.uint64(i & 63)) & np.uint64(1))
-
-
-@_kernel
 def _apply_mod(columns, base, draws, q, out):
     """out = base + sum_j draws[j] columns[j] mod q."""
     n = out.shape[0]
@@ -185,15 +266,15 @@ class AffineReference:
     def __init__(self, q: int, num_records: int, columns: np.ndarray, base: np.ndarray):
         self.q = q
         self.num_records = num_records
-        self.columns = columns       # A by column: packed bits (k, words) at q = 2, else (k, n) int64
-        self.base = base             # b: packed bits at q = 2, else int64
+        self.columns = columns       # A: by record at q = 2, (n, words) of draw bits, else by column (k, n) int64
+        self.base = base             # b: int64
 
     def outcomes(self, draws) -> np.ndarray:
         """The reference outcomes mod q (int64) of the draws, one per random measurement in order."""
         r = np.asarray(draws, dtype=np.int64)
         out = np.empty(self.num_records, dtype=np.int64)
         if self.q == 2:
-            _apply_bits(self.columns, self.base, r, out)
+            _apply_rows(self.columns, self.base, r, out)
         else:
             _apply_mod(self.columns, self.base, r, np.int64(self.q), out)
         return out
@@ -220,15 +301,11 @@ def _noiseless_shifts(plan, noise, shots: int, seed: int) -> np.ndarray:
     return records
 
 
-def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray | None:
+def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray:
     """
     _noiseless_shifts at q = 2 with the packed frame kernel (sdim.frame_packed), whose records
-    are those of the int64 kernel, as shots (shots, ceil(num_records / 64)) of _pack_columns; or
-    None without the extension.
+    are those of the int64 kernel: record i's shot s at bit s % 64 of word s // 64 of row i.
     """
-    from ._backend import _native
-    if _native() is None or plan.dimension != 2:
-        return None
     from . import frame_packed
     from .program import _FramePlan, _FrameStream, _frame_block_size, _init_sampled_noise
     stream = object.__new__(_FrameStream)
@@ -245,10 +322,7 @@ def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray |
     stream.next_hit = np.zeros(stream.modes.shape[0], dtype=np.int64)
     _init_sampled_noise(stream.rng, np.uint64(seed), stream.modes, stream.log_q, shots, stream.next_hit)
     rec_lo, _, _ = frame_packed.PackedFrameShots(stream, None).next(shots)
-    n = int(plan.num_records)
-    out = np.empty((shots, max((n + 63) >> 6, 1)), dtype=np.uint64)
-    _transpose_words(rec_lo, n, shots, out)
-    return out
+    return rec_lo
 
 
 def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> AffineReference | None:
@@ -270,39 +344,16 @@ def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> Affine
     ref0 = np.ascontiguousarray(reference, dtype=np.int64) % q
     if ref0.shape[0] != n or q < 2:
         return None
-    nw = max((n + 63) >> 6, 1)
+    if q == 2:
+        return _build_bits(plan, noise, rows, ref0)
     if k == 0:
-        if q == 2:
-            base = np.zeros((1, nw), dtype=np.uint64)
-            _pack_columns(ref0.reshape(n, 1), base)
-            return AffineReference(q, n, np.zeros((0, nw), dtype=np.uint64), base[0])
         return AffineReference(q, n, np.zeros((0, n), dtype=np.int64), ref0)
-    slack = _SLACK_Q2 if q == 2 else _SLACK
-    m = k + slack
-    steps = k * m * (nw if q == 2 else n)
-    if steps > _MAX_STEPS or n * m > _MAX_ENTRIES:
+    m = k + _SLACK
+    if k * m * n > _MAX_STEPS or n * m > _MAX_ENTRIES:
         return None
     r0 = ref0[rows]
     for attempt in range(_MAX_TRIES):
-        shots = _noiseless_shifts_packed(plan, noise, m, _SEED + attempt) if q == 2 else None
-        if shots is None:
-            records = _noiseless_shifts(plan, noise, m, _SEED + attempt)
-        if q == 2:
-            if shots is None:
-                shots = np.empty((m, nw), dtype=np.uint64)
-                _pack_columns(records, shots)
-                del records
-            if not _eliminate_bits(shots, rows):
-                continue
-            columns = np.ascontiguousarray(shots[:k])
-            # b = o(r0) - A r0 = o(r0) + A r0 over GF(2).
-            packed_ref = np.empty((1, nw), dtype=np.uint64)
-            _pack_columns(ref0.reshape(n, 1), packed_ref)
-            correction = np.empty(n, dtype=np.int64)
-            _apply_bits(columns, np.zeros(nw, dtype=np.uint64), r0, correction)
-            base = np.empty((1, nw), dtype=np.uint64)
-            _pack_columns((ref0 ^ correction).reshape(n, 1), base)
-            return AffineReference(q, n, columns, base[0])
+        records = _noiseless_shifts(plan, noise, m, _SEED + attempt)
         shots = np.ascontiguousarray(records.T, dtype=np.int64)
         del records
         if not _eliminate_mod(shots, rows, np.int64(q)):
@@ -311,4 +362,32 @@ def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> Affine
         correction = np.empty(n, dtype=np.int64)
         _apply_mod(columns, np.zeros(n, dtype=np.int64), r0, np.int64(q), correction)
         return AffineReference(q, n, columns, (ref0 - correction) % q)
+    return None
+
+
+def _build_bits(plan, noise, rows: np.ndarray, ref0: np.ndarray) -> AffineReference | None:
+    """build at q = 2, with A by record from the packed kernel's words (see _solve_bits)."""
+    n = ref0.shape[0]
+    k = rows.shape[0]
+    kw = max((k + 63) >> 6, 1)
+    if k == 0:
+        return AffineReference(2, n, np.zeros((n, kw), dtype=np.uint64), ref0)
+    m = k + _SLACK_Q2
+    mw = (m + 63) >> 6
+    # Elimination, the product's tables and its work, in words.
+    if k * m * (kw + mw) + 2048 * mw * mw + n * mw * 8 * mw > _MAX_STEPS or 2048 * mw * mw > _MAX_ENTRIES:
+        return None
+    for attempt in range(_MAX_TRIES):
+        rec = _noiseless_shifts_packed(plan, noise, m, _SEED + attempt)
+        matrix = np.empty((mw * 64, mw), dtype=np.uint64)
+        if not _solve_bits(rec, rows, m, mw, matrix):
+            continue
+        # The kernel's words past shot m are not shots: no combination uses them.
+        columns = np.empty((n, kw), dtype=np.uint64)
+        if not _model_bits(rec, n, mw, matrix, k, columns):
+            return None
+        # b = o(r0) - A r0 = o(r0) + A r0 over GF(2).
+        base = np.empty(n, dtype=np.int64)
+        _apply_rows(columns, ref0, ref0[rows], base)
+        return AffineReference(2, n, columns, base)
     return None

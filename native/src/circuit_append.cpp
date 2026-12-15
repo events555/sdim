@@ -49,7 +49,7 @@ PyObject* circuit_type = nullptr;       // sdim.circuit.Circuit
 PyObject* store_type = nullptr;         // sdim.circuit._OperationStore
 PyObject* circuit_globals = nullptr;    // the globals of sdim.circuit
 PyObject* get_gate_name = nullptr;      // GateData.get_gate_name as sdim.gatedata defines it
-Py_ssize_t blocks_offset = -1, closed_offset = -1;   // of the _OperationStore slots
+Py_ssize_t blocks_offset = -1, closed_offset = -1, readers_offset = -1;   // of the _OperationStore slots
 
 PyObject* s_gate_map = nullptr;
 PyObject* s_alias_map = nullptr;
@@ -66,6 +66,7 @@ PyObject* s_new_instructions = nullptr;
 PyObject* s_pauli_probs = nullptr;
 PyObject* s_blocks = nullptr;
 PyObject* s_closed = nullptr;
+PyObject* s_readers = nullptr;
 PyObject* s_reuse_or_canonical = nullptr;
 PyObject* s_num_gates = nullptr;
 PyObject* s_get_gate_name = nullptr;
@@ -681,6 +682,13 @@ int emit(nb::object& block_out, PyObject* gate_data, PyObject* gate_name, PyObje
 // Appends the block to operations.blocks, and runs operations.late() when operations.closed is
 // set, as the Python path does after its append (code run meanwhile may have closed the store).
 int append_block(PyObject* operations, nb::object& block) {
+    // Recheck after emit, which can run Python. The GIL covers this check through
+    // PyList_Append. If a Program is reading, wait on the circuit lock instead.
+    PyObject* readers = *(PyObject**)((char*)operations + readers_offset);
+    if (readers == nullptr || !PyLong_CheckExact(readers) || PyObject_IsTrue(readers)) {
+        nb::object done = nb::steal(PyObject_CallMethod(operations, "append", "(O)", block.ptr()));
+        return done.is_valid() ? 1 : -1;
+    }
     PyObject* blocks = *(PyObject**)((char*)operations + blocks_offset);
     if (blocks == nullptr) {
         PyErr_SetString(PyExc_AttributeError, "blocks");
@@ -1173,7 +1181,7 @@ bool intern_names() {
         {&s_arg_count, "arg_count"}, {&s_defaults, "defaults"}, {&s_name, "name"}, {&s_upper, "upper"},
         {&s_operations, "operations"}, {&s_gate_data, "gate_data"}, {&s_dimension, "dimension"},
         {&s_make_instructions, "_make_instructions"}, {&s_new_instructions, "_new_instructions"},
-        {&s_pauli_probs, "pauli_probs"}, {&s_blocks, "blocks"}, {&s_closed, "closed"},
+        {&s_pauli_probs, "pauli_probs"}, {&s_blocks, "blocks"}, {&s_closed, "closed"}, {&s_readers, "readers"},
         {&s_reuse_or_canonical, "_reuse_or_canonical"}, {&s_num_gates, "num_gates"},
         {&s_get_gate_name, "get_gate_name"},
     };
@@ -1209,8 +1217,9 @@ PyObject* configure(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     }
     if (!intern_names()) return nullptr;
     Py_ssize_t blocks = slot_offset(args[3], s_blocks), closed = slot_offset(args[3], s_closed);
-    if (blocks < 0 || closed < 0) {
-        PyErr_SetString(PyExc_TypeError, "_OperationStore has no blocks and closed slots");
+    Py_ssize_t readers = slot_offset(args[3], s_readers);
+    if (blocks < 0 || closed < 0 || readers < 0) {
+        PyErr_SetString(PyExc_TypeError, "_OperationStore has no blocks, closed and readers slots");
         return nullptr;
     }
 #if SDIM_DICT_WATCH
@@ -1228,6 +1237,7 @@ PyObject* configure(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     }
     blocks_offset = blocks;
     closed_offset = closed;
+    readers_offset = readers;
     Py_RETURN_NONE;
 }
 

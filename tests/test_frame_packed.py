@@ -344,7 +344,9 @@ def test_event_buffers_do_not_depend_on_noise(q, monkeypatch):
         assert frame <= 2 * frame_packed._SUPER_BLOCK_BYTES
         expected = frame_packed.expected_events_per_shot(source.stream)
         assert source.super_block == block or source.super_block * expected <= frame_packed._EVENT_CAP / 2
-        assert source.events.nbytes + source.order.nbytes + frame <= 4 << 20
+        # About 12 MB at most: two event buffers of 2 MB, and the frame and fills.
+        assert (source.events.nbytes + source.order.nbytes + frame
+                <= 16 * (frame_packed._EVENT_CAP + block) + 2 * frame_packed._SUPER_BLOCK_BYTES)
         sizes.append(source.events.nbytes)
     assert len(set(sizes)) == 1
 
