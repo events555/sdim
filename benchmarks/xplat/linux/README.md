@@ -27,7 +27,9 @@ else to node-local `$XBASE` (default `/tmp/sdim-xlinux`, about 2 GB per containe
 | `cibw_options_check.py <checkout>` | Checks `cibw_config.py` against cibuildwheel 4.4.0's own `compute_options` (needs cibuildwheel installed; builds nothing): test-command, test-requires, environment and test-environment per identifier; prints the selected identifiers, the pinned image, the repair command and whether the audit step applies. Exit 1 on any difference. |
 | `cibw_inner.sh` (in the container, via `cibw.sh <name> <step> <identifier> ...`) | The steps of cibuildwheel's `platforms/linux.py`: `build` (python -m build + auditwheel repair -> `/output`), `testvenv` (virtualenv from the constraints, the wheel with its dependencies, test-requires), `test <id> [items]` (the test-command joined by ` && `, in `test_cwd`), `chunk <id> <item> <i/n>` (one pytest item split with `plug/chunkplug.py`), `pinnedvenv`, `run`. |
 | `build_all.sh <name> <repo.tar.gz>` | `mkcontainer.sh` then `build` for the four identifiers; `summary.txt` with times, sha256 and sizes. `SOURCE_DATE_EPOCH` is passed in when set (wheels.yml does not set it). `JOBS` (default 16) caps the C++ jobs. |
-| `test_wheels.sh <name>` | The test step for each wheel: test venv, a check that sdim and sdim._native come from site-packages, the default test-command (cp311, cp312, cp314), the cp313 override (items 1-2, item 3 fingerprints, item 4 split in `CHUNKS`), and (`EXTRA=1`) the cp313 fingerprint command in the other venvs too. `P` jobs at a time (`jobs.sh`). |
+| `test_wheels.sh <name>` | The test step for each wheel: test venv, a check that sdim and sdim._native come from site-packages, the default test-command (cp311, cp312, cp314), the cp313 override (items 1-2, then items 3 and 4 joined by ` && ` in one process as CI runs them (`FULL=1`, default; `FULL=0`: item 3 alone), and item 4 split in `CHUNKS`, which reorders the tests), and (`EXTRA=1`) the cp313 fingerprint command in the other venvs too. `P` jobs at a time (`jobs.sh`). |
+| `host_ref.sh <dist dir> <tag>` | The reference dump: the snapshot's validated host wheel in a venv made as the sweep's `tools/worker.sh` makes it (uv, `requirements-val.txt`, wheel and shepherd `--no-deps`), then the cp313 fingerprint command with `--dump`, from the snapshot's checkout. |
+| `run_all.sh <tag> <dist dir>` | All of the above for one snapshot, in the order and process counts used on login15 (see its header); archives each finished container to `$EVID` (mode 700) and deletes it, to keep `/tmp` (tmpfs) small. |
 | `inspect_wheels.sh <wheel>...` | Per wheel: size, sha256; per .so: NEEDED, highest GLIBC/GLIBCXX/CXXABI/GCC versions, undefined symbols, build-id; `auditwheel show`. |
 | `gha_steps.py <workflow> <job> <dir>` | Writes the `run:` steps of a job unchanged, with the shell GitHub uses for each. |
 | `run_job.sh <pure\|source\|no-compiler> <repo.tar.gz> <name>` | Runs those steps in a copy of the right rootfs (workspace `/home/runner/work/sdim/sdim`, or `/__w/sdim/sdim` with `HOME=/github/home` for the container job), stopping at the first failing step. |
@@ -60,6 +62,8 @@ $XBASE/hostvenv-cibw/bin/python $S/cibw_options_check.py <checkout>   # the opti
 $S/compare_dumps.sh $HOST_DUMP $XBASE/c/b12a-ci/rootfs/project/fingerprint-dump*
 P=12 $S/pinned_sweep.sh b12a-ci cp312-manylinux_x86_64
 python3 $S/compare_sweep.py $XBASE/c/b12a-ci/log/pinned-cp312-native ~/sdim-wp7-val/val/b12a/results native
+# or all of it for one snapshot (b12: 23:00-, about 2 h on login15):
+$S/run_all.sh b12 ~/sdim-wp7-val/dist/b12
 ```
 
 On a compute node the same commands work: set `XBASE` to node-local storage (`/tmp`), keep `XDL` on
