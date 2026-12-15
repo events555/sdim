@@ -387,6 +387,22 @@ def test_decode_tables_refuses_sizes_that_overflow(call):
     assert r.stdout.startswith("ValueError"), r.stdout
 
 
+@pytest.mark.parametrize("ball", [(2 ** 64 + 2) // 3, 2 ** 63 - 1])
+def test_decode_tables_large_ball_matches_node_bound(ball):
+    try:
+        from sdim import _native
+    except ImportError:
+        _missing()
+    empty = np.array([], dtype=np.int64)
+    masks = np.array([], dtype=np.uint64)
+    starts = np.zeros(4, dtype=np.int64)
+    args = (3, empty, empty, empty, masks, starts, empty, empty)
+    expected = _native.decode_tables(*args, 3, 8, 16, 16)
+    actual = _native.decode_tables(*args, ball, 8, 16, 16)
+    for x, y in zip(actual, expected):
+        np.testing.assert_array_equal(x, y)
+
+
 @pytest.mark.parametrize("int32_pack, n_targets, refused", [
     (True, 2 ** 31 + 5, True),
     (True, 2 ** 31 - 1, False),
