@@ -71,7 +71,7 @@ double pairwise_sum(const double* a, size_t n) {
     return pairwise_sum(a, n2) + pairwise_sum(a + n2, n - n2);
 }
 
-// float(x.sum()) of a float64 array x of non-negative numbers, as NumPy reduces it: one pairwise sum.
+// sdim.dem._pairwise_sum(x) of a float64 array x of non-negative numbers (x.sum() on NumPy >= 2.3).
 double numpy_sum(const std::vector<double>& x) {
     if (x.empty()) return 0.0;
     return pairwise_sum(x.data(), x.size());
