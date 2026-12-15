@@ -505,6 +505,8 @@ struct Stream {
     int64_t i = 0;
     int64_t n = 0;
     int64_t fill = 0;  // the size of the next refill: small blocks need few draws
+    int64_t used = 0;    // the draws of the block before buf[0]
+    int64_t expect = 0;  // the draws the stream's previous block took (0: no block yet)
     int level = kLevelScalar;
     // Not zeroed when made (`new Stream`, 25 KB): refill writes buf[0 .. n) and ln[0 .. n + kSkipWindow),
     // the last kSkipWindow as 0, so that the skip_pre windows past n read numbers that were written.
@@ -526,19 +528,29 @@ struct Stream {
         sk_hi = at + kSkipWindow;
     }
 
+    // i is the draws the previous block took past buf[0] (the caller writes it back first).
     void start(const uint64_t* state) {
+        if (n > 0) expect = used + i;
         rng = Rng{state[0], state[1], state[2], state[3]};
         i = n = 0;
+        used = 0;
         fill = 64;
         sk_hi = 0;
     }
 
+    // Only how many draws are made ahead depends on the sizes here, not their values or order. The
+    // first block's refills grow 64, 128, ... kCap; the next blocks, which take about as many draws
+    // as the one before, make what that one took plus a margin, so that the draws left unused at the
+    // end of a block are few rather than up to most of a kCap refill. At least 64 new draws: every
+    // reader needs at most 34 past i after a refill.
     [[gnu::noinline]] void refill(const GeoTables& g) {
         const int64_t m = n - i;
+        used += i;
         std::memmove(buf, buf + i, sizeof(uint64_t) * m);
         std::memmove(ln, ln + i, sizeof(double) * m);
-        const int64_t f = fill;
+        int64_t f = fill;
         fill = std::min(2 * fill, kCap);
+        if (expect > 0) f = std::min(kCap, std::max(m + 64, expect - used + expect / 32 + 48));
         for (int64_t j = m; j < f; ++j) buf[j] = rng.next();
 #if SDIM_WALK_X86
         if (level == kLevelAvx512) {
@@ -1541,6 +1553,7 @@ template <int Level, typename Sink>
         const int64_t c = next_c++;
         ++live;
         L.c = c;
+        st.i = li[l];
         st.start(states + 4 * c);
         L.lo = c * chunk;
         L.n_shots = std::min(chunk, shots - L.lo);
