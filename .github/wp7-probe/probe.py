@@ -2,11 +2,12 @@
 
     python .github/wp7-probe/probe.py start          deadline of the job, runner facts
     python .github/wp7-probe/probe.py census         compile every unit of native/ (keep going)
-    python .github/wp7-probe/probe.py build          the cp313 wheel with cibuildwheel 4.4.0
+    python .github/wp7-probe/probe.py build          the wheel of this Python with cibuildwheel 4.4.0
     python .github/wp7-probe/probe.py install        that wheel, pytest, pymatching, shepherd
     python .github/wp7-probe/probe.py backend        smoke.py: sdim._backend.report() and more
     python .github/wp7-probe/probe.py fingerprints   fingerprints.py --all-modes --no-fail
     python .github/wp7-probe/probe.py tests          the five test files of the CI, one by one
+    python .github/wp7-probe/probe.py suite          the full suite, as the cp313 wheel's test-command
     python .github/wp7-probe/probe.py summary        the table of this leg (exit status 0)
     python .github/wp7-probe/probe.py aggregate DIR  the table of every leg (exit status 0)
 
@@ -14,7 +15,9 @@ Every command writes its log and a JSON record to probe-out/ at the top of the c
 exits non-zero when it fails (its step has continue-on-error: true, so the job stays green), and
 ends its commands in time: each command has a limit, cut to the deadline that `start` sets
 (PROBE_BUDGET_MINUTES after it runs), so that the summary and the upload still run before the
-job's timeout-minutes. Lines meant for grep start with PROBE-.
+job's timeout-minutes. A command named in PROBE_SKIP (the legs of the other Pythons skip census,
+fingerprints and suite) does nothing, and its phases show SKIP. Lines meant for grep start with
+PROBE-.
 """
 import glob
 import json
@@ -33,8 +36,20 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(ROOT, "probe-out")
 CENSUS_DIR = os.path.join(ROOT, "census-build")  # outside probe-out/, so not uploaded
 TEST_FILES = ("test_native", "test_frame_sampler", "test_program", "test_circuit", "test_dem_compact")
-LEGS = ("windows-msvc", "macos-arm64", "macos-intel", "linux-x86_64")
-PHASES = ("compile", "link", "wheel", "install", "backend", "fingerprints") + TEST_FILES
+MAIN_LEGS = ("windows-msvc", "macos-arm64", "macos-intel", "linux-x86_64", "linux-aarch64")
+# The Pythons of wheels.yml's binary job on each runner (pyproject.toml skips cp314-macosx_x86_64),
+# and those other than cp313 that have a leg of their own here.
+BINARY_PYTHONS = {leg: ("311", "312", "313") if leg == "macos-intel" else ("311", "312", "313", "314")
+                  for leg in MAIN_LEGS}
+OTHER_PYTHONS = {"windows-msvc": ("311", "312", "314"), "macos-arm64": ("311", "312", "314"),
+                 "macos-intel": ("311", "312"), "linux-x86_64": (), "linux-aarch64": ()}
+LEGS = MAIN_LEGS + tuple(f"{leg}-cp{v}" for leg in MAIN_LEGS for v in OTHER_PYTHONS[leg])
+PHASES = ("compile", "link", "wheel", "install", "backend", "fingerprints") + TEST_FILES + ("suite",)
+COMMAND_PHASES = dict(census=("compile", "link"), build=("wheel",), install=("install",), backend=("backend",),
+                      fingerprints=("fingerprints",), tests=TEST_FILES, suite=("suite",))
+SKIP = set(os.environ.get("PROBE_SKIP", "").split())
+SUITE_MINUTES = 75
+SLOWEST = 40
 WINDOWS = os.name == "nt"
 LEG = os.environ.get("LEG", "local")
 
@@ -81,12 +96,15 @@ def deadline():
 
 
 def kill_tree(process):
+    pid = process.pid
+    if not isinstance(pid, int) or pid <= 1:  # never -1, 0 or 1: those signal far more than the child
+        raise ValueError(f"refusing to signal process id {pid!r}")
     if WINDOWS:
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
         return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(process.pid, sig)
+            os.killpg(pid, sig)
         except OSError:
             return
         try:
@@ -167,7 +185,8 @@ def start():
     facts = dict(leg=LEG, runner=os.environ.get("RUNNER_LABEL", "?"), os=os.environ.get("RUNNER_OS", sys.platform),
                  arch=os.environ.get("RUNNER_ARCH", "?"),
                  image=f"{os.environ.get('ImageOS', '?')} {os.environ.get('ImageVersion', '?')}",
-                 python=sys.version.split()[0], sha=os.environ.get("GITHUB_SHA", "?"), budget_minutes=budget)
+                 python=sys.version.split()[0], sha=os.environ.get("GITHUB_SHA", "?"), budget_minutes=budget,
+                 cibw_build=cibw_build(), skip=" ".join(sorted(SKIP)), started=round(time.time()))
     save("start", facts)
     print("PROBE-START " + " ".join(f"{k}={v}" for k, v in facts.items()), flush=True)
     return 0
@@ -206,13 +225,83 @@ def msvc_env():
 COMPILER_RE = re.compile(r"The CXX compiler identification is (.+)$")
 
 
+def native_unit(path, root=None, pathmod=os.path):
+    """PATH relative to ROOT ("native/src/x.cpp") when it is under ROOT/native/, else None. On
+    Windows a path on another drive (C:\\Program Files\\...\\std.ixx against D:\\a\\sdim\\sdim) makes
+    commonpath and relpath raise ValueError: such a path is not a unit of native/ either."""
+    root = ROOT if root is None else root
+    try:
+        native = pathmod.normcase(pathmod.normpath(pathmod.join(root, "native")))
+        full = pathmod.normpath(path)
+        if pathmod.commonpath([native, pathmod.normcase(full)]) != native:
+            return None
+        return pathmod.relpath(full, root).replace("\\", "/")
+    except ValueError:
+        return None
+
+
+def classify_units(units, census_dir, root=None, pathmod=os.path, isfile=os.path.isfile):
+    """Splits the entries of compile_commands.json into the units of ROOT/native/, which the census
+    counts, and the others, which it does not: nanobind's sources in site-packages, and the
+    `import std` module units (std.cc, std.ixx, std.compat.*) that CMake 4.5 lists but only scans.
+    A unit is built when its object file exists. Returns (native, native_failed, others,
+    others_not_built); native paths relative to ROOT, the others as base names."""
+    native, failed, others, not_built = [], [], [], []
+    for unit in units:
+        directory = unit.get("directory") or census_dir
+        path = unit.get("file", "")
+        if path and not pathmod.isabs(path):
+            path = pathmod.join(directory, path)
+        output = unit.get("output", "")
+        built = bool(output) and isfile(pathmod.join(directory, output))
+        rel = native_unit(path, root, pathmod) if path else None
+        if rel is None:
+            name = pathmod.basename(path) or "?"
+            others.append(name)
+            if not built:
+                not_built.append(name)
+        else:
+            native.append(rel)
+            if not built:
+                failed.append(rel)
+    return native, failed, others, not_built
+
+
 def census():
     """Configures native/ with Ninja (Release) outside scikit-build-core and builds it with
-    `ninja -k 0`, so that every unit that does not compile is listed, not only the first."""
+    `ninja -k 0`, so that every unit of native/ that does not compile is listed, not only the
+    first. A bug of this function still writes census.json, with compile and link PROBE-ERROR."""
     log = fresh_log("census.log")
     record = dict(configure="NOT-RUN", compile="NOT-RUN", link="NOT-RUN", compiler="?", toolchain="",
-                  units=0, units_ok=0, failed_units=[], module="", seconds=0)
+                  units=0, units_ok=0, failed_units=[], other_units=0, other_built=0, other_not_built=[],
+                  module="", seconds=0)
     t0 = time.time()
+    try:
+        census_steps(record, log)
+    except Exception as error:
+        import traceback
+        traceback.print_exc()
+        record["probe_error"] = repr(error)
+        for key in ("compile", "link"):
+            if record[key] == "NOT-RUN":
+                record[key] = "PROBE-ERROR"
+        print(f"PROBE-ERROR census: {error!r}", flush=True)
+    record["seconds"] = round(time.time() - t0)
+    record["errors"] = error_lines(lines_of(log), 40)
+    save("census", record)
+    print(f"PROBE-CENSUS leg={LEG} configure={record['configure']} compile={record['compile']} "
+          f"units={record['units_ok']}/{record['units']} other={record['other_built']}/{record['other_units']} "
+          f"link={record['link']} compiler=\"{record['compiler']}\" "
+          f"toolchain=\"{record['toolchain']}\" seconds={record['seconds']}", flush=True)
+    for unit in record["failed_units"]:
+        print(f"PROBE-CENSUS-FAILED {unit}", flush=True)
+    if record["other_not_built"]:
+        print("PROBE-CENSUS-NOT-COUNTED not built, outside native/: " + ", ".join(record["other_not_built"]),
+              flush=True)
+    return 0 if record["compile"] == "PASS" and record["link"] == "PASS" else 1
+
+
+def census_steps(record, log):
     env = dict(os.environ, SDIM_REQUIRE_NATIVE="1", PYTHONUNBUFFERED="1")
     if WINDOWS:
         try:
@@ -250,26 +339,14 @@ def census():
                 units = json.load(f)
         except (OSError, ValueError):
             pass
-        failed = []
-        for unit in units:
-            obj = os.path.join(unit.get("directory", CENSUS_DIR), unit.get("output", ""))
-            if not unit.get("output") or not os.path.isfile(obj):
-                failed.append(os.path.relpath(unit["file"], ROOT).replace("\\", "/"))
+        native, failed, others, not_built = classify_units(units, CENSUS_DIR)
         modules = [p for p in glob.glob(os.path.join(CENSUS_DIR, "_native*")) if p.endswith((".so", ".pyd"))]
         timed_out = (load("census-build") or {}).get("timed_out")
-        record.update(units=len(units), units_ok=len(units) - len(failed), failed_units=failed,
+        record.update(units=len(native), units_ok=len(native) - len(failed), failed_units=failed,
+                      other_units=len(others), other_built=len(others) - len(not_built), other_not_built=not_built,
                       module=os.path.basename(modules[0]) if modules else "")
-        record["compile"] = ("TIMEOUT" if timed_out else "FAIL") if failed or not units else "PASS"
+        record["compile"] = ("TIMEOUT" if timed_out else "FAIL") if failed or not native else "PASS"
         record["link"] = "PASS" if modules else ("NOT-RUN" if failed or timed_out else "FAIL")
-    record["seconds"] = round(time.time() - t0)
-    record["errors"] = error_lines(lines_of(log), 40)
-    save("census", record)
-    print(f"PROBE-CENSUS leg={LEG} configure={record['configure']} compile={record['compile']} "
-          f"units={record['units_ok']}/{record['units']} link={record['link']} compiler=\"{record['compiler']}\" "
-          f"toolchain=\"{record['toolchain']}\" seconds={record['seconds']}", flush=True)
-    for unit in record["failed_units"]:
-        print(f"PROBE-CENSUS-FAILED {unit}", flush=True)
-    return 0 if record["compile"] == "PASS" and record["link"] == "PASS" else 1
 
 
 ERROR_RE = re.compile(r"error C\d{4}|error LNK\d{4}|fatal error|\berror:|: error |CMake Error|"
@@ -296,26 +373,67 @@ def error_lines(lines, limit):
 
 
 # ---------------------------------------------------------------------------------------------
+def cibw_build():
+    """CIBW_BUILD of the workflow, else the identifier of the Python that runs the probe, so that
+    `install` can install the wheel that `build` makes."""
+    return os.environ.get("CIBW_BUILD") or f"cp{sys.version_info[0]}{sys.version_info[1]}-*"
+
+
 def build():
-    """The cp313 wheel as wheels.yml builds it: cibuildwheel 4.4.0 with [tool.cibuildwheel] of
-    pyproject.toml, and CIBW_BUILD=cp313-* and CIBW_TEST_SKIP=* from the workflow."""
+    """The wheel of this Python as wheels.yml builds it: cibuildwheel 4.4.0 with [tool.cibuildwheel]
+    of pyproject.toml, CIBW_BUILD=cpXY-* (see cibw_build) and CIBW_TEST_SKIP=* from the workflow."""
     log = fresh_log("build.log")
+    env = dict(os.environ, CIBW_BUILD=cibw_build())
     rc = run("build-pip", py() + ["-m", "pip", "install", "cibuildwheel==4.4.0"], 10, log)
     if rc == 0:
         shutil.rmtree(os.path.join(ROOT, "wheelhouse"), ignore_errors=True)
-        rc = run("build", py() + ["-m", "cibuildwheel", "--output-dir", "wheelhouse"], 45, log)
+        rc = run("build", py() + ["-m", "cibuildwheel", "--output-dir", "wheelhouse"], 45, log, env=env)
     else:
         save("build", dict(rc=rc, seconds=0, timed_out=False, skipped="pip install cibuildwheel failed"))
     wheels = sorted(glob.glob(os.path.join(ROOT, "wheelhouse", "*.whl")))
     for wheel in wheels:
         shutil.copy(wheel, OUT)
-    print(f"PROBE-BUILD leg={LEG} rc={rc} wheels={','.join(map(os.path.basename, wheels)) or 'none'}", flush=True)
+    print(f"PROBE-BUILD leg={LEG} rc={rc} CIBW_BUILD={env['CIBW_BUILD']} "
+          f"wheels={','.join(map(os.path.basename, wheels)) or 'none'}", flush=True)
     return 0 if rc == 0 and len(wheels) == 1 else 1
+
+
+IMAGE_RE = re.compile(r"Starting container image (\S+?)\.{3}")
+
+
+def pymatching_in_container(log):
+    """On Linux cibuildwheel installs the test-requires of the cp313 wheel (pytest, pymatching) in
+    its manylinux container, where pip builds pymatching from source when PyPI has no wheel for it
+    (aarch64). The same here, timed: `pip wheel pymatching` with the cp313 of the image that
+    build.log names (cibuildwheel's pinned manylinux_2_28), else of the newest manylinux_2_28.
+    Returns dict(image, rc, seconds, source, wheel) and leaves the wheel in probe-out/pymatching-wheel."""
+    image = next((m.group(1) for line in lines_of(out("build.log")) if (m := IMAGE_RE.search(line))), "")
+    image = image or f"quay.io/pypa/manylinux_2_28_{os.uname().machine}"
+    target = out("pymatching-wheel")
+    shutil.rmtree(target, ignore_errors=True)
+    os.makedirs(target)
+    tag = f"cp{sys.version_info[0]}{sys.version_info[1]}"
+    cmd = ["docker", "run", "--rm", "-u", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+           "-v", f"{OUT}:/probe-out", image, f"/opt/python/{tag}-{tag}/bin/python", "-m", "pip", "wheel", "-v",
+           "--no-deps", "-w", "/probe-out/pymatching-wheel", "pymatching"]
+    rc = run("install-pymatching-container", cmd, 30, log)
+    text = lines_of(log)
+    built = any("Building wheel for pymatching" in line or re.search(r"pymatching-[\d.]+\.tar\.gz", line)
+                for line in text)
+    wheels = sorted(os.path.basename(p) for p in glob.glob(os.path.join(target, "*.whl")))
+    info = dict(image=image, rc=rc, seconds=(load("install-pymatching-container") or {}).get("seconds", 0),
+                source="built from source" if built else "wheel from PyPI", wheel=",".join(wheels))
+    print(f"PROBE-PYMATCHING leg={LEG} rc={rc} source=\"{info['source']}\" seconds={info['seconds']} "
+          f"wheel={info['wheel'] or 'none'} image={image}", flush=True)
+    return info
 
 
 def install():
     """The wheel of `build` or, when there is none but the census linked, a fallback wheel of
-    `pip wheel .` (scikit-build-core's default generator, not repaired); then the test requirements."""
+    `pip wheel .` (scikit-build-core's default generator, not repaired); then the test requirements:
+    pytest, pymatching and shepherd as for the cp313 wheel, or pytest alone (the test-requires of
+    the other Pythons) on a leg that skips both fingerprints and suite. On Linux, pymatching first
+    in cibuildwheel's container (pymatching_in_container), and the host installs that wheel."""
     log = fresh_log("install.log")
     wheels = sorted(glob.glob(out("*.whl")))
     record = dict(source="cibuildwheel" if wheels else "none", wheel="", rc=None)
@@ -336,8 +454,14 @@ def install():
     env = dict(os.environ)
     if sys.platform == "darwin" and os.environ.get("RUNNER_ARCH", "") == "X64":
         env["PIP_ONLY_BINARY"] = "numba,llvmlite"  # the *-macosx_x86_64 override of pyproject.toml
-    rc = run("install-wheel", py() + ["-m", "pip", "install", wheels[0], "pytest", "pymatching"], 20, log, env=env)
-    if rc == 0:
+    full = not {"fingerprints", "suite"} <= SKIP
+    requires = ["pytest", "pymatching"] if full else ["pytest"]
+    if full and sys.platform.startswith("linux") and shutil.which("docker"):
+        record["pymatching"] = pymatching_in_container(log)
+        if record["pymatching"]["wheel"]:
+            requires += ["--find-links", out("pymatching-wheel")]
+    rc = run("install-wheel", py() + ["-m", "pip", "install", wheels[0], *requires], 20, log, env=env)
+    if rc == 0 and full:
         rc = run("install-shepherd", py() + ["-m", "pip", "install", "--no-deps", os.path.join(ROOT, "shepherd")],
                  5, log, env=env)
     with open(out("pip-list.txt"), "w") as f:
@@ -359,7 +483,7 @@ def fingerprints():
     cmd = py() + ["-P", os.path.join(bench, "fingerprints.py"), "--check", os.path.join(bench, "fingerprints.json"),
                   "--all-modes", "--dump", "fingerprint-dump", "--no-fail"]
     cmd += os.environ.get("PROBE_FINGERPRINT_ARGS", "").split()  # empty in the workflow; for dry runs
-    rc = run("fingerprints", cmd, 50, log, cwd=OUT)
+    rc = run("fingerprints", cmd, 60, log, cwd=OUT)
     fp = parse_fingerprints(lines_of(log))
     print(f"PROBE-FINGERPRINTS leg={LEG} rc={rc} changed={fp['changed']} total={fp['total']} "
           f"modes={fp['checked']}/{fp['modes']} failed_modes={fp['failed']}", flush=True)
@@ -378,6 +502,27 @@ def tests():
         print(f"PROBE-TESTS leg={LEG} file={stem} rc={rc} {test_counts(stem)['text']}", flush=True)
         worst = worst or rc
     return 0 if worst == 0 else 1
+
+
+def suite():
+    """The full suite as the cp313 override of pyproject.toml runs it in wheels.yml, after the
+    fingerprints: `pytest -q -p no:cacheprovider --import-mode=append {project}/tests
+    --ignore={project}/tests/test_tomography.py`, serial and without -x, here with -rfE,
+    --durations=40 instead of 5, junit XML and the import check of wp7_probe_where."""
+    log = fresh_log("pytest-suite.log")
+    env = dict(os.environ, PYTHONPATH=HERE)
+    tests_dir = os.path.join(ROOT, "tests")
+    cmd = py() + ["-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "wp7_probe_where",
+                  "--import-mode=append", f"--durations={SLOWEST}", "-rfE", "--junitxml=junit-suite.xml",
+                  tests_dir, "--ignore=" + os.path.join(tests_dir, "test_tomography.py")]
+    cmd += os.environ.get("PROBE_SUITE_ARGS", "").split()  # empty in the workflow; for dry runs
+    rc = run("pytest-suite", cmd, SUITE_MINUTES, log, cwd=OUT, env=env)
+    n = test_counts("suite")
+    print(f"PROBE-SUITE leg={LEG} rc={rc} {n['text']} seconds={(load('pytest-suite') or {}).get('seconds', 0)}",
+          flush=True)
+    for case in n["detail"]:
+        print(f"PROBE-SUITE-{case['kind'].upper()} {case['id']}", flush=True)
+    return 0 if rc == 0 and n["junit"] and n["tests"] and not n["detail"] else 1
 
 
 # ---------------------------------------------------------------------------------------------
@@ -405,18 +550,76 @@ def parse_fingerprints(lines):
                 checked=len(modes), failed=failed or ("none" if modes and not changed else "?"), per_mode=modes)
 
 
+def node_id(classname, name):
+    """pytest's node id (tests/test_x.py::Class::test[p]) of a junit testcase: its classname is
+    the dotted path of the module from the rootdir (ROOT), then the classes."""
+    parts = classname.split(".") if classname else []
+    for i in range(len(parts), 0, -1):
+        if os.path.isfile(os.path.join(ROOT, *parts[:i]) + ".py"):
+            return "::".join(["/".join(parts[:i]) + ".py", *parts[i:], name])
+    return f"{classname}::{name}" if classname else name
+
+
+LOCATION_RE = re.compile(r"^\S+:\d+: \S")
+
+
+def first_error_lines(element, limit=5):
+    """The first LIMIT lines of pytest's report that start with "E " (the exception and the
+    assertion's explanation), else the message and the last lines; and the file:line of the error."""
+    lines = [line.rstrip() for line in (element.text or "").splitlines()]
+    picked = [line for line in lines if line.startswith("E ")][:limit]
+    if not picked:
+        message = element.get("message", "")
+        picked = (([message] if message else []) + [line for line in lines if line.strip()][-limit:])[:limit]
+    where = next((line for line in reversed(lines) if LOCATION_RE.match(line)), "")
+    return [line[:300] for line in picked], where[:300]
+
+
 def test_counts(stem):
+    """Counts of junit-STEM.xml, the ids of its failed and erroring tests (failed_cases) and, in
+    detail, dict(id, kind, lines, where) for each with its first 5 error lines."""
     try:
         root = ET.parse(out(f"junit-{stem}.xml")).getroot()
     except (OSError, ET.ParseError):
-        return dict(junit=False, tests=0, failures=0, errors=0, text="junit=missing", failed_cases=[])
+        return dict(junit=False, tests=0, failures=0, errors=0, skipped=0, passed=0, text="junit=missing",
+                    failed_cases=[], detail=[])
     suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
     n = {k: sum(int(s.get(k, 0)) for s in suites) for k in ("tests", "failures", "errors", "skipped")}
-    failed = [f"{c.get('classname', '?')}::{c.get('name', '?')}" for c in root.iter("testcase")
-              if c.find("failure") is not None or c.find("error") is not None]
+    detail = []
+    for case in root.iter("testcase"):
+        for kind in ("failure", "error"):
+            element = case.find(kind)
+            if element is not None:
+                lines, where = first_error_lines(element)
+                detail.append(dict(id=node_id(case.get("classname", ""), case.get("name", "?")), kind=kind,
+                                   lines=lines, where=where))
     passed = n["tests"] - n["failures"] - n["errors"] - n["skipped"]
-    return dict(junit=True, **n, passed=passed, failed_cases=failed,
+    return dict(junit=True, **n, passed=passed, failed_cases=[d["id"] for d in detail], detail=detail,
                 text=f"passed={passed} failed={n['failures']} errors={n['errors']} skipped={n['skipped']}")
+
+
+DURATIONS_HEAD_RE = re.compile(r"^=+ slowest (\d+ )?durations =+$")
+DURATION_RE = re.compile(r"^(\d+(?:\.\d+)?)s (call|setup|teardown)\s+(\S.*)$")
+SHORT_RE = re.compile(r"^(FAILED|ERROR) (\S+)(?: - (.*))?$")
+
+
+def slowest(lines, limit=SLOWEST):
+    """The --durations table of a pytest log: [dict(seconds, when, test)], slowest first."""
+    picked, inside = [], False
+    for line in lines:
+        line = line.strip()
+        if DURATIONS_HEAD_RE.match(line):
+            inside = True
+        elif inside and (m := DURATION_RE.match(line)):
+            picked.append(dict(seconds=float(m.group(1)), when=m.group(2), test=m.group(3)))
+        elif inside and line.startswith("="):
+            break
+    return picked[:limit]
+
+
+def short_summary(lines, limit=300):
+    """The FAILED/ERROR lines of pytest's -rfE short test summary."""
+    return [line.strip()[:300] for line in lines if SHORT_RE.match(line.strip())][:limit]
 
 
 def status(record):
@@ -433,20 +636,47 @@ REPAIR = (("no external dependencies are needed", "delvewheel: nothing to vendor
           ("Fixed-up wheel written to", "auditwheel repaired"))
 
 
+def minutes(*names):
+    """Minutes of the commands NAMES (from their JSON records), None when none of them ran."""
+    seconds = [r.get("seconds", 0) for r in map(load, names) if r and not r.get("skipped")]
+    return round(sum(seconds) / 60, 1) if seconds else None
+
+
+def phase_minutes():
+    """Wall minutes of each phase of this leg and of the whole leg, from Start to the summary."""
+    census_record = load("census")
+    started = (load("start") or {}).get("started")
+    return dict(census=round(census_record["seconds"] / 60, 1) if census_record else None,
+                wheel=minutes("build-pip", "build"),
+                install=minutes("install-fallback", "install-pymatching-container", "install-wheel", "install-shepherd"),
+                pymatching=minutes("install-pymatching-container"),
+                backend=minutes("backend"), fingerprints=minutes("fingerprints"),
+                tests=minutes(*(f"pytest-{stem}" for stem in TEST_FILES)), suite=minutes("pytest-suite"),
+                total=round((time.time() - started) / 60, 1) if started else None)
+
+
 def leg_summary():
     phases = {}
     c = load("census")
     if c is None:
         phases["compile"] = phases["link"] = ("NOT-RUN", "")
     else:
-        detail = f"{c['units_ok']}/{c['units']} units, {c['compiler']}"
+        detail = f"{c['units_ok']}/{c['units']} units of native/, {c['compiler']}"
+        if c.get("other_units"):
+            detail += f" (+{c['other_built']}/{c['other_units']} other units built, not counted"
+            if c.get("other_not_built"):
+                detail += "; not built: " + ", ".join(c["other_not_built"])
+            detail += ")"
         detail += f", {c['toolchain']}" if c.get("toolchain") else ""
         detail += f", CMake {c.get('cmake', '?')}, Ninja -k 0, {c['seconds']} s"
         if c["configure"] != "PASS":
             detail = f"configure {c['configure']}; " + detail
+        if c.get("probe_error"):
+            detail = f"probe error {c['probe_error']}; " + detail
         if c["failed_units"]:
             detail += "; failed: " + ", ".join(os.path.basename(u) for u in c["failed_units"])
-        phases["compile"] = (c["compile"] if c["configure"] == "PASS" else "FAIL", detail)
+        compile_status = c["compile"] if c["configure"] == "PASS" or c["compile"] == "PROBE-ERROR" else "FAIL"
+        phases["compile"] = (compile_status, detail)
         phases["link"] = (c["link"], c["module"])
     b = load("build")
     blog = lines_of(out("build.log"))
@@ -459,8 +689,12 @@ def leg_summary():
     phases["wheel"] = (wheel_status, ", ".join(x for x in (",".join(wheels) or "no wheel", compiler, repair,
                                                            f"{(b or {}).get('seconds', 0)} s") if x))
     i = load("install")
+    pm = (i or {}).get("pymatching")
+    pm_text = (f"pymatching in {pm['image'].split('@')[0]}: {pm['source']}, "
+               f"{'PASS' if pm['rc'] == 0 and pm['wheel'] else 'FAIL rc=' + str(pm['rc'])}, {pm['seconds']} s") if pm else ""
     phases["install"] = (("PASS" if i["rc"] == 0 else "FAIL") if i else "NOT-RUN",
-                         ", ".join(x for x in (i["source"], i.get("wheel"), i.get("reason")) if x) if i else "")
+                         ", ".join(x for x in (i["source"], i.get("wheel"), i.get("reason"), pm_text) if x)
+                         if i else "")
     smoke = lines_of(out("backend.log"))
     pick = [line.split(": ", 1)[1] for key in ("dispatch", "report")
             for line in smoke if line.startswith(f"SMOKE {key}: ")]
@@ -488,22 +722,69 @@ def leg_summary():
             st = "FAIL"
         phases[stem] = (st, f"{n['text']}, {r.get('seconds', 0)} s" if r else "")
         failed_cases += n["failed_cases"]
+    r = load("pytest-suite")
+    n = test_counts("suite")
+    slog = lines_of(out("pytest-suite.log"))
+    st = status(r)
+    if st == "PASS" and (not n["junit"] or n["failures"] or n["errors"] or not n["tests"]):
+        st = "FAIL"
+    detail = ""
+    if r:
+        detail = f"{n['text']}, {round(r.get('seconds', 0) / 60, 1)} min"
+        if r.get("rc") not in (0, 1, None):
+            detail += f", pytest rc={r['rc']}"
+    phases["suite"] = (st, detail)
+    suite_info = dict(ran=r is not None, rc=(r or {}).get("rc"), timed_out=bool((r or {}).get("timed_out")),
+                      seconds=(r or {}).get("seconds", 0),
+                      counts={k: n[k] for k in ("tests", "passed", "failures", "errors", "skipped")},
+                      failures=n["detail"][:500], failures_total=len(n["detail"]),
+                      slowest=slowest(slog), short_summary=short_summary(slog))
+    for command in sorted(SKIP):
+        for phase in COMMAND_PHASES.get(command, ()):
+            phases[phase] = ("SKIP", "not a phase of this leg (PROBE_SKIP)")
     errors = list((c or {}).get("errors", []))
     errors += [e for e in error_lines(blog, 40) if e not in errors]
     return dict(leg=LEG, facts=load("start") or {}, phases=phases, errors=errors[:40],
-                failed_cases=failed_cases[:30], imported_from=next(iter(lines_of(out("sdim-imported-from.txt"))), ""))
+                failed_cases=failed_cases[:30], suite=suite_info, minutes=phase_minutes(),
+                imported_from=next(iter(lines_of(out("sdim-imported-from.txt"))), ""))
+
+
+MINUTE_KEYS = ("census", "wheel", "install", "pymatching", "backend", "fingerprints", "tests", "suite", "total")
+
+
+def minutes_text(m):
+    return ", ".join(f"{k} {m[k]}" for k in MINUTE_KEYS if m.get(k) is not None) or "none"
 
 
 def leg_markdown(s):
     facts = s["facts"]
     text = [f"### wp7-probe {s['leg']} ({facts.get('runner', '?')}, {facts.get('image', '?')}, "
-            f"{facts.get('arch', '?')}, sha {str(facts.get('sha', '?'))[:12]})", "",
-            "| phase | result | detail |", "|---|---|---|"]
+            f"{facts.get('arch', '?')}, Python {facts.get('python', '?')}, sha {str(facts.get('sha', '?'))[:12]})",
+            "", "| phase | result | detail |", "|---|---|---|"]
     text += [f"| {p} | {s['phases'][p][0]} | {s['phases'][p][1].replace('|', '/')} |" for p in PHASES if p in s["phases"]]
+    text += ["", f"wall minutes: {minutes_text(s.get('minutes') or {})}"]
     if s["imported_from"]:
         text += ["", f"tests imported sdim from `{s['imported_from']}`"]
     if s["failed_cases"]:
-        text += ["", "failed tests:", ""] + [f"- `{x}`" for x in s["failed_cases"]]
+        text += ["", "failed tests of the five files:", ""] + [f"- `{x}`" for x in s["failed_cases"]]
+    suite_info = s.get("suite") or {}
+    if suite_info.get("ran"):
+        counts = suite_info["counts"]
+        text += ["", f"full suite: passed={counts['passed']} failed={counts['failures']} errors={counts['errors']} "
+                     f"skipped={counts['skipped']} of {counts['tests']}, rc={suite_info['rc']}"
+                     + (" TIMEOUT" if suite_info["timed_out"] else "")
+                     + f", {round(suite_info['seconds'] / 60, 1)} min"]
+        failures = suite_info["failures"]
+        if failures:
+            text += ["", f"failing and erroring tests of the full suite ({suite_info['failures_total']}; "
+                         "first 5 error lines each, 50 at most here, every one in the JSON up to 500):", ""]
+            for case in failures[:50]:
+                text += [f"- `{case['id']}` ({case['kind']})" + (f" at `{case['where']}`" if case["where"] else ""),
+                         "", "  ```"] + [f"  {line}" for line in case["lines"]] + ["  ```"]
+            text += [f"- `{case['id']}` ({case['kind']})" for case in failures[50:300]]
+        if suite_info["slowest"]:
+            text += ["", f"the {len(suite_info['slowest'])} slowest tests of the full suite:", "", "```"]
+            text += [f"{d['seconds']:8.2f}s {d['when']:<8} {d['test']}" for d in suite_info["slowest"]] + ["```"]
     text += ["", f"first {len(s['errors'])} distinct error lines (census, then the wheel build):", ""]
     text += ["```"] + (s["errors"] or ["(none)"]) + ["```", ""]
     return "\n".join(text)
@@ -517,10 +798,35 @@ def summary():
         f.write(md)
     print(md, flush=True)
     print("PROBE-LEG leg=" + LEG + " " + " ".join(f"{p}={s['phases'][p][0]}" for p in PHASES), flush=True)
+    print(f"PROBE-MINUTES leg={LEG} " + " ".join(f"{k}={'-' if v is None else v}" for k, v in s["minutes"].items()),
+          flush=True)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(md + "\n")
     return 0
+
+
+def binary_estimate(leg, found):
+    """A rough wall time of wheels.yml's binary job on the runner of the main leg LEG: for every
+    Python of the job (BINARY_PYTHONS) its wheel and install, plus backend, fingerprints and the
+    full suite (the cp313 wheel's tests) and the five test files of every other Python. The minutes
+    of the leg LEG-cpXY when it ran, else those of the cp313 leg. Returns (minutes or None, legs used,
+    the cp313 phases without minutes: the estimate is then a lower bound)."""
+    m = found[leg].get("minutes") or {}
+    missing = [k for k in ("wheel", "install", "fingerprints", "suite") if m.get(k) is None]
+    if all(m.get(k) is None for k in ("wheel", "fingerprints", "suite")):
+        return None, [leg], missing
+    total = sum(m.get(k) or 0 for k in ("backend", "fingerprints", "suite"))
+    used = [leg]
+    for v in BINARY_PYTHONS[leg]:
+        other = found.get(f"{leg}-cp{v}", {}).get("minutes") if v != "313" else None
+        if other:
+            used.append(f"{leg}-cp{v}")
+        src = other or m
+        total += (src.get("wheel") or 0) + (src.get("install") or 0) + ((src.get("tests") or 0) if v != "313" else 0)
+        if not other and v != "313":  # only the cp313 wheel's tests need pymatching
+            total -= m.get("pymatching") or 0
+    return round(total, 1), used, missing
 
 
 def aggregate(directory):
@@ -546,12 +852,34 @@ def aggregate(directory):
             result, detail = p.get(name, ("NOT-RUN", ""))
             if name == "fingerprints" and (m := re.match(r"changed=(\d+)", detail)):
                 result += f" ({m.group(1)})"
-            if name in TEST_FILES and (m := re.match(r"passed=(\d+) failed=(\d+) errors=(\d+)", detail)):
+            if (name in TEST_FILES or name == "suite") and (m := re.match(r"passed=(\d+) failed=(\d+) errors=(\d+)",
+                                                                           detail)):
                 result += f" ({m.group(1)}/{m.group(2)}/{m.group(3)})"
             cells.append(result)
         text.append(f"| {leg} | " + " | ".join(cells) + " |")
         print("PROBE-LEG leg=" + leg + " " + " ".join(f"{n}={p.get(n, ('NOT-RUN',))[0]}" for n in PHASES))
-    text += ["", "fingerprints: changed keys in parentheses; tests: passed/failed/errors in parentheses.", ""]
+    text += ["", "fingerprints: changed keys in parentheses; tests and suite: passed/failed/errors in parentheses; "
+                 "SKIP: not a phase of that leg.", "",
+             "### wall minutes per phase", "",
+             "| leg | " + " | ".join(MINUTE_KEYS) + " | binary job estimate (timeout 120) |",
+             "|" + "---|" * (len(MINUTE_KEYS) + 2)]
+    for leg in legs:
+        if leg not in found:
+            continue
+        m = found[leg].get("minutes") or {}
+        estimate = ""
+        if leg in MAIN_LEGS:
+            value, used, missing = binary_estimate(leg, found)
+            gap = f"; at least: no minutes of {', '.join(missing)}" if missing and value is not None else ""
+            estimate = "n/a (no minutes)" if value is None else f"{value} ({'+'.join(used)}{gap})"
+            print(f"PROBE-ESTIMATE leg={leg} binary_job_minutes={'n/a' if value is None else value} "
+                  f"from={','.join(used)}" + (f" missing={','.join(missing)}" if missing else ""))
+        text.append(f"| {leg} | " + " | ".join("" if m.get(k) is None else str(m[k]) for k in MINUTE_KEYS)
+                    + f" | {estimate} |")
+    text += ["", "pymatching: its build in cibuildwheel's manylinux container (Linux legs), part of install.",
+             "binary job estimate: for every Python of wheels.yml's binary job, wheel + install, plus backend, "
+                 "fingerprints and suite (the cp313 tests), plus the five test files of each other Python; a "
+                 "LEG-cpXY leg's minutes where it ran, else the cp313 leg's. Rough: no checkout, setup or upload.", ""]
     text += [leg_markdown(found[leg]) for leg in legs if leg in found]
     md = "\n".join(text)
     print(md, flush=True)
@@ -563,11 +891,15 @@ def aggregate(directory):
 
 def main(argv):
     for stream in (sys.stdout, sys.stderr):  # Windows pipes are cp1252; GCC quotes are not
-        stream.reconfigure(errors="backslashreplace")
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     commands = dict(start=start, census=census, build=build, install=install, backend=backend,
-                    fingerprints=fingerprints, tests=tests, summary=summary)
+                    fingerprints=fingerprints, tests=tests, suite=suite, summary=summary)
     name = argv[1] if len(argv) > 1 else ""
     if (len(argv) == 2 and name in commands) or (len(argv) == 3 and name == "aggregate"):
+        if name in SKIP and name in COMMAND_PHASES:
+            print(f"PROBE-SKIP {name}: not a phase of leg {LEG} (PROBE_SKIP)", flush=True)
+            return 0
         try:
             return aggregate(argv[2]) if name == "aggregate" else commands[name]()
         except Exception as error:  # a bug here must not hide the other phases
