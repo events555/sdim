@@ -183,6 +183,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- `sample_measurements(method="tableau")` now copies a custom initial tableau once per shot,
+  just like `simulate()`, even when the compiled runner declines the tableau. A copy hook no
+  longer consumes extra randomness or raises one shot early.
+
+- Reading `Circuit.operations` no longer forces small, noiseless single shots back to the
+  gate-by-gate loop with the native extension. The exposed list and detector expressions are
+  checked afresh on every call. The packed qubit engine skips untouched rows during collapse
+  and reuses X support between measurements. `simulate()` still returns a list of real
+  `MeasurementResult` objects; on the stock qubit path it defers wrapping each result in a
+  one-shot list until `measurement_results` is read or the program is copied or pickled.
+- The tableau array path uses the same stock-generator draws as the object path. A fresh
+  identity shot with stock draws no longer compiles a numba reduction for an already reduced
+  native tableau.
+- Noiseless native shots from the default identity at odd prime dimensions can now keep
+  the final tableau in private storage until read. Only released storage is reused; reading
+  the tableau still gives independent, mutable NumPy arrays.
+- Native tableau compilation writes exposed instruction lists directly into program rows.
+  The up-front detector check handles simple relative record indices without a regex pass,
+  keeping the full Python parser for other expressions.
+- Packed shots starting from the default qubit state reuse a known Z measurement until a
+  gate can change it. RESET still records the pre-correction value and applies the correction.
+
 - `Program.sample_measurements(shots, method="tableau")` runs each shot on the stabilizer tableau,
   noise included, as `simulate(shots=1)` does, and returns the outcomes as an array (one column per
   M, M_X and RESET in circuit order, as the default `method="frame"`) without building a
@@ -311,7 +333,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
     Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
     registered after the cache was made, the next call still makes the tableau through that
-    entry, as before.
+    entry, as before. Such a cache makes the identity tableau itself only when a reference shot
+    or a comparison needs it, and checks for plain params dicts more cheaply.
   - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
     event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
     to about 8 MB. Outputs do not depend on either size.
@@ -320,6 +343,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     bits cancelled are no longer scanned and XORed over their old span. Its kernel makes no
     arrays: it gets its scratch from the caller and runs again with more room when the column
     lists do not fit.
+  - The jumps of the event sampler's generator no longer find its characteristic polynomial at
+    first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
+    All jump polynomials come from one kernel call that makes no arrays.
   - Evidence:
     - Randomized tests check that the affine model equals the tableau reference shot over random
       circuits at q = 2, 3 and 5.
@@ -617,6 +643,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - shepherd's `pymatching` decoder builds its matching edges from arrays of lines in numba (`decoders/_matching_edges.py`): merging the lines of one key, splitting hyperedges into edges, and one edge per pair of detectors, with the same edges, coefficients and weights bit for bit. The Python walk still runs for models with table mechanisms, probabilities that are not Python floats, and hyperedges that `hyperedges="raise"` refuses
 - `DetectorErrorModel.compile_sampler` and `sample` pack the generators of a model of Python int entries in C, a few passes over the entries in all. With `benchmarks/compare` on the rotated surface code at q = 2, `dem_compile` went from 909 us to 780 us at d = 5 and from 11.0 ms to 7.07 ms at d = 11, and a later run of `benchmarks/compare` measured 135 ms before and 88.4 ms after at d = 21. stim stays 3 to 5 times faster
 - shepherd: the `pymatching` decoder decodes a qubit (q = 2) block with one PyMatching `decode_batch` call instead of one call per shot. Its graph carries each edge's observables as fault ids, padded to 65 so that PyMatching reads them off the shortest paths that `decode_to_edges_array` returns. With 64 or fewer, `decode_batch` reads 64-bit masks, which may follow another path of equal weight and changed the prediction of some shots. At q = 2 peeling gives every matched edge power 1, so the predictions are those of the per-shot path. The block is binarized from the sampler's array with `x & 1`, without an int64 copy. The path is taken only where no edge weight rounds to zero in PyMatching, and a block with a shot PyMatching cannot match goes through the per-shot path. The per-shot path, used at q > 2 and for such blocks, finds the detection events of every shot in one numba pass, decodes each distinct set of events once and reuses its matched edges for every shot that has it, and hands the events to PyMatching's compiled graph, which skips the checks of `Matching.decode_to_edges_array`. Predictions are unchanged at q = 2, 3, 5, 7, 65537, 1000003 and 2147483629. On the stim comparison circuits at p = 0.001 (one thread, median of 5), decoding the DEM sampler's shots went from 0.74 to 0.079 us per shot on the rotated memory at distance 3 and from 183 to 89 us at distance 21, against 0.067 and 54 us for stim. PyMatching's `decode_batch` with 65 fault ids, the price of equal predictions, takes about 1.8 times as long as with one, which is most of the remaining gap. At q = 3 decoding went from 0.83 to 0.19 us per shot at distance 3 and from 130 to 117 us at distance 11, where matching dominates
+- shepherd: the `pymatching` decoder's exact solver at q = 2 (`_certify.presolve`, which predicts without PyMatching the shots whose matching of least weight it proves unique) runs in sdim's C++ extension, `sdim._native.decode_presolve`, when the installed sdim has it. It predicts the same shots with the same predictions, leaves the same shots to PyMatching in the same order and keeps the same bucket counts as the numba kernel, which stays the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`); `shepherd/tests/test_pymatching_batch.py` compares the two bit for bit.
 
 ### Fixed
 - Draw random Pauli exponents with an explicit int64 dtype (`sdim._random.randint`). NumPy's legacy `np.random.randint` draws a C long without a dtype: 64 bits on Linux and macOS, 32 bits on Windows. So on Windows the frame sampler and `Program` raised "high is out of bounds for int32" for every dimension from 46341 on, and at smaller dimensions drew another stream than Linux and macOS. The draws on Linux and macOS do not change. Seeded results on Windows change once and now equal those of Linux and macOS.
