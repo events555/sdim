@@ -30,7 +30,8 @@ the random records, augmented with the identity: the pivot rows give, for each d
 c_j of shots whose entries there are the unit draw e_j, so column j of A is the sum of those shots'
 records; the other rows give combinations whose entries there are zero, so the same sum of records
 must be zero on every record (the check above).  One product of the records (bits) with the
-combinations (Four Russians, 8 shots per table) gives every column and every check at once.
+combinations (Four Russians, 8 shots per table) gives every column and every check at once; a record
+whose bits equal an earlier record's (a stabilizer measured again) takes that record's row.
 
 `build` makes the model, or returns None where it does not apply (no record order, too large,
 NUMBA_DISABLE_JIT); the caller also checks one prediction against the tableau before using it.
@@ -131,12 +132,17 @@ def _bit_index(low):
 
 
 @_kernel
-def _model_bits(rec, n, mw, matrix, k, tables, acc, out):
+def _model_bits(rec, n, mw, matrix, k, tables, acc, slots, out):
     """
     out[i] = the first k bits of record i's row of rec times `matrix` (_solve_bits) over GF(2), by
     eight shots at a time from tables of their 256 combinations; False if any of its other bits
     (the shots' combinations of zero sum on the random records) is not zero.  tables, zeros
     (mw * 8, 256, mw), and acc (mw) are scratch (see _solve_bits).
+
+    A record whose mw words equal an earlier record's (a stabilizer measured again: its shift is
+    the same in every noiseless shot) takes that record's row of out, which the same product
+    gives, and whose check that record passed.  slots, a power of two of -1 (int64, at least
+    2 n), is the scratch of the hash table of those records.
     """
     ow = matrix.shape[1]
     kw = out.shape[1]
@@ -149,14 +155,43 @@ def _model_bits(rec, n, mw, matrix, k, tables, acc, out):
                 for t in range(ow):
                     tables[g, c, t] = tables[g, c - step, t] ^ matrix[row, t]
     last = np.uint64(0) if (k & 63) == 0 else ~((np.uint64(1) << np.uint64(k & 63)) - np.uint64(1))
+    mask = slots.shape[0] - 1
     for i in range(n):
+        h = np.uint64(0)
+        for w in range(mw):
+            h = (h ^ rec[i, w]) * np.uint64(0x9E3779B97F4A7C15)
+        if h == 0:
+            nonzero = False
+            for w in range(mw):
+                if rec[i, w]:
+                    nonzero = True
+            if not nonzero:
+                for t in range(kw):
+                    out[i, t] = 0
+                continue
+        pos = np.int64((h ^ (h >> np.uint64(29))) & np.uint64(mask))
+        while True:
+            j = slots[pos]
+            if j < 0:
+                break
+            same = True
+            for w in range(mw):
+                if rec[j, w] != rec[i, w]:
+                    same = False
+                    break
+            if same:
+                break
+            pos = (pos + 1) & mask
+        if j >= 0:
+            for t in range(kw):
+                out[i, t] = out[j, t]
+            continue
+        slots[pos] = i
         for t in range(ow):
             acc[t] = 0
-        nonzero = False
         for w in range(mw):
             v = rec[i, w]
             if v:
-                nonzero = True
                 for b in range(8):
                     byte = (v >> np.uint64(8 * b)) & np.uint64(0xFF)
                     if byte:
@@ -164,13 +199,12 @@ def _model_bits(rec, n, mw, matrix, k, tables, acc, out):
                         for t in range(ow):
                             acc[t] ^= tables[g, byte, t]
         for t in range(kw):
-            out[i, t] = acc[t] if nonzero else np.uint64(0)
-        if nonzero:
-            if acc[kw - 1] & last:
+            out[i, t] = acc[t]
+        if acc[kw - 1] & last:
+            return False
+        for t in range(kw, ow):
+            if acc[t]:
                 return False
-            for t in range(kw, ow):
-                if acc[t]:
-                    return False
     return True
 
 
@@ -385,8 +419,10 @@ def _build_bits(plan, noise, rows: np.ndarray, ref0: np.ndarray) -> AffineRefere
             continue
         # The kernel's words past shot m are not shots: no combination uses them.
         columns = np.empty((n, kw), dtype=np.uint64)
+        slots = np.empty(1 << max(2 * n - 1, 1).bit_length(), dtype=np.int64)
+        slots.fill(-1)
         if not _model_bits(rec, n, mw, matrix, k, np.zeros((mw * 8, 256, mw), dtype=np.uint64),
-                           np.empty(mw, dtype=np.uint64), columns):
+                           np.empty(mw, dtype=np.uint64), slots, columns):
             return None
         # b = o(r0) - A r0 = o(r0) + A r0 over GF(2).
         base = np.empty(n, dtype=np.int64)

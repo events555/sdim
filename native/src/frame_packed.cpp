@@ -1454,10 +1454,15 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
 // of sdim.frame_packed._draw_constants: splitmix64 fills rng from seed (_rng_seed), then each
 // geometric gate (mode 2), in gate order, draws its first hit with next_hit, which takes one
 // output and skips as _rng_next_hit does.  True, or None (nothing changed) where an argument is
-// not as _FrameStream makes it; the numba kernel then runs.
-nb::object init_sampled_noise(nb::handle rng, uint64_t seed, nb::handle modes, nb::handle log_q, int64_t shots,
+// not as _FrameStream makes it; the numba kernel then runs.  shots is taken as an object so that
+// a count outside int64 is declined too, and the kernel raises its own error for it, rather than
+// failing nanobind's argument conversion with a TypeError.
+nb::object init_sampled_noise(nb::handle rng, uint64_t seed, nb::handle modes, nb::handle log_q, nb::handle shots_obj,
                               nb::handle hits_obj, nb::tuple constants) {
-    if (constants.size() != 7 || shots < 0) return nb::none();
+    int overflow = 0;
+    const int64_t shots = PyLong_AsLongLongAndOverflow(shots_obj.ptr(), &overflow);
+    if (shots == -1 && PyErr_Occurred()) PyErr_Clear();
+    if (overflow || constants.size() != 7 || shots < 0) return nb::none();
     HeldView st, md, lq, hits, c[5];
     if (!st.take(rng.ptr(), 'Q', 1, true) || !md.take(modes.ptr(), 'q', 1) || !lq.take(log_q.ptr(), 'd', 1) ||
         !hits.take(hits_obj.ptr(), 'q', 1, true) || st.n() != 4 || lq.n() != md.n() || hits.n() != md.n())

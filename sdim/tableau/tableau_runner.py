@@ -445,7 +445,7 @@ class TableauRunner:
     """
 
     def __init__(self, instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits,
-                 program=None):
+                 program=None, has_noise=None):
         self._instructions = instructions
         self._codes = codes
         self._qs = qs
@@ -460,7 +460,7 @@ class TableauRunner:
         self.num_qudits = num_qudits
         self._stretches = None
         self._measured_table = None
-        self._has_noise = bool((codes == _NOISE).any())
+        self._has_noise = bool((codes == _NOISE).any()) if has_noise is None else has_noise
         # Every stored value is a residue mod the phase order (d, or 4 for d = 2).
         order = 4 if dimension == 2 else dimension
         self._narrow_dtype = np.int8 if order <= 128 else np.int16 if order <= 32768 else np.int32
@@ -549,7 +549,7 @@ class TableauRunner:
         if arrays is not None and per_shot:
             # Only store rows that compiled without consulting a mutable instruction are cached.
             cache_key = ("tableau_runner", cls, n, d)
-            tables = _store_tables()
+            tables = (*_runner_tables(), _QUDIT_INDEX)
             kept = store._derived.get(cache_key)
             if kept is not None and kept[0] is arrays and all(map(operator.is_, kept[1], tables)):
                 runner = kept[2]
@@ -562,6 +562,12 @@ class TableauRunner:
             operations = store
         elif len(parts) == 1 and type(parts[0]) is list:
             operations = parts[0].copy()
+            native = _backend._native()
+            if native is not None and operations:
+                prepared = native.list_runner_program(operations, CircuitInstruction, n, d, *_runner_tables())
+                if prepared is not None:
+                    program, measured, has_noise = prepared
+                    return cls(operations, *program.T, measured, d, n, program, has_noise)
         elif not any(map(is_store, parts)):
             operations = list(itertools.chain.from_iterable(parts))
         else:
@@ -991,10 +997,10 @@ class TableauRunner:
 _TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
 
 
-def _store_tables():
-    """The module tables a runner compiled from a store's blocks depends on, besides the store."""
+def _runner_tables():
+    """Tables and codes shared by the store and list compilers."""
     return (_ONE_QUDIT_TABLE, _TWO_QUDIT_TABLE, _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE,
-            _SKIP, _MEASURE, _MEASURE_X, _RESET, _NOISE, _QUDIT_INDEX)
+            _SKIP, _MEASURE, _MEASURE_X, _RESET, _NOISE)
 
 
 class LazyTableau:
@@ -1037,13 +1043,12 @@ class LazyTableau:
         """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d)."""
         if copyreg.dispatch_table.get(ExtendedTableau) is not None:
             return None
-        items = _fresh_items(initial.num_qudits, initial.dimension)
-        if items is None:
+        if _fresh_keys() is None:
             return None
         lazy = object.__new__(cls)
         n = lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
-        lazy.items = items
+        lazy.items = None
         lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
         return lazy
 
@@ -1055,7 +1060,11 @@ class LazyTableau:
                                             np.empty((n, n), dtype=np.int64), np.empty(n, dtype=np.int64))))
         self.shot.store(*arrays.values())
         tableau = object.__new__(ExtendedTableau)
-        tableau.__dict__.update({key: arrays[key] if key in arrays else value for key, value in self.items})
+        if self.items is None:
+            arrays.update(num_qudits=n, dimension=self.dimension)
+            tableau.__dict__.update({key: arrays[key] for key in _fresh_keys()})
+        else:
+            tableau.__dict__.update({key: arrays[key] if key in arrays else value for key, value in self.items})
         # The shot's run and its reduction checked these arrays (see TableauRunner.accepts).
         tableau._fast_params()
         return tableau
@@ -1076,8 +1085,8 @@ def _one_native_shot(parts, shots) -> bool:
 _FRESH_KEYS = None
 
 
-def _fresh_items(num_qudits, dimension):
-    """The entries of ExtendedTableau(num_qudits, dimension).__dict__ in order, the arrays as None."""
+def _fresh_keys():
+    """The keys of a default ExtendedTableau in insertion order, if sizes and arrays suffice."""
     global _FRESH_KEYS
     kept = _FRESH_KEYS
     if kept is None:
@@ -1086,10 +1095,7 @@ def _fresh_items(num_qudits, dimension):
         kept = _FRESH_KEYS = (keys, all(key in ("num_qudits", "dimension") or key in _TABLEAU_ARRAYS
                                         for key in keys))
     keys, fits = kept
-    if not fits:
-        return None
-    return [(key, num_qudits if key == "num_qudits" else dimension if key == "dimension" else None)
-            for key in keys]
+    return keys if fits else None
 
 
 class _Chain:

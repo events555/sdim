@@ -1213,6 +1213,43 @@ int64_t analyze_bits(I64 op, I64 qa, I64 qb, I64 pa, I64 zf, int64_t qudits, int
     return static_cast<int64_t>(n);
 }
 
+// frame_events._gate_columns: the ends (field 3) and start (field 4) of each gate's record, or
+// its inline code and int32 columns 8 .. 15, written byte for byte as the int32 view would.
+using Gates = nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using Cols32 = nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+void gate_columns(I64 off, Cols32 comp_cols, bool inline_ok, Gates gate) {
+    const size_t g = gate.shape(0);
+    if (gate.shape(1) != 8 || off.shape(0) != 4 * g + 1)
+        throw nb::value_error("frame_events_gate_columns: inconsistent shapes");
+    const int64_t n_cols = static_cast<int64_t>(comp_cols.shape(0));
+    for (size_t i = 0; i < g; ++i) {
+        const int64_t start = off(4 * i);
+        const int64_t e0 = off(4 * i + 1) - start;
+        const int64_t e1 = off(4 * i + 2) - start;
+        const int64_t e2 = off(4 * i + 3) - start;
+        const int64_t e3 = off(4 * i + 4) - start;
+        int64_t* row = gate.data() + 8 * i;
+        if (inline_ok && e3 <= 8) {
+            if (e3 > 0 && (start < 0 || start + e3 > n_cols))
+                throw nb::value_error("frame_events_gate_columns: columns out of range");
+            uint64_t code = uint64_t{1} << 63;
+            for (int64_t t = 0; t < 8; ++t) {
+                const uint64_t comp = static_cast<uint64_t>(t >= e0) + static_cast<uint64_t>(t >= e1) +
+                                      static_cast<uint64_t>(t >= e2) + static_cast<uint64_t>(t >= e3);
+                code |= comp << (3 * t);
+                const int32_t value = t < e3 ? comp_cols(start + t) : 0;
+                std::memcpy(reinterpret_cast<char*>(row) + 4 * (8 + t), &value, sizeof value);
+            }
+            row[3] = static_cast<int64_t>(code);
+        } else {
+            row[3] = static_cast<int64_t>(static_cast<uint64_t>(e0) | (static_cast<uint64_t>(e1) << 16) |
+                                          (static_cast<uint64_t>(e2) << 32) | (static_cast<uint64_t>(e3) << 48));
+            row[4] = start;
+        }
+    }
+}
+
 }  // namespace
 
 void bind_frame_events(nb::module_& m) {
@@ -1221,6 +1258,8 @@ void bind_frame_events(nb::module_& m) {
           "qb"_a.noconvert(), "pa"_a.noconvert(), "zf"_a.noconvert(), "qudits"_a, "words"_a,
           "off"_a.noconvert(), "rec"_a.noconvert(), "start"_a.noconvert(), "end"_a.noconvert(),
           "cols"_a.noconvert());
+    m.def("frame_events_gate_columns", &gate_columns, "off"_a.noconvert(), "comp_cols"_a.noconvert(),
+          "inline"_a, "gate"_a.noconvert());
     nb::class_<EventRunner>(m, "EventRunner",
                             "The event-driven q = 2 frame sampler of sdim.frame_events for one layout.")
         .def(nb::init<EventRunner::I64M, EventRunner::I32, EventRunner::I64, EventRunner::I64, EventRunner::F64,

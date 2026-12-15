@@ -614,6 +614,7 @@ def _draw2(kind, rng):
 # start of the lists in comp_cols.
 _G_NEXT, _G_LOGQ, _G_KIND, _G_ENDS, _G_START = range(5)
 _INLINE = 8
+_INLINE_FLAG = np.int64(-1 << 63)
 _MAX_ENDS = 0x7FFF
 _LOW32 = np.int64(0xFFFFFFFF)
 # The column lists of _analyze first get 8 entries per noise gate and this many more; it runs again
@@ -925,6 +926,41 @@ def _event_run(first, last, block, shots, rng, gate, gate_f, gate32, every, cols
     return touch
 
 
+@_kernel
+def _gate_columns(off, comp_cols, inline, gate, gate32):
+    """
+    The fourth and fifth fields of the gates' records (see _G_ENDS), and their int32 fields 8 ..
+    15 (gate32, gate's view) where inline: from the ends off[4 i + 1 .. 4 i + 4] of gate i's 4
+    components' lists in comp_cols, which start at off[4 i].  A gate's columns are inline where
+    `inline` and it has at most _INLINE of them.
+    """
+    for i in range(gate.shape[0]):
+        start = off[4 * i]
+        e0 = off[4 * i + 1] - start
+        e1 = off[4 * i + 2] - start
+        e2 = off[4 * i + 3] - start
+        e3 = off[4 * i + 4] - start
+        if inline and e3 <= _INLINE:
+            code = _INLINE_FLAG
+            for t in range(_INLINE):
+                # The component of slot t: the number of ends at most t (4 past the columns).
+                comp = 0
+                if t >= e0:
+                    comp += 1
+                if t >= e1:
+                    comp += 1
+                if t >= e2:
+                    comp += 1
+                if t >= e3:
+                    comp += 1
+                code |= np.int64(comp) << np.int64(3 * t)
+                gate32[i, 8 + t] = comp_cols[start + t] if t < e3 else 0
+            gate[i, _G_ENDS] = code
+        else:
+            gate[i, _G_ENDS] = e0 | (e1 << 16) | (e2 << 32) | (e3 << 48)
+            gate[i, _G_START] = start
+
+
 class EventModel:
     """
     What the event sampler needs of a plan and its detectors at q = 2: the noise gates' column
@@ -1062,19 +1098,13 @@ class _Layout:
         gate.view(np.float64)[:, _G_LOGQ] = stream.log_q[:g]
         gate[:, _G_KIND] = np.asarray(stream.kinds[:g], dtype=np.int64) | (modes << 8) | (model.runs_before << 16)
         off = model.comp_off.reshape(-1)
-        starts = off[:-1:4]
-        ends = (off[1:].reshape(g, 4) - starts[:, None]) if g else np.zeros((0, 4), dtype=np.int64)
-        gate[:, _G_ENDS] = ends[:, 0] | (ends[:, 1] << 16) | (ends[:, 2] << 32) | (ends[:, 3] << 48)
-        totals = ends[:, 3]
         # (Padding toggles column 0 by 0, so there must be a column.)
-        inline = (totals <= _INLINE) & (model.n_det + model.n_obs > 0)
-        gate[~inline, _G_START] = starts[~inline]
-        t = np.arange(_INLINE)
-        comp = (t[None, :] >= ends[:, :, None]).sum(axis=1) if g else np.zeros((0, _INLINE), dtype=np.int64)
-        codes = (comp << (3 * t)).sum(axis=1) | np.int64(-1 << 63)
-        gate[inline, _G_ENDS] = codes[inline]
-        k, j = np.nonzero(inline[:, None] & (t[None, :] < totals[:, None]))
-        gate.view(np.int32)[k, 8 + j] = model.comp_cols[starts[k] + j]
+        inline = bool(model.n_det + model.n_obs > 0)
+        native = _backend._native()
+        if native is not None:
+            native.frame_events_gate_columns(off, model.comp_cols, inline, gate)
+        else:
+            _gate_columns(off, model.comp_cols, inline, gate, gate.view(np.int32))
         # The ring's bitsets over the gates stay within about 1 MiB
         # (a power of 2, as is the block).
         ring_size = 2

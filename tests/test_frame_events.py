@@ -122,6 +122,28 @@ def test_native_jump_polynomials_match_fallback(monkeypatch):
     np.testing.assert_array_equal(native, frame_events.jump_polys(steps))
 
 
+def test_native_gate_columns_match_fallback():
+    from sdim import _backend
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(2026)
+    lengths = rng.integers(0, 4, size=(64, 4))
+    lengths[:8] = [[0, 0, 0, 0], [8, 0, 0, 0], [0, 0, 0, 8], [2, 2, 2, 2], [0, 9, 0, 0], [3, 0, 3, 3],
+                   [1, 1, 1, 6], [0x7FFF, 0, 0, 0]]
+    off = np.zeros(lengths.size + 1, dtype=np.int64)
+    np.cumsum(lengths.reshape(-1), out=off[1:])
+    comp_cols = rng.integers(-2 ** 31, 2 ** 31, size=int(off[-1]), dtype=np.int32)
+    for inline in (True, False):
+        for g in (0, 1, lengths.shape[0]):
+            want = np.zeros((g, 8), dtype=np.int64)
+            want[:, :3] = rng.integers(-2 ** 62, 2 ** 62, size=(g, 3))
+            got = want.copy()
+            frame_events._gate_columns(off[:4 * g + 1], comp_cols, inline, want, want.view(np.int32))
+            native.frame_events_gate_columns(off[:4 * g + 1], comp_cols, inline, got)
+            np.testing.assert_array_equal(got, want)
+
+
 @pytest.mark.parametrize("p", [0.001, 0.05, 0.5])
 @pytest.mark.parametrize("kwargs", [dict(shots=1000), dict(shots=777, dtype="auto"), dict(shots=513, bit_packed=True),
                                     dict(shots=1, dtype="auto"), dict(shots=4099, dtype=np.int32)])

@@ -6,7 +6,9 @@
 # the macOS targets too, so that link_check.sh can link a whole bundle.
 # usage: compile_tus.sh <repo-root> <outdir>
 # env:   TARGETS  zig targets, each optionally @<python minor> (default: the wheels' targets at 3.13
-#                 and linux-gcc); JOBS parallel compiles (default 8); SDIM_MAC as for setup.sh;
+#                 and linux-gcc); a zig *-linux-* target (clang + libc++ for Linux, as
+#                 libcxx_linux.sh uses) takes LINUX_PY_INC's headers and no availability markup;
+#                 JOBS parallel compiles (default 8); SDIM_MAC as for setup.sh;
 #                 LINUX_PY_INC  CPython include dir for linux-gcc (default: that of setup.sh's
 #                 venv, whose Python is >= 3.10 as nanobind needs; a bare python3 may be older).
 set -u
@@ -46,14 +48,16 @@ for spec in $TARGETS; do
     if echo "$FPOFF" | grep -qx "$s"; then extra="-ffp-contract=off"; fi
     case $tgt in
       linux-gcc) cmd="g++ $MOD $extra $WARN -I$LINUX_PY_INC -c $SRC/$s -o $tgt_dir/$b.o";;
+      *-linux-*) cmd="$ZIG c++ -target $tgt $MOD $extra $WARN -I$LINUX_PY_INC -c $SRC/$s -o $tgt_dir/$b.o";;
       *) cmd="$ZIG c++ -target $tgt $AVAIL $MOD $extra $WARN -I$inc -c $SRC/$s -o $tgt_dir/$b.o";;
     esac
     echo "$cmd" > "$tgt_dir/$b.cmd"
     jobs+=("cd $tgt_dir && ( $cmd ) > $b.log 2>&1; echo \$? > $b.rc")
   done
   if [ "$tgt" != linux-gcc ]; then
+    tinc="$AVAIL -I$inc"; case $tgt in *-linux-*) tinc="-I$LINUX_PY_INC";; esac
     for s in $NBSRC; do
-      jobs+=("cd $tgt_dir && ( $ZIG c++ -target $tgt $AVAIL $NBLIB -I$inc -c $NB/src/$s.cpp -o nb_$s.o ) > nb_$s.log 2>&1; echo \$? > nb_$s.rc")
+      jobs+=("cd $tgt_dir && ( $ZIG c++ -target $tgt $tinc $NBLIB -c $NB/src/$s.cpp -o nb_$s.o ) > nb_$s.log 2>&1; echo \$? > nb_$s.rc")
     done
   fi
 done

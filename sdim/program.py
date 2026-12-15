@@ -17,7 +17,7 @@ from ._lazy_jit import _kernel
 from ._random import randint as _randint
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _backend
-from itertools import product, repeat
+from itertools import chain, product, repeat
 from ._primes import isprime
 import numpy as np
 import ast
@@ -1965,6 +1965,22 @@ def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarr
     return not bool((needed > seen).any())
 
 
+def _check_simulation(circuits: list) -> None:
+    """Validate the gates and records together on a previously checked single store."""
+    if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
+        store = _open_store(circuits[0])
+        if store is not None and (native := _backend._native()) is not None:
+            arrays = store.block_arrays()  # Refresh _derived after an append before reading either check.
+            kept = store._derived.get("record_excess")
+            if arrays is not None and store._derived.get("non_clifford") is False and kept is not None:
+                expressions, (excess, _, _, _) = kept
+                if excess is not None and excess <= 0:
+                    if not expressions or expressions == native.store_detector_exprs(arrays[0], arrays[1], arrays[3]):
+                        return
+    _refuse_non_clifford_gates(circuits, _PROGRAM_REFUSAL)
+    _check_record_references(circuits)
+
+
 def _check_record_references(circuits: list) -> None:
     """
     Checks the record references of every DETECTOR and LOGICAL_OBSERVABLE expression, as
@@ -3376,11 +3392,18 @@ _INSTRUCTION_FIELDS = operator.attrgetter("gate_name", "qudit_index", "target_in
 _INSTRUCTION_PARAMS = operator.attrgetter("params")
 _PLAIN_PARAM_TYPES = (int, float, str, bool, type(None))
 _PLAIN_TYPE_SET = frozenset(_PLAIN_PARAM_TYPES)
+_DICT_TYPE_SET = frozenset((dict,))
 
 
 def _plain_params(params) -> bool:
     """Whether params is a dict whose values are all of _PLAIN_PARAM_TYPES (copied with dict.copy, compared with ==)."""
     return type(params) is dict and _PLAIN_TYPE_SET.issuperset(map(type, params.values()))
+
+
+def _all_plain(params: list) -> bool:
+    """all(map(_plain_params, params)), checked in C: thousands of params dicts in a fraction of the time."""
+    return (_DICT_TYPE_SET.issuperset(map(type, params))
+            and _PLAIN_TYPE_SET.issuperset(map(type, chain.from_iterable(map(dict.values, params)))))
 
 
 def _same_value(a, b) -> bool:
@@ -3587,16 +3610,23 @@ class _FrameCache:
     """
 
     def __init__(self, circuits, fields, params, param_copies, initial, size, ir_array, detector_info,
-                 noise_model, plan, draws, state_before, reference):
+                 noise_model, plan, draws, state_before, reference, all_plain=None):
         self.circuits = circuits          # [(circuit, num_qudits, dimension, gate_data)]
         self.fields = fields              # per circuit, _INSTRUCTION_FIELDS and params ids (see snapshot)
         self.params = params              # the distinct params objects, and their copies
         self.param_copies = param_copies
-        # The params that are dicts of plain values (compared with ==), and the others.
-        plain = list(map(_plain_params, params))
-        self.params_by_kind = ([p for p, k in zip(params, plain) if k], [c for c, k in zip(param_copies, plain) if k],
-                               [p for p, k in zip(params, plain) if not k],
-                               [c for c, k in zip(param_copies, plain) if not k])
+        # The params that are dicts of plain values (compared with ==), and the others.  all_plain,
+        # where given, is _all_plain(params), from snapshot_and_kind.
+        if all_plain is None:
+            all_plain = _all_plain(params)
+        if all_plain:
+            self.params_by_kind = (list(params), list(param_copies), [], [])
+        else:
+            plain = list(map(_plain_params, params))
+            self.params_by_kind = ([p for p, k in zip(params, plain) if k],
+                                   [c for c, k in zip(param_copies, plain) if k],
+                                   [p for p, k in zip(params, plain) if not k],
+                                   [c for c, k in zip(param_copies, plain) if not k])
         # (deep copy of the initial tableau, its _tableau_arrays compacted), or None where the initial
         # tableau was a PendingIdentity (see pending_size and the initial property).
         self._initial = initial
@@ -3650,6 +3680,11 @@ class _FrameCache:
         tuples and lists of ints and strings, which the garbage collector does not walk once it
         has seen them.  The cache keeps the params objects alive, so their ids name them.
         """
+        return _FrameCache.snapshot_and_kind(circuits)[:4]
+
+    @staticmethod
+    def snapshot_and_kind(circuits) -> tuple:
+        """snapshot(circuits) and whether all its params are dicts of plain values (see __init__)."""
         entries, fields = [], []
         distinct = {}
         for circuit in circuits:
@@ -3668,8 +3703,12 @@ class _FrameCache:
             distinct.update(zip(ids, params))
             fields.append((list(map(_INSTRUCTION_FIELDS, operations)), ids))
         params = list(distinct.values())
-        copies = [p.copy() if _plain_params(p) else copy.deepcopy(p) for p in params]
-        return entries, fields, params, copies
+        plain = _all_plain(params)
+        if plain:
+            copies = list(map(dict.copy, params))
+        else:
+            copies = [p.copy() if _plain_params(p) else copy.deepcopy(p) for p in params]
+        return entries, fields, params, copies, plain
 
     def matches(self, program) -> bool:
         """Whether nothing the cached build read has changed since (see the class docstring)."""
@@ -4223,7 +4262,7 @@ class Program:
         if self.__dict__.get("_reference_records") is not None:
             self._measurement_results       # the result objects, from the arrays
         if "_lazy_tableau" in self.__dict__:
-            self._stabilizer_tableau        # the tableau, from the packed one
+            self._stabilizer_tableau        # the tableau, from private native storage
         for name in ("_stabilizer_tableau", "initial_tableau"):
             pending = self.__dict__.get(name)
             if type(pending) is PendingIdentity:
@@ -4371,8 +4410,7 @@ class Program:
     def _simulate(self, options: SimulationOptions, building_error_mechanism: bool):
         # Every mode refuses T and T_INV (again: the circuits may have changed since the Program was
         # built) and checks the detector record references up front, before simulating anything.
-        _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
-        _check_record_references(self.circuits)
+        _check_simulation(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
             if not self._starts_in_basis_state():
                 return self._sample_with_tableau(options, building_error_mechanism)
@@ -4731,15 +4769,20 @@ class Program:
             if bit_packed:
                 _check_bit_packed(dimension)
         # simulate's checks, up front.
-        _refuse_non_clifford_gates(self.circuits, _PROGRAM_REFUSAL)
-        _check_record_references(self.circuits)
+        _check_simulation(self.circuits)
         out = None
         options = SimulationOptions(shots=1)
+        single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
+        qubits = type(dimension) is int and dimension == 2
         for shot in range(shots):
             values = self._simulate_tableau(options, array=True)
+            if single:
+                # Reduce the row view directly into an independent (1, count) array.
+                values = values[None, :]
+                return values & 1 if qubits else values % dimension
             if out is None:
                 out = np.empty((shots, values.shape[0]), dtype=dtype)
-            out[shot] = values & 1 if type(dimension) is int and dimension == 2 else values % dimension
+            out[shot] = values & 1 if qubits else values % dimension
         if out is None:
             count = sum(instruction.gate_id in (14, 15, 16)
                         for circuit in self.circuits for instruction in circuit.operations)
@@ -5316,7 +5359,7 @@ class Program:
         if replay.getstate() != state_after:
             return None
         try:
-            entries, fields, params, copies = _FrameCache.snapshot(self.circuits)
+            entries, fields, params, copies, plain = _FrameCache.snapshot_and_kind(self.circuits)
             # A deep copy of the initial tableau; the tableau a PendingIdentity stands for is made
             # when first asked (see _FrameCache.initial).
             initial_copy = None if pending else copy.deepcopy(initial)
@@ -5324,7 +5367,7 @@ class Program:
             return None                 # params that cannot be copied
         cache = _FrameCache(entries, fields, params, copies,
                             None if pending else (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))),
-                            size, ir_array, detector_info, noise_model, plan, draws, state_before, reference)
+                            size, ir_array, detector_info, noise_model, plan, draws, state_before, reference, plain)
         cache.state_key = _random_state_key(state_before)
         if pending:
             cache.pending_size = (initial.num_qudits, initial.dimension)

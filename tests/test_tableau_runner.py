@@ -484,6 +484,30 @@ def test_one_native_shot_compiles_small_circuits():
     assert TableauRunner.compile([circuit, circuit], *args[1:]) is None
 
 
+@pytest.mark.parametrize("d", [2, 3, 5, 65537, 2147483629])
+def test_native_tableau_reduce_matches_the_kernel(d):
+    from sdim._backend import _native
+    from sdim.tableau.tableau_optimized import _reduce_kernel
+    native = _native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(d)
+    n = 7
+    extremes = np.array([np.iinfo(np.int64).min, np.iinfo(np.int64).max, -1, 0, d - 1, d, -d, 2 * d + 1])
+    for order in (d, 2 * d):
+        shapes = [(n, n), (n, n), (n,), (n, n), (n, n), (n,)]
+        arrays = [rng.integers(-3 * order, 3 * order, size=s, dtype=np.int64) for s in shapes]
+        arrays[0].flat[:extremes.size] = extremes
+        arrays[2][:extremes.size - 1] = extremes[:-1]
+        expected = [a.copy() for a in arrays]
+        _reduce_kernel(*expected, d, order)
+        native.tableau_reduce(*arrays, d, order)
+        for got, want in zip(arrays, expected):
+            assert got.tolist() == want.tolist()
+    with pytest.raises(ValueError):
+        native.tableau_reduce(*arrays, 1, order)
+
+
 @pytest.mark.parametrize("d", [2, 3])
 def test_one_shot_after_reading_operations_follows_edits(d):
     from sdim._backend import native_available
@@ -859,7 +883,7 @@ def test_tableau_qubit_residues_do_not_overwrite_raw_draws(monkeypatch):
     circuit.add_gate("H", 0)
     circuit.add_gate("M", 0)
     monkeypatch.setattr(random, "choice", lambda seq: -3)
-    for kwargs in ({"dtype": np.int16}, {"bit_packed": True}):
+    for kwargs in ({}, {"dtype": np.int16}, {"bit_packed": True}):
         program = Program(circuit)
         row = program.sample_measurements(1, method="tableau", **kwargs)
         assert row.tolist() == [[1]]
