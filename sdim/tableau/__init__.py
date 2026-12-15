@@ -40,21 +40,26 @@ This submodule is essential for working with quantum states in a structured and 
 
 """
 
-from .tableau_composite import WeylTableau
-from .dataclasses import MeasurementResult, Tableau
-
+# This package imports none of its submodules. A package that imports its own submodules while another
+# thread imports one of them first (`from .tableau.dataclasses import ...` in sdim.gatedata, the lazy
+# names of `sdim`) takes Python's import locks in opposite orders, and one of the two threads then
+# fails with a _DeadlockError.
+#
 # ExtendedTableau and the gate functions below are built on numba kernels, and numba takes about
 # 0.2 s to import, which `import sdim` (through sdim.tableau.dataclasses) need not pay.  They load
-# on first access, through __getattr__, and so do the submodules that `import sdim` used to bind
-# here, so every name of this package resolves as before.
+# on first access, through __getattr__, and so do WeylTableau, MeasurementResult, Tableau and the
+# submodules that `import sdim` used to bind here, so every name of this package resolves as before.
 _LAZY_NAMES = {
+    "WeylTableau": "tableau_composite",
+    "MeasurementResult": "dataclasses",
+    "Tableau": "dataclasses",
     "ExtendedTableau": "tableau_prime",
     "hadamard_optimized": "tableau_optimized",
     "phase_optimized": "tableau_optimized",
     "phase_inv_optimized": "tableau_optimized",
     "hadamard_inv_optimized": "tableau_optimized",
 }
-_LAZY_SUBMODULES = ("tableau_gates", "tableau_optimized", "tableau_prime")
+_LAZY_SUBMODULES = ("dataclasses", "tableau_composite", "tableau_gates", "tableau_optimized", "tableau_prime")
 # What `from sdim.tableau import *` gives: the public names bound above and the lazy ones. Fixed
 # here, so that submodules a lazy import binds on the package later do not join it.
 _STAR_NAMES = sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
