@@ -15,6 +15,7 @@ Masks (nondeterministic fields): " at 0x..." addresses, the per-case temporary d
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import io
@@ -35,6 +36,10 @@ import gen  # noqa: E402
 
 BLOCK_TIMEOUT = int(os.environ.get("FUZZ_DEM_BLOCK_TIMEOUT", "120"))
 MAX_TEXT = 1 << 20
+# The decimal floats of a big text (DEM probabilities): sent apart, so that the driver can compare a
+# `round` block's big texts within EXPECTED_ROUNDING's ulps; integers stay in the hashed skeleton.
+_FLOAT = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+)(?:[eE][-+]?\d+)?|[-+]?\d+[eE][-+]?\d+")
+MAX_BIG_FLOATS = 1 << 21
 _ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 _TMP = re.compile(r"[^\s'\"]*fuzzdem-[^\s'\"]*")
 with open(os.path.join(HERE, "helpers.py")) as _f:
@@ -63,7 +68,13 @@ def canon(x, mask=False, depth=0):
         return ["float", x.hex()]
     if t is str:
         if len(x) > MAX_TEXT:
-            return ["str", len(x), _sha(x.encode("utf-8", "surrogatepass"))]
+            full = _sha(x.encode("utf-8", "surrogatepass"))
+            floats = _FLOAT.findall(x)
+            if len(floats) > MAX_BIG_FLOATS:
+                return ["str", len(x), full]
+            skel = _sha("\0".join(_FLOAT.split(x)).encode("utf-8", "surrogatepass"))
+            packed = base64.b64encode(np.array([float(v) for v in floats], dtype="<f8").tobytes()).decode()
+            return ["bigstr", full, skel, packed]
         return ["str", _clean(x)]
     if t in (bytes, bytearray):
         return [t.__name__, len(x), _sha(bytes(x))]

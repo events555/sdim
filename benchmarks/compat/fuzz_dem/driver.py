@@ -21,6 +21,7 @@ reproducer OUT/repro/<sig>.py (it runs in every env) with the diff.
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
 import hashlib
 import json
@@ -163,6 +164,37 @@ def _nd_sub(a, b):
     return "len"
 
 
+def _strip_big(v, floats):
+    """v with each ["bigstr", sha, skeleton, floats] leaf replaced by its skeleton (floats collected)."""
+    import numpy as np
+
+    if isinstance(v, list):
+        if len(v) == 4 and v[0] == "bigstr":
+            floats.append(np.frombuffer(base64.b64decode(v[3]), dtype="<f8"))
+            return ["bigstr", v[2]]
+        return [_strip_big(x, floats) for x in v]
+    return v
+
+
+def _close_big(va, vb, ulps=8):
+    """Equal outcomes but for the floats of big texts, each within `ulps` (as `_close_text`)."""
+    import numpy as np
+
+    fa, fb = [], []
+    if _strip_big(va, fa) != _strip_big(vb, fb) or not fa:
+        return False
+    for x, y in zip(fa, fb):
+        if x.shape != y.shape or not (np.isfinite(x) == np.isfinite(y)).all():
+            return False
+        fin = np.isfinite(x)
+        if (x[~fin] != y[~fin]).any():
+            return False
+        tol = ulps * np.spacing(np.maximum(np.abs(x[fin]), np.abs(y[fin])))
+        if (np.abs(x[fin] - y[fin]) > tol).any():
+            return False
+    return True
+
+
 def first_diff(a, b, path=""):
     """(path, sub) of the first leaf where two canons differ."""
     if type(a) is not type(b):
@@ -210,7 +242,7 @@ def compare_rec(a, b, mode, strict):
         use_mask = mode == "nondet" or (mode == "stream" and not strict)
         va, vb = (a.get("m"), b.get("m")) if use_mask else (ra[1], rb[1])
         if va != vb:
-            if mode == "round" and _close_text(json.dumps(va), json.dumps(vb)):
+            if mode == "round" and (_close_text(json.dumps(va), json.dumps(vb)) or _close_big(va, vb)):
                 pass
             else:
                 path, sub = first_diff(va, vb)
