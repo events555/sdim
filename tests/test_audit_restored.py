@@ -147,6 +147,20 @@ def test_deleted_operations_fail_as_a_deleted_dataclass_field(cls):
     assert _raised(lambda: str(circuit))[0] is TypeError
 
 
+@pytest.mark.parametrize("materialized", [False, True])
+def test_program_of_deleted_operations_fails_as_at_bc3bd5d(materialized):
+    """bc3bd5d iterated the None of a deleted `operations`; the extension's gate scan refused the None
+    with its own message instead."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("M", [0, 1])
+    if materialized:
+        circuit.operations
+    del circuit.operations
+    assert _raised(lambda: Program(circuit)) == (TypeError, "'NoneType' object is not iterable")
+    assert _raised(lambda: Program(Circuit(2, 3)).append_circuit(circuit)) == (
+        TypeError, "'NoneType' object is not iterable")
+
+
 @pytest.mark.parametrize("cls", [Program, _SubProgram])
 def test_deleted_initial_tableau_fails_as_a_deleted_attribute(cls):
     """bc3bd5d's `initial_tableau` was an instance attribute: reading or deleting it after `del` raised

@@ -1998,7 +1998,8 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         elif fields is not None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
-            first = -2 if native is None else native.first_gate_in(operations, _NON_CLIFFORD_SCAN)
+            # None (a deleted `operations`) takes the loop, which raises TypeError on it as bc3bd5d did.
+            first = -2 if native is None or operations is None else native.first_gate_in(operations, _NON_CLIFFORD_SCAN)
             if first == -2:
                 found = not _NON_CLIFFORD_ID_SET.isdisjoint(map(_GATE_ID, operations))
             else:
