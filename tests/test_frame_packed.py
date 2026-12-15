@@ -554,7 +554,7 @@ _TYPING_ERROR = "numba.core.errors.TypingError: Failed in nopython mode pipeline
 _COLD_ERRORS = {
     (2 ** 63, "sample_detectors"): "builtins.ValueError: Maximum allowed dimension exceeded",
     (2 ** 63, "sample_measurements"): "builtins.ValueError: Maximum allowed dimension exceeded",
-    (2 ** 63, "iter_detectors"): "builtins.OverflowError: Python int too large to convert to C long",
+    (2 ** 63, "iter_detectors"): _TYPING_ERROR,
     (2 ** 63, "iter_measurements"): _TYPING_ERROR,
     **{(2 ** 64, name): _TYPING_ERROR for name in _SAMPLERS},
 }

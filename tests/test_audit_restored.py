@@ -233,3 +233,45 @@ def test_shot_counts_beyond_int64_raise_alike_with_or_without_the_extension(tmp_
                    for line in lines if line.startswith("warm")), proc.stdout
         outputs.append(lines)
     assert outputs[0] == outputs[1]
+
+
+# Audit B4-4: next(iter_detectors(2**63)) at d = 2 on a circuit whose detectors no random measurement
+# reaches, which the event sampler (sdim.frame_events) would take. Prints the error's first line or
+# the chunk's types, dtypes and shapes.
+_EVENT_SAMPLER_BEYOND_INT64 = r"""
+import sys
+import sdim
+from sdim import Circuit, Program
+assert sdim.__file__ == sys.argv[1], sdim.__file__
+circuit = Circuit(1, 2)
+circuit.add_gate("M", 0)
+circuit.add_gate("DETECTOR", expr="rec[-1]")
+try:
+    chunk = next(iter(Program(circuit).iter_detectors(2 ** 63)))
+except Exception as e:
+    print(f"{type(e).__module__}.{type(e).__qualname__}: {e}".splitlines()[0])
+else:
+    print(type(chunk).__name__, [(str(a.dtype), a.shape) for a in chunk])
+"""
+
+
+@pytest.mark.parametrize("jit", [True, False])
+def test_event_sampler_leaves_counts_beyond_int64_to_the_frame_kernels(tmp_path, jit):
+    # As at bc3bd5d, in a fresh process: numba's TypingError with the JIT, and the first chunk
+    # without it (b10..b12a raised OverflowError from frame_events' np.int64(shots) in both).
+    import os
+    import subprocess
+    import sys
+    import sdim
+    env = dict(os.environ)
+    env.pop("NUMBA_DISABLE_JIT", None)
+    if not jit:
+        env["NUMBA_DISABLE_JIT"] = "1"
+    env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)),
+                                         env.get("PYTHONPATH", "")])
+    proc = subprocess.run([sys.executable, "-P", "-c", _EVENT_SAMPLER_BEYOND_INT64, sdim.__file__], env=env,
+                          cwd=tmp_path, capture_output=True, text=True, timeout=900)
+    assert proc.returncode == 0, proc.stderr
+    expected = ("numba.core.errors.TypingError: Failed in nopython mode pipeline (step: nopython frontend)"
+                if jit else "tuple [('int64', (4194304, 1)), ('int64', (4194304, 0))]")
+    assert proc.stdout.strip() == expected

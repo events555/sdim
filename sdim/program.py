@@ -5043,8 +5043,9 @@ class Program:
         else:
             widths = (source.num_records,)
         events = None
+        # Counts beyond int64 fail (or, without the JIT, run) in the frame kernels as before the event sampler.
         if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension >= 2
-                and not (program.other[False] or program.other[True])):
+                and not (program.other[False] or program.other[True]) and source.shots < _BEYOND_INT64):
             frame_events = _sdim_module("frame_events")
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
         packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots
