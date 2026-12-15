@@ -140,7 +140,7 @@ bool fill_sample_pack(ConstInt64Vector order, ConstInt64Vector n_gens, ConstInt6
         uint64_t pos = static_cast<uint64_t>(off);
         if (pos >= n_pack) return false;
         const int64_t t = table ? table[m] : -1;
-        out[pos++] = static_cast<T>(t >= 0 ? -(t + 1) : n_gens.data()[m]);
+        out[pos++] = static_cast<T>(t >= 0 ? -1 - t : n_gens.data()[m]);
         for (int64_t g = g0; g < g1; ++g) {
             const int64_t e0 = ent_ptr.data()[g], e1 = ent_ptr.data()[g + 1];
             if (e0 < 0 || e1 < e0 || static_cast<uint64_t>(e1) > n_ent || e1 - e0 != sizes.data()[g]) return false;
