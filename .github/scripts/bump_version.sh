@@ -9,7 +9,9 @@
 #   pyproject.toml           [project] version
 #   CITATION.cff             version and date-released (the file has CRLF line ends; kept)
 #   CHANGELOG.md             "## Unreleased" becomes "## [X] - DATE"; the link "[X]: https://pypi.org/project/sdim/X/"
-#                            goes at the end, and the previous release's link moves to the end of its own section
+#                            goes at the end, and the previous release's link moves to the end of its own section.
+#                            From a pre-release to its release (1.5.0rc1 -> 1.5.0) with no "## Unreleased" added
+#                            since, the pre-release's heading and link are renamed instead
 #   shepherd/pyproject.toml  the sdim pin, ">=X.Y,<X.(Y+1)" (">=X,<X.(Y+1)" for a pre-release such as 1.5.0rc1,
 #                            which ">=X.Y" would exclude), and the comment above it
 # Nothing else in the repository reads or assumes the version: wheels.yml and publish*.yml glob dist/*,
@@ -80,36 +82,46 @@ def releases():
     return re.findall(r"^## \[([^\]]+)\] - (\d{4}-\d{2}-\d{2})", read("CHANGELOG.md"), re.M)
 
 def bump(new, date):
+    """Compute all four files first and write them only if every edit applies (no partial bump)."""
     old = project_version()
     if Version(new) <= Version(old):
         sys.exit("bump_version: %s is not newer than the current %s" % (new, old))
-    write("pyproject.toml", sub1(r'^version = "[^"]+"', 'version = "%s"' % new, read("pyproject.toml"),
-                                 "[project] version in pyproject.toml"))
+    out = {}
+    out["pyproject.toml"] = sub1(r'^version = "[^"]+"', 'version = "%s"' % new, read("pyproject.toml"),
+                                 "[project] version in pyproject.toml")
     cff = read("CITATION.cff")
     cff = sub1(r'^version: "[^"]+"', 'version: "%s"' % new, cff, "version in CITATION.cff")
-    cff = sub1(r'^date-released: "[^"]+"', 'date-released: "%s"' % date, cff, "date-released in CITATION.cff")
-    write("CITATION.cff", cff)
+    out["CITATION.cff"] = sub1(r'^date-released: "[^"]+"', 'date-released: "%s"' % date, cff,
+                               "date-released in CITATION.cff")
     log = read("CHANGELOG.md")
     nl = "\r\n" if "\r\n" in log else "\n"
     m = re.search(r"^## Unreleased[ \t]*\r?$", log, re.M)
-    if not m:
-        sys.exit("bump_version: CHANGELOG.md has no '## Unreleased' heading to release")
-    link_old = re.search(r"^\[%s\]: \S+\r?\n?" % re.escape(old), log, re.M)
-    if link_old and link_old.start() > m.start():
-        # the previous release's link sits after the Unreleased section: move it to the end of its own section
-        text = link_old.group(0).rstrip("\r\n")
-        log = log[:link_old.start()] + log[link_old.end():]
-        m = re.search(r"^## Unreleased[ \t]*\r?$", log, re.M)
-        log = log[:m.start()] + text + nl + nl + log[m.start():]
-        m = re.search(r"^## Unreleased[ \t]*\r?$", log, re.M)
-    log = log[:m.start()] + "## [%s] - %s" % (new, date) + log[m.end():].lstrip(" \t")
-    log = log.rstrip("\r\n") + nl + nl + "[%s]: https://pypi.org/project/sdim/%s/" % (new, new) + nl
-    write("CHANGELOG.md", log)
+    if m:
+        link_old = re.search(r"^\[%s\]: \S+\r?\n?" % re.escape(old), log, re.M)
+        if link_old and link_old.start() > m.start():
+            # the previous release's link sits after the Unreleased section: move it to the end of its own section
+            text = link_old.group(0).rstrip("\r\n")
+            log = log[:link_old.start()] + log[link_old.end():]
+            m = re.search(r"^## Unreleased[ \t]*\r?$", log, re.M)
+            log = log[:m.start()] + text + nl + nl + log[m.start():]
+            m = re.search(r"^## Unreleased[ \t]*\r?$", log, re.M)
+        log = log[:m.start()] + "## [%s] - %s" % (new, date) + log[m.end():].lstrip(" \t")
+        log = log.rstrip("\r\n") + nl + nl + "[%s]: https://pypi.org/project/sdim/%s/" % (new, new) + nl
+    elif Version(old).is_prerelease and Version(new).base_version == Version(old).base_version:
+        # promoting a pre-release with nothing added since (1.5.0rc1 -> 1.5.0): its section becomes the release's
+        log = sub1(r"^## \[%s\] - \d{4}-\d{2}-\d{2}" % re.escape(old), "## [%s] - %s" % (new, date), log,
+                   "the CHANGELOG heading of %s" % old)
+        log = sub1(r"^\[%s\]: \S+" % re.escape(old), "[%s]: https://pypi.org/project/sdim/%s/" % (new, new), log,
+                   "the CHANGELOG link of %s" % old)
+    else:
+        sys.exit("bump_version: CHANGELOG.md has no '## Unreleased' heading to release (nothing changed)")
+    out["CHANGELOG.md"] = log
     v = Version(new)
     sp = read("shepherd/pyproject.toml")
     sp = sub1(r"^(# sdim is pinned to )\S+?(:)", r"\g<1>%d.%d.x\2" % v.release[:2], sp, "the pin comment in shepherd/pyproject.toml")
-    sp = sub1(r'"sdim>=[^"]*"', '"sdim%s"' % pin_for(v), sp, "the sdim pin in shepherd/pyproject.toml")
-    write("shepherd/pyproject.toml", sp)
+    out["shepherd/pyproject.toml"] = sub1(r'"sdim>=[^"]*"', '"sdim%s"' % pin_for(v), sp, "the sdim pin in shepherd/pyproject.toml")
+    for rel, text in out.items():
+        write(rel, text)
     print("bump_version: %s -> %s (date %s)" % (old, new, date))
 
 def check(pypi):
