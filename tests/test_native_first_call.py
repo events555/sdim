@@ -1390,6 +1390,9 @@ def test_native_tableau_identity_copies_and_basis_check_match_numpy():
         d = int(rng.choice([1, 2, 3, 5, 7, 65537, 2147483629, (1 << 63) - 1]))
         shape = tuple(rng.integers(0, 5, rng.integers(0, 3)))
         x = np.asarray(rng.integers(-3, 4, shape) * (d if rng.random() < 0.5 else int(rng.integers(1, 3))))
+        # NumPy 1.23 gives int64 times a Python int >= 2**32 the equal but distinct longlong
+        # dtype, which basis_state leaves to the Python code (None).
+        x = x.astype(np.int64)
         if x.size and rng.random() < 0.3:
             x.ravel()[0] = -(1 << 63)
         expected = not x.any() or not (x % d != 0).any()
