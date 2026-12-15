@@ -18,7 +18,8 @@ for e in json.load(open(sys.argv[1])):
             skip = False
         elif t in ("-o", "-MF", "-MT"):
             skip = True
-        elif t not in ("-c", "-MD"):
+        elif t not in ("-c", "-MD") and not (t.startswith("@") and t.endswith(".modmap")):
+            # CMake's C++20 module map, written by the build: absent from a configured-only tree.
             out.append(t)
     cmds[e["file"]] = (e["directory"], out + ["-fsyntax-only"] + sys.argv[2:])
 

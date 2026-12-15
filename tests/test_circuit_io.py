@@ -534,6 +534,25 @@ def test_cirq_mul_reduces_its_scalar():
     assert abs(state[2]) == pytest.approx(1)
 
 
+
+def test_cirq_statevector_is_complex64_and_normalized_after_many_gates():
+    """cirq_statevector_from_circuit returns complex64, as with Cirq's default simulator, and its total
+    probability stays within 1e-6 of 1 on a deep qutrit circuit (cirq-core 1.8 no longer renormalizes)."""
+    rng = np.random.default_rng(15)
+    c = Circuit(3, 3)
+    for _ in range(1000):
+        kind = rng.integers(3)
+        if kind == 0:
+            c.add_gate("H", int(rng.integers(3)))
+        elif kind == 1:
+            c.add_gate("T", int(rng.integers(3)))
+        else:
+            a, b = rng.choice(3, 2, replace=False)
+            c.add_gate("CNOT", int(a), int(b))
+    state = cirq_statevector_from_circuit(c)
+    assert state.dtype == np.complex64
+    assert abs(float(np.vdot(state, state).real) - 1) < 1e-6
+
 def _cirq_records(c, reps, seed):
     result = cirq.Simulator(seed=seed).run(circuit_to_cirq_circuit(c, measurement=True), repetitions=reps)
     rows = []

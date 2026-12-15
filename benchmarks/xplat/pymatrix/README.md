@@ -89,7 +89,7 @@ Classes are *product bug*, *test bug*, *dependency version*, *environment* (OOM 
 *expected* (`tests/test_dem_sampler.py` has no tests, rc=5), and *UNCLASSIFIED*. Every UNCLASSIFIED entry
 needs a root cause and, once one is known, a registry entry.
 
-Findings in the registry (see reports/b10-pymatrix.md, b11-pymatrix.md and b12a-pymatrix.md):
+Findings in the registry (see reports/b10-pymatrix.md, b11-pymatrix.md, b12a-pymatrix.md and b12m-pymatrix.md):
 
 | id | condition | class | fix |
 |---|---|---|---|
@@ -97,7 +97,8 @@ Findings in the registry (see reports/b10-pymatrix.md, b11-pymatrix.md and b12a-
 | F2 | numba < 0.59 | dependency version: about 10x slower cold compile and 1.8 GB; tests/test_jit_modes.py child processes exceed timeout=600 | e04e573 (`numba>=0.59`) |
 | F3 | numpy < 2.3 | product bug, last bit of the thread-count cost only | 45c841e |
 | F5 | numpy < 1.24 | test bug | d03a1bc |
-| T1 | Python >= 3.14 | flaky test: `test_bytecode_scan_is_a_small_part_of_the_symbolic_call` asserts a CPU-time ratio < 0.4 that is 0.33-0.36 on 3.14 (0.24 on 3.12); one unreproduced outlier in b11 (reports/b11-pymatrix.md) | none yet |
+| T1 | Python >= 3.14 | flaky test: `test_bytecode_scan_is_a_small_part_of_the_symbolic_call` asserts a CPU-time ratio < 0.4 that is 0.33-0.36 on 3.14 (0.24 on 3.12); one unreproduced outlier in b11 and one in b12m, both SDIM_NO_NATIVE=1 (reports/b11-pymatrix.md, b12m-pymatrix.md) | none yet |
+| C | Python < 3.12 | test bug: `tests/test_dem_backward.py::test_compile_time_is_linear_in_rounds` timed the compile with the cyclic collector running, which `from_circuit` pauses (`sdim.dem._gc_paused`); on 3.11 the collections add a step between 600 and 1200 rounds, so the 600/2400 ratio is 7.4-11 against the bound 9 (reports/b12m-pymatrix.md) | 252b6ff |
 | A | cirq-core >= 1.8 | dependency version + thin test tolerance: cirq-core 1.8 no longer renormalizes the final state, so the complex64 reference of `tests/test_tomography.py` drifts past its 1.1e-5 bound in about 15% of runs (reports/b12a-pymatrix.md) | 15afa36 (complex128 reference) |
 | B | any (cold numba cache) | test bug: `test_matches_gate_loop_at_large_dimension[narrow-*]` timed numba's first compile of the int32 narrow-copy kernels inside its 20 s bound (reports/b12a-pymatrix.md) | 803da9b |
 

@@ -238,13 +238,17 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   gate can change it. RESET still records the pre-correction value and applies the correction.
   During runs of qubit projections, the native engine skips groups of rows with no
   support in the pivot column and rebuilds its index after entangling gates.
-- The native one-shot path sets the four fields of stock `MeasurementResult` objects
-  directly, as b9 did, instead of calling the dataclass's `__init__` per result. With no
-  Python call per result, CPython 3.12 runs fewer collections during a call: at rotated
-  d = 31 (59,521 results) the previous build ran a generation-2 collection on 14 of 24
-  calls, b9 and this build on none. A replaced class, initializer or initializer body is
-  still called, also when it was replaced before `sdim.program` was first imported. A
-  runner cached on a circuit no longer keeps that circuit's later `operations` list alive.
+- The native one-shot path makes and initializes the first stock `MeasurementResult`, then
+  allocates all the others before calling the dataclass's `__init__` on each. CPython 3.12
+  then runs the collection those allocations schedule once, at the second result, instead
+  of every ~700 results, each promoting the results made so far: at rotated d = 31
+  (59,521 results) the previous build ran a generation-2 collection on 14 of 24 calls, this
+  build 2 in 41 calls. The first result is initialized first because each new instance
+  shrinks the class's shared attribute keys: with all of them allocated before any stored a
+  field, every instance in the process would hold a dict of its own. A replaced class,
+  initializer or initializer body is still called, also when it was replaced before
+  `sdim.program` was first imported. A runner cached on a circuit no longer keeps that
+  circuit's later `operations` list alive.
 
 - `Program.sample_measurements(shots, method="tableau")` runs each shot on the stabilizer tableau,
   noise included, as `simulate(shots=1)` does, and returns the outcomes as an array (one column per
@@ -264,7 +268,8 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   stock: `random.Random` (or a subclass that keeps its `choice`, `_randbelow` and `getrandbits`),
   as the module's or `private_draws`'s generator. It calls the generator's own `getrandbits` as
   `random.Random._randbelow` does, so the outcomes and the generator state are unchanged; any other
-  generator or a patched `random.choice` is still called per draw. The shot makes its
+  generator or a patched `random.choice` is still called per draw, in the gate loop as before, which
+  keeps each outcome as the draw returns it (a float, a NumPy integer, an int past int64). The shot makes its
   `MeasurementResult` objects in the same native call (no record arrays), with an operation-to-qudit
   table and a presized flat list. Types, attributes, pickles and the results kept before a draw
   that raises are as before. `tableau_run` step of `benchmarks/compare`, ms, before / after:
@@ -376,7 +381,8 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
     Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
     registered after the cache was made, the next call still makes the tableau through that
-    entry, as before. Such a cache makes the identity tableau itself only when a reference shot
+    entry, as before, and so for a copy hook set on the class (`__deepcopy__`, `__setstate__`,
+    `__reduce_ex__`), which every shot's copy runs as before. Such a cache makes the identity tableau itself only when a reference shot
     or a comparison needs it, and checks for plain params dicts more cheaply. When every params
     dict of the circuits holds only plain values, the cache checks them once, in C, and copies them
     with `dict.copy`: making the cache's snapshot went from 7.9 to 3.0 ms at unrotated d = 17 (9660
@@ -397,13 +403,24 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   - The jumps of the event sampler's generator no longer find its characteristic polynomial at
     first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
     All jump polynomials come from one kernel call that makes no arrays.
+  - The q = 2 event sampler computes the logarithms of its geometric skips four at a time with
+    AVX2 when the extension's instruction set is avx2 (before, only avx512 had a vector path; CPUs
+    without AVX-512, such as AMD Zen 3, ran them one at a time). The operations are the scalar
+    `ln_fast`'s, each correctly rounded, in the same order, without FMA, so the values are the
+    same bits: a harness compared them over 125,152 edge inputs and 400 million random generator
+    outputs, and a test runs the sampler under every instruction set against the non-native kernel.
+    Packed detector samples with depolarizing noise on the benchmark node (AMD Zen 3, avx2; median
+    of 5 interleaved fresh processes on one core under its lock), µs per shot before and after:
+    rotated surface code d = 9 0.248 to 0.210, d = 13 0.789 to 0.676, d = 17 1.876 to 1.622;
+    unrotated d = 9 0.482 to 0.412, d = 13 1.558 to 1.344, d = 17 3.347 to 2.911; repetition
+    d = 81 1.205 to 1.069 (xtim, packed: 0.195, 0.601, 1.376, 0.366, 1.110, 2.876, 0.869).
   - A Program's first frame call can keep its cache, which before was kept from the second call
-    on, so its second call skips the reference shot and the build. This ships turned off
-    (`_FIRST_CALL_CACHE_BYTES = 0`): its cost to a Program used only once is not yet measured
-    within bounds, so caching starts at the second call, as before. Turned on (the tests set
-    `_FIRST_CALL_CACHE_CAP`, 64 MiB), it applies only when the
+    on, so its second call skips the reference shot and the build. It applies only when the
     initial tableau is still the lazily created identity (no `copyreg` entry for
-    `ExtendedTableau`) and the cache is estimated at most that cap.
+    `ExtendedTableau`), the frame plan's arrays take at least 512 KiB
+    (`_FIRST_CALL_CACHE_MIN_PLAN_BYTES`; a smaller plan comes from a call of about 2 ms or less,
+    rotated d = 9 or unrotated d = 7 and up at q = 2), and the cache is estimated at most 64 MiB
+    (`_FIRST_CALL_CACHE_BYTES = _FIRST_CALL_CACHE_CAP`; 0 turns first-call caches off).
     Otherwise caching starts at the second call, as before. The estimate (4 times the frame
     plan's arrays, plus 300 bytes per instruction or store block, plus 128 KiB) is 1.3 to 2.9
     times the RSS measured for caches at d = 17 and 21, q = 2 and 3, after every kind of call.
@@ -412,7 +429,25 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     that runs a reference shot on such a circuit, which now lets go of it before its reference
     shot, so a process that samples many circuits holds one cache at a time. A first call that
     keeps nothing leaves the Program as before, and results and random draws are the same on
-    every call, on or off.
+    every call, on or off. A first call whose plan cannot reach the floor (bounded from above
+    before the reference shot by 8 bytes per array entry, at most one entry per instruction and
+    per qudit) no longer takes the two copies of `random`'s state that a cache keeps (about
+    10 µs each). Single use, measured as below (9 fresh processes per arm), ms per call before and
+    after: repetition d = 3 0.238 to 0.203, rotated d = 3 0.298 to 0.261, rotated d = 5 0.510 to
+    0.473, unrotated d = 5 0.728 to 0.691 (detectors; measurements 5 to 13% faster as well).
+  - A cache no longer replays the reference shot's draws when it is made: that check runs once,
+    at the cache's first use, on a private generator, and a cache that fails it is not used. The
+    affine model's random rows are made with the model. A cache made at a first call and never
+    used costs about 0.03 to 0.05 ms (before: 0.14 to 0.17 ms).
+  - Single use, first-call caches on against off. A warm process makes one call on each of 7 new
+    circuit objects, so no call finds a cache; each arm is the median of 9 fresh processes,
+    interleaved on one core of the benchmark node under its lock. Plans below the floor
+    (repetition d = 21 and 29) run the same code either way and stay within noise (+1.3%, +2.2%).
+    Above it no cell is more than 1.5% slower (repetition d = 33, measurements), and the larger
+    ones are faster, ms per call: unrotated d = 17 33.3 to 25.9 (detectors) and 33.3 to 25.5
+    (measurements), rotated d = 17 12.6 to 11.8 and 13.6 to 11.5, rotated d = 11 4.31 to 3.63 and
+    3.56 to 3.38. (The slot lets go of the last cache before the next reference shot, whose arrays
+    then reuse that memory: fewer page faults.)
   - One-time checks of a process move to where they pay off. `_choice_draws` makes a process's
     first 2048 reference-shot draws with `random.choice` itself, and checks its batched draws
     (about 2 ms) only after that. A cache's first use compares `random.getstate()`; its later uses
@@ -487,9 +522,17 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     `getrandbits` from C++, as `random.Random` does (`getrandbits(d.bit_length())` until below
     `d`), instead of calling `measurement_outcome` once per outcome. It does so only where
     `stock_getrandbits` allows it (stock `measurement_outcome` and a stock generator); any other
-    draw function is still called. Evidence: a test runs uncached calls at q = 2 (lazy and
+    draw function is still called, with the reference shot run in the gate loop as before
+    (`_fused_reference` returns None), which keeps each outcome as the draw returns it (a float
+    used to raise `RuntimeError: std::bad_cast` from `sample_detectors`). Evidence: a test runs uncached calls at q = 2 (lazy and
     materialised identity tableau) and q = 3 with and without the fast draw and compares outputs,
-    records, final tableau and generator state.
+    records, final tableau and generator state. `stock_getrandbits` reads the thread's generator
+    from the thread-local's own dict instead of `getattr` with a default, which raised and caught
+    an AttributeError on every call without a private generator: the check had made the
+    fresh-object rep-3 call about 5 µs slower than b12a (0.196 to 0.202 ms on the bench node) and
+    now costs about as much as before it (+0.3 µs median, login node, interleaved). A test checks
+    the generator it reads in this thread, inside `private_draws`, in another thread, and for a
+    generator whose `getrandbits` is not stock.
   - `packed_frame_setup` makes its slot count, shot capacity and rate checks before it builds
     the plan's targets and layout, so a call that must first ask Python for the exact rate (as
     every uncached unrotated d = 17 call does) no longer builds them twice. The replies and the
@@ -509,6 +552,34 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
     instead of copying them into four columns first. Evidence: the random-IR native/Python test
     (valid and invalid IR) still passes, and a new test compares the fused path's plan, gate ids
     and use of Z with `prepare_frame` on the IR's columns at every tested dimension.
+  - The native detector batch of a circuit store reads each detector's params object from the
+    store's per-block list (`params_expressions_at`) instead of building a list of one per
+    detector, and an expression seen before takes its index without a new int. The batch pads the
+    expressions' arguments with one masked assignment instead of a loop of row slices, gathers
+    each detector's function through an object array, and, with entries left unmade, makes the
+    padded table of the entries only when they are made. About 1.2 ms of 3.2 ms off
+    `_detector_batch` at unrot-17 (q = 2, login node, pinned). Evidence: a new test compares
+    `params_expressions_at` and `params_expressions` with a Python reference on random params
+    (odd objects, labels, equal strings that are distinct objects, blocks out of range), and the
+    native/loop setup tests and the lazy-entries test, which run the padded entries, still pass.
+  - Bounds of the expected noise events per shot now also decide the packed super-block where
+    the event cap sets it: `packed_frame_setup` takes the super-block that both ends of the
+    bounds give, and asks Python for the exact rate only where they differ. Before, any call where
+    the cap could bind asked for the rate and made a second call, as every unrotated distance-17
+    qubit call did. The layout and every value are unchanged, since the shot capacity is
+    non-decreasing in the rate's quotient. `native_setup` at unrot-17, rot-17 and rot-11 (q = 2)
+    goes from 1.59, 0.85 and 0.27 ms to 0.84, 0.47 and 0.15 ms (login node, pinned). Evidence: the
+    bounded-versus-exact test now also runs with a small event cap and requires more than 20
+    decided cases where the cap sets the super-block (187 at q = 2 and 66 at q = 3; 0 before).
+  - The linear rows of a frame sampler's detectors on the batch path (256 detectors or more) come
+    from one native pass (`linear_groups`) instead of NumPy concatenations, a stable sort and a
+    gather. The arrays are the same, since a detector's column rises with its index. Groups that
+    are not linear still go through Python, and anything the pass does not take (int32 record
+    rows, a place out of range) falls back to the NumPy code. `_DetectorProgram._from_groups` at
+    unrot-17 and rot-17 (q = 2) goes from about 1.0 and 0.73 ms to 0.33 and 0.23 ms (line-traced,
+    login node, pinned). Evidence: a new test compares the native rows and other lists with the
+    NumPy gather on circuits that mix linear, nonlinear, observable and absolute-record
+    expressions, at every tested dimension.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now
@@ -621,6 +692,30 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
 
   xtim is still 2–3.7x faster on these packed cells. `dem_compile` is unchanged apart from the
   smallest models (repetition d = 3: 20.6 / 16.0 us per compile and one shot; Stim 9.8 us).
+- The DEM sampler makes fewer draws it does not use and builds its sampling plan with fewer passes;
+  seeded outputs are unchanged. A walk block's refills were 64, 128, ... 1024 draws whatever it had
+  taken before; they are now sized from the draws the stream's previous block took, plus a margin of
+  1/32 of that and 16, so a block ends with few unused draws. The plan's class table is sized by the
+  number of classes, and the flip and value packing make fewer passes and allocations. Evidence: the
+  same 9232 grid keys are byte-identical to the b11 wheel under the scalar, SSE2 and AVX2 paths and
+  with `SDIM_NO_NATIVE=1`, and all fingerprints are equal in every mode and with `XLIBM_MODE=1` and
+  `2`. `benchmarks/compare` cells as above, on a second, exclusive Zen 3 node (one thread, fresh
+  interleaved processes, medians of 5), b11 wheel / this build (with the AVX2 change above):
+  - dem_sample, ns per shot (bit-packed with xtim's time beside it):
+    - rotated d = 7, depolarizing: 134 / 115; packed 102 / 81 (xtim 44)
+    - rotated d = 7, biased: 284 / 249; packed 226 / 192 (xtim 54)
+    - unrotated d = 7, biased: 527 / 431; packed 422 / 332 (xtim 94)
+    - repetition d = 33, depolarizing: 293 / 263; packed 176 / 146 (xtim 73)
+  - dem_compile, us per compile and one shot (Stim beside it): rotated d = 7, depolarizing: 316 / 285
+    (Stim 571); repetition d = 33: 545 / 495 (Stim 302); repetition d = 3: 20.3 / 14.6 (Stim 9.9).
+- The DEM sampler's lane walk (models with few probability classes) refills its draws when fewer than
+  2 are left instead of 34, with at least 16 new draws instead of 64; seeded outputs are unchanged. A
+  lane step reads at most 2 draws past its position; 34 is what the one-block walk needs, which keeps
+  it. A small block (rotated d = 3: about 98 draws) no longer takes a second refill. Same evidence as
+  above (9232 grid keys byte-identical to the b11 wheel on every path; fingerprints equal in every
+  mode). Same node and method, build with the change above / with this one too, ns per shot
+  (bit-packed with xtim's time beside it): rotated d = 3, depolarizing: 8.6 / 7.7; packed 8.2 / 7.3
+  (xtim 6.9); repetition d = 3: 2.7 / 2.3; packed 3.3 / 2.9 (xtim 5.5); the larger cells by 0-2%.
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
@@ -718,6 +813,8 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
 - Add `benchmarks/compare`, a harness that runs the same repetition and surface code memories (rotated and unrotated, depolarizing and biased Pauli noise, d = 2 to 2147483629) through sdim, stim, xtim and QuickQudits, each tool in its own environment, checks that they agree (two-proportion z-tests of detector, observable and measurement statistics, with joint values at d > 2; DEMs mechanism by mechanism; logical error rates with the same decoder) and times every step under the same rules. `python benchmarks/compare/run.py` (`--quick` for a smoke run) reproduces every number. The write-up is `benchmarks/COMPARISON.md`, with timings measured on an otherwise idle machine
 - Add `python -m sdim.precompile` (and `sdim.precompile.precompile(dimensions, processes)`), which compiles every numba kernel of the frame sampler, the tableau gate loop, the detector error model and its sampler, and of shepherd's decoders when shepherd is installed, into numba's on-disk cache, one process per tableau width (int8, int16 and int32). After it, the first call of each step loads its kernels instead of compiling them for 20 to 30 seconds. A read-only install keeps the cache in numba's user-wide cache directory, which a new test checks. With numba's JIT switched off, or with no writable cache directory (a read-only install with a read-only home directory and NUMBA_CACHE_DIR unset), it stops at once with an error that says so, since the kernels it compiled would be lost.
 - Add `benchmarks/bench_first_call.py`, which runs the speed jobs of the stim, xtim and QuickQudits suites of `benchmarks/compare` through each tool's adapter, one fresh process per run, and reports each tool's import, the first call of every step (the comparison's first-call cells, timed the same way) and the time from process start to the last step. numba's cache is warm (filled by one untimed run, as in the comparison) or cold (empty, as after installing). `--sdim-root` measures the sdim of another checkout, so two commits can be compared in one session
+- Add `benchmarks/bench_decoder_setup.py`, which times, in one fresh process per tool and cell of `benchmarks/compare`, the first decoder build, builds on fresh models against builds on the one model that the comparison's decoder_compile row reuses, and the first two decodes of 16 shots, for shepherd's default `pymatching` decoder and for stim + PyMatching. Measured on one idle core of an AMD EPYC 7763 (median of 5 processes, q = 2, p = 0.001), a build on a fresh model takes 1.13 to 1.32 times the reused-model time for sdim and 0.98 to 1.04 for stim (unrotated L = 17: sdim 41.6 against 31.6 ms, stim 181 ms). The difference is one gen-0 garbage collection of the model's objects, which `DetectorErrorModel.from_circuit` leaves pending because it builds with the collector paused, and which the next Python code that allocates runs; `DECSETUP_GC=trace` reports the collector's time inside each build
+- shepherd: the `pymatching` decoder decodes large q = 2 `decode_shots` blocks of integer syndromes through a certified path (`decoders/_certify.py`, `CompiledMatchingDecoder._decode_certified`) once timing says that its tables pay for themselves (`_certifies`, `_worth_building`): `presolve` predicts the shots whose matching of least weight it proves unique, `certify` keeps PyMatching's 64-bit observable masks where it proves them equal to the decoding with 65 fault ids, and the other shots are decoded as before. Predictions are unchanged, and a decoder with an edge heavier than PyMatching's largest weight (2**24 - 1, which PyMatching leaves out of its graph) decodes as before. Importing the module builds a two-detector decoder 10 times when `sdim._native` is loaded, so that the first real build does not pay for the caches made once per process.
 
 ### Changed
 - `DetectorErrorModel.sample` and `CompiledDemSampler.sample` are faster with the C++ extension, and their rows are byte for byte the same for every seed. A C++ walk (`native/src/dem_walk.cpp`) runs each block of 256 shots in two passes. The first pass draws the same random numbers in the same order as the numba kernel and uses the same libm-free geometric skips, and it lists the mechanisms that fire. The second pass adds their generators to the rows, or flips their bits at q = 2. Arrays the walk does not take, and magic models, still go to the numba kernels, and so do processes that run without the extension. Measured with `benchmarks/bench_dem_sampling.py` (q = 2, p = 0.01, one fresh process per cell, µs per shot, before -> after, unpacked / bit-packed rows):
@@ -772,11 +869,11 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
 - `DetectorErrorModel.compile_sampler` and `sample` pack the generators of a model of Python int entries in C, a few passes over the entries in all. With `benchmarks/compare` on the rotated surface code at q = 2, `dem_compile` went from 909 us to 780 us at d = 5 and from 11.0 ms to 7.07 ms at d = 11, and a later run of `benchmarks/compare` measured 135 ms before and 88.4 ms after at d = 21. stim stays 3 to 5 times faster
 - shepherd: the `pymatching` decoder decodes a qubit (q = 2) block with one PyMatching `decode_batch` call instead of one call per shot. Its graph carries each edge's observables as fault ids, padded to 65 so that PyMatching reads them off the shortest paths that `decode_to_edges_array` returns. With 64 or fewer, `decode_batch` reads 64-bit masks, which may follow another path of equal weight and changed the prediction of some shots. At q = 2 peeling gives every matched edge power 1, so the predictions are those of the per-shot path. The block is binarized from the sampler's array with `x & 1`, without an int64 copy. The path is taken only where no edge weight rounds to zero in PyMatching, and a block with a shot PyMatching cannot match goes through the per-shot path. The per-shot path, used at q > 2 and for such blocks, finds the detection events of every shot in one numba pass, decodes each distinct set of events once and reuses its matched edges for every shot that has it, and hands the events to PyMatching's compiled graph, which skips the checks of `Matching.decode_to_edges_array`. Predictions are unchanged at q = 2, 3, 5, 7, 65537, 1000003 and 2147483629. On the stim comparison circuits at p = 0.001 (one thread, median of 5), decoding the DEM sampler's shots went from 0.74 to 0.079 us per shot on the rotated memory at distance 3 and from 183 to 89 us at distance 21, against 0.067 and 54 us for stim. PyMatching's `decode_batch` with 65 fault ids, the price of equal predictions, takes about 1.8 times as long as with one, which is most of the remaining gap. At q = 3 decoding went from 0.83 to 0.19 us per shot at distance 3 and from 130 to 117 us at distance 11, where matching dominates
 - shepherd: the `pymatching` decoder's exact solver at q = 2 (`_certify.presolve`, which predicts without PyMatching the shots whose matching of least weight it proves unique) runs in sdim's C++ extension, `sdim._native.decode_presolve`, when the installed sdim has it. It predicts the same shots with the same predictions, leaves the same shots to PyMatching in the same order and keeps the same bucket counts as the numba kernel, which stays the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`); `shepherd/tests/test_pymatching_batch.py` compares the two bit for bit. With `benchmarks/compare` (dep noise at p = 0.001, `decode` on up to 2**20 shots, one idle core of an AMD EPYC 7763, median of 7 interleaved rounds of fresh processes), `decode` went from 38.9 to 32.2 us a shot at unrotated L = 17, from 16.2 to 12.7 us at rotated L = 17 and from 7.11 to 5.34 us at unrotated L = 11; stim + PyMatching 2.4.0 took 42.7, 20.7 and 10.3 us.
-- shepherd: the `pymatching` decoder's certified tables at q = 2 (`_certify.tables` and `coboundary`), its certificates (`certify`) and the inverses of its lift (`_inverses`) are built in sdim's C++ extension, `sdim._native.decode_tables`, `decode_coboundary`, `decode_certify` and `decode_inverses`, when the installed sdim has them. Every array, scalar and type they return is the same as the numba kernels', which stay the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`) and still handle the inputs the native kernels do not take (adjacency arrays that are not 1-D int64, a negative node count, weights that are not 1-D), so invalid input raises what it raised before. The native kernels hold the GIL, as `decode_presolve` does. `shepherd/tests/test_pymatching_batch.py` compares them on degenerate and random graphs and on the comparison's decoders, and `benchmarks/compat/decode_tables_native.py` on more seeds and shapes, the end-to-end predictions and 342,000 `presolve` shots fed the native tables. With these kernels the graph the certified decoding reads PyMatching's observable masks from is built from `sdim._native.graph_columns`, as the decoder's own graph already was, so making the tables loads no numba kernel (numba's `_check_columns` took some 60 ms of a process's first build for graphs of 36 edges or more), and `_worth_building` weighs them with their own estimates, `_NATIVE_BUILD_SECONDS` per decoder and `_NATIVE_BUILD_SECONDS_PER_EDGE`, measured on a Perlmutter node, instead of numba's per-process 60 ms. The graph and the predictions are the same either way. Many small calls make the tables only once `_decode_batch` has taken `_SHORT_RUN_SECONDS` (50 ms) in all, as well as `_AMORTIZE` times their estimate, so that a short run, which could end before the tables pay for themselves, is not made slower (40 calls of 1,000 shots of the repetition code at L = 3 took 22% longer with the tables than without them on the node)
+- shepherd: the `pymatching` decoder's certified tables at q = 2 (`_certify.tables` and `coboundary`), its certificates (`certify`), the inverses of its lift (`_inverses`) and the arrays of the lift (`_build_lift`) are built in sdim's C++ extension, `sdim._native.decode_tables`, `decode_coboundary`, `decode_certify`, `decode_inverses` and `decode_lift`, when the installed sdim has them. Every array, scalar and type they return is the same as the numba kernels', which stay the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`) and still handle the inputs the native kernels do not take (adjacency arrays that are not 1-D int64, a negative node count, weights that are not 1-D, edge fields that are not contiguous int64 arrays, an edge end out of range), so invalid input raises what it raised before. The native kernels hold the GIL, as `decode_presolve` does. `shepherd/tests/test_pymatching_batch.py` compares them on degenerate and random graphs and on the comparison's decoders, and `benchmarks/compat/decode_tables_native.py` on more seeds and shapes, the end-to-end predictions and 342,000 `presolve` shots fed the native tables. With these kernels the graph the certified decoding reads PyMatching's observable masks from is built from `sdim._native.graph_columns`, as the decoder's own graph already was, so making the tables loads no numba kernel (numba's `_check_columns` took some 60 ms of a process's first build for graphs of 36 edges or more), and `_worth_building` weighs them with their own estimates, `_NATIVE_BUILD_SECONDS` per decoder and `_NATIVE_BUILD_SECONDS_PER_EDGE`, measured on a Perlmutter node, instead of numba's per-process 60 ms. The graph and the predictions are the same either way. Many small calls make the tables only once `_decode_batch` has taken `_SHORT_RUN_SECONDS` (50 ms) in all, as well as `_AMORTIZE` times their estimate, so that a short run, which could end before the tables pay for themselves, is not made slower (40 calls of 1,000 shots of the repetition code at L = 3 took 22% longer with the tables than without them on the node). With the native kernels, a fresh decoder's call of a whole block or more starts with blocks 16 times smaller (`_block_shots`, `_PROBE_SHIFT`), so that it learns `_decode_batch`'s time per shot early enough to make the tables in that call when its remaining shots pay for them (a single call of 200,000 shots at repetition L = 3, two whole blocks, never made them); the first probe holds PyMatching's preparation of its graph and is not timed, and the second is taken only when the tables could pay even at the first one's time per shot. The short last block of a call of several blocks no longer sets the decoder's time per shot (`_timed`): it is mostly the fixed cost of a call (16 shots at the end of a call of 2^20 at repetition L = 5 took some 100 times as long a shot as the whole blocks), and it made every other such call fall back to the slower `_decode_batch` until `_RETRY_BLOCKS` blocks later (repetition L = 5 and 7, surface L = 3). `decode_lift` sorts the edges by detector with a counting sort, in the order of NumPy's stable argsort, and remembers the inverse of each residue of a small dimension: `_build_lift` took 0.72 ms at surface L = 11 under dep1 noise (6,856 edges) and 0.15 ms with it on a login node. `_worth_building` makes these arrays to ask whether the observables are a coboundary; that graph's are not, and its run of 40 calls of 200 shots was 1% slower than without the tables, which it never made: on the node the question took 0.7 ms of that 96 ms run before `decode_lift` and 0.3 ms with it (1.9 and 0.7 ms of 376 ms at surface L = 17).
 - Require numba 0.59 or newer (was 0.57). Compiling the frame sampler's event kernels into an empty numba cache takes about ten minutes and 1.8 GB on numba 0.57 and 0.58, whose inliner copies the nested `inline="always"` helpers again and again, and about a minute on 0.59 and later; loading them from the cache is as fast on each.
 
 ### Fixed
-- `cirq_statevector_from_circuit` simulates in complex128 and returns a complex128 state vector (was complex64). cirq-core 1.8 no longer renormalizes the final state, so in complex64 the total probability of a qutrit circuit of a thousand gates drifted by up to 1.1e-5, and `tests/test_tomography.py` failed in about one run in seven; in complex128 it is within 2e-13.
+- `cirq_statevector_from_circuit` simulates in complex128 and rounds the final state to complex64 once, so it still returns a complex64 state vector, as before. cirq-core 1.8 no longer renormalizes the final state, so in complex64 the total probability of a qutrit circuit of a thousand gates drifted by up to 1.1e-5, and `tests/test_tomography.py` failed in about one run in seven; now it is within 2e-7 (the rounding of complex64; 1.8e-7 at most over 1500 such circuits).
 - Draw random Pauli exponents with an explicit int64 dtype (`sdim._random.randint`). NumPy's legacy `np.random.randint` draws a C long without a dtype: 64 bits on Linux and macOS, 32 bits on Windows. So on Windows the frame sampler and `Program` raised "high is out of bounds for int32" for every dimension from 46341 on, and at smaller dimensions drew another stream than Linux and macOS. The draws on Linux and macOS do not change. Seeded results on Windows change once and now equal those of Linux and macOS.
 - `Circuit.add_gates` and `Circuit.building()` no longer switch the process-wide garbage collector. An interrupt during pause entry or exit could leave collection disabled after the build. Large builds can now take longer when automatic collection is enabled; caller changes to GC policy are never undone by the builder
 - Circuit and detector-model files, shepherd noise-model JSON, results JSONL and decoder-cache metadata use UTF-8 and LF on every OS. Readers still accept CRLF. CSV tables use UTF-8 and retain their standard CRLF record separators (including on Linux).

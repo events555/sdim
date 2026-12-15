@@ -174,23 +174,25 @@ class Context:
 # Timing
 
 
-def time_call(fn: Callable, settings: Settings) -> dict:
+def time_call(fn: Callable, settings: Settings, *, prepare: Callable | None = None) -> dict:
     """
     Times fn(): the first call alone, then `warmups` untimed calls, then `repeats` timed ones.
+
+    If supplied, prepare() builds the single argument to fn outside each timed interval.
 
     Returns:
         dict: {"unit": "s", "first": seconds, "values": [seconds, ...]}.
     """
-    t = time.perf_counter()
-    fn()
-    first = time.perf_counter() - t
-    for _ in range(settings.warmups):
-        fn()
-    values = []
-    for _ in range(settings.repeats):
+    def once():
+        args = () if prepare is None else (prepare(),)
         t = time.perf_counter()
-        fn()
-        values.append(time.perf_counter() - t)
+        fn(*args)
+        return time.perf_counter() - t
+
+    first = once()
+    for _ in range(settings.warmups):
+        once()
+    values = [once() for _ in range(settings.repeats)]
     return {"unit": "s", "first": first, "values": values}
 
 
