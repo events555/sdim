@@ -604,6 +604,23 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   against xtim's 0.215 (3 alternating runs, about 5%, still short of 10%). Prefetching 16 events
   ahead instead of 8 was slower, and so was the four-lane walk above 1024 bytes. Bit-packed output
   stays q = 2 only.
+- The DEM sampler's q = 2 walk is faster on CPUs with AVX2 but without AVX-512 (for example AMD
+  Zen 3); seeded outputs are unchanged. Its vector code was AVX-512 only, so such CPUs ran the
+  scalar walk. The four-lane walk and the draw logarithm now have an AVX2 form, the uniform's
+  integer part is computed with integer arithmetic, a lane allocates its stream only when it is
+  busy, and the skip windows stay AVX-512 only. Evidence: 9232 grid keys (seeds, shot
+  counts, split calls, q, `bit_packed`) are byte-identical to the previous build under the scalar,
+  SSE2 and AVX2 paths and with `SDIM_NO_NATIVE=1`, and all fingerprints are equal in every mode and
+  with `XLIBM_MODE=1` and `2`. `benchmarks/compare` cells (distance d, d rounds), one thread on a
+  Zen 3 node, fresh interleaved processes, ns per shot before / after, medians of 3 (default
+  uint8 rows; bit-packed rows with xtim's packed time beside them):
+  - rotated d = 7, depolarizing: 133 / 120; packed 101 / 86 (xtim 43)
+  - rotated d = 7, biased: 279 / 250; packed 222 / 197 (xtim 54)
+  - unrotated d = 7, biased: 519 / 424; packed 416 / 325 (xtim 92)
+  - repetition d = 33, depolarizing: 287 / 268; packed 173 / 154 (xtim 72)
+
+  xtim is still 2–3.7x faster on these packed cells. `dem_compile` is unchanged apart from the
+  smallest models (repetition d = 3: 20.6 / 16.0 us per compile and one shot; Stim 9.8 us).
 - The geometric skips of the DEM sampler (default walk, fired lists, sparse and bit-packed rows,
   `sdim.magic`), the frame sampler's sampled noise and the fault-count sampler's Poisson rejection
   no longer call the platform's `log` or `log1p`. A skip is floor(fl(ln u) / ln(1 - p)) with both
