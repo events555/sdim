@@ -242,6 +242,80 @@ def test_all_plain_params_check():
         assert sdim_program._all_plain(params) == all(map(sdim_program._plain_params, params)), params
 
 
+@pytest.mark.skipif(_native() is None, reason="sdim._native's check")
+def test_store_params_snapshot_and_same():
+    """
+    sdim._native's store_params_snapshot lists the params of blocks[:count] where they are dicts of
+    str keys and plain values, and store_params_same is True only where the dicts are == the listed
+    ones with every value of its listed type (an equal value of another type, or a str subclass key,
+    counts as a change).
+    """
+    import collections
+    import enum
+    flag = enum.IntEnum("Flag", "a").a
+    text = type("Text", (str,), {})
+    cases = [[], [{}], [{"prob": 0.1, "noise_channel": "f"}, {}], [{"a": 1, "b": True, "c": None}],
+             [{}, collections.OrderedDict()], [{"p": np.float64(0.1)}], [{"d": [0.9, 0.1]}], [{"d": {"x": 1}}],
+             [{}, {"t": (1, 2)}], [{}, None], [{"p": 0.1}, {"q": 1 + 2j}], [{}] * 3 + [{"r": np.arange(2)}],
+             [{"big": 10 ** 400}], [{"e": flag}], [{}, {"s": text("x")}], [{"expr": "rec[-1]"}, {"a": 2}],
+             [{1: 2}], [{text("k"): 1}]]
+    for params in cases:
+        blocks = [((0,), None, 1, 1, p, None, "X", "X") for p in params]
+        assert _native().store_params_snapshot(blocks, -1) is None
+        assert _native().store_params_snapshot(blocks, len(blocks) + 1) is None
+        for count in range(len(blocks) + 1):
+            held = [block[4] for block in blocks[:count]]
+            want = sdim_program._all_plain(held) and all(type(k) is str for p in held for k in p)
+            listed = _native().store_params_snapshot(blocks, count)
+            assert (listed is not None) == want, (params, count)
+            if listed is not None:
+                assert [list(p.items()) for p in sdim_program._listed_params(listed)] == [list(p.items()) for p in held]
+                assert _native().store_params_same(blocks, count, listed)
+                assert not _native().store_params_same(blocks, count + 1, listed)
+
+    nan = float("nan")
+
+    def change(edit):
+        params = [{"prob": 0.1, "noise_channel": "f"}, {"a": 1, "b": True, "c": None}, {}, {"p": nan}]
+        blocks = [((0,), None, 1, 1, p, None, "X", "X") for p in params]
+        listed = _native().store_params_snapshot(blocks, len(blocks))
+        was = [dict(p) for p in params]
+        edit(params, blocks)
+        same = _native().store_params_same(blocks, len(blocks), listed)
+        assert not same or [b[4] for b in blocks] == was
+        return same
+
+    def reinsert(p, b):
+        p[0]["prob"] = p[0].pop("prob")
+
+    def retype_key(p, b):
+        del p[1]["a"]
+        p[1][text("a")] = 1
+
+    def swap_key(p, b):
+        del p[1]["c"]
+        p[1]["d"] = None
+
+    def replace_block(p, b):
+        b[2] = b[2][:4] + (None,) + b[2][5:]
+
+    assert change(lambda p, b: None)
+    assert change(lambda p, b: p[0].update(prob=float("0.1")))      # an equal float, another object
+    assert change(reinsert)                                         # the same items in another order
+    assert change(lambda p, b: p[1].update(b=True, c=None))
+    assert not change(lambda p, b: p[0].update(prob=0.125))
+    assert not change(lambda p, b: p[1].update(a=1.0))              # == but of another type
+    assert not change(lambda p, b: p[1].update(a=True))
+    assert not change(lambda p, b: p[0].update(noise_channel=text("f")))
+    assert not change(lambda p, b: p[2].update(x=1))
+    assert not change(lambda p, b: p[1].pop("c"))
+    assert not change(retype_key)
+    assert not change(swap_key)
+    assert not change(lambda p, b: p[3].update(p=float("nan")))     # not == the listed nan
+    assert not change(lambda p, b: p[0].update(prob=np.float64(0.1)))
+    assert not change(replace_block)
+
+
 def test_model_product_of_repeated_records():
     """The q = 2 model's product (_reference_affine._model_bits), which computes a record equal to an
     earlier one only once, equals each record's own product, and fails on a record with a check bit."""
@@ -807,6 +881,78 @@ def test_shared_cache_after_the_instructions_are_made():
     for _ in range(2):
         _check_against_fresh(Program(c), "sample_detectors", 30, lambda: Program(c))
 
+
+@needs_stores
+@pytest.mark.parametrize("method,same", [("sample_detectors", False), ("sample_measurements", True),
+                                         ("sample_measurements", False)])
+def test_pending_reference_after_store_params_change(method, same):
+    """
+    A store whose params are all plain is held as one list of their keys and values, not copies;
+    the reference shot that a cached call leaves pending is still the one of the params as they
+    were, after the store is closed and a params dict is changed.
+    """
+    c = _memory(7)
+    c.add_gate("RESET", 4)
+    c.add_gate("X", 4)
+    c.add_gate("MUL", 4, a=2)
+    c.add_gate("M", 4)
+    random.seed(17)
+    np.random.seed(17)
+    program = Program(c)
+    getattr(program, method)(20)
+    cache = program._frame_cache
+    assert cache is not None and cache.store_params[0] is not None and not cache.params
+    if same:
+        random.setstate(cache.state_before)
+    start = _state()
+    getattr(program, method)(20)
+    assert program._pending_reference is not None and program._frame_cache is cache
+    want_circuit = copy.deepcopy(c)
+    next(op for op in c.operations if op.gate_name == "MUL").params["a"] = 3
+    results = _values(program.measurement_results)
+    tableau = _tableau(program)
+    _set(start)
+    with _unshared():
+        fresh = Program(want_circuit)
+        getattr(fresh, method)(20)
+        assert results == _values(fresh.measurement_results)
+        assert all(np.array_equal(a, b) for a, b in zip(tableau, _tableau(fresh)))
+        _set(start)
+        changed = Program(c)
+        getattr(changed, method)(20)
+        assert results != _values(changed.measurement_results)
+
+
+@needs_stores
+@pytest.mark.parametrize("d", DIMENSIONS)
+@pytest.mark.parametrize("method", ["sample_detectors", "sample_measurements", "iter_measurements"])
+def test_store_params_changed_in_place_while_open(d, method):
+    """
+    A params dict of an open store changed in place (sdim.circuit.operations_of holds the blocks) is
+    a change to the circuit, for the program's cache and the shared one: an equal value of the same
+    type is not, a different or retyped one is.
+    """
+    from sdim import circuit as circuit_module
+    c = _memory(d)
+    store = circuit_module.operations_of(c)
+    noise = next(block[4] for block in store.blocks if block[2] == 17)
+    random.seed(d)
+    np.random.seed(d)
+    program = Program(c)
+    _check_against_fresh(program, method, 40, lambda: Program(c))
+    cache = program._frame_cache
+    assert cache is not None and cache.store_params[0] is not None
+    noise["prob"] = float(str(noise["prob"]))
+    _check_against_fresh(program, method, 40, lambda: Program(c))
+    assert program._frame_cache is cache
+    for value in (0.125, 0.0, 0, 0.125):
+        noise["prob"] = value
+        _check_against_fresh(program, method, 40, lambda: Program(c))
+        assert program._frame_cache is not cache
+        cache = program._frame_cache
+        _check_against_fresh(Program(c), method, 40, lambda: Program(c))
+        _check_against_fresh(program, method, 40, lambda: Program(c))
+    assert circuit_module.operations_of(c) is store
 
 needs_native = pytest.mark.skipif(_native() is None, reason="the in-place checks are sdim._native's")
 
