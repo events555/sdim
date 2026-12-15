@@ -284,6 +284,23 @@ def test_star_imports_and_dir_give_every_name_as_before():
     assert set(_TABLEAU_STAR_NAMES) <= set(dir_tableau)
 
 
+def test_tableau_reload_reexports_current_class_definitions():
+    _run("""
+import importlib
+import pickle
+import sdim.tableau as pkg
+
+old = (pkg.Tableau, pkg.MeasurementResult, pkg.WeylTableau)
+importlib.reload(pkg.dataclasses)
+importlib.reload(pkg.tableau_composite)
+importlib.reload(pkg)
+current = (pkg.Tableau, pkg.MeasurementResult, pkg.WeylTableau)
+assert current == (pkg.dataclasses.Tableau, pkg.dataclasses.MeasurementResult, pkg.tableau_composite.WeylTableau)
+assert all(a is not b for a, b in zip(old, current))
+assert pickle.loads(pickle.dumps(current)) == current
+""")
+
+
 def test_missing_names_raise_attribute_error_as_before():
     lines = _run("\n".join([
         "import sdim, sdim.tableau",

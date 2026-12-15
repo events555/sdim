@@ -60,6 +60,12 @@ _LAZY_NAMES = {
     "hadamard_inv_optimized": "tableau_optimized",
 }
 _LAZY_SUBMODULES = ("dataclasses", "tableau_composite", "tableau_gates", "tableau_optimized", "tableau_prime")
+# reload() keeps the module dictionary. The former eager imports rebound these three classes
+# if their defining modules had been reloaded; let the next lookup bind them again.
+for _name in ("WeylTableau", "MeasurementResult", "Tableau"):
+    globals().pop(_name, None)
+del _name
+
 # What `from sdim.tableau import *` gives: the public names bound above and the lazy ones. Fixed
 # here, so that submodules a lazy import binds on the package later do not join it.
 _STAR_NAMES = sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
