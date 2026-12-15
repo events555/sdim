@@ -1,6 +1,7 @@
 """
-Audit (WP7): the bc3bd5d form of a test that the integration branch replaced, made exact, and the
-accuracy of rank >= 2 line probabilities against mpmath (audit finding A2).
+Audit (WP7): the bc3bd5d form of a test that the integration branch replaced, made exact, the
+accuracy of rank >= 2 line probabilities against mpmath (audit finding A2), and the errors of deleting
+`Circuit.operations` and `Program.initial_tableau`, which became properties (audit finding B4-2).
 
 The replacements for the relaxed tests of test_dem_backward.py, test_dem_table_sampler.py and the removed
 gc test of test_circuit_bulk.py are in those files.
@@ -12,7 +13,7 @@ import threading
 
 import pytest
 
-from sdim import Program
+from sdim import Circuit, Program
 from sdim.dem import line_probability
 
 from .test_frame_cache_threads import _memory
@@ -113,3 +114,51 @@ def test_higher_ranks_are_the_correctly_rounded_steps_on_random_inputs():
         stepwise, exact = _stepwise_and_exact(p, q, k)
         assert line_probability(p, q, k) == stepwise, (p, q, k)
         assert _ulps(line_probability(p, q, k), exact) <= 3.5, (p, q, k)
+
+
+class _SubCircuit(Circuit):
+    pass
+
+
+class _SubProgram(Program):
+    pass
+
+
+def _raised(call):
+    with pytest.raises(Exception) as info:
+        call()
+    return type(info.value), str(info.value)
+
+
+@pytest.mark.parametrize("cls", [Circuit, _SubCircuit])
+def test_deleted_operations_fail_as_a_deleted_dataclass_field(cls):
+    """bc3bd5d's `operations` was a dataclass field with the class default None: deleting it again raised
+    AttributeError, and code that iterates the operations raised TypeError on the None."""
+    circuit = cls(2, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", [0, 1])
+    del circuit.operations
+    assert circuit.operations is None
+
+    def delete():
+        del circuit.operations
+
+    assert _raised(delete) == (AttributeError, f"'{cls.__name__}' object has no attribute 'operations'")
+    assert _raised(lambda: str(circuit))[0] is TypeError
+
+
+@pytest.mark.parametrize("cls", [Program, _SubProgram])
+def test_deleted_initial_tableau_fails_as_a_deleted_attribute(cls):
+    """bc3bd5d's `initial_tableau` was an instance attribute: reading or deleting it after `del` raised
+    AttributeError with the message Python gives, which names the instance's class."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("H", 0)
+    program = cls(circuit)
+    del program.initial_tableau
+    message = f"'{cls.__name__}' object has no attribute 'initial_tableau'"
+    assert _raised(lambda: program.initial_tableau) == (AttributeError, message)
+
+    def delete():
+        del program.initial_tableau
+
+    assert _raised(delete) == (AttributeError, message)
