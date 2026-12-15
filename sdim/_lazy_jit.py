@@ -5,14 +5,24 @@ import os
 import sys
 
 
+_env_jit_enabled = None
+
+
 def jit_enabled():
     # Respect an existing config. For YAML or an invalid setting, let Numba
     # interpret it (including its own warnings) rather than guessing.
-    if "numba" not in sys.modules and not os.path.isfile(".numba_config.yaml"):
-        try:
-            return not int(os.environ.get("NUMBA_DISABLE_JIT", "0"))
-        except ValueError:
-            pass
+    # The environment's answer is read once, as Numba reads it once at import
+    # (and again only when it compiles); decoders ask on every call.
+    global _env_jit_enabled
+    if "numba" not in sys.modules:
+        if _env_jit_enabled is not None:
+            return _env_jit_enabled
+        if not os.path.isfile(".numba_config.yaml"):
+            try:
+                _env_jit_enabled = not int(os.environ.get("NUMBA_DISABLE_JIT", "0"))
+                return _env_jit_enabled
+            except ValueError:
+                pass
     from numba import config
     return not config.DISABLE_JIT
 

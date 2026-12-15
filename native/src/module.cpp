@@ -29,6 +29,15 @@ using Int64Vector = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::
 using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using BoolVector = nb::ndarray<bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+// glibc before 2.39 (bug 19924) has __tls_get_addr take a slow path, on every thread-local
+// access of every module (libpython's included), while the thread's DTV generation is behind the
+// newest loaded module that has thread-local storage, and it catches up only when the thread
+// accesses the thread-local storage of that module.  This module is usually the newest, being
+// loaded on the first circuit operation, so one access at load keeps the importing thread on the
+// fast path; without it the interpreter ran ~20% slower afterwards.  Nothing reads the value.
+// sdim/_tls.py does the same for NumPy's extension.
+thread_local volatile int tls_generation_touch = 0;
+
 template <typename T>
 void bind_dense_rows(nb::module_& m) {
     using Values = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -334,6 +343,7 @@ nb::object flat_generators(nb::handle mechanisms) {
 }  // namespace
 
 NB_MODULE(_native, m) {
+    tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_compile(m);

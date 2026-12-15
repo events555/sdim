@@ -214,6 +214,21 @@ else:
     assert lines in (["checked True"], ["no native decoder"])
 
 
+def test_jit_enabled_answers_as_numba_config_without_importing_numba():
+    for value in ("0", "1"):
+        lines = _run("\n".join([
+            "import os, sys",
+            f"os.environ['NUMBA_DISABLE_JIT'] = '{value}'",
+            "from sdim._lazy_jit import jit_enabled",
+            "before = [jit_enabled(), jit_enabled()]",
+            "assert 'numba' not in sys.modules",
+            "from numba import config",
+            "print(before, jit_enabled(), not config.DISABLE_JIT)",
+        ]))
+        enabled = value == "0"
+        assert lines == [f"[{enabled}, {enabled}] {enabled} {enabled}"]
+
+
 def test_shepherd_reads_its_version_on_first_access():
     lines = _run("\n".join([
         "import sys",

@@ -382,6 +382,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _backend
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
