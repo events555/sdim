@@ -5,6 +5,48 @@ results. stim and xtim are qubit simulators, so they are compared at d = 2. Quic
 prime d, so it is compared at prime d up to 2147483629. For each tool, the report checks that
 it agrees with sdim statistically and times every step under the same rules.
 
+## Final head t31
+
+**Default warm wins:** 156/192 against Stim, 125/228 against xtim and 128/128
+against QuickQudits. The matched packed sampler wins were 48/48 against Stim
+and 15/76 against xtim. No alternate API replaces a default result.
+
+We verified `origin/wp7-merge-t31` at `82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99`
+and the installed native wheel SHA-256
+`af6148deee200f22c0379294451890c5a0df32baeb75993b8938838c8d714a0b`.
+Same harness (`96ca9ba`), settings and competitors as b17. We ran each full
+suite once with `--suites NAME --quiet-machine --timeout 600`. First came
+xtim and Stim, then packed xtim and both Stim tableau APIs. After releasing
+and reacquiring the lock we ran the sdim self-checks, QuickQudits and packed
+Stim. All 358 supplemental adapter calls used the original batch rules.
+All four statistical analyses agreed with b17. The 101 unsupported and 12
+memory-excluded records are not wins.
+
+Strict warm wins / comparable cells, 2026-12-15 13:02-14:14 UTC, nid004963 CPU 0,
+job 63198521, flock PIDs 722728 (first phase), 727363 (second phase).
+
+| Step | Stim | xtim | QuickQudits |
+|---|---:|---:|---:|
+| Build / raw measurements | 24/24, - | 38/38, - | 23/23, 28/28 |
+| Fresh DEM / frame setup / DEM sampler setup / decoder setup | 23/24, 0/24, 15/24, 22/24 | 19/38, 34/38, 31/38, - | -, 23/23, -, - |
+| Default frame / DEM sampling | 24/24, 24/24 | 1/38, 2/38 | 28/28, - |
+| Packed frame / DEM sampling | 24/24, 24/24 | 13/38, 2/38 | - |
+| Packed detector via DEM (different stream) | 24/24 | 38/38 | - |
+| Default tableau / array | 0/24, 16/24 | - | 26/26, 26/26 |
+| Decode default / optional fast | 24/24, 18/24 | - | - |
+| Optional fast decoder setup | 22/24 | - | - |
+
+Relative to b17, median per-cell SDIM DEM sampler setup time fell 9.17%
+on the Stim grid and 10.29% on the xtim grid. This gained one win on each.
+Default and packed sampling win counts did not change. Default SDIM output is
+unpacked against packed xtim. Fresh frame setup still took 13.27-20.96 times
+Stim's time. The tableau rows reuse a circuit across calls with a new Program
+each time; array wins do not imply wins on fresh circuits. Decoder graphs differ.
+
+These were separate runs, not interleaved A/B. Across all variants, 62 warm
+and 206 first-call SDIM times rose by more than 2% versus b17. First calls
+are individual observations, not medians.
+
 ## b17 81ec04d
 
 This separate full run used the same harness (`96ca9ba`), node, commands,
