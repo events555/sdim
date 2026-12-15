@@ -816,8 +816,11 @@ def test_native_tables_load_no_numba_kernel():
         assert compiled._certified
         print(sorted(loaded() - before))
     """)
-    done = subprocess.run([sys.executable, "-c", script, os.path.dirname(os.path.abspath(__file__))],
-                          capture_output=True, text=True, timeout=600)
+    # Run from the tests directory: from a source checkout's root, `-c` would import its sdim, which
+    # has no native module.
+    here = os.path.dirname(os.path.abspath(__file__))
+    done = subprocess.run([sys.executable, "-c", script, here], capture_output=True, text=True, timeout=600,
+                          cwd=here)
     assert done.returncode == 0, done.stderr[-3000:]
     assert done.stdout.strip().splitlines()[-1] == "[]"
 
