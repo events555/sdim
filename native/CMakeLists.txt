@@ -120,6 +120,17 @@ endif()
 # NOMINSIZE: optimize the kernels for speed, not for size (nanobind's default is -Os).
 nanobind_add_module(_native NB_STATIC NOMINSIZE ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
+# On macOS the extension does not link libpython: ld accepts an undefined CPython symbol only when a
+# -U option names it, and nanobind passes one for each name in its cmake/darwin-ld-cpython.sym. The
+# CPython functions below are called by the sources but missing from that list; any other is an
+# "Undefined symbols" link error on macOS alone. tests/test_native.py checks the list.
+set(SDIM_DARWIN_UNDEFINED PyDict_AddWatcher PyDict_Unwatch PyDict_Watch PyFunction_GetGlobals
+    PyFunction_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New)
+if(APPLE)
+  foreach(sdim_sym IN LISTS SDIM_DARWIN_UNDEFINED)
+    target_link_options(_native PRIVATE "LINKER:-U,_${sdim_sym}")
+  endforeach()
+endif()
 # The DEM walk and the frame sampler's geometric skips must round every binary64 operation on its
 # own, as numba and sdim._geometric do: no fused multiply-add.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

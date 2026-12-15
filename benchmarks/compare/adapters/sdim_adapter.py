@@ -446,8 +446,8 @@ def step_tableau_run(ctx):
     # The same shot through the array API, like-for-like with a simulator that returns plain
     # outcomes (sdim builds a MeasurementResult per outcome in simulate): the timings and whether
     # its M columns are the record of simulate's shot above under the same seed.
-    # It runs on a fresh copy of the circuit: reading c.operations above turned c's operation store
-    # into a list, which small circuits then run gate by gate (simulate as well).
+    # Use a fresh circuit for each API: reading c.operations above exposed a mutable list,
+    # which must be checked and compiled afresh rather than using the store's cached runner.
     if "method" in inspect.signature(Program.sample_measurements).parameters:
         fresh = to_sdim(ir if keep else _without_fresh_resets(ir))
         _seed(ctx.settings, 5)

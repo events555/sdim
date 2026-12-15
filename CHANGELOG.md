@@ -183,6 +183,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- `sample_measurements(method="tableau")` now copies a custom initial tableau once per shot,
+  just like `simulate()`, even when the compiled runner declines the tableau. A copy hook no
+  longer consumes extra randomness or raises one shot early.
+
+- Reading `Circuit.operations` no longer forces small, noiseless single shots back to the
+  gate-by-gate loop with the native extension. The exposed list and detector expressions are
+  checked afresh on every call. The packed qubit engine skips untouched rows during collapse
+  and reuses X support between measurements. `simulate()` still returns a list of real
+  `MeasurementResult` objects; on the stock qubit path it defers wrapping each result in a
+  one-shot list until `measurement_results` is read or the program is copied or pickled.
+- The tableau array path uses the same stock-generator draws as the object path. A fresh
+  identity shot with stock draws no longer compiles a numba reduction for an already reduced
+  native tableau.
+- Noiseless native shots from the default identity at odd prime dimensions can now keep
+  the final tableau in private storage until read. Only released storage is reused; reading
+  the tableau still gives independent, mutable NumPy arrays.
+- Native tableau compilation writes exposed instruction lists directly into program rows.
+  The up-front detector check handles simple relative record indices without a regex pass,
+  keeping the full Python parser for other expressions.
+- Packed shots starting from the default qubit state reuse a known Z measurement until a
+  gate can change it. RESET still records the pre-correction value and applies the correction.
+
 - `Program.sample_measurements(shots, method="tableau")` runs each shot on the stabilizer tableau,
   noise included, as `simulate(shots=1)` does, and returns the outcomes as an array (one column per
   M, M_X and RESET in circuit order, as the default `method="frame"`) without building a
@@ -300,6 +322,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     ahead of xtim, e.g. unrotated d = 17 packed 3.19 against 5.47 and unpacked 5.01 against 6.37.
   - The call that builds the model costs about 0.14 s once at unrotated d = 17 (stim's calls take
     about 0.03 s).
+- Cheaper first calls and faster packed measurement sampling; seeded outputs are unchanged.
+  - The q = 2 affine model is built record-major: A is found by elimination over packed bit
+    words, using a Four-Russians table. The build takes about 0.02 s at unrotated d = 17 once numba's
+    kernels are loaded. The first cached call that samples measurements from a new state of `random`
+    builds it from the cache's own reference shot, also for Programs sharing a cache, so no second
+    tableau shot runs and calls that only sample detectors never build it. Its kernels make no
+    arrays, so loading them from numba's cache does not import numba's array support (about 20 ms).
+  - A lazily created identity initial tableau is no longer materialised or compared on each
+    call. Reference-shot `random.choice` draws are taken in batches from the same Mersenne
+    Twister words, so the values are the same. If a `copyreg` entry for `ExtendedTableau` is
+    registered after the cache was made, the next call still makes the tableau through that
+    entry, as before. Such a cache makes the identity tableau itself only when a reference shot
+    or a comparison needs it, and checks for plain params dicts more cheaply.
+  - The packed q = 2 writer transposes 256 shots per column tile. The packed super-block and its
+    event cap are larger: 4 MB of frame, and 2^18 events. Scratch memory per sampler is now up
+    to about 8 MB. Outputs do not depend on either size.
+  - The q = 2 detector event model builds faster, and the model is unchanged. Its record
+    lists are made with numpy. The analysis keeps each bit row's word range tight, so rows whose
+    bits cancelled are no longer scanned and XORed over their old span. Its kernel makes no
+    arrays: it gets its scratch from the caller and runs again with more room when the column
+    lists do not fit.
+  - The jumps of the event sampler's generator no longer find its characteristic polynomial at
+    first use: the polynomial is kept as a constant, and a test checks it against Berlekamp-Massey.
+    All jump polynomials come from one kernel call that makes no arrays.
+  - Evidence:
+    - Randomized tests check that the affine model equals the tableau reference shot over random
+      circuits at q = 2, 3 and 5.
+    - A test checks that a model which mispredicts falls back to the tableau.
+    - 1296 randomized calls are identical under avx512, avx2, sse2, scalar and
+      `SDIM_NO_NATIVE=1`. 1080 calls are identical with the model on and off. 1512 packed cases
+      are equal at caps 0 and 3000.
+  - Fresh processes, us per shot after / stim (xtim for detectors):
+    - unrotated d = 17 measurements: packed 18.4 / 28.0, unpacked 25.1 / 47.6
+    - rotated d = 17 measurements: packed 8.82 / 15.6, unpacked 11.5 / 25.5
+    - unrotated d = 17 detectors: packed 2.97 / 3.65, unpacked 4.62 / 5.67
+  - First calls at unrotated d = 17, 1000 packed shots, seconds, sdim / stim:
+    - compile: 0.21 / 0.048
+    - first call: 0.16 / 0.030
+    - first call from a new random state (builds the model): 0.17 / 0.029
+    - later calls: 0.022 / 0.028
+
+    Most of the compile gap is importing numba (about 0.17 s).
+- Cheaper repeated q = 2 frame calls (`sample_detectors`, `sample_measurements`) on a cached
+  program; seeded outputs are unchanged.
+  - The sampled noise gates are seeded in C++ (`init_sampled_noise`): splitmix64 fills the stream,
+    then each geometric gate takes one output for its first hit, as the numba kernel does. When
+    the output is far enough from the shot count to need no logarithm, that test replaces it. Any
+    other argument (non-finite or non-negative log q, overlapping arrays) leaves the numba kernel
+    to run.
+  - The packed apply pass copies a pass's events when they are already in gate order (one block
+    per pass), instead of counting them over every noise gate, and checks the plan's ops without
+    a branch per check.
+  - Evidence: a test compares the native seeding with the numba kernel at random seeds, shot
+    counts and gate mixes. Fingerprints (`--check --all-modes`), the frame and tableau tests
+    native and with `SDIM_NO_NATIVE=1`, and the shared and unshared stress runs are unchanged.
+  - `Program(c).sample_detectors(1)` on a cached program, ms per call, fresh processes, median of
+    7 x 5, before / after / stim: rotated d = 11 0.568 / 0.440 / 0.140, rotated d = 17 1.65 /
+    1.17 / 0.509, unrotated d = 11 0.944 / 0.689 / 0.246, unrotated d = 17 3.06 / 2.07 / 0.892.
+    stim's detector sampler takes no reference shot; sdim's API returns one.
+- The q = 2 packed frame run keeps a compact form of the plan's ops with its drawer, so a
+  repeated call checks three bounds instead of every op and its apply pass reads only the ops that
+  change a row; seeded outputs are unchanged.
+  - The form is made when a call's plan and layout arrays are other objects (or other data or
+    lengths) than the kept ones: once per cached program. It holds those arrays, as exact ndarrays.
+    It is used only when every index fits 32 bits and the noise gates' kinds rise with the op, as in
+    the plans sdim makes. Otherwise the arrays are checked and followed as before. Arrays written in
+    place after a call are not read again; sdim never writes them.
+  - The draw pass checks its fill slots against one kept maximum.
+  - Evidence: a test runs `packed_run2` and the Python `_run_native` on copies of real layouts and
+    compares them in four cases: kept arrays, equal copies, permuted noise kinds (the form is not
+    used), and an out-of-range qudit or record (nothing runs). The 24-circuit native/Python loop test,
+    fingerprints, the frame and tableau tests and the stress runs are unchanged.
+  - `Program(c).sample_detectors(1)` on a cached program, ms per call, fresh processes, median of
+    7 x 5, before / after / stim: rotated d = 11 0.745 / 0.502 / 0.258, rotated d = 17 2.10 /
+    1.19 / 0.920, unrotated d = 11 1.23 / 0.759 / 0.445, unrotated d = 17 3.79 / 2.03 / 1.61.
+    Another process ran on the same core's second hardware thread, so every time is about 1.8x the
+    round above; the runs were interleaved, so the ratios hold. The q = 3 path (rotated d = 11,
+    0.757 / 0.767) and uncached calls are unchanged within noise.
 
 - **Seeded outputs change** for the DEM sampler (`CompiledDemSampler.sample` in every form,
   `DetectorErrorModel.sample`, and `sdim.magic`'s sampler, which runs the same walk). The walk now

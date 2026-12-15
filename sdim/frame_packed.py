@@ -42,7 +42,7 @@ back to its first event in the block) and drawn again as the first block of the 
 If it is reached within a first block, the block runs in pieces: the ops up to the noise gate that
 reached the cap are applied, and the draw continues from the next stream entry in the same block.
 Within a block the draws follow the ops, so both keep the stream and the values.  Scratch memory is
-thus about 2 MB for the events plus `_SUPER_BLOCK_BYTES` for the frame and fills.
+thus about 4 MB for the events plus `_SUPER_BLOCK_BYTES` for the frame and fills.
 
 Routing.  A noise event costs the packed kernels more than the int64 kernel (it is stored, sorted
 and applied to one lane of a word), while every other op costs them less.  `packing_pays` compares
@@ -72,8 +72,10 @@ from .program import (_NOISE_ALWAYS, _NOISE_GEOMETRIC, _NOISE_N1_D, _NOISE_N1_F,
 
 # The dimensions with a packed kernel.  Every other dimension keeps the int64 kernel.
 PACKED_DIMENSIONS = (2, 3)
-# The frame and fills of a super-block, in bytes, and its most shots (see PackedFrameShots).
-_SUPER_BLOCK_BYTES = 1 << 20
+# The frame and fills of a super-block, in bytes, and its most shots (see PackedFrameShots).  Large
+# codes need wide super-blocks: every op of the apply pass loops over the super-block's words, and
+# 4 MB (1280 shots at unrotated d = 17, 448 at d = 25) measured up to 15% faster there than 1 MB.
+_SUPER_BLOCK_BYTES = 1 << 22
 _SUPER_BLOCK_SHOTS = 1 << 14
 # The records of a piece, in bytes, as for the int64 kernel (sdim.program._PIECE_BYTES).
 _PIECE_BYTES = 1 << 21
@@ -84,8 +86,10 @@ _PIECE_BYTES = 1 << 21
 # and on circuits of few qudits with noise after every gate, the int64 kernel runs instead.
 _EVENTS_PER_OP = {2: 0.2, 3: 0.04}
 # The most noise events a super-block holds before it is applied (two int64 buffers of this many
-# entries plus one block, about 1 MB each), whatever the noise.
-_EVENT_CAP = 1 << 17
+# entries plus one block, about 2 MB each), whatever the noise.  It bounds the super-blocks of large
+# codes (_SUPER_BLOCK_BYTES): 1 << 18 measured 5 to 20% faster than 1 << 17 on surface codes of
+# d = 17 to 25 at p = 0.001, and 1 << 19 no faster.
+_EVENT_CAP = 1 << 18
 
 _ONE = np.uint64(1)
 _TOP = np.uint64(63)
