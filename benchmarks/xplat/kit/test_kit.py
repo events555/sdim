@@ -431,6 +431,46 @@ class LogTest(unittest.TestCase):
         self.assertTrue(f["no_fail"])
 
 
+class SummaryTest(unittest.TestCase):
+    def test_release_summary_fits(self):
+        k = v.Kit(v.parse_args(["--fake-platform", "win-amd64", "--level", "release"]))
+        ph, names = k.state["phases"], ["env", "snapshot"]
+        ph["env"] = {"status": v.PASS, "seconds": 1, "detail": "cl 19.44"}
+        ph["snapshot"] = {"status": v.PASS, "seconds": 1, "detail": "530 files"}
+        for cp in ("cp311", "cp312", "cp313", "cp314"):
+            whl = "sdim-1.4.0-%s-%s-win_amd64.whl" % (cp, cp)
+            rows = [("venv", {"detail": "3.x.y AMD64 MSC"}),
+                    ("build", {"detail": whl, "cmake_compiler": "MSVC 19.44", "cmake_generator": "ninja",
+                               "msvc_runtime_flags": ["MT"]}),
+                    ("inspect", {"inspect": {"wheel": whl, "sha256": "ab" * 32, "msvc_runtime_imports": [],
+                                             "msvc_runtime_flags": ["MT"]}}),
+                    ("repair", {"repair": {"wheel": whl, "sha256": "cd" * 32, "added": []}}),
+                    ("install", {}), ("import", {}), ("1-report", {"detail": "sdim backend: native"}),
+                    ("2-shepherd", {}),
+                    ("3-fingerprints", {"fingerprints": {"modes": [{"mode": m, "equal": 40, "changed": 0, "missing": 0,
+                                                                     "new": 0} for m in ("default", "numba", "x", "y")],
+                                                         "keys": [], "final": "modes: 4, failed: none", "no_fail": True}}),
+                    ("4-pytest", {"pytest": {"summary": "900 passed in 300s", "failed": []}})]
+            for name, extra in rows:
+                n = "%s:%s" % (cp, name)
+                ph[n] = dict({"status": v.PASS, "seconds": 10.0, "detail": ""}, **extra)
+                names.append(n)
+        ph["cp312:4-pytest"].update(status=v.FAIL, detail="2 failed, 898 passed",
+                                     pytest={"summary": "2 failed, 898 passed in 300s",
+                                             "failed": ["FAILED tests/test_a.py::t1", "FAILED tests/test_b.py::t2"]})
+        full = k.summary(names, False)
+        self.assertGreater(len(full), v.SUMMARY_MAX_LINES)
+        short = k.summary(names, False, compact=True)
+        self.assertLessEqual(len(short) + 1, v.SUMMARY_MAX_LINES, "\n".join(short))
+        text = "\n".join(short)
+        self.assertIn("FAIL", text)
+        self.assertIn("tests/test_b.py::t2", text)
+        self.assertIn("cp311 (10 phases)", text)
+        self.assertEqual(sum(l.startswith("wheel ") for l in short), 4)
+        self.assertEqual(sum(l.startswith("repaired ") for l in short), 4)
+        self.assertTrue(any(l.startswith("PASS") and "cp312:3-fingerprints" in l for l in short))
+
+
 class ResumeTest(unittest.TestCase):
     def test_source_change_invalidates_builds(self):
         tmp = tempfile.mkdtemp()

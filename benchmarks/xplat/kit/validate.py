@@ -1637,6 +1637,8 @@ class Kit:
             f.write(self.redact(json.dumps(rep, indent=1, sort_keys=True, default=str)))
         zpath = self.make_zip()
         lines = self.redact("\n".join(summary)).splitlines()
+        if len(lines) + 1 > SUMMARY_MAX_LINES:
+            lines = self.redact("\n".join(self.summary(names, ok, compact=True))).splitlines()
         lines.append("zip: %s (in the work dir)" % os.path.basename(zpath))
         if len(lines) > SUMMARY_MAX_LINES:
             lines = lines[:SUMMARY_MAX_LINES - 1] + ["... (truncated; everything is in report.md)"]
@@ -1652,7 +1654,7 @@ class Kit:
                 rmtree(os.path.join(self.work, "b", tag))
         return 0 if ok else 1
 
-    def summary(self, names, ok):
+    def summary(self, names, ok, compact=False):
         info, phases = self.state["info"], self.state["phases"]
         git = info.get("git", {})
         out = ["sdim xplat kit %s | level %s | %s | %s" % (KIT_VERSION, self.args.level, self.plat.key,
@@ -1668,12 +1670,39 @@ class Kit:
         if info.get("rosetta"):
             comp.append("x86_64 under Rosetta 2")
         out.append("compiler " + " | ".join(comp))
+        # compact (only when the full summary is too long): one line per Python whose phases all passed.
+        tags = {}
+        for n in names:
+            if ":" in n:
+                tags.setdefault(n.split(":")[0], []).append(n)
+        folded = {t for t, ns in tags.items() if compact and all(phases[n]["status"] in (PASS, SKIP) for n in ns)}
+        shown = set()
+
+        def once(kind, tag):
+            """In compact mode, a passing Python's per-wheel detail lines are shown for the first one only."""
+            if tag not in folded:
+                return True
+            if kind in shown:
+                return False
+            shown.add(kind)
+            return True
+
         for n in names:
             p = phases[n]
+            tag = n.split(":")[0] if ":" in n else None
+            if tag in folded:
+                if n == tags[tag][0]:
+                    ps = [phases[x] for x in tags[tag]]
+                    brief = [phases[tags[tag][0]].get("detail", "").split(" ")[0]]
+                    brief += [x["pytest"]["summary"] for x in ps if x.get("pytest") and x["pytest"].get("summary")]
+                    out.append("%-4s %7.1fs %-18s %s" % (PASS, sum(x.get("seconds", 0) for x in ps),
+                                                         "%s (%d phases)" % (tag, len(ps)), "; ".join(brief)[:120]))
+                continue
             out.append("%-4s %7.1fs %-18s %s" % (p["status"], p.get("seconds", 0), n, str(p.get("detail", ""))[:120]))
         for n in names:
             p = phases[n]
-            if p.get("cmake_compiler"):
+            tag = n.split(":")[0] if ":" in n else None
+            if p.get("cmake_compiler") and once("cmake", tag):
                 out.append("  %s: cmake %s, %s%s" % (n, p["cmake_compiler"], p.get("cmake_generator"),
                                                      ", runtime flags " + " ".join(p["msvc_runtime_flags"])
                                                      if p.get("msvc_runtime_flags") else ""))
@@ -1686,11 +1715,11 @@ class Kit:
                         " | /MT was requested by CMakeLists.txt" if ins.get("static_runtime_requested") else ""))
                     out.append("!! python.org Python ships vcruntime140*.dll but not msvcp140.dll; without the VC++ "
                                "redistributable, sdim falls back to numba silently.")
-                elif "msvc_runtime_imports" in ins:
-                    out.append("  no VCRUNTIME140*/MSVCP140* imports%s" % (
+                elif "msvc_runtime_imports" in ins and once("msvc", tag):
+                    out.append("  no VCRUNTIME140*/MSVCP140* imports%s%s" % (
                         " (runtime flags " + " ".join("/" + f for f in ins["msvc_runtime_flags"]) + ")"
-                        if ins.get("msvc_runtime_flags") else ""))
-                if ins.get("minos"):
+                        if ins.get("msvc_runtime_flags") else "", " (all wheels)" if tag in folded else ""))
+                if ins.get("minos") and once("minos", tag):
                     out.append("  minos %s, archs %s, cpu_model: %s" % (ins["minos"], ins.get("archs"),
                                                                        "; ".join(ins.get("cpu_model_symbols", [])) or "none"))
             rp = p.get("repair")
@@ -1698,6 +1727,10 @@ class Kit:
                 out.append("repaired %s sha256 %s%s" % (rp["wheel"], rp["sha256"],
                                                         " | added " + ", ".join(rp["added"]) if rp["added"] else ""))
             fp = p.get("fingerprints")
+            if fp and tag in folded and not fp["keys"] and all(m["changed"] == m["missing"] == m["new"] == 0 for m in fp["modes"]):
+                out.append("  %s fingerprints: %d modes, all equal (%s)" % (
+                    tag, len(fp["modes"]), ", ".join("%s %d" % (m["mode"], m["equal"]) for m in fp["modes"])[:100]))
+                fp = None
             if fp:
                 for m in fp["modes"]:
                     out.append("  fingerprints %s: %d equal, %d changed, %d missing, %d new" % (
