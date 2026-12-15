@@ -10,6 +10,7 @@ import io
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -167,6 +168,12 @@ class OptionsTest(unittest.TestCase):
 
 
 class ToolchainTest(unittest.TestCase):
+    def test_linux_default_work_and_caches_are_in_tmp(self):
+        k = v.Kit(v.parse_args(["--fake-platform", "linux-x86_64"]))
+        self.assertEqual(k.work, "/tmp/sdim-xplat-work-1000")
+        for name in ("PIP_CACHE_DIR", "NUMBA_CACHE_DIR", "XDG_CACHE_HOME", "PYTHONPYCACHEPREFIX"):
+            self.assertTrue(k.common_env()[name].startswith(k.work + "/"), name)
+
     def test_parse_vcvars_json_and_set(self):
         js = 'noise\nVCVARS-JSON{"PATH": "C:\\\\VC\\\\bin;C:\\\\x", "INCLUDE": "C:\\\\inc", "USERPROFILE": "C:\\\\Users\\\\Jos\\u00e9"}\n'
         env = v.parse_vcvars(js)
@@ -180,7 +187,10 @@ class ToolchainTest(unittest.TestCase):
     def test_windows_build_env(self):
         k = v.Kit(v.parse_args(["--fake-platform", "win-amd64"]))
         k.generator = "ninja"
-        k.vcvars_env = {"Path": "C:\\VC\\bin", "INCLUDE": "C:\\inc", "TEMP": "C:\\Users\\x\\Temp"}
+        k.vcvars_env = {"Path": "C:\\VC\\bin", "INCLUDE": "C:\\inc", "TEMP": "C:\\Users\\x\\Temp",
+                        "SDIM_REQUIRE_NATIVE": "0", "PYTHONPATH": "C:\\bad",
+                        "PIP_CACHE_DIR": "C:\\Users\\x\\cache", "NUMBA_CACHE_DIR": "C:\\Users\\x\\cache",
+                        "CMAKE_GENERATOR": "bad"}
         k.runner.base_env = {"PATH": "C:\\Windows", "TEMP": "C:\\Users\\x\\Temp"}
         env = k.build_env("cp313-win_amd64")
         self.assertEqual([x for x in env if x.upper() == "PATH"], ["PATH"])
@@ -188,6 +198,10 @@ class ToolchainTest(unittest.TestCase):
         self.assertEqual(env["TEMP"], "C:\\sx\\t")
         self.assertEqual(env["VSLANG"], "1033")
         self.assertEqual(env["SDIM_REQUIRE_NATIVE"], "1")
+        self.assertNotIn("PYTHONPATH", env)
+        self.assertEqual(env["PIP_CACHE_DIR"], "C:\\sx\\pip-cache")
+        self.assertEqual(env["NUMBA_CACHE_DIR"], "C:\\sx\\numba-cache")
+        self.assertEqual(env["CMAKE_GENERATOR"], "Ninja")
 
     def test_compiler_hints(self):
         mac, lin = v.fake_platform("darwin-x86_64"), v.fake_platform("linux-x86_64")
@@ -462,6 +476,9 @@ class LogTest(unittest.TestCase):
                            "========= 1 failed, 80 passed, 1 skipped in 3.10s =========\n")
         self.assertEqual(p["summary"], "1 failed, 80 passed, 1 skipped in 3.10s")
         self.assertEqual(p["failed"], ["FAILED tests/test_a.py::test_x"])
+        self.assertEqual(p["counts"], {"passed": 80, "failed": 1, "errors": 0, "skipped": 1})
+        p = v.parse_pytest("===== 1 error, 2 passed, 3 skipped in 2.00s =====\n")
+        self.assertEqual(p["counts"], {"passed": 2, "failed": 0, "errors": 1, "skipped": 3})
 
     def test_parse_pytest_ids_relative_to_the_project(self):
         import ntpath
@@ -475,6 +492,22 @@ class LogTest(unittest.TestCase):
         p = v.parse_pytest("FAILED ../../src/tests/test_a.py::test_x\n", "/w/t/cwd", "/w/src", posixpath)
         self.assertEqual(p["failed"], ["FAILED tests/test_a.py::test_x"])
 
+    def test_junit_probe_counts(self):
+        xml = ('<testsuites><testsuite><testcase classname="tests.test_native" name="test_ok"/>'
+               '<testcase classname="tests.test_native.TestGroup" name="test_bad"><failure/></testcase>'
+               '<testcase classname="tests.test_program" name="test_skip"><skipped/></testcase>'
+               '<testcase classname="" name="tests/test_circuit.py"><error/></testcase>'
+               '<testcase classname="tests.test_unrelated" name="test_ignore"/></testsuite></testsuites>')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "junit.xml")
+            with open(path, "w") as f:
+                f.write(xml)
+            counts = v.parse_junit(path, ["test_native", "test_program", "test_circuit", "test_dem_compact"])
+        self.assertEqual(counts["test_native"], {"passed": 1, "failed": 1, "errors": 0, "skipped": 0})
+        self.assertEqual(counts["test_program"]["skipped"], 1)
+        self.assertEqual(counts["test_circuit"]["errors"], 1)
+        self.assertEqual(sum(counts["test_dem_compact"].values()), 0)
+
     def test_parse_fingerprints(self):
         f = v.parse_fingerprints("--- default, q = 0.001\ncheck against fp.json: 10 equal, 1 changed, 0 missing, 0 new\n"
                                  "CHANGED dem/x\n--- numba, q = 0.001\n"
@@ -483,9 +516,45 @@ class LogTest(unittest.TestCase):
         self.assertEqual([(m["mode"], m["changed"]) for m in f["modes"]], [("default", 1), ("numba", 0)])
         self.assertEqual(f["keys"], ["default CHANGED dem/x"])
         self.assertTrue(f["no_fail"])
+        self.assertEqual((f["changed"], f["total"], f["checked"], f["declared"]), (1, 22, 2, 2))
+        f = v.parse_fingerprints("--- numba, q = 3\ncheck against fp.json: 7 equal, 2 changed, 1 missing, 3 new\n"
+                                 "modes: 2, failed: numba\n")
+        self.assertEqual((f["changed"], f["total"], f["checked"], f["declared"]), (6, 10, 1, 2))
+
+    def test_incomplete_or_changed_fingerprints_are_not_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            k = v.Kit(v.parse_args(["--work-dir", tmp]))
+            output = ["--- numba, q = 3\ncheck against fp.json: 7 equal, 0 changed, 0 missing, 0 new\n"
+                      "modes: 2, failed: none\n"]
+            k.runner.run = lambda *args: v.Result(0, output[0], 0)
+            cmd = "python fingerprints.py --all-modes"
+            status, _, _ = k.ph_command("3.13", "cp313", cmd, "fingerprints", 1)
+            self.assertEqual(status, v.FAIL)
+            output[0] = ("--- numba, q = 3\ncheck against fp.json: 7 equal, 1 changed, 0 missing, 0 new\n"
+                         "modes: 1, failed: numba\n")
+            status, _, _ = k.ph_command("3.13", "cp313", cmd + " --no-fail", "fingerprints", 1)
+            self.assertEqual(status, v.WARN)
+            status, _, _ = k.ph_command("3.13", "cp313", cmd, "fingerprints", 1)
+            self.assertEqual(status, v.FAIL)
 
 
 class SummaryTest(unittest.TestCase):
+    def test_finish_ends_with_one_paste_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            k = v.Kit(v.parse_args(["--work-dir", tmp, "--keep"]))
+            os.makedirs(k.logs)
+            os.makedirs(k.wheels_dir)
+            k.order = ["env"]
+            k.state["phases"]["env"] = {"status": v.PASS, "seconds": 0, "detail": "", "invocation": 1}
+            k.state["invocations"] = [{"n": 1, "started": "now", "level": "compile", "argv": []}]
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(k.finish(), 0)
+            text = output.getvalue()
+            self.assertEqual(text.count("COPY FROM HERE"), 1)
+            self.assertEqual(text.count("COPY UNTIL HERE"), 1)
+            self.assertIn("COPY UNTIL HERE", text.splitlines()[-1])
+
     def test_failed_build_block(self):
         k = v.Kit(v.parse_args(["--fake-platform", "win-amd64"]))
         ph, names = k.state["phases"], ["env", "snapshot", "cp313:venv", "cp313:build"]
@@ -546,6 +615,85 @@ class SummaryTest(unittest.TestCase):
 
 
 class ResumeTest(unittest.TestCase):
+    def test_resume_invalidates_changed_level_or_wheel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wheel = os.path.join(tmp, "wheel.whl")
+            with open(wheel, "wb") as f:
+                f.write(b"first")
+            k = v.Kit(v.parse_args(["--work-dir", tmp, "--wheel", wheel, "--resume"]))
+            k.reconcile_resume()
+            k.state["invocations"].append({"n": 1})
+            k.state["phases"]["cp313:2-pytest"] = {"status": v.PASS}
+            k.reconcile_resume()
+            self.assertIn("cp313:2-pytest", k.state["phases"])
+            k.args.level = "quick"
+            k.reconcile_resume()
+            self.assertFalse(k.state["phases"])
+            k.state["phases"]["cp313:2-pytest"] = {"status": v.PASS}
+            with open(wheel, "wb") as f:
+                f.write(b"second")
+            k.reconcile_resume()
+            self.assertFalse(k.state["phases"])
+
+    def test_resume_recreates_a_removed_venv_for_pending_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            k = v.Kit(v.parse_args(["--work-dir", tmp, "--resume"]))
+            k.state["phases"] = {"cp313:venv": {"status": v.PASS},
+                                 "cp313:1-report": {"status": v.PASS},
+                                 "cp313:2-pytest": {"status": v.SKIP},
+                                 "env": {"status": v.PASS}}
+            cmds = [("report", "report"), ("pytest", "pytest")]
+            k.invalidate_missing_venv("cp313", cmds)
+            self.assertEqual(list(k.state["phases"]), ["env"])
+
+    @unittest.skipUnless(shutil.which("git"), "git is required for candidate snapshots")
+    def test_candidate_uses_committed_tree_not_current_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            os.makedirs(repo)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", repo, "-c", "user.name=Kit Test",
+                                                "-c", "user.email=kit@example.invalid"] + list(args),
+                                               stderr=subprocess.STDOUT).decode().strip()
+
+            git("init", "-q")
+            with open(os.path.join(PROJECT, "pyproject.toml"), encoding="utf-8") as f:
+                project = f.read()
+            with open(os.path.join(repo, "pyproject.toml"), "w", encoding="utf-8") as f:
+                f.write(project)
+            with open(os.path.join(repo, "marker"), "w") as f:
+                f.write("candidate")
+            git("add", "pyproject.toml", "marker")
+            git("commit", "-q", "-m", "candidate")
+            sha = git("rev-parse", "HEAD")
+            with open(os.path.join(repo, "marker"), "w") as f:
+                f.write("newer checkout")
+            git("add", "marker")
+            git("commit", "-q", "-m", "newer checkout")
+            checkout = git("rev-parse", "HEAD")
+            with open(os.path.join(repo, "pyproject.toml"), "w") as f:
+                f.write("not valid toml")
+            k = v.Kit(v.parse_args(["--candidate", sha, "--project", repo, "--work-dir", os.path.join(tmp, "work")]))
+            os.makedirs(k.logs)
+            k.detect_compiler = lambda: (True, "test compiler")
+            status, _, _ = k.ph_env()
+            self.assertEqual(status, v.PASS)
+            self.assertEqual(k.state["info"]["checkout_commit"], checkout)
+            self.assertIn("differs; candidate snapshot is tested", "\n".join(k.summary([], True)))
+            status, _, _ = k.ph_snapshot()
+            self.assertEqual(status, v.PASS)
+            with open(os.path.join(k.src, "marker")) as f:
+                self.assertEqual(f.read(), "candidate")
+            self.assertEqual(k.pyproject, v.parse_toml(project))
+            self.assertEqual(k.common_env()["NUMBA_CACHE_DIR"], os.path.join(k.work, "numba-cache"))
+            self.assertEqual(k.common_env()["PYTHONPYCACHEPREFIX"], os.path.join(k.work, "pycache"))
+            rc, output = dry_run("--candidate", "0" * 40, "--project", repo, "--work-dir", os.path.join(tmp, "work"))
+            self.assertEqual(rc, 2)
+            self.assertIn("FAIL preflight: Candidate", output)
+            self.assertEqual(output.count("COPY FROM HERE"), 1)
+            self.assertIn("SEND BACK: this block (no zip was created)", output)
+
     def test_source_change_invalidates_builds(self):
         tmp = tempfile.mkdtemp()
         try:
