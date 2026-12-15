@@ -2922,15 +2922,11 @@ def _fill_results(results: list, measured: dict, ops: np.ndarray, values: np.nda
     into `results` (one list per qudit) as the gate-by-gate loop of Program._run_tableau does, and
     returns the flat list of results in qudit order that _run_tableau returns for one shot.
     """
-    from ._backend import _native
-    native = _native()
+    native = _backend._native()
     cls = MeasurementResult
     if native is not None:
-        # The result objects are made as the unchanged dataclass's __init__ makes them, or by
-        # calling the class.
-        fast = (cls is _MEASUREMENT_RESULT and type(cls) is type and cls.__init__ is _MEASUREMENT_RESULT_INIT
-                and cls.__new__ is object.__new__ and cls.__setattr__ is object.__setattr__)
-        return native.fill_results(cls, fast, measured, ops, values, deterministic, count, results)
+        return native.fill_results(cls, _fast_result_class(cls), measured, ops, values, deterministic, count,
+                                   results)
     for op, is_deterministic, value in zip(ops[:count].tolist(), deterministic[:count].tolist(),
                                            values[:count].tolist()):
         qudit_index = measured[op]
@@ -2940,6 +2936,15 @@ def _fill_results(results: list, measured: dict, ops: np.ndarray, values: np.nda
 
 _MEASUREMENT_RESULT = MeasurementResult
 _MEASUREMENT_RESULT_INIT = MeasurementResult.__init__
+
+
+def _fast_result_class(cls) -> bool:
+    """
+    Whether sdim._native may make `cls`'s results as the unchanged dataclass's __init__ makes them
+    (else it calls the class).
+    """
+    return (cls is _MEASUREMENT_RESULT and type(cls) is type and cls.__init__ is _MEASUREMENT_RESULT_INIT
+            and cls.__new__ is object.__new__ and cls.__setattr__ is object.__setattr__)
 
 
 # The arrays of an ExtendedTableau, in the order of its _arrays(), that _fresh_tableau copies.
@@ -4952,8 +4957,6 @@ class Program:
         num_qudits = self._tableau_size()[0]
         # Prepare the measurement results container.
         self.measurement_results = [[] for _ in range(num_qudits)]
-        from ._backend import compile_operations
-        length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
 
         # Set exact mode if necessary.  A pending reference shot's tableau is an ExtendedTableau.
         pending = self._pending_reference
@@ -4977,6 +4980,8 @@ class Program:
             lazy = runner.bits_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
                 return self._run_bits_shot(runner, lazy, results, options)
+        compile_operations = _backend.compile_operations
+        length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
 
         # Iterate over each shot.
         for shot in range(options.shots):
@@ -5094,17 +5099,14 @@ class Program:
         """
         The one shot of _run_tableau on bit-packed rows (TableauRunner.bits_shot), with the draws,
         results and final tableau of the loop below: the tableau stays packed until it is read (a
-        LazyTableau), and the results are made from the records' arrays.  If the shot raises, the
+        LazyTableau), and sdim._native makes the results in the same call.  If the shot raises, the
         results before that are kept and the tableau is where the shot stopped, as in the loop.
         """
         # The shot's tableau replaces the program's, as the deep copy of the loop does.
         self.stabilizer_tableau = None
         self.__dict__["_lazy_tableau"] = lazy
-        ops, values, deterministic = runner.record_arrays()
-        try:
-            runner.run_bits_shot(lazy, ops, values, deterministic)
-        finally:
-            flat = _fill_results(results, runner._measured, ops, values, deterministic, lazy.shot.count)
+        cls = MeasurementResult
+        flat = runner.run_bits_results(lazy, cls, _fast_result_class(cls), results)
         if options.show_measurement:
             self._print_shot(0)
         return flat

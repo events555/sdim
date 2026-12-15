@@ -183,6 +183,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- The one-shot q = 2 tableau `simulate` draws its random outcomes in C++ when the generator is
+  stock: `random.Random` (or a subclass that keeps its `choice`, `_randbelow` and `getrandbits`),
+  as the module's or `private_draws`'s generator. It calls the generator's own `getrandbits` as
+  `random.Random._randbelow` does, so the outcomes and the generator state are unchanged; any other
+  generator or a patched `random.choice` is still called per draw. The shot makes its
+  `MeasurementResult` objects in the same native call (no record arrays), with an operation-to-qudit
+  table and a presized flat list. Types, attributes, pickles and the results kept before a draw
+  that raises are as before. `tableau_run` step of `benchmarks/compare`, ms, before / after:
+  rep d = 3 0.040 / 0.038; rotated d = 17 5.04 / 4.32; unrotated d = 17 12.4 / 11.4 (Stim 0.004,
+  2.12, 5.73). Most of the d = 17 time left is making the results (about 0.16 us each, 18497 at
+  unrotated d = 17); the engine alone is 1.8 and 5.0 ms.
+
 - `Program(circuit)` makes its default tableau (the identity `ExtendedTableau(n, d)` and its copy
   as the initial tableau) when either is first read, not in `__init__`. A one-shot `simulate` that
   never reads it starts the packed q = 2 engine, or the q > 2 shot, from the identity directly.

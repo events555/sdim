@@ -129,12 +129,14 @@ def counting_runs():
         method = getattr(TableauRunner, name)
 
         def call(self, *args, **kwargs):
+            shot = name in ("run_bits_shot", "run_bits_results")
+            count[0] += shot
             out = method(self, *args, **kwargs)
-            count[0] += out is not None or name == "run_bits_shot"
+            count[0] += out is not None and not shot
             return out
         return method, call
 
-    natives = {name: counted(name) for name in ("_native_records", "run_bits_shot")}
+    natives = {name: counted(name) for name in ("_native_records", "run_bits_shot", "run_bits_results")}
     TableauRunner.run = run
     for name, (_, call) in natives.items():
         setattr(TableauRunner, name, call)
@@ -575,3 +577,83 @@ def test_the_default_tableau_samples_detectors_as_before():
             outs.append((detectors.tobytes(), observables.tobytes(), random.getstate(),
                          np.random.get_state()[1].tobytes(), _program_state(program)))
         assert outs[0] == outs[1]
+
+
+# The one native shot at d = 2 draws in sdim._native (with the generator's getrandbits, as
+# random.Random._randbelow does) and makes the results there: whatever the generator, the same
+# results, draws and generator state as the gate-by-gate loop.
+
+class _Subclass(random.Random):
+    pass
+
+
+class _OwnRandom(random.Random):
+    def random(self):
+        return super().random()
+
+
+class _OwnChoice(random.Random):
+    def choice(self, seq):
+        return seq[-1 - self._randbelow(len(seq))]
+
+
+def _draw_setups():
+    from sdim.tableau._draws import private_draws
+    yield "module", contextlib.nullcontext
+    for kind in (random.Random, _Subclass, _OwnRandom, _OwnChoice):
+        yield kind.__name__, lambda kind=kind: private_draws(kind(7))
+    patched = random.Random(5)
+    patched.getrandbits = lambda k, bits=patched.getrandbits: bits(k) ^ 1
+    yield "instance getrandbits", lambda: private_draws(patched)
+
+    @contextlib.contextmanager
+    def other_choice():
+        original = random.choice
+        random.choice = lambda seq: seq[0]
+        try:
+            yield
+        finally:
+            random.choice = original
+    yield "patched random.choice", other_choice
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_native_draws_match_the_gate_loop(d):
+    from sdim.tableau._draws import measurement_outcome, stock_getrandbits
+    circuit = memory_circuit(d, 9, 4, noise=0)
+    for name, setup in _draw_setups():
+        outs = []
+        for oracle in (False, True):
+            random.seed(11)
+            program = Program(circuit)
+            with setup(), (gate_by_gate() if oracle else contextlib.nullcontext()):
+                flat = program.simulate(shots=1)
+                stock = stock_getrandbits(measurement_outcome) is not None
+            outs.append((pickle.dumps(flat), random.getstate(), pickle.dumps(program)))
+        assert outs[0] == outs[1], name
+        assert stock == (name in ("module", "Random", "_Subclass")), name
+
+
+def test_a_draw_that_raises_keeps_the_results_before(monkeypatch):
+    circuit = build_circuit(2, 4, 120, 1, noise=False)
+    outs = []
+    for oracle in (False, True):
+        calls = [0]
+        original = random.choice
+
+        def choice(seq):
+            calls[0] += 1
+            if calls[0] == 4:
+                raise RuntimeError("draw")
+            return original(seq)
+        random.seed(3)
+        program = Program(circuit)
+        monkeypatch.setattr(random, "choice", choice)
+        with (gate_by_gate() if oracle else counting_runs()) as runs, pytest.raises(RuntimeError, match="draw"):
+            program.simulate(shots=1)
+        monkeypatch.setattr(random, "choice", original)
+        assert oracle or runs[0] == 1
+        outs.append((_results([r for rounds in program.measurement_results for shots in rounds for r in shots]),
+                     random.getstate()))
+    assert outs[0] == outs[1]
+    assert outs[0][0]
