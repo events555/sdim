@@ -4120,7 +4120,7 @@ class Program:
         if self.__dict__.get("_reference_records") is not None:
             self._measurement_results       # the result objects, from the arrays
         if "_lazy_tableau" in self.__dict__:
-            self._stabilizer_tableau        # the tableau, from the packed one
+            self._stabilizer_tableau        # the tableau, from private native storage
         for name in ("_stabilizer_tableau", "initial_tableau"):
             pending = self.__dict__.get(name)
             if type(pending) is PendingIdentity:
@@ -4634,11 +4634,17 @@ class Program:
         _check_record_references(self.circuits)
         out = None
         options = SimulationOptions(shots=1)
+        single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
+        qubits = type(dimension) is int and dimension == 2
         for shot in range(shots):
             values = self._simulate_tableau(options, array=True)
+            if single:
+                # Reduce the row view directly into an independent (1, count) array.
+                values = values[None, :]
+                return values & 1 if qubits else values % dimension
             if out is None:
                 out = np.empty((shots, values.shape[0]), dtype=dtype)
-            out[shot] = values & 1 if type(dimension) is int and dimension == 2 else values % dimension
+            out[shot] = values & 1 if qubits else values % dimension
         if out is None:
             count = sum(instruction.gate_id in (14, 15, 16)
                         for circuit in self.circuits for instruction in circuit.operations)
