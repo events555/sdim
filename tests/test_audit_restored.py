@@ -8,6 +8,7 @@ gc test of test_circuit_bulk.py are in those files.
 """
 
 import math
+import pickle
 import random
 import sys
 import threading
@@ -198,6 +199,23 @@ def test_shot_counts_near_int64_max_stream_as_at_bc3bd5d(dimension):
     assert chunk.shape == (4194304, 1)
     error = _raised(lambda: program().sample_measurements(sys.maxsize))
     assert error[0] is ValueError and error[1].startswith("array is too big")
+
+
+@pytest.mark.parametrize("protocol", [2, pickle.HIGHEST_PROTOCOL])
+def test_a_loaded_circuit_pickles_as_at_bc3bd5d(protocol):
+    """bc3bd5d's Circuit had no __setstate__, so pickle interned the attribute names of a loaded
+    circuit and a pickle of it (or of a Program holding it) wrote each name once, sharing
+    "dimension" with its GateData.  The added __setstate__ kept the unpickler's own strings, and
+    such a pickle grew by a copy of the name."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", [0, 1])
+    first = pickle.dumps(circuit, protocol=protocol)
+    again = pickle.dumps(pickle.loads(first), protocol=protocol)
+    assert first.count(b"dimension") == again.count(b"dimension") == 1
+    assert str(pickle.loads(again)) == str(circuit)
+    program = pickle.loads(pickle.dumps(Program(circuit), protocol=protocol))
+    assert pickle.dumps(program, protocol=protocol).count(b"dimension") == 1
 
 
 @pytest.mark.parametrize("cls", [Program, _SubProgram])
