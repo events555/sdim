@@ -38,26 +38,44 @@ x86_64 t27 (.so cffa35f36bbe = the wheel's): scalar = sse2 = avx2 = numba = b12 
 
 | emulated CPU | native neon | native scalar | numba |
 | --- | --- | --- | --- |
-| neoverse-n2 (SVE2-128) | 0 of 4872 differ (101 s) | 0 of 4872 differ (91 s) | running |
+| neoverse-n2 (SVE2-128) | 0 of 4872 differ (101 s) | 0 of 4872 differ (91 s) | 0 of 4872 differ (142 s) |
 
 The other CPU models (neoverse-n1, a64fx) were not rerun for t27: its native code differs from t26's only in the
 integer reserve bound (above), and t26's digests on all three CPUs are 0 of 4872 differ (RESULTS-t26.md).
 
 ## Fingerprints (`fingerprints.py --check fingerprints.json`, one process per q)
 
-Native (from 04:38:46), every run `0 changed, 0 missing, 0 new`:
+Native (from 04:38:46) and numba (from 04:51:16), every run `0 changed, 0 missing, 0 new`:
 
 | mode | q=2 | q=3 | q=5 | q=1000003 | q=2147483629 |
 | --- | --- | --- | --- | --- | --- |
 | neon | 262 equal (459 s) | 244 equal (731 s) | 244 equal (870 s) | 244 equal (705 s) | 244 equal (699 s) |
 | scalar | 262 equal (386 s) | - | - | - | 244 equal (653 s) |
+| numba | 262 equal (465 s) | 244 equal (739 s) | 244 equal (875 s) | 244 equal (651 s) | 244 equal (651 s) |
 
-numba: running.
+q=7 and q=65537 (40-50 min each under emulation) were not rerun for t27: t26's are clean in every mode, and t27's
+native change is the integer reserve bound above.
 
 ## Tests (`python -P -m pytest --import-mode=append`, one process per file)
 
-Running.
+Queues q-t27n / q-t27p (34 jobs each: the files t27 changes and the dem / lazy-JIT paths), compared with the x86_64
+t27 sweep (val/t27, `compare_tests.py`), at 05:14 (native 34 of 34 jobs, numba 32 of 34):
+
+| run | files | aarch64 passed / failed / skipped | x86_64, same files |
+| --- | --- | --- | --- |
+| native tests/ | 26 | 2184 / 6 / 50 | 2204 / 0 / 36 |
+| native shepherd/tests | 8 | 508 / 1 / 2 | 509 / 0 / 2 |
+| numba tests/ | 24 | 1675 / 7 / 263 | 1696 / 0 / 249 |
+| numba shepherd/tests | 8 | 410 / 1 / 100 | 411 / 0 / 100 |
+
+The differences are the 14 stim-only skips of these files (`test_dem_compact` 1, `test_dem_table_sampler` 6,
+`test_law_oracle` 7) and timing-list failures with the same IDs as t26 (`test_dem_fired` replay_of_one_shot,
+`test_dem_table_lines` large_dimension x3, `test_law_oracle` x2, shepherd `test_edges` [lines-65537]; numba also
+`test_dem_fast_paths` sampler_cost).
 
 ## Proven / not proven
 
-Interim (04:40): no difference from x86_64 so far.
+Proven for t27 (= b22 wheels): native neon, native scalar and numba give the x86_64 bits on all 4872 digest cases and on
+every fingerprint key run (12 of 12 runs, all 0 changed); the files run pass as on x86_64 apart from
+stim-only skips and the known wall-clock bounds. Not proven: q=7/65537 fingerprints and the files outside the t27 queue
+on t27 itself (both run clean on t26, whose native code differs only in the integer reserve bound), real-silicon timing.
