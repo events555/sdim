@@ -4,12 +4,20 @@ import sys
 import textwrap
 
 import pytest
+import sdim
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+_CHECKOUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _run(code):
-    env = dict(os.environ, NUMBA_DISABLE_JIT="1", SDIM_NO_NATIVE="1")
+    paths = [_ROOT, os.path.join(_CHECKOUT, "shepherd", "src")]
+    if os.environ.get("PYTHONPATH"):
+        paths.append(os.environ["PYTHONPATH"])
+    env = dict(os.environ, NUMBA_DISABLE_JIT="1", SDIM_NO_NATIVE="1",
+               PYTHONPATH=os.pathsep.join(paths))
     result = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(code)],
+        [sys.executable, "-P", "-c", textwrap.dedent(code)],
         env=env, capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
