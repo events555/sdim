@@ -1,0 +1,101 @@
+pytest rc=1
+........................................................................ [ 98%]
+........................................................................ [ 99%]
+.................................................                        [100%]
+=================================== FAILURES ===================================
+__________ test_native_pymatching_decoding_does_not_initialize_numba ___________
+
+    def test_native_pymatching_decoding_does_not_initialize_numba():
+        """
+        The shepherd kernels are made on first use, so a native PyMatching decode of a qubit DEM needs
+        no numba. A qudit decode lifts the matching with a numba kernel, which then compiles as before.
+        """
+>       lines = _run("""
+    import importlib.util, sys
+    import numpy as np
+    import sdim
+    from sdim import _backend
+    from sdim.dem import DetectorErrorModel
+    from shepherd.decoder import Decoder
+    import shepherd.decoders, shepherd.decoders._certify, shepherd.decoders.union_find
+    import shepherd.decoders.pymatching_keppens, shepherd.decoders.pymatching_binarized_qudit_syndromes
+    assert not {'numba', 'sdim._jit'} & sys.modules.keys()
+    
+    def decode(d):
+        c = sdim.Circuit(5, d)
+        for _ in range(3):
+            c.add_gate('N1', [0, 2, 4], prob=0.05)
+            c.add_gate('CNOT', 0, 1)
+            c.add_gate('CNOT_INV', 2, 1)
+            c.add_gate('CNOT', 2, 3)
+            c.add_gate('CNOT_INV', 4, 3)
+            c.add_gate('M', [1, 3])
+            c.add_gate('DETECTOR', expr='rec[-2]')
+            c.add_gate('DETECTOR', expr='rec[-1]')
+            c.add_gate('RESET', [1, 3])
+        c.add_gate('M', [0, 2, 4])
+        c.add_gate('LOGICAL_OBSERVABLE', expr='rec[-3]')
+        dem = DetectorErrorModel.from_circuit(c)
+        detectors, _ = dem.compile_sampler(1).sample(64)
+        decoder = Decoder.create('pymatching').compile_decoder_for_dem(dem)
+        for shots in (detectors[:1], detectors):
+            assert np.asarray(decoder.decode_shots(shots)).shape[0] == len(shots)
+    
+    if _backend.native_available() and importlib.util.find_spec('pymatching'):
+        decode(2)
+        assert not {'numba', 'sdim._jit'} & sys.modules.keys()
+        decode(3)
+        print('checked', 'numba' in sys.modules)
+    else:
+        print('no native decoder')
+    """)
+
+tests/test_lazy_imports.py:245: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+code = "\nimport importlib.util, sys\nimport numpy as np\nimport sdim\nfrom sdim import _backend\nfrom sdim.dem import Detect...s.modules.keys()\n    decode(3)\n    print('checked', 'numba' in sys.modules)\nelse:\n    print('no native decoder')\n"
+
+    def _run(code: str) -> list[str]:
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+            [_ROOT, os.path.join(_CHECKOUT, "shepherd", "src")] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+        out = subprocess.run([sys.executable, "-c", code, _ROOT], env=env, capture_output=True, text=True,
+                             cwd=os.path.dirname(_ROOT), timeout=600)
+>       assert out.returncode == 0, out.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/tmp/pymatrix-t31-floors/floors/src/shepherd/src/shepherd/decoders/pymatching_keppens.py", line 67, in <module>
+E             import pymatching
+E         ModuleNotFoundError: No module named 'pymatching'
+E         
+E         The above exception was the direct cause of the following exception:
+E         
+E         Traceback (most recent call last):
+E           File "<string>", line 9, in <module>
+E           File "/tmp/pymatrix-t31-floors/floors/src/shepherd/src/shepherd/decoders/pymatching_keppens.py", line 69, in <module>
+E             raise ImportError(
+E         ImportError: The 'pymatching_keppens' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/tmp/pymatrix-t31-floors/floors/venv/bin/python', '-c', "\nimport importlib.util, sys\nimport ...Error(\nImportError: The \'pymatching_keppens\' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"\n').returncode
+
+tests/test_lazy_imports.py:38: AssertionError
+=============================== warnings summary ===============================
+../venv/lib/python3.11/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-t31-floors/floors/venv/lib/python3.11/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv/lib/python3.11/site-packages/mpmath/rational.py:4
+../venv/lib/python3.11/site-packages/mpmath/rational.py:4
+../venv/lib/python3.11/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-t31-floors/floors/venv/lib/python3.11/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_circuit_io.py: 7 warnings
+tests/test_dem_sampler_dtype.py: 2 warnings
+tests/test_t_gates.py: 4 warnings
+  /tmp/pymatrix-t31-floors/floors/venv/lib/python3.11/site-packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated
+    warnings.warn("bitcount function is deprecated",
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_lazy_imports.py::test_native_pymatching_decoding_does_not_initialize_numba
+1 failed, 6235 passed, 5 skipped, 17 warnings in 1815.64s (0:30:15)

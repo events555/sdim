@@ -59,13 +59,14 @@ native change is the integer reserve bound above.
 ## Tests (`python -P -m pytest --import-mode=append`, one process per file)
 
 Queues q-t27n / q-t27p (34 jobs each: the files t27 changes and the dem / lazy-JIT paths), compared with the x86_64
-t27 sweep (val/t27, `compare_tests.py`), at 05:14 (native 34 of 34 jobs, numba 32 of 34):
+t27 sweep (val/t27, `compare_tests.py`) after both queues finished (T27-DONE 05:23:29, wall 3524 s from 04:24:45,
+precompiles included; 34 of 34 jobs per mode):
 
 | run | files | aarch64 passed / failed / skipped | x86_64, same files |
 | --- | --- | --- | --- |
 | native tests/ | 26 | 2184 / 6 / 50 | 2204 / 0 / 36 |
 | native shepherd/tests | 8 | 508 / 1 / 2 | 509 / 0 / 2 |
-| numba tests/ | 24 | 1675 / 7 / 263 | 1696 / 0 / 249 |
+| numba tests/ | 26 | 1970 / 7 / 263 | 1991 / 0 / 249 |
 | numba shepherd/tests | 8 | 410 / 1 / 100 | 411 / 0 / 100 |
 
 The differences are the 14 stim-only skips of these files (`test_dem_compact` 1, `test_dem_table_sampler` 6,

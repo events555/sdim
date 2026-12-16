@@ -1,0 +1,19 @@
+py313-old: 304/304 jobs with a result, 0 unexpected nonzero; pytest totals passed=14928 skipped=806 warnings=162
+COUNT t:native:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+COUNT t:numba:tests/test_lazy_imports.py: b17 5p/0s -> t31 12p/0s
+NEW_JOB t:native:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.18s
+NEW_JOB t:numba:tests/test_fork_resolution.py rc=0 :: 3 passed in 1.15s
+COUNT t:native:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:numba:tests/test_circuit_bulk.py: b17 402p/0s -> t31 410p/0s
+COUNT t:native:tests/test_native.py: b17 99p/36s -> t31 101p/36s
+COUNT t:numba:tests/test_native.py: b17 58p/77s -> t31 58p/79s
+COUNT t:native:tests/test_native_dem_args.py: b17 34p/0s -> t31 42p/0s
+COUNT t:numba:tests/test_native_dem_args.py: b17 0p/34s -> t31 0p/42s
+NEW_JOB t:native:shepherd/tests/test_timing_budget.py rc=0 :: 3 passed in 0.01s
+NEW_JOB t:numba:shepherd/tests/test_timing_budget.py rc=0 :: 3 passed in 0.01s
+COUNT t:native:tests/test_audit_restored.py: b17 27p/0s -> t31 35p/0s
+COUNT t:numba:tests/test_audit_restored.py: b17 27p/0s -> t31 35p/0s
+COUNT t:numba:tests/test_frame_events.py: b17 53p/16s -> t31 53p/18s
+COUNT t:numba:tests/test_tableau_runner.py: b17 281p/0s -> t31 281p/5s
+COUNT t:native:tests/test_tableau_runner.py: b17 281p/0s -> t31 286p/0s
+COUNT t:native:tests/test_frame_events.py: b17 69p/0s -> t31 71p/0s

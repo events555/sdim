@@ -151,6 +151,23 @@ def _try(fn):
     except Exception as e:
         return ["raise", type(e).__name__, str(e)]
 
+def _parallel(fn, count, mask):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    ready = Barrier(count)
+
+    def call(_):
+        ready.wait(timeout=30)
+        try:
+            return fn()
+        except Exception as e:
+            return ["raise", type(e).__module__ + "." + type(e).__qualname__, mask(str(e))]
+
+    # The scheduler assigns global draws to callers. Keep every result, including
+    # duplicates and exceptions, and compare the RNGs only after everyone joins.
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        return sorted(pool.map(call, range(count)), key=pickle.dumps)
+
 def _tab(t):
     out = [type(t).__name__, t.num_qudits, t.dimension]
     for f in ("phase_vector", "z_block", "x_block", "destab_phase_vector", "destab_z_block", "destab_x_block"):
@@ -235,7 +252,12 @@ def render(step):
                 extra[k] = v
         if extra:
             parts.append("**" + lit(extra))
-        src = f"_ = {obj}.{method}({', '.join(parts)})"
+        expr = f"{obj}.{method}({', '.join(parts)})"
+        if isinstance(post, list) and post[0] == "threads":
+            if method.startswith("iter_"):
+                expr = f"list({expr})"
+            return f"_ = _parallel(lambda: {expr}, {post[1]}, _ctx.mask)", f"threads:{method}"
+        src = f"_ = {expr}"
         if post == "list":
             src += "; _ = list(_)"
         elif post == "next":
@@ -349,7 +371,7 @@ def execute(case, ctx, ns=None):
     import warnings
     import numpy as np  # noqa: F401
     if ns is None:
-        ns = {"__name__": "__fuzz__"}
+        ns = {"__name__": "__fuzz__", "_ctx": ctx}
         exec(PRELUDE, ns)
     recs = []
     for step in case["steps"]:
@@ -368,9 +390,9 @@ def execute(case, ctx, ns=None):
                 else:
                     rec["r"] = ["raise", "builtins.NameError", ctx.mask(str(e))]
             except Exception as e:  # noqa: BLE001
-                rec["r"] = ["raise", type(e).__module__ + "." + type(e).__qualname__, ctx.mask(str(e))[:3000]]
+                rec["r"] = ["raise", type(e).__module__ + "." + type(e).__qualname__, ctx.mask(str(e))]
             except BaseException as e:  # noqa: BLE001  (SystemExit etc. raised by the library)
-                rec["r"] = ["raise-base", type(e).__module__ + "." + type(e).__qualname__, ctx.mask(str(e))[:3000]]
+                rec["r"] = ["raise-base", type(e).__module__ + "." + type(e).__qualname__, ctx.mask(str(e))]
         ns["_"] = None
         rec["rng"] = rng_digest()
         if caught:

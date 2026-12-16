@@ -84,19 +84,21 @@ files), so nothing was compiled under the shim.
 Queues q-t31n (29 native jobs: stress, race, the six files t29-t31 change or that test the fork locks, and the 21 DEM
 files on the walk/sampler paths) and q-t31p (10 numba jobs: stress, race, lazy_imports, jit_modes, circuit_bulk,
 dem_robustness, frame_cache_threads, fork_resolution, dem_fired, dem_sampler_compiled) from 04:54, compared file by
-file with the x86_64 t31 sweep (val/t31, `compare_tests.py`) at 05:13 (native 27 of 29 jobs, numba 9 of 10):
+file with the x86_64 t31 sweep (val/t31, `compare_tests.py`) after both queues finished (T31-DONE 05:19:54, wall
+1675 s; all 29 native and 10 numba jobs):
 
 | run | files | aarch64 passed / failed / skipped | x86_64, same files |
 | --- | --- | --- | --- |
-| native tests/ | 19 | 1772 / 1 / 42 | 1779 / 0 / 36 |
+| native tests/ | 21 | 2067 / 1 / 42 | 2074 / 0 / 36 |
 | native shepherd/tests | 6 | 227 / 1 / 2 | 228 / 0 / 2 |
-| numba tests/ | 7 | 662 / 1 / 1 | 663 / 0 / 1 |
+| numba tests/ | 8 | 678 / 2 / 1 | 680 / 0 / 1 |
 | stress, race | 2 + 2 | all rc=0; stress 320 checks, 0 mismatches, 0 errors; race 6 passed per mode | - |
 
-Every difference is a known one: `test_dem_fired` replay_of_one_shot (native and numba) and shepherd `test_edges`
-[lines-65537] from the timing list (as on t26 and t27), and the 6 stim-only skips of `test_dem_table_sampler`.
-`test_lazy_imports.py` passes in the pinned venvs (12 passed, PyMatching installed). Not finished at 05:13: native
-`test_dem_fault_count` and `test_dem_sparse`, numba `test_jit_modes` (1436 s on t26).
+Every difference is a known one: `test_dem_fired` replay_of_one_shot (native and numba), shepherd `test_edges`
+[lines-65537] and numba `test_jit_modes` read_only_install (its `python -m sdim.precompile --dimensions 5
+--processes 1` subprocess hits the test's 600 s `subprocess.TimeoutExpired` under emulation) from the timing list (as
+on t26 and t27), and the 6 stim-only skips of `test_dem_table_sampler`. `test_lazy_imports.py` passes in the pinned
+venvs (12 passed, PyMatching installed).
 
 ## t32 (833185b): pure-Python delta, tested as an overlay
 
@@ -127,5 +129,6 @@ wall-clock bounds; stress and race are clean. For t32, `test_api_hygiene`, `test
 `test_audit_restored` (with the new test) pass with t32's `dem_legacy.py` in both modes as on x86_64 (apart from the
 stim skip). Not proven here: q=7 and q=65537 on t31 (running; see the report), the files outside the
 t31 queues on t31 itself (they ran clean on t26, and the t27 queue on t27; t27 and t31 share every pure module except
-`_lazy_jit.py`, `circuit.py` and `program.py`), and real-silicon behaviour, which loop C's hosted quick probe on t31
-(run 49543237743, ubuntu-24.04-arm among its legs) covers; its result was not posted at 05:16.
+`_lazy_jit.py`, `circuit.py` and `program.py`), and real-silicon behaviour. For that, loop C's hosted quick probe on t31
+(run 49543237743, read from COORDINATION.md, not re-run here) reports Linux aarch64 (GCC 13.3.0, neon) PASS:
+fingerprints 0 of 1274 keys changed in 3 modes, 1915 passed / 0 failed.

@@ -1,23 +1,27 @@
 """
-fuzz-core driver: randomized differential fuzzing of sdim, OLD (bc3bd5d) against NEW in two modes.
+fuzz-core driver: differential fuzzing of OLD (bc3bd5d) against one or two candidate snapshots.
 
-    python driver.py run --env old=/v-old/bin/python --env native=/v-new/bin/python:SDIM_REQUIRE_NATIVE=1 \
-        --env pure=/v-new/bin/python:SDIM_NO_NATIVE=1 --first 0 --cases 100000 --lanes 2 --out OUT [--minutes M]
+    python driver.py run --env old=/v-old/bin/python --env b12m-native=/v-b12m/bin/python:SDIM_REQUIRE_NATIVE=1 \
+        --env b12m-pure=/v-b12m/bin/python:SDIM_NO_NATIVE=1 --env b17-native=/v-b17/bin/python:SDIM_REQUIRE_NATIVE=1 \
+        --env b17-pure=/v-b17/bin/python:SDIM_NO_NATIVE=1 --first 0 --cases 100000 --lanes 1 --out OUT [--minutes M]
     python driver.py smoke ...           # same, capped at 120 s of fuzzing and 165 s in all (shrinking stops at the deadline)
     python driver.py repro --out OUT ID  # print the reproducer of one finding
-    python driver.py recheck --out OUT --tag T --env native=... --env pure=...
-                                         # re-run OUT/repro/*.py in each env; compare with the stored OLD output
+    python driver.py recheck --out OUT --tag T --env old=... --env b17-native=... --env b17-pure=...
+                                         # re-run OUT/repro/*.py in each env; compare candidate modes with OLD
     python driver.py case SEED...        # print the generated case(s) as Python
+    Add --threads to run, smoke or case to select only shared-Program cases. Mixed smoke runs
+    include one every 20 cases. Regular seeds, including those used by xpickle, are unchanged.
 
 Every case runs in every env (separate processes: one lane = one long-lived worker per env, fed the
 same case sequence; 2 % of the cases restart the lane first, i.e. run in a fresh process).  The
-first env is the reference.  A finding is the first step whose record differs; its signature is
+OLD is the reference.  Candidate modes are also compared within each snapshot. A finding is the first
+step whose record differs; its signature is
 (env class, step label, differing field[, exception types]).  New signatures are shrunk
 (delta debugging over steps, then smaller shot counts and q) in a separate lane and written as a
 standalone reproducer (OUT/repro/SIG.py) with each env's output (OUT/repro/SIG.ENV.txt).  Cases
 marked new_only (gen kind "newapi": bit_packed=, method=, Circuit.building, which OLD lacks) are
-compared between the second and third env only (native~pure); the other newapi cases compare
-bit_packed=True with OLD's samples packed in stim's layout.
+compared native-to-pure within each candidate snapshot; the other newapi cases compare bit_packed=True
+with OLD's samples packed in stim's layout.
 """
 
 from __future__ import annotations
@@ -318,7 +322,7 @@ def repro_script(case, envs_note=""):
         "            _txt = json.dumps(_c)",
         "            print('    -> ok', _txt if len(_txt) < 400 else _txt[:400] + ' ... sha ' + _sha(_txt.encode()))",
         "        except Exception as _e:",
-        "            print('    -> raise', type(_e).__module__ + '.' + type(_e).__qualname__ + ':', _ctx.mask(str(_e))[:800])",
+        "            print('    -> raise', type(_e).__module__ + '.' + type(_e).__qualname__ + ':', _ctx.mask(str(_e)))",
         "    if _buf.getvalue():",
         "        print('    stdout', repr(_ctx.mask(_buf.getvalue())[:300]))",
         "    for _w in _caught:",
@@ -397,7 +401,21 @@ class Fuzzer:
     def __init__(self, args):
         self.args = args
         self.envs = [parse_env(e) for e in args.env]
+        names = {env[0] for env in self.envs}
+        if self.envs[0][0] != "old" or len(self.envs) not in (3, 5) or len(names) != len(self.envs):
+            raise ValueError("use old + one or two <tag>-native/<tag>-pure pairs")
+        self.pairs = {}
+        for name in names:
+            if name.endswith("-native"):
+                tag = name[:-7]
+                pure = f"{tag}-pure"
+                if pure not in names:
+                    raise ValueError(f"{name} has no matching {pure}")
+                self.pairs[tag] = (name, pure)
+        if len(self.pairs) != (len(self.envs) - 1) // 2:
+            raise ValueError("candidate environments must be complete -native/-pure pairs")
         self.ref = self.envs[0][0]
+        self.coverage_env = next(env[0] for env in reversed(self.envs) if env[0].endswith("-native"))
         self.out = os.path.abspath(args.out)
         os.makedirs(os.path.join(self.out, "repro"), exist_ok=True)
         os.makedirs(os.path.join(self.out, "cases"), exist_ok=True)
@@ -436,7 +454,8 @@ class Fuzzer:
             if self.stop_at and time.time() > self.stop_at:
                 break
             try:
-                case = gen.make_case(seed)
+                shared = self.args.threads or (self.args.mode == "smoke" and (seed - self.args.first) % 20 == 0)
+                case = gen.make_case(seed, "threads" if shared else None)
             except Exception as e:  # noqa: BLE001
                 self.note(f"lane {k} seed {seed}: generator error {e!r}")
                 continue
@@ -458,26 +477,34 @@ class Fuzzer:
         new_only = bool(case.get("new_only"))
         with self.lock:
             self.done += 1
-            self.cov.add(case, res[self.envs[1][0]] if new_only else ref)
+            self.cov.add(case, res[self.coverage_env] if new_only else ref)
             for name, r in res.items():
                 self.counts[f"{name}:{r.get('status')}"] += 1
+                if case["kind"] == "threads" and r["status"] == ref["status"] == "ok":
+                    self.check_threads(case, name, r["recs"], ref["recs"])
             self.caselog.write(json.dumps([case["seed"], case["kind"], len(case["steps"]),
                                            {n: r.get("t", r.get("status")) for n, r in res.items()}]) + "\n")
         diffs = {}
-        if ref.get("status") == "timeout" and not new_only:
-            return
-        for name, _, _ in ([] if new_only else self.envs[1:]):
-            d = diff_records(ref, res[name])
-            if d:
-                if d[1] == "status:ok->timeout":
-                    # A timeout is a finding only when the reference finished; re-check it later.
-                    pass
-                diffs[name] = d
-        names = [n for n, _, _ in self.envs[1:]]
-        if len(names) == 2 and res[names[0]].get("status") == "ok" and res[names[1]].get("status") == "ok":
-            d = diff_records(res[names[0]], res[names[1]])
-            if d and not diffs:
-                diffs[f"{names[0]}~{names[1]}"] = d
+        if new_only or ref.get("status") != "timeout":
+            for name, _, _ in ([] if new_only else self.envs[1:]):
+                d = diff_records(ref, res[name])
+                if d:
+                    if d[1] == "status:ok->timeout":
+                        self.counts[f"{name}:pending_timeout"] += 1
+                        continue
+                    diffs[name] = d
+        for native, pure in self.pairs.values():
+            if res[native].get("status") == res[pure].get("status") == "ok":
+                d = diff_records(res[native], res[pure])
+                if d:
+                    diffs[f"{native}~{pure}"] = d
+        for mode in ("native", "pure"):
+            versions = [name for name, _, _ in self.envs if name.endswith("-" + mode)]
+            for older, newer in zip(versions, versions[1:]):
+                if res[older].get("status") == res[newer].get("status") == "ok":
+                    d = diff_records(res[older], res[newer])
+                    if d:
+                        diffs[f"{older}~{newer}"] = d
         if not diffs:
             return
         for name, d in diffs.items():
@@ -499,6 +526,31 @@ class Fuzzer:
                     f["envs"].append(cls)
                     if f["status"] not in ("new",):
                         f.setdefault("late_envs", []).append(cls)
+
+    def check_threads(self, case, name, recs, old):
+        """Check each batch against its own serial run and compare serial controls with OLD."""
+        for i, step in enumerate(case["steps"]):
+            if step[0] != "call" or not isinstance(step[6], list) or step[6][0] != "threads":
+                continue
+            # k_threads emits serial calls, result multiset, state, reseed, batch, state.
+            serial, state = recs[i - 3], recs[i - 2]
+            old_serial, old_state = old[i - 3], old[i - 2]
+            serial_rng, old_serial_rng = recs[i - 4], old[i - 4]
+            self.counts[f"{name}:batches"] += 1
+            self.counts[f"{name}:thread_calls"] += step[6][1]
+            checks = {
+                "control": (serial["r"][0] == state["r"][0] == old_serial["r"][0] == old_state["r"][0] == "ok"
+                            and serial["r"] == old_serial["r"]
+                            and state["r"] == old_state["r"]),
+                "serial_rng": serial_rng["rng"] == old_serial_rng["rng"],
+                "result": recs[i]["r"] == serial["r"],
+                "rng": recs[i]["rng"] == serial_rng["rng"],
+                "state": recs[i + 1]["r"] == state["r"],
+            }
+            for field, same in checks.items():
+                if not same:
+                    self.counts[f"{name}:serial_diff:{field}"] += 1
+                    self.note(f"serial diff: {name} seed={case['seed']} step={i} {step[3]} field={field}")
 
     def shrink_loop(self):
         lane = None
@@ -568,6 +620,7 @@ class Fuzzer:
         self.note(f"shrunk {f['id']} {len(case['steps'])} -> {len(steps)} steps")
 
     def write_repro(self, f, case, lane, env_names):
+        lane.stop()
         path = os.path.join(self.out, "repro", f"{f['id']}.py")
         with open(path, "w") as fh:
             fh.write(repro_script(case, f"signature: {f['sig']}"))
@@ -578,7 +631,7 @@ class Fuzzer:
             outs[name] = run_repro(path, python, extra, self.tmp)
             with open(os.path.join(self.out, "repro", f"{f['id']}.{name}.txt"), "w") as fh:
                 fh.write(outs[name])
-        base = self.envs[1][0] if case.get("new_only") else self.ref
+        base = self.coverage_env if case.get("new_only") else self.ref
         f["repro_differs"] = {n: outs[n] != outs[base] for n in env_names[1:] if n != base}
 
     def save_findings(self):
@@ -618,6 +671,9 @@ class Fuzzer:
         self.save_findings()
         self.note(f"finished: {self.done} cases, {len(self.findings)} signatures, {time.time() - t0:.0f} s")
         print(f"cases {self.done}  signatures {len(self.findings)}  out {self.out}")
+        if self.cov.kinds["threads"]:
+            print("shared Program vs OLD serial:", {k: v for k, v in self.counts.items()
+                                                    if "serial_diff" in k or k.endswith((":thread_calls", ":batches"))})
         for f in self.findings.values():
             print(f"  {f['id']} x{f['count']} {f['envs']} {f['status']} {f['sig']}")
 
@@ -630,6 +686,12 @@ def recheck(args):
     ID.py from ID.case.json with the current harness first (new masks, new canon).
     """
     envs = [parse_env(e) for e in args.env]
+    env_names = {name for name, _, _ in envs}
+    pairs = {name: (name, name[:-7] + "-pure") for name, _, _ in envs
+             if name.endswith("-native") and name[:-7] + "-pure" in env_names}
+    version_pairs = [(a, b) for mode in ("native", "pure")
+                     for a, b in zip([n for n, _, _ in envs if n.endswith("-" + mode)],
+                                     [n for n, _, _ in envs if n.endswith("-" + mode)][1:])]
     tag = args.tag or "recheck"
     paths = []
     for x in (args.rest or [os.path.join(args.out, "repro")]):
@@ -645,26 +707,28 @@ def recheck(args):
             with open(path, "w") as fh:
                 fh.write(repro_script(json.load(open(stem + ".case.json")), note))
         if os.path.exists(stem + ".case.json") and json.load(open(stem + ".case.json")).get("new_only"):
-            # API that OLD lacks: compare every env with native (fresh if given, else the stored output).
+            # API that OLD lacks: compare native and pure for each candidate snapshot.
             outs = {}
             for name, python, extra in envs:
                 outs[name] = run_repro(path, python, extra, tmp)
                 with open(f"{stem}.{tag}-{name}.txt", "w") as fh:
                     fh.write(outs[name])
-            ref = outs.get("native")
-            if ref is None and os.path.exists(stem + ".native.txt"):
-                ref = open(stem + ".native.txt").read()
             row = ["new-only"]
-            for name, out in outs.items():
-                if name not in ("old", "native"):
-                    bad += out != ref
-                    row.append(f"{name}={'same-as-native' if out == ref else 'DIFFERS'}")
+            for native, pure in pairs.values():
+                differs = outs[native] != outs[pure]
+                bad += differs
+                row.append(f"{native}~{pure}={'DIFFERS' if differs else 'same'}")
+            for older, newer in version_pairs:
+                differs = outs[older] != outs[newer]
+                bad += differs
+                row.append(f"{older}~{newer}={'DIFFERS' if differs else 'same'}")
             print(os.path.basename(stem), " ".join(row), flush=True)
             continue
         stored = open(stem + ".old.txt").read() if os.path.exists(stem + ".old.txt") and not args.regen else None
-        ref, row = stored, []
+        ref, row, outs = stored, [], {}
         for k, (name, python, extra) in enumerate(envs):
             out = run_repro(path, python, extra, tmp)
+            outs[name] = out
             with open(f"{stem}.{tag}-{name}.txt", "w") as fh:
                 fh.write(out)
             if k == 0 and name == "old":
@@ -682,8 +746,16 @@ def recheck(args):
             same = out == ref
             bad += not same
             row.append(f"{name}={'same-as-old' if same else 'DIFFERS'}")
+        for native, pure in pairs.values():
+            differs = outs[native] != outs[pure]
+            bad += differs
+            row.append(f"{native}~{pure}={'DIFFERS' if differs else 'same'}")
+        for older, newer in version_pairs:
+            differs = outs[older] != outs[newer]
+            bad += differs
+            row.append(f"{older}~{newer}={'DIFFERS' if differs else 'same'}")
         print(os.path.basename(stem), " ".join(row), flush=True)
-    print(f"{len(paths)} reproducers, {bad} env results differ from OLD")
+    print(f"{len(paths)} reproducers, {bad} comparison differences")
 
 
 def main():
@@ -692,7 +764,8 @@ def main():
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--first", type=int, default=0)
     ap.add_argument("--cases", type=int, default=1000)
-    ap.add_argument("--lanes", type=int, default=2)
+    ap.add_argument("--lanes", type=int, choices=(1, 2), default=1)
+    ap.add_argument("--threads", action="store_true", help="only shared-Program cases (no seed keyword)")
     ap.add_argument("--minutes", type=float, default=0)
     ap.add_argument("--shrink-budget", type=int, default=150)
     ap.add_argument("--no-wait-shrink", action="store_true")
@@ -704,7 +777,7 @@ def main():
     args = ap.parse_args()
     if args.mode == "case":
         for s in args.rest:
-            c = gen.make_case(int(s))
+            c = gen.make_case(int(s), "threads" if args.threads else None)
             print(json.dumps(c))
             for src, label in interp.render_case(c):
                 print("   ", src)

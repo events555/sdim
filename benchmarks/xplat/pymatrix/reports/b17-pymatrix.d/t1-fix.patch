@@ -1,0 +1,35 @@
+diff --git a/tests/test_dem_robustness.py b/tests/test_dem_robustness.py
+index 68f4037..f1aa1cb 100644
+--- a/tests/test_dem_robustness.py
++++ b/tests/test_dem_robustness.py
+@@ -407 +407 @@ def test_bytecode_scan_matches_dis():
+-def test_bytecode_scan_is_a_small_part_of_the_symbolic_call():
++def test_bytecode_scan_is_a_small_part_of_the_symbolic_call(monkeypatch):
+@@ -411 +411,11 @@ def test_bytecode_scan_is_a_small_part_of_the_symbolic_call():
+-    scan, total = [], []
++    scan_times = []
++    original_scan = dem_module._is_straight_line_arithmetic
++
++    def timed_scan(fn):
++        start = cpu_clock()
++        result = original_scan(fn)
++        scan_times.append(cpu_clock() - start)
++        return result
++
++    monkeypatch.setattr(dem_module, "_is_straight_line_arithmetic", timed_scan)
++    ratios = []
+@@ -413,6 +423,5 @@ def test_bytecode_scan_is_a_small_part_of_the_symbolic_call():
+-        for f, times in ((lambda: dem_module._is_straight_line_arithmetic(fn), scan),
+-                         (lambda: dem_module._symbolic_coefficients(fn, n, 1000003, {}), total)):
+-            # CPU time: under load a call longer than a scheduler time slice also waits for a core.
+-            t = cpu_clock()
+-            f()
+-            times.append(cpu_clock() - t)
++        start = cpu_clock()
++        dem_module._symbolic_coefficients(fn, n, 1000003, {})
++        total = cpu_clock() - start
++        assert len(scan_times) == len(ratios) + 1
++        ratios.append(scan_times[-1] / total)
+@@ -420 +429 @@ def test_bytecode_scan_is_a_small_part_of_the_symbolic_call():
+-    assert min(scan) / min(total) < 0.4, (min(scan), min(total))
++    assert min(ratios) < 0.4, ratios
