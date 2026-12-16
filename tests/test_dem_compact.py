@@ -671,6 +671,41 @@ def test_is_prime_is_exact():
     assert _is_prime(3.0) and not _is_prime(4.0) and not _is_prime(3.5) and not _is_prime("7")
 
 
+def test_is_prime_lives_in_a_private_module_that_sdim_dem_reexports():
+    """`sdim.dem._is_prime` is `sdim._dem_primality._is_prime`, which imports neither sdim.dem nor NumPy."""
+    import os
+    import subprocess
+    import sys
+    import sdim
+    from sdim import _dem_primality, dem
+    assert dem._is_prime is _dem_primality._is_prime
+    code = ("import sys\n"
+            "import sdim._dem_primality as p\n"
+            "assert 'sdim.dem' not in sys.modules and 'numpy' not in sys.modules, sorted(sys.modules)\n"
+            "import sdim.dem\n"
+            "from sdim.dem import _is_prime\n"
+            "assert _is_prime is p._is_prime and sdim.dem._is_prime(2 ** 89 - 1)\n")
+    env = {**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(sdim.__file__))}
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, env=env)
+    assert result.returncode == 0, result.stderr
+
+
+def test_jacobi_symbol_and_strong_lucas_test():
+    """The Jacobi symbol agrees with Euler's criterion at odd primes; the strong Lucas test (the half of
+    Baillie-PSW that `_is_prime` uses above the exact Miller-Rabin bound) passes primes and rejects
+    squares and the composites around them."""
+    from sdim._dem_primality import _jacobi, _strong_lucas_probable_prime
+    for p in (3, 5, 7, 11, 13, 101, 1009):
+        for a in range(-2 * p, 2 * p):
+            euler = pow(a, (p - 1) // 2, p)
+            assert _jacobi(a, p) == (0 if a % p == 0 else 1 if euler == 1 else -1), (a, p)
+    assert _jacobi(2, 15) == 1 and _jacobi(7, 15) == -1 and _jacobi(5, 15) == 0
+    for p in (43, 47, 1000003, 2 ** 61 - 1, 2 ** 89 - 1, 2 ** 127 - 1):
+        assert _strong_lucas_probable_prime(p), p
+    for c in (43 * 47, 1000003 ** 2, 49 * 49 * 49, (2 ** 61 - 1) * (2 ** 31 - 1), 2 ** 67 - 1):
+        assert not _strong_lucas_probable_prime(c), c
+
+
 _LARGE_DIMENSION_SCRIPT = r"""
 import sys
 from sdim.dem import DetectorErrorModel, ErrorMechanism, _is_prime

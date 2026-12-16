@@ -617,19 +617,28 @@ struct Edges {
     int64_t dropped = 0;
 };
 
-// shepherd's _merged_edge_keys, _split_hyperedges and _pair_edges on the distinct lines.
-// With `distinct` false, equal lines on one or two detectors share a key, numbered in order of
-// first appearance, with their probabilities merged in line order (as `_merged_edge_keys`).
-Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyper_mode, double min_q, Edges& out,
-                      bool distinct = true) {
+struct EdgeKeys {
+    std::vector<int64_t> rep;  // representative line of each key, in first-appearance order
+    std::vector<double> merged;
+    std::vector<int64_t> hyper;
+
+    Status merge(int64_t g, double p) {
+        const double a = merged[g];
+        if (!(0.0 <= a && a <= 1.0) || !(0.0 <= p && p <= 1.0)) return kRefuse;
+        const double r = merge_certified(a, p);
+        if (r != r) return kRefuse;
+        merged[g] = r;
+        return kOk;
+    }
+};
+
+// _merged_edge_keys. For generator lines, merge equal keys in line order.
+Status collect_edge_keys(const Lines& L, int64_t d, int64_t nd, bool distinct, EdgeKeys& keys) {
     const int64_t n_lines = L.count();
     const int64_t* lptr = L.ptr.data();
     const int64_t* ltgt = L.tgt.data();
     const int64_t* lval = L.val.data();
-    // _merged_edge_keys. The lines are distinct, so each line on one or two detectors is its own key.
-    std::vector<int64_t> rep;
-    std::vector<double> merged;
-    std::vector<int64_t> hyper;
+    auto& rep = keys.rep;
     std::size_t size = 16;
     if (!distinct)
         while (size < 2 * static_cast<std::size_t>(n_lines)) size <<= 1;
@@ -645,7 +654,7 @@ Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyp
         }
         if (n_det == 0) continue;
         if (n_det > 2) {
-            hyper.push_back(line);
+            keys.hyper.push_back(line);
             continue;
         }
         if (!distinct) {
@@ -660,11 +669,7 @@ Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyp
                 for (int64_t e = 0; same && e < len; ++e)
                     same = ltgt[c + e] == ltgt[start + e] && lval[c + e] == lval[start + e];
                 if (same) {
-                    const double a = merged[g], p = L.prob[line];
-                    if (!(0.0 <= a && a <= 1.0) || !(0.0 <= p && p <= 1.0)) return kRefuse;
-                    const double r = merge_certified(a, p);
-                    if (r != r) return kRefuse;
-                    merged[g] = r;
+                    if (keys.merge(g, L.prob[line]) != kOk) return kRefuse;
                     break;
                 }
             }
@@ -672,10 +677,45 @@ Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyp
             slot[s] = static_cast<int64_t>(rep.size());
         }
         rep.push_back(line);
-        merged.push_back(L.prob[line]);
+        keys.merged.push_back(L.prob[line]);
     }
+    return kOk;
+}
+
+// A key can cancel the leading detector only if all its detectors are still nonzero.
+bool subtract_edge_key(const Lines& L, int64_t line, int64_t d, int64_t nd, const std::vector<int64_t>& dets,
+                       int64_t first, int64_t* row, int64_t width) {
+    const auto m = static_cast<int64_t>(dets.size());
+    int64_t coef_first = 0;
+    for (int64_t e = L.ptr[line]; e < L.ptr[line + 1]; ++e) {
+        const int64_t t = L.tgt[e];
+        if (t >= nd) continue;
+        const auto u = std::find(dets.begin(), dets.end(), t) - dets.begin();
+        if (u == m || row[u] == 0) return false;
+        if (u == first) coef_first = L.val[e];
+    }
+    const int64_t c = (row[first] * mod_inverse(coef_first, d)) % d;
+    int64_t* next = row + width;
+    for (int64_t u = 0; u < width; ++u) next[u] = row[u];
+    for (int64_t e = L.ptr[line]; e < L.ptr[line + 1]; ++e) {
+        const int64_t t = L.tgt[e];
+        const int64_t u = t < nd ? std::find(dets.begin(), dets.end(), t) - dets.begin() : m + t - nd;
+        int64_t r = next[u] - (c * L.val[e]) % d;
+        if (r < 0) r += d;
+        next[u] = r;
+    }
+    return true;
+}
+
+Status split_hyperedges(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyper_mode, EdgeKeys& keys,
+                        int64_t& dropped_count) {
+    const int64_t* lptr = L.ptr.data();
+    const int64_t* ltgt = L.tgt.data();
+    const int64_t* lval = L.val.data();
+    const auto& rep = keys.rep;
+    const auto& hyper = keys.hyper;
     const auto n_keys = static_cast<int64_t>(rep.size());
-    out.dropped = static_cast<int64_t>(hyper.size());
+    dropped_count = static_cast<int64_t>(hyper.size());
     if (!hyper.empty() && hyper_mode != 1) {
         // _split_hyperedges: the keys of each detector, in key order.
         std::vector<int64_t> adj_ptr(static_cast<std::size_t>(nd + 1), 0);
@@ -716,25 +756,14 @@ Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyp
             while (depth >= 0) {
                 int64_t* row = vecs.data() + depth * width;
                 if (pos[depth] < 0) {
-                    int64_t first = -1;
-                    for (int64_t u = 0; u < m; ++u) {
-                        if (row[u] != 0) {
-                            first = u;
-                            break;
-                        }
+                    int64_t first = 0;
+                    while (first < width && row[first] == 0) ++first;
+                    if (first == width) {
+                        found = true;
+                        break;
                     }
-                    if (first < 0) {
-                        bool zero = true;
-                        for (int64_t u = m; u < width; ++u) {
-                            if (row[u] != 0) {
-                                zero = false;
-                                break;
-                            }
-                        }
-                        if (zero) {
-                            found = true;
-                            break;
-                        }
+                    if (first >= m) {
+                        // Only observables remain: this split cannot match the hyperedge.
                         --depth;
                         continue;
                     }
@@ -747,42 +776,7 @@ Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyp
                 while (pos[depth] < stop) {
                     const int64_t g = adj[pos[depth]];
                     ++pos[depth];
-                    const int64_t line = rep[g];
-                    bool inside = true;
-                    int64_t coef_first = 0;
-                    for (int64_t e = lptr[line]; e < lptr[line + 1]; ++e) {
-                        const int64_t t = ltgt[e];
-                        if (t >= nd) continue;
-                        int64_t u = -1;
-                        for (int64_t w = 0; w < m; ++w) {
-                            if (dets[w] == t) {
-                                u = w;
-                                break;
-                            }
-                        }
-                        if (u < 0 || row[u] == 0) {
-                            inside = false;
-                            break;
-                        }
-                        if (u == first) coef_first = lval[e];
-                    }
-                    if (!inside) continue;
-                    const int64_t c = (row[first] * mod_inverse(coef_first, d)) % d;
-                    int64_t* next = row + width;
-                    for (int64_t u = 0; u < width; ++u) next[u] = row[u];
-                    for (int64_t e = lptr[line]; e < lptr[line + 1]; ++e) {
-                        const int64_t t = ltgt[e];
-                        int64_t u;
-                        if (t < nd) {
-                            u = 0;
-                            while (dets[u] != t) ++u;
-                        } else {
-                            u = m + t - nd;
-                        }
-                        int64_t r = next[u] - (c * lval[e]) % d;
-                        if (r < 0) r += d;
-                        next[u] = r;
-                    }
+                    if (!subtract_edge_key(L, rep[g], d, nd, dets, first, row, width)) continue;
                     chosen[depth] = g;
                     pos[depth + 1] = -1;
                     ++depth;
@@ -797,18 +791,23 @@ Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyp
                 continue;
             }
             const double p = L.prob[h];
-            for (int64_t level = 0; level < depth; ++level) {
-                const int64_t g = chosen[level];
-                const double a = merged[g];
-                if (!(0.0 <= a && a <= 1.0) || !(0.0 <= p && p <= 1.0)) return kRefuse;
-                const double r = merge_certified(a, p);
-                if (r != r) return kRefuse;
-                merged[g] = r;
-            }
+            for (int64_t level = 0; level < depth; ++level)
+                if (keys.merge(chosen[level], p) != kOk) return kRefuse;
         }
-        out.dropped = dropped;
+        dropped_count = dropped;
     }
-    // _pair_edges, over the keys sorted by (pair_u, pair_v, key).
+    return kOk;
+}
+
+// _pair_edges, over the keys sorted by (pair_u, pair_v, key).
+void append_pair_edges(const Lines& L, const EdgeKeys& keys, int64_t d, int64_t nd, int64_t no, double min_q,
+                       Edges& out) {
+    const int64_t* lptr = L.ptr.data();
+    const int64_t* ltgt = L.tgt.data();
+    const int64_t* lval = L.val.data();
+    const auto& rep = keys.rep;
+    const auto& merged = keys.merged;
+    const auto n_keys = static_cast<int64_t>(rep.size());
     std::vector<int64_t> pair_u(static_cast<std::size_t>(n_keys)), pair_v(static_cast<std::size_t>(n_keys));
     for (int64_t g = 0; g < n_keys; ++g) {
         const int64_t first = lptr[rep[g]];
@@ -860,6 +859,14 @@ Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyp
         out.cv.push_back(cv);
         i = j;
     }
+}
+
+Status edges_of_lines(const Lines& L, int64_t d, int64_t nd, int64_t no, int hyper_mode, double min_q, Edges& out,
+                      bool distinct = true) {
+    EdgeKeys keys;
+    if (collect_edge_keys(L, d, nd, distinct, keys) != kOk) return kRefuse;
+    if (split_hyperedges(L, d, nd, no, hyper_mode, keys, out.dropped) != kOk) return kRefuse;
+    append_pair_edges(L, keys, d, nd, no, min_q, out);
     return kOk;
 }
 

@@ -148,6 +148,21 @@ environment = { SDIM_REQUIRE_NATIVE = "1", MACOSX_DEPLOYMENT_TARGET = "10.15" }
 # here, has the Redistributable that comes with the runner's Visual Studio.
 repair-wheel-command = 'delvewheel repair --add-path C:\Windows\System32 -w {dest_dir} -v {wheel}'
 
+[tool.ruff.lint]
+select = ["E4", "E7", "E9"]
+
+# Keep existing exceptions local to the affected modules.
+[tool.ruff.lint.per-file-ignores]
+"sdim/_geometric.py" = ["E741"]
+"sdim/circuit_io.py" = ["E714"]
+"sdim/dem.py" = ["E741"]
+"sdim/dem_legacy.py" = ["E711"]
+"sdim/diophantine.py" = ["E741"]
+"sdim/program.py" = ["E402"]
+"shepherd/src/shepherd/analysis.py" = ["E731"]
+"shepherd/src/shepherd/decoders/union_find.py" = ["E741"]
+"shepherd/src/shepherd/studies.py" = ["E731"]
+
 [tool.pytest.ini_options]
 # Only sdim's tests. shepherd/ is a separate project with its own tests and pytest settings;
 # run them from inside shepherd/.

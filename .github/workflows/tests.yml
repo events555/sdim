@@ -16,6 +16,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install ruff==0.17.7
+      - run: ruff check sdim shepherd/src
+
   test:
     runs-on: ubuntu-latest
     # The runner has a C++ compiler, so the install builds the extension sdim._native. The build

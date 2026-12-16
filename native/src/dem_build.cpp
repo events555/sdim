@@ -199,6 +199,259 @@ struct MechScratch {
     void trim() { trim_vectors(kScratchBound, code, ir, q0, q1, rank, scaled, lo, hi, keep, solo, ones, first, next, tail); }
 };
 
+// The probe layout of dem_mechanisms' n gates (probe_start, ptr and val): false for anything but
+// non-empty probe ranges, ordered pointers and values in 1 .. d - 1.
+bool probe_layout_ok(Py_ssize_t n, int64_t d, const int64_t* start, const int64_t* ptr, const int64_t* val,
+                     int64_t n_probes, int64_t n_entries) {
+    if (start[0] != 0 || start[n] != n_probes || ptr[0] != 0 || ptr[n_probes] > n_entries) return false;
+    for (Py_ssize_t i = 0; i < n; ++i)
+        if (start[i + 1] <= start[i]) return false;
+    for (int64_t k = 0; k < n_probes; ++k)
+        if (ptr[k + 1] < ptr[k]) return false;
+    for (int64_t e = 0; e < ptr[n_probes]; ++e)
+        if (val[e] <= 0 || val[e] >= d) return false;
+    return true;
+}
+
+// The source names, written out by hand: PyUnicode_FromFormat costs more than the rest of a
+// mechanism.
+void put_int(char*& at, int64_t v) {
+    char digits[24];
+    int k = 0;
+    const bool negative = v < 0;
+    uint64_t u = negative ? 0 - static_cast<uint64_t>(v) : static_cast<uint64_t>(v);
+    do {
+        digits[k++] = static_cast<char>('0' + u % 10);
+        u /= 10;
+    } while (u != 0);
+    if (negative) *at++ = '-';
+    while (k > 0) *at++ = digits[--k];
+}
+
+void put_text(char*& at, const char* text, Py_ssize_t size) {
+    for (Py_ssize_t k = 0; k < size; ++k) *at++ = text[k];
+}
+
+// The ASCII text of a class name or channel (nullptr for anything else).
+const char* ascii_chars(PyObject* text, Py_ssize_t& size) {
+    if (!PyUnicode_IS_ASCII(text)) return nullptr;
+    size = PyUnicode_GET_LENGTH(text);
+    return reinterpret_cast<const char*>(PyUnicode_DATA(text));
+}
+
+// "N1[text]@ir:q0" or "N2[text]@ir:q0,q1" ("[text]" left out for a null text, of at most 64 ASCII
+// characters otherwise).
+nb::object source_name(bool two, PyObject* text, int64_t ir, int64_t q0, int64_t q1) {
+    char buffer[160];
+    char* at = buffer;
+    put_text(at, two ? "N2" : "N1", 2);
+    if (text != nullptr) {
+        Py_ssize_t size = 0;
+        const char* chars = ascii_chars(text, size);
+        *at++ = '[';
+        put_text(at, chars, size);
+        *at++ = ']';
+    }
+    *at++ = '@';
+    put_int(at, ir);
+    put_text(at, ":q", 2);
+    put_int(at, q0);
+    if (two) {
+        put_text(at, ",q", 2);
+        put_int(at, q1);
+    }
+    PyObject* s = PyUnicode_FromKindAndData(PyUnicode_1BYTE_KIND, buffer, at - buffer);
+    if (s == nullptr) throw nb::python_error();
+    return nb::steal(s);
+}
+
+// The largest of the first n_used targets (-1 for none), or false for a negative target.
+bool max_target_of(const int64_t* tgt, int64_t n_used, int64_t& max_target) {
+    max_target = -1;
+    for (int64_t e = 0; e < n_used; ++e) {
+        if (tgt[e] < 0) return false;
+        if (tgt[e] > max_target) max_target = tgt[e];
+    }
+    return true;
+}
+
+// One int object per target, made on first use and shared by every generator.
+class TargetInts {
+public:
+    explicit TargetInts(int64_t max_target) : ints_(static_cast<std::size_t>(max_target + 1)) {}
+    PyObject* get(int64_t t) {
+        nb::object& v = ints_[static_cast<std::size_t>(t)];
+        if (!v.is_valid()) {
+            v = nb::steal(PyLong_FromLongLong(t));
+            if (!v.is_valid()) throw nb::python_error();
+        }
+        return v.ptr();
+    }
+
+private:
+    std::vector<nb::object> ints_;
+};
+
+// The generator {tgt[e]: values[e] for e in lo .. hi - 1}, a new reference.
+PyObject* generator_line(int64_t lo, int64_t hi, const int64_t* tgt, const int64_t* values, TargetInts& targets) {
+    PyObject* g = PyDict_New();
+    if (g == nullptr) throw nb::python_error();
+    for (int64_t e = lo; e < hi; ++e) {
+        PyObject* key = targets.get(tgt[e]);
+        PyObject* value = PyLong_FromLongLong(values[e]);
+        const int rc = value == nullptr ? -1 : PyDict_SetItem(g, key, value);
+        Py_XDECREF(value);
+        if (rc < 0) {
+            Py_DECREF(g);
+            throw nb::python_error();
+        }
+    }
+    return g;
+}
+
+// The rank-1 gates of dem_mechanisms that give a mechanism (w.ones), with their one non-empty
+// response (entries w.lo .. w.hi - 1), scaled into w.scaled so its first value is 1 (left as it is,
+// and marked w.solo, when that value is not invertible mod d).
+void scale_rank_one(MechScratch& w, Py_ssize_t n, int64_t d, const int64_t* start, const int64_t* ptr,
+                    const int64_t* val, int64_t n_used) {
+    w.ones.clear();
+    w.lo.clear();
+    w.hi.clear();
+    w.solo.clear();
+    w.scaled.assign(static_cast<std::size_t>(n_used), 0);
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        if (!w.keep[i] || w.rank[i] != 1) continue;
+        int64_t k = start[i];
+        while (ptr[k + 1] == ptr[k]) ++k;
+        const int64_t inv = inverse_mod(val[ptr[k]], d);
+        for (int64_t e = ptr[k]; e < ptr[k + 1]; ++e) w.scaled[e] = inv == 0 ? val[e] : val[e] * inv % d;
+        w.ones.push_back(i);
+        w.lo.push_back(ptr[k]);
+        w.hi.push_back(ptr[k + 1]);
+        w.solo.push_back(inv == 0);
+    }
+}
+
+// Hash and equality of the scaled lines j of scale_rank_one (targets and scaled values).
+struct ScaledLines {
+    const std::vector<int64_t>& lo;
+    const std::vector<int64_t>& hi;
+    const int64_t* tgt;
+    const int64_t* sv;
+};
+
+struct ScaledLineHash {
+    const ScaledLines* s;
+    std::size_t operator()(std::size_t j) const {
+        uint64_t h = static_cast<uint64_t>(s->hi[j] - s->lo[j]) * 0xD6E8FEB86659FD93ULL;
+        for (int64_t e = s->lo[j]; e < s->hi[j]; ++e) {
+            uint64_t x = static_cast<uint64_t>(s->tgt[e]) * 0x9E3779B97F4A7C15ULL;
+            x ^= static_cast<uint64_t>(s->sv[e]) * 0xBF58476D1CE4E5B9ULL;
+            x ^= x >> 31;
+            x *= 0x94D049BB133111EBULL;
+            x ^= x >> 29;
+            h = (h ^ x) * 0x100000001B3ULL;
+        }
+        return static_cast<std::size_t>(h);
+    }
+};
+
+struct ScaledLineEqual {
+    const ScaledLines* s;
+    bool operator()(std::size_t a, std::size_t b) const {
+        const auto &lo = s->lo, &hi = s->hi;
+        if (hi[a] - lo[a] != hi[b] - lo[b]) return false;
+        for (int64_t e = 0; e < hi[a] - lo[a]; ++e)
+            if (s->tgt[lo[a] + e] != s->tgt[lo[b] + e] || s->sv[lo[a] + e] != s->sv[lo[b] + e]) return false;
+        return true;
+    }
+};
+
+constexpr std::size_t kNoLine = ~std::size_t{0};
+
+// The rank-1 lines of scale_rank_one grouped by equal scaled line, in order of first appearance:
+// each group's probability (its lines' pi merged in order by merge_pair_exact), its first line
+// (w.first) and its other lines (a list through w.next, from w.next[first] to w.tail, in order;
+// kNoLine ends it). A solo line is a group of its own.
+std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::object>& pi_of, const int64_t* tgt) {
+    const std::vector<Py_ssize_t>& ones = w.ones;
+    const ScaledLines lines{w.lo, w.hi, tgt, w.scaled.data()};
+    std::unordered_map<std::size_t, std::size_t, ScaledLineHash, ScaledLineEqual> first_of(
+        ones.size() * 2 + 1, ScaledLineHash{&lines}, ScaledLineEqual{&lines});
+    std::vector<nb::object> prob;
+    std::vector<std::size_t>&first = w.first, &next = w.next, &tail = w.tail;
+    first.clear();
+    tail.clear();
+    next.assign(ones.size(), kNoLine);
+    for (std::size_t j = 0; j < ones.size(); ++j) {
+        std::size_t g;
+        if (w.solo[j]) {
+            g = prob.size();
+        } else {
+            auto [it, fresh] = first_of.try_emplace(j, prob.size());
+            g = it->second;
+        }
+        PyObject* pj = pi_of[static_cast<std::size_t>(ones[j])].ptr();
+        if (g == prob.size()) {
+            prob.push_back(nb::borrow(pj));
+            first.push_back(j);
+            tail.push_back(j);
+        } else {
+            PyObject* merged = PyFloat_FromDouble(merge_pair_exact(PyFloat_AS_DOUBLE(prob[g].ptr()),
+                                                                   PyFloat_AS_DOUBLE(pj)));
+            if (merged == nullptr) throw nb::python_error();
+            prob[g] = nb::steal(merged);
+            next[tail[g]] = j;
+            tail[g] = j;
+        }
+    }
+    return prob;
+}
+
+// Reads the n gates of dem_mechanisms' lists (codes, channels, ir_index, q0, q1, prob, pi) into w:
+// code, IR index, qudits, rank, and whether the gate gives a mechanism; holds each pi in pi_of.
+// False for a gate left to Python.
+bool read_gates(PyObject* const* lists, PyObject* names, Py_ssize_t n_codes, Py_ssize_t n, const int64_t* start,
+                const int64_t* ptr, MechScratch& w, std::vector<nb::object>& pi_of) {
+    std::vector<int64_t>&code = w.code, &ir = w.ir, &q0 = w.q0, &q1 = w.q1, &rank = w.rank;
+    std::vector<char>& keep = w.keep;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        if (!exact_int(PyList_GET_ITEM(lists[0], i), code[i]) || !exact_int(PyList_GET_ITEM(lists[2], i), ir[i]) ||
+            !exact_int(PyList_GET_ITEM(lists[3], i), q0[i]) || !exact_int(PyList_GET_ITEM(lists[4], i), q1[i]))
+            return false;
+        if (code[i] < 0 || code[i] >= n_codes) return false;
+        PyObject* name = PyList_GET_ITEM(names, code[i]);
+        // Table gates (codes 4 and 5) are left to Python, and so are codes without a known name.
+        if (name == Py_None ? code[i] > 3 : !PyUnicode_CheckExact(name)) return false;
+        if (name == Py_None && code[i] != 3 && !PyUnicode_CheckExact(PyList_GET_ITEM(lists[1], i)))
+            return false;
+        PyObject* p = PyList_GET_ITEM(lists[5], i);
+        if (!PyFloat_CheckExact(p) || !PyFloat_CheckExact(PyList_GET_ITEM(lists[6], i))) return false;
+        pi_of[static_cast<std::size_t>(i)] = nb::borrow(PyList_GET_ITEM(lists[6], i));
+        int64_t r = 0;
+        for (int64_t k = start[i]; k < start[i + 1]; ++k) r += ptr[k + 1] > ptr[k];
+        rank[i] = r;
+        keep[i] = r > 0 && !(PyFloat_AS_DOUBLE(p) <= 0.0);
+    }
+    return true;
+}
+
+// Holds the text of each gate's source name (its class name, else its channel, else nullptr for
+// code 3) in text_of, and whether it names two qudits in two_of. False for a text that is not
+// ASCII or is longer than 64 characters.
+bool read_source_texts(PyObject* const* lists, PyObject* names, Py_ssize_t n, const std::vector<int64_t>& code,
+                       std::vector<char>& two_of, std::vector<nb::object>& text_of) {
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject* name = PyList_GET_ITEM(names, code[i]);
+        PyObject* text = name != Py_None ? name : code[i] == 3 ? nullptr : PyList_GET_ITEM(lists[1], i);
+        Py_ssize_t size = 0;
+        if (text != nullptr && (ascii_chars(text, size) == nullptr || size > 64)) return false;
+        two_of[static_cast<std::size_t>(i)] = name != Py_None ? code[i] > 8 : code[i] == 3;
+        text_of[static_cast<std::size_t>(i)] = nb::borrow(text);
+    }
+    return true;
+}
+
 // See dem_mechanisms below.
 nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                           nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
@@ -226,132 +479,30 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
     const auto n_entries = static_cast<int64_t>(tgt_arr.shape(0));
     if (n_probes < 0 || static_cast<int64_t>(val_arr.shape(0)) != n_entries) return nb::none();
     if (n == 0) return nb::steal(PyList_New(0));
-    if (start[0] != 0 || start[n] != n_probes || ptr[0] != 0 || ptr[n_probes] > n_entries) return nb::none();
-    for (Py_ssize_t i = 0; i < n; ++i)
-        if (start[i + 1] <= start[i]) return nb::none();
-    for (int64_t k = 0; k < n_probes; ++k)
-        if (ptr[k + 1] < ptr[k]) return nb::none();
-    for (int64_t e = 0; e < ptr[n_probes]; ++e)
-        if (val[e] <= 0 || val[e] >= d) return nb::none();
+    if (!probe_layout_ok(n, d, start, ptr, val, n_probes, n_entries)) return nb::none();
 
     // Per gate: code, IR index, qudits, rank, and whether it gives a mechanism.
     ScratchLease<MechScratch> lease;
     MechScratch& w = *lease;
-    std::vector<int64_t>&code = w.code, &ir = w.ir, &q0 = w.q0, &q1 = w.q1, &rank = w.rank;
+    std::vector<int64_t>&ir = w.ir, &q0 = w.q0, &q1 = w.q1, &rank = w.rank;
     std::vector<char>& keep = w.keep;
-    for (auto* v : {&code, &ir, &q0, &q1, &rank}) v->assign(static_cast<std::size_t>(n), 0);
+    for (auto* v : {&w.code, &ir, &q0, &q1, &rank}) v->assign(static_cast<std::size_t>(n), 0);
     keep.assign(static_cast<std::size_t>(n), 0);
     // cls.__new__ and __setattr__ are Python code that can change the lists while the mechanisms are
     // made: what is read of them later (pi and the source texts) is held here, where no Python code
     // runs, and the lists are not read again.
     std::vector<nb::object> pi_of(static_cast<std::size_t>(n)), text_of(static_cast<std::size_t>(n));
     std::vector<char> two_of(static_cast<std::size_t>(n));
-    for (Py_ssize_t i = 0; i < n; ++i) {
-        if (!exact_int(PyList_GET_ITEM(lists[0], i), code[i]) || !exact_int(PyList_GET_ITEM(lists[2], i), ir[i]) ||
-            !exact_int(PyList_GET_ITEM(lists[3], i), q0[i]) || !exact_int(PyList_GET_ITEM(lists[4], i), q1[i]))
-            return nb::none();
-        if (code[i] < 0 || code[i] >= n_codes) return nb::none();
-        PyObject* name = PyList_GET_ITEM(names, code[i]);
-        // Table gates (codes 4 and 5) are left to Python, and so are codes without a known name.
-        if (name == Py_None ? code[i] > 3 : !PyUnicode_CheckExact(name)) return nb::none();
-        if (name == Py_None && code[i] != 3 && !PyUnicode_CheckExact(PyList_GET_ITEM(lists[1], i)))
-            return nb::none();
-        PyObject* p = PyList_GET_ITEM(lists[5], i);
-        if (!PyFloat_CheckExact(p) || !PyFloat_CheckExact(PyList_GET_ITEM(lists[6], i))) return nb::none();
-        pi_of[static_cast<std::size_t>(i)] = nb::borrow(PyList_GET_ITEM(lists[6], i));
-        int64_t r = 0;
-        for (int64_t k = start[i]; k < start[i + 1]; ++k) r += ptr[k + 1] > ptr[k];
-        rank[i] = r;
-        keep[i] = r > 0 && !(PyFloat_AS_DOUBLE(p) <= 0.0);
-    }
-
-    // The source names, written out by hand: PyUnicode_FromFormat costs more than the rest of a
-    // mechanism.
-    auto put_int = [](char*& at, int64_t v) {
-        char digits[24];
-        int k = 0;
-        const bool negative = v < 0;
-        uint64_t u = negative ? 0 - static_cast<uint64_t>(v) : static_cast<uint64_t>(v);
-        do {
-            digits[k++] = static_cast<char>('0' + u % 10);
-            u /= 10;
-        } while (u != 0);
-        if (negative) *at++ = '-';
-        while (k > 0) *at++ = digits[--k];
-    };
-    auto put_text = [](char*& at, const char* text, Py_ssize_t size) {
-        for (Py_ssize_t k = 0; k < size; ++k) *at++ = text[k];
-    };
-    // The ASCII text of each class name and channel, read once (None for anything else).
-    auto ascii = [](PyObject* text, Py_ssize_t& size) -> const char* {
-        if (!PyUnicode_IS_ASCII(text)) return nullptr;
-        size = PyUnicode_GET_LENGTH(text);
-        return reinterpret_cast<const char*>(PyUnicode_DATA(text));
-    };
-    for (Py_ssize_t i = 0; i < n; ++i) {
-        PyObject* name = PyList_GET_ITEM(names, code[i]);
-        PyObject* text = name != Py_None ? name : code[i] == 3 ? nullptr : PyList_GET_ITEM(lists[1], i);
-        Py_ssize_t size = 0;
-        if (text != nullptr && (ascii(text, size) == nullptr || size > 64)) return nb::none();
-        two_of[static_cast<std::size_t>(i)] = name != Py_None ? code[i] > 8 : code[i] == 3;
-        text_of[static_cast<std::size_t>(i)] = nb::borrow(text);
-    }
+    if (!read_gates(lists, names, n_codes, n, start, ptr, w, pi_of)) return nb::none();
+    if (!read_source_texts(lists, names, n, w.code, two_of, text_of)) return nb::none();
     auto source = [&](Py_ssize_t i) -> nb::object {
-        const bool two = two_of[static_cast<std::size_t>(i)];
-        PyObject* text = text_of[static_cast<std::size_t>(i)].ptr();
-        char buffer[160];
-        char* at = buffer;
-        put_text(at, two ? "N2" : "N1", 2);
-        if (text != nullptr) {
-            Py_ssize_t size = 0;
-            const char* chars = ascii(text, size);
-            *at++ = '[';
-            put_text(at, chars, size);
-            *at++ = ']';
-        }
-        *at++ = '@';
-        put_int(at, ir[i]);
-        put_text(at, ":q", 2);
-        put_int(at, q0[i]);
-        if (two) {
-            put_text(at, ",q", 2);
-            put_int(at, q1[i]);
-        }
-        PyObject* s = PyUnicode_FromKindAndData(PyUnicode_1BYTE_KIND, buffer, at - buffer);
-        if (s == nullptr) throw nb::python_error();
-        return nb::steal(s);
+        const auto at = static_cast<std::size_t>(i);
+        return source_name(two_of[at], text_of[at].ptr(), ir[i], q0[i], q1[i]);
     };
-    // One int object per target, shared by every generator.
     int64_t max_target = -1;
-    for (int64_t e = 0; e < ptr[n_probes]; ++e) {
-        if (tgt[e] < 0) return nb::none();
-        if (tgt[e] > max_target) max_target = tgt[e];
-    }
+    if (!max_target_of(tgt, ptr[n_probes], max_target)) return nb::none();
     if (max_target >= (int64_t{1} << 26)) return nb::none();
-    std::vector<nb::object> target_ints(static_cast<std::size_t>(max_target + 1));
-    auto target_int = [&](int64_t t) -> PyObject* {
-        nb::object& v = target_ints[static_cast<std::size_t>(t)];
-        if (!v.is_valid()) {
-            v = nb::steal(PyLong_FromLongLong(t));
-            if (!v.is_valid()) throw nb::python_error();
-        }
-        return v.ptr();
-    };
-    auto line = [&](int64_t lo, int64_t hi, const int64_t* values) -> PyObject* {
-        PyObject* g = PyDict_New();
-        if (g == nullptr) throw nb::python_error();
-        for (int64_t e = lo; e < hi; ++e) {
-            PyObject* key = target_int(tgt[e]);
-            PyObject* value = PyLong_FromLongLong(values[e]);
-            const int rc = value == nullptr ? -1 : PyDict_SetItem(g, key, value);
-            Py_XDECREF(value);
-            if (rc < 0) {
-                Py_DECREF(g);
-                throw nb::python_error();
-            }
-        }
-        return g;
-    };
+    TargetInts targets(max_target);
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();
     PyObject** fields = mechanism_fields();
@@ -370,100 +521,34 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
         if (!gens.is_valid()) throw nb::python_error();
         for (int64_t k = start[i]; k < start[i + 1]; ++k) {
             if (ptr[k + 1] == ptr[k]) continue;
-            nb::object g = nb::steal(line(ptr[k], ptr[k + 1], val));
+            nb::object g = nb::steal(generator_line(ptr[k], ptr[k + 1], tgt, val, targets));
             if (PyList_Append(gens.ptr(), g.ptr()) < 0) throw nb::python_error();
         }
         return gens;
     };
 
     if (merge) {
-        // The rank-1 gates: their one non-empty response, scaled so its first value is 1 (left as it
-        // is, and in a line of its own, when that value is not invertible mod q).
-        std::vector<Py_ssize_t>& ones = w.ones;
-        std::vector<int64_t>&lo = w.lo, &hi = w.hi, &scaled = w.scaled;
-        std::vector<char>& solo = w.solo;
-        ones.clear();
-        lo.clear();
-        hi.clear();
-        solo.clear();
-        scaled.assign(static_cast<std::size_t>(ptr[n_probes]), 0);
-        for (Py_ssize_t i = 0; i < n; ++i) {
-            if (!keep[i] || rank[i] != 1) continue;
-            int64_t k = start[i];
-            while (ptr[k + 1] == ptr[k]) ++k;
-            const int64_t inv = inverse_mod(val[ptr[k]], d);
-            for (int64_t e = ptr[k]; e < ptr[k + 1]; ++e) scaled[e] = inv == 0 ? val[e] : val[e] * inv % d;
-            ones.push_back(i);
-            lo.push_back(ptr[k]);
-            hi.push_back(ptr[k + 1]);
-            solo.push_back(inv == 0);
-        }
-        const int64_t* sv = scaled.data();
-        auto hash = [&](std::size_t j) {
-            uint64_t h = static_cast<uint64_t>(hi[j] - lo[j]) * 0xD6E8FEB86659FD93ULL;
-            for (int64_t e = lo[j]; e < hi[j]; ++e) {
-                uint64_t x = static_cast<uint64_t>(tgt[e]) * 0x9E3779B97F4A7C15ULL;
-                x ^= static_cast<uint64_t>(sv[e]) * 0xBF58476D1CE4E5B9ULL;
-                x ^= x >> 31;
-                x *= 0x94D049BB133111EBULL;
-                x ^= x >> 29;
-                h = (h ^ x) * 0x100000001B3ULL;
-            }
-            return static_cast<std::size_t>(h);
-        };
-        auto equal = [&](std::size_t a, std::size_t b) {
-            if (hi[a] - lo[a] != hi[b] - lo[b]) return false;
-            for (int64_t e = 0; e < hi[a] - lo[a]; ++e)
-                if (tgt[lo[a] + e] != tgt[lo[b] + e] || sv[lo[a] + e] != sv[lo[b] + e]) return false;
-            return true;
-        };
-        std::unordered_map<std::size_t, std::size_t, decltype(hash), decltype(equal)> first_of(
-            ones.size() * 2 + 1, hash, equal);
-        // Each group: its probability, its first line, and its other lines (a list through next,
-        // from next[first] to tail, in order; kNone ends it).
-        constexpr std::size_t kNone = ~std::size_t{0};
-        std::vector<nb::object> prob;
-        std::vector<std::size_t>&first = w.first, &next = w.next, &tail = w.tail;
-        first.clear();
-        tail.clear();
-        next.assign(ones.size(), kNone);
-        for (std::size_t j = 0; j < ones.size(); ++j) {
-            std::size_t g;
-            if (solo[j]) {
-                g = prob.size();
-            } else {
-                auto [it, fresh] = first_of.try_emplace(j, prob.size());
-                g = it->second;
-            }
-            PyObject* pj = pi_of[static_cast<std::size_t>(ones[j])].ptr();
-            if (g == prob.size()) {
-                prob.push_back(nb::borrow(pj));
-                first.push_back(j);
-                tail.push_back(j);
-            } else {
-                PyObject* merged = PyFloat_FromDouble(merge_pair_exact(PyFloat_AS_DOUBLE(prob[g].ptr()),
-                                                                       PyFloat_AS_DOUBLE(pj)));
-                if (merged == nullptr) throw nb::python_error();
-                prob[g] = nb::steal(merged);
-                next[tail[g]] = j;
-                tail[g] = j;
-            }
-        }
+        scale_rank_one(w, n, d, start, ptr, val, ptr[n_probes]);
+        const std::vector<Py_ssize_t>& ones = w.ones;
+        const std::vector<int64_t>&lo = w.lo, &hi = w.hi;
+        const int64_t* sv = w.scaled.data();
+        std::vector<nb::object> prob = group_rank_one(w, pi_of, tgt);
+        const std::vector<std::size_t>&first = w.first, &next = w.next;
         nb::object plus = nb::steal(PyUnicode_FromString("+"));
         if (!plus.is_valid()) throw nb::python_error();
         for (std::size_t g = 0; g < prob.size(); ++g) {
             const std::size_t j = first[g];
             nb::object gens = nb::steal(PyList_New(1));
             if (!gens.is_valid()) throw nb::python_error();
-            PyList_SET_ITEM(gens.ptr(), 0, line(lo[j], hi[j], sv));
+            PyList_SET_ITEM(gens.ptr(), 0, generator_line(lo[j], hi[j], tgt, sv, targets));
             nb::object src;
-            if (next[j] == kNone) {
+            if (next[j] == kNoLine) {
                 src = source(ones[j]);
             } else {
                 nb::object parts = nb::steal(PyList_New(0));
                 if (!parts.is_valid()) throw nb::python_error();
                 if (PyList_Append(parts.ptr(), source(ones[j]).ptr()) < 0) throw nb::python_error();
-                for (std::size_t m = next[j]; m != kNone; m = next[m])
+                for (std::size_t m = next[j]; m != kNoLine; m = next[m])
                     if (PyList_Append(parts.ptr(), source(ones[m]).ptr()) < 0) throw nb::python_error();
                 src = nb::steal(PyUnicode_Join(plus.ptr(), parts.ptr()));
                 if (!src.is_valid()) throw nb::python_error();

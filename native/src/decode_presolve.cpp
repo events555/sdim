@@ -177,8 +177,7 @@ struct Solver {
         if (a != b) parent[a] = b;
     }
 
-    // `_try_shot`.
-    Outcome try_shot(int64_t k, const int64_t* ev, const uint8_t* slot, const uint64_t* row, uint64_t& out) {
+    bool build_neighbors(int64_t k, const int64_t* ev, const uint8_t* slot, const uint64_t* row) {
         const int64_t low_bits = (int64_t(1) << shift) - 1;
         // Each event's m1 first (any return here or below leaves the shot unsolved, as numba's
         // first one does), so that the lists read m1[j] and not the row of node y again.
@@ -187,7 +186,7 @@ struct Solver {
             prefetch(wx + 8);
             prefetch(wx + cols - 1);
             const int64_t mi = wx[0];
-            if (mi >= kSolveLimit) return kUnsolved;
+            if (mi >= kSolveLimit) return false;
             m1[i] = mi;
             parent[i] = i;
             partner[i] = -1;
@@ -206,7 +205,7 @@ struct Solver {
                     const int64_t y = ball_node[e];
                     if (y != x && has_bit(row, y)) {
                         const int64_t d = ball_dist[e];
-                        if (d >= kSolveLimit) return kUnsolved;
+                        if (d >= kSolveLimit) return false;
                         const int64_t j = slot[y];
                         nb_j[t] = j;
                         nb_d[t] = d;
@@ -226,7 +225,7 @@ struct Solver {
                     const int64_t y = v & low_bits;
                     if (has_bit(row, y)) {
                         const int64_t d = v >> shift;
-                        if (d >= kSolveLimit) return kUnsolved;
+                        if (d >= kSolveLimit) return false;
                         const int64_t j = slot[y];
                         nb_j[t] = j;
                         nb_d[t] = d;
@@ -247,7 +246,7 @@ struct Solver {
             for (; hits != 0; hits &= hits - 1) {
                 const int64_t v = wx[3 + std::countr_zero(hits)];
                 const int64_t d = v >> shift;
-                if (d >= kSolveLimit) return kUnsolved;
+                if (d >= kSolveLimit) return false;
                 const int64_t j = slot[v & low_bits];
                 nb_j[t] = j;
                 nb_d[t] = d;
@@ -256,6 +255,10 @@ struct Solver {
             }
         }
         nb_ptr[k] = t;
+        return true;
+    }
+
+    void match_clusters(int64_t k) {
         for (int64_t i = 0; i < k; ++i) {
             const int64_t r = root(i);
             lnext[i] = lhead[r];
@@ -368,21 +371,21 @@ struct Solver {
             }
             for (int64_t e = i; e >= 0; e = lnext[e]) mark[e] = -1;
         }
+    }
+
+    bool initialize_shares(int64_t k, const int64_t* ev, int64_t K, uint64_t& mask, int64_t& pairs) {
         // M's prediction, when every event that it matches to the boundary has one class, and the
         // even split of each pair, in units of 1 / K of the doubled shares of `presolve`.
-        const int64_t K = k + 2;
-        uint64_t mask = 0;
-        int64_t pairs = 0;
         for (int64_t i = 0; i < k; ++i) {
             const int64_t x = ev[i];
             const int64_t j = partner[i];
             if (j < 0) {
-                if (m1[i] >= wide[x * cols + 1]) return kUnsolved;
+                if (m1[i] >= wide[x * cols + 1]) return false;
                 mask ^= to_boundary[x];
                 var[i] = -1;
                 base[i] = 2 * K * m1[i];
             } else if (!coboundary) {
-                return kUnsolved;
+                return false;
             } else if (j > i) {
                 mask ^= p[x] ^ p[ev[j]];
                 var[i] = pairs;
@@ -394,100 +397,108 @@ struct Solver {
                 ++pairs;
             }
         }
-        const int64_t unit = 4 * K;
-        bool split = true;
+        return true;
+    }
+
+    bool try_even_split(int64_t k, int64_t unit) {
         for (int64_t i = 0; i < k; ++i) z[i] = 2 * base[i];
-        for (int64_t i = 0; i < k && split; ++i) {
+        for (int64_t i = 0; i < k; ++i) {
             const int64_t j = partner[i];
-            if (j >= 0 && z[i] >= unit * m1[i]) {
-                split = false;
-                break;
-            }
+            if (j >= 0 && z[i] >= unit * m1[i]) return false;
             for (int64_t q = nb_ptr[i]; q < nb_ptr[i + 1]; ++q) {
-                if (nb_j[q] != j && z[i] + z[nb_j[q]] >= unit * nb_d[q]) {
-                    split = false;
-                    break;
-                }
+                if (nb_j[q] != j && z[i] + z[nb_j[q]] >= unit * nb_d[q]) return false;
             }
         }
-        if (!split) {
-            int64_t ne = 0;
-            for (int64_t i = 0; i < k; ++i) {
-                for (int64_t q = nb_ptr[i]; q < nb_ptr[i + 1]; ++q) {
-                    const int64_t j = nb_j[q];
-                    if (j == partner[i]) continue;
-                    const int64_t c = 2 * K * nb_d[q] - 1 - base[i] - base[j];
-                    if (var[i] < 0 && var[j] < 0) {
-                        if (c < 0) return kUnsolved;
-                        continue;
-                    }
-                    if (var[i] < 0 || var[j] < 0) {
-                        const int64_t lit = var[i] < 0 ? 2 * var[j] + sgn[j] : 2 * var[i] + sgn[i];
-                        e0[ne] = lit ^ 1;
-                        e1[ne] = lit;
-                        e2[ne] = 2 * c;
-                        ++ne;
-                    } else {
-                        const int64_t li = 2 * var[i] + sgn[i];
-                        const int64_t lj = 2 * var[j] + sgn[j];
-                        e0[ne] = lj ^ 1;
-                        e1[ne] = li;
-                        e2[ne] = c;
-                        e0[ne + 1] = li ^ 1;
-                        e1[ne + 1] = lj;
-                        e2[ne + 1] = c;
-                        ne += 2;
-                    }
+        return true;
+    }
+
+    bool build_share_constraints(int64_t k, int64_t K, int64_t& ne) {
+        for (int64_t i = 0; i < k; ++i) {
+            for (int64_t q = nb_ptr[i]; q < nb_ptr[i + 1]; ++q) {
+                const int64_t j = nb_j[q];
+                if (j == partner[i]) continue;
+                const int64_t c = 2 * K * nb_d[q] - 1 - base[i] - base[j];
+                if (var[i] < 0 && var[j] < 0) {
+                    if (c < 0) return false;
+                    continue;
                 }
-                if (var[i] >= 0) {
-                    const int64_t lit = 2 * var[i] + sgn[i];
+                if (var[i] < 0 || var[j] < 0) {
+                    const int64_t lit = var[i] < 0 ? 2 * var[j] + sgn[j] : 2 * var[i] + sgn[i];
                     e0[ne] = lit ^ 1;
                     e1[ne] = lit;
-                    e2[ne] = 2 * (2 * K * m1[i] - 1 - base[i]);
+                    e2[ne] = 2 * c;
                     ++ne;
+                } else {
+                    const int64_t li = 2 * var[i] + sgn[i];
+                    const int64_t lj = 2 * var[j] + sgn[j];
+                    e0[ne] = lj ^ 1;
+                    e1[ne] = li;
+                    e2[ne] = c;
+                    e0[ne + 1] = li ^ 1;
+                    e1[ne + 1] = lj;
+                    e2[ne + 1] = c;
+                    ne += 2;
                 }
             }
-            for (int64_t v = 0; v < 2 * pairs; ++v) pi[v] = 0;
-            for (int64_t v = 0; v < 2 * pairs; ++v) bf_pred[v] = -1;
-            // A cycle in the predecessor graph is a cycle of negative weight, after which no pass
-            // can be free of changes, so the 24 passes would end in `changed`: the shot is
-            // left as numba leaves it, without the remaining passes. This holds when no sum
-            // wraps in 24 passes (each pi is a walk of at most 24 * ne edges), else all run.
-            int safe = -1;
-            bool changed = true;
-            for (int pass = 0; pass < kBfPasses; ++pass) {
-                changed = false;
-                for (int64_t e = 0; e < ne; ++e) {
-                    const int64_t v = wrap_add(pi[e0[e]], e2[e]);
-                    if (v < pi[e1[e]]) {
-                        pi[e1[e]] = v;
-                        bf_pred[e1[e]] = e0[e];
-                        changed = true;
-                    }
-                }
-                if (!changed) break;
-                if (pass == 2 || pass == 5 || pass == 9 || pass == 15) {
-                    if (safe < 0) {
-                        uint64_t maxw = 0;
-                        for (int64_t e = 0; e < ne; ++e) {
-                            const uint64_t w = e2[e] < 0 ? 0 - static_cast<uint64_t>(e2[e]) : static_cast<uint64_t>(e2[e]);
-                            maxw = std::max(maxw, w);
-                        }
-                        safe = maxw < (uint64_t(1) << 62) / (uint64_t(kBfPasses) * static_cast<uint64_t>(ne + 1)) ? 1 : 0;
-                    }
-                    if (safe == 1 && pred_cycle(2 * pairs)) return kUnsolved;
-                }
-            }
-            if (changed) return kUnsolved;
-            // The shares z, in units of 1 / (2 K): split + (pi[+] - pi[-]) for the first event
-            // of a pair, split - (...) for the second.
-            for (int64_t i = 0; i < k; ++i) {
-                if (var[i] >= 0) {
-                    const int64_t diff = pi[2 * var[i]] - pi[2 * var[i] + 1];
-                    z[i] = 2 * base[i] + (sgn[i] == 0 ? diff : -diff);
-                }
+            if (var[i] >= 0) {
+                const int64_t lit = 2 * var[i] + sgn[i];
+                e0[ne] = lit ^ 1;
+                e1[ne] = lit;
+                e2[ne] = 2 * (2 * K * m1[i] - 1 - base[i]);
+                ++ne;
             }
         }
+        return true;
+    }
+
+    bool adjust_shares(int64_t k, int64_t K, int64_t pairs) {
+        int64_t ne = 0;
+        if (!build_share_constraints(k, K, ne)) return false;
+
+        for (int64_t v = 0; v < 2 * pairs; ++v) pi[v] = 0;
+        for (int64_t v = 0; v < 2 * pairs; ++v) bf_pred[v] = -1;
+        // A cycle in the predecessor graph is a cycle of negative weight, after which no pass
+        // can be free of changes, so the 24 passes would end in `changed`: the shot is
+        // left as numba leaves it, without the remaining passes. This holds when no sum
+        // wraps in 24 passes (each pi is a walk of at most 24 * ne edges), else all run.
+        int safe = -1;
+        bool changed = true;
+        for (int pass = 0; pass < kBfPasses; ++pass) {
+            changed = false;
+            for (int64_t e = 0; e < ne; ++e) {
+                const int64_t v = wrap_add(pi[e0[e]], e2[e]);
+                if (v < pi[e1[e]]) {
+                    pi[e1[e]] = v;
+                    bf_pred[e1[e]] = e0[e];
+                    changed = true;
+                }
+            }
+            if (!changed) break;
+            if (pass == 2 || pass == 5 || pass == 9 || pass == 15) {
+                if (safe < 0) {
+                    uint64_t maxw = 0;
+                    for (int64_t e = 0; e < ne; ++e) {
+                        const uint64_t w = e2[e] < 0 ? 0 - static_cast<uint64_t>(e2[e]) : static_cast<uint64_t>(e2[e]);
+                        maxw = std::max(maxw, w);
+                    }
+                    safe = maxw < (uint64_t(1) << 62) / (uint64_t(kBfPasses) * static_cast<uint64_t>(ne + 1)) ? 1 : 0;
+                }
+                if (safe == 1 && pred_cycle(2 * pairs)) return false;
+            }
+        }
+        if (changed) return false;
+        // The shares z, in units of 1 / (2 K): split + (pi[+] - pi[-]) for the first event
+        // of a pair, split - (...) for the second.
+        for (int64_t i = 0; i < k; ++i) {
+            if (var[i] >= 0) {
+                const int64_t diff = pi[2 * var[i]] - pi[2 * var[i] + 1];
+                z[i] = 2 * base[i] + (sgn[i] == 0 ? diff : -diff);
+            }
+        }
+        return true;
+    }
+
+    Outcome verify_shares(int64_t k, const int64_t* ev, const uint8_t* slot, const uint64_t* row, int64_t unit) {
         // The proof, from scratch.
         int64_t top1 = -kInf;
         int64_t top2 = -kInf;
@@ -515,14 +526,11 @@ struct Solver {
                 mark[i] = 0;
             }
         }
-        if (!far) {
-            out = mask;
-            return kSolved;
-        }
+        if (!far) return kSolved;
         // The events that list each event (lhead, lnext now hold them).
         int64_t* rev_ptr = lhead.data();
         for (int64_t i = 0; i < k + 1; ++i) rev_ptr[i] = 0;
-        for (int64_t q = 0; q < t; ++q) rev_ptr[nb_j[q] + 1] += 1;
+        for (int64_t q = 0; q < nb_ptr[k]; ++q) rev_ptr[nb_j[q] + 1] += 1;
         for (int64_t i = 0; i < k; ++i) {
             rev_ptr[i + 1] += rev_ptr[i];
             lnext[i] = rev_ptr[i];
@@ -568,9 +576,24 @@ struct Solver {
                 if (z[i] + z[o] >= unit * std::min(std::max(far_i, reach[o]), kSolveLimit << 1)) return kUnsolved;
             }
         }
-        if (again) return kAgain;
-        out = mask;
-        return kSolved;
+        return again ? kAgain : kSolved;
+    }
+
+    // `_try_shot`.
+    Outcome try_shot(int64_t k, const int64_t* ev, const uint8_t* slot, const uint64_t* row, uint64_t& out) {
+        if (!build_neighbors(k, ev, slot, row)) return kUnsolved;
+        match_clusters(k);
+
+        const int64_t K = k + 2;
+        uint64_t mask = 0;
+        int64_t pairs = 0;
+        if (!initialize_shares(k, ev, K, mask, pairs)) return kUnsolved;
+        const int64_t unit = 4 * K;
+        if (!try_even_split(k, unit) && !adjust_shares(k, K, pairs)) return kUnsolved;
+
+        const Outcome result = verify_shares(k, ev, slot, row, unit);
+        if (result == kSolved) out = mask;
+        return result;
     }
 
     // `_solve_shot`.
