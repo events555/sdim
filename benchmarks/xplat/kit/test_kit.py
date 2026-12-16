@@ -241,7 +241,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(req, ref["test-requires"])
             fp = [c for kind, c in cmds if kind == "fingerprints"][0]
             self.assertIn("--all-modes", fp)
-            self.assertEqual("--no-fail" in fp, key == "win-amd64")
+            self.assertNotIn("--no-fail", fp)
             cmds, _ = k.commands_for("release", "3.12")
             self.assertEqual([c[1] for c in cmds], g_cmds)
 

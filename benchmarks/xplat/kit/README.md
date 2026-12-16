@@ -242,8 +242,8 @@ If validation cannot start (for example the candidate was not fetched), the bloc
 
 The `probe` lines use the same changed/total fingerprint convention and per-file
 passed/failed/errors/skipped counts as the Actions probe. The kit runs the tests together, so
-their timing is not directly comparable. A Windows `--no-fail` fingerprint mismatch is a WARN
-in the kit, but remains a failed fingerprint check in the Actions probe.
+their timing is not directly comparable. A fingerprint mismatch fails the kit and the Actions
+run on every platform; a fingerprint command given `--no-fail` would report it as a WARN.
 
 ## 5. Stopping and resuming
 
