@@ -450,11 +450,15 @@ def test_compile_time_is_linear_in_rounds_with_idle_qudits():
         best(fn, 20)
         # A busy machine can stall either size, so measure up to three times before failing.
         for _ in range(3):
-            small, large = best(fn, 200), best(fn, 1600)
-            if large / small < 18:
+            small, large = best(fn, 800), best(fn, 3200)
+            if large / small < 10:
                 break
-        # Linear work gives a ratio near 8; it was about 30 here.
-        assert large / small < 18, (small, large)
+        # Both sizes hold over 10 MiB, as in test_compile_time_is_linear_in_rounds, so the ratio does not
+        # depend on where a platform's caches put a step in the time per round. From 200 rounds (2.6 MiB,
+        # which fits in a cache) to 1600, one Linux runner measured 26 for linear work. Linear work gives
+        # 3 to 6.5 here. The quadratic version took about 25 s at 4000 rounds against 1.1 s for linear work
+        # (b632f6d), which puts it at about 13 or more here.
+        assert large / small < 10, (small, large)
 
 
 _COMPILED_KERNELS_SCRIPT = r"""
