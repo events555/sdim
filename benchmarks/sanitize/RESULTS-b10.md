@@ -1,6 +1,6 @@
 # WP7 sanitizer audit of the native extension (b10 + decode-speed)
 
-Target: branch `wp7-sanitize`, merge commit `1b0b8d3`. It merges origin/wp7-merge-b10 `cdb535b` with origin/wp7-decode-speed `2de4f5e`; the merge was textually clean and adds `native/src/decode_presolve.cpp`.
+Target: branch `wp7-sanitize`, merge commit `a8f8639`. It merges origin/wp7-merge-b10 `d540b31` with origin/wp7-decode-speed `dbc1ec0`; the merge was textually clean and adds `native/src/decode_presolve.cpp`.
 
 Setup:
 - Node: login21, AMD EPYC 7713 (Zen 3, no AVX-512).
@@ -168,12 +168,12 @@ The scratch directory `/tmp/sdim-sanitize` on login21 is kept for the b11 re-run
 
 ## Push log
 
-- `wp7-sanitize` `1b0b8d3`: merge of wp7-decode-speed 2de4f5e into b10 cdb535b (the audit target).
-- `wp7-sanitize` `ff66ad5`: add `benchmarks/sanitize` (build/run/suite/TSan scripts, positive control, canary, stress driver).
-- `wp7-sanitize` `1b47f25`: add `benchmarks/sanitize/fuzz_native.py` (differential native-vs-fallback fuzz) and README entries.
+- `wp7-sanitize` `a8f8639`: merge of wp7-decode-speed dbc1ec0 into b10 d540b31 (the audit target).
+- `wp7-sanitize` `064c314`: add `benchmarks/sanitize` (build/run/suite/TSan scripts, positive control, canary, stress driver).
+- `wp7-sanitize` `f0c358f`: add `benchmarks/sanitize/fuzz_native.py` (differential native-vs-fallback fuzz) and README entries.
 
 
 ## Corrections (made in round 2, see RESULTS-b11.md)
 
 - **F2 is wrong.** The FORTIFY `.so` imports 6 `__*_chk` functions, not 0: `__fprintf_chk`, `__memcpy_chk`, `__memset_chk`, `__snprintf_chk`, `__vfprintf_chk` and `__vsnprintf_chk`. Five come from nanobind's sources. The only sdim site is the `__memcpy_chk` into a fixed `VGroup` array in `dem_walk.cpp` `vl_service`. The conclusion stands: FORTIFY checks almost nothing here, and ASan is the effective overflow check.
-- **Items 3 and 6 (4 numba threads) ran with 1 thread.** `run.sh` re-exported `NUMBA_NUM_THREADS=1` after the caller set 4, so `dem._thread_count()` was 1 in the "nt4" jobs. The tests force threads themselves, so the threaded native DEM paths still ran under ASan and TSan (measured on the b11 tests: for example 127 multi-thread `_run_tasks` calls in `test_dem_fast_paths`). Only the default-threaded `bit_packed` DEM path was missed. Fixed in `d36269d` (`SAN_NUMBA_THREADS`) and re-run on b11 with 0 reports.
+- **Items 3 and 6 (4 numba threads) ran with 1 thread.** `run.sh` re-exported `NUMBA_NUM_THREADS=1` after the caller set 4, so `dem._thread_count()` was 1 in the "nt4" jobs. The tests force threads themselves, so the threaded native DEM paths still ran under ASan and TSan (measured on the b11 tests: for example 127 multi-thread `_run_tasks` calls in `test_dem_fast_paths`). Only the default-threaded `bit_packed` DEM path was missed. Fixed in `25b8120` (`SAN_NUMBA_THREADS`) and re-run on b11 with 0 reports.

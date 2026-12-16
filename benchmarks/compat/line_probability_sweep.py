@@ -1,5 +1,5 @@
 """
-Line probabilities of rank k >= 2 against bc3bd5d and the exact value (audit finding A2, WP7).
+Line probabilities of rank k >= 2 against daa2041 and the exact value (audit finding A2, WP7).
 
     python benchmarks/compat/line_probability_sweep.py dump OUT.json     # in each installed sdim
     python benchmarks/compat/line_probability_sweep.py compare OLD.json NEW.json

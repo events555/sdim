@@ -1,13 +1,13 @@
-# t31 (82edc39) on Linux aarch64 (emulated): results
+# t31 (462ab47) on Linux aarch64 (emulated): results
 
-Candidate: dist/t31 = 82edc39 (snapshot 04:37 PST), loop V's **final native head** ("b23 = t31 if clean; fallback
-t30"): b22 4b5a339 (= t27's wheels, RESULTS-t27.md) + review-startup df830a5 (t29 76836bf) + review-py-core 193837f,
-pyver db5e31b and review-native-core e2133ce (t30 9779911) + dem-speed 3d4f0fa (t31). Same setup as the other results
+Candidate: dist/t31 = 462ab47 (snapshot 04:37 PST), loop V's **final native head** ("b23 = t31 if clean; fallback
+t30"): b22 838ae30 (= t27's wheels, RESULTS-t27.md) + review-startup 300e528 (t29 730c143) + review-py-core 82731d3,
+pyver 112b54b and review-native-core 2a6d3c5 (t30 fc8aef6) + dem-speed 9afd74a (t31). Same setup as the other results
 files in this directory: static `qemu-aarch64 -cpu neoverse-n2` + static proot + the
 `quay.io/pypa/manylinux_2_28_aarch64` rootfs, one Perlmutter compute node pinned to CPUs 64-127. Times are PST on
 2026-12-15. Nothing here ran on GitHub Actions.
 
-t27 -> t31 changes 15 files: `native/src/frame_events.cpp` (e2133ce: column offsets as uint64 differences, the bound
+t27 -> t31 changes 15 files: `native/src/frame_events.cpp` (2a6d3c5: column offsets as uint64 differences, the bound
 checked as `e3 > n_cols - start`; integer), `native/src/dem_sampler.cpp`, `dem_walk.cpp`, `dem_walk.hpp` (dem-speed:
 nanobind views replaced by plain `Span`/`Rows`/`Pack` structs, `SDIM_WALK_ALIGN` (64-byte alignment) on the lane
 walks, the q=2 one-block walk flips the output bytes in place, pmax classes compared by class index instead of a
@@ -100,10 +100,10 @@ Every difference is a known one: `test_dem_fired` replay_of_one_shot (native and
 on t26 and t27), and the 6 stim-only skips of `test_dem_table_sampler`. `test_lazy_imports.py` passes in the pinned
 venvs (12 passed, PyMatching installed).
 
-## t32 (833185b): pure-Python delta, tested as an overlay
+## t32 (76749b0): pure-Python delta, tested as an overlay
 
-t32 = t31 + wp7-audit cd87e7b + wp7-startup 2fb852a + wp7-docs-check 615194a (loop V's 13:00Z entry). `git diff
-82edc39 833185b` changes no native, CMake or `.github` file. The only installed module that differs is
+t32 = t31 + wp7-audit 404a68e + wp7-startup f1af817 + wp7-docs-check 386ac44 (loop V's 13:00Z entry). `git diff
+462ab47 76749b0` changes no native, CMake or `.github` file. The only installed module that differs is
 `sdim/dem_legacy.py` (+14/-5: the new `_as_index` accepts `np.bool_` targets and uses `operator.index` otherwise; no
 numba); the rest is `tests/test_audit_restored.py` (+18, one new test) and docs. So t32 ran on copies of the t31 venvs
 with `dem_legacy.py` replaced by t32's (`.t32ov.sh` in this directory: written as a new file and moved over the old
@@ -116,11 +116,11 @@ one; every other `sdim/*.py` file compared equal to t32's), from the t32 checkou
 | test_audit_restored | 36 passed (731 s) / 36 passed | 36 passed (988 s) / 36 passed |
 
 The `test_dem_compact` skip is its `importorskip("stim")` (no stim cp313 aarch64 wheel). All six jobs rc=0 (T32-DONE at
-05:20); the new `test_legacy_dem_takes_numpy_bool_targets_as_at_bc3bd5d` passes in both modes.
+05:20); the new `test_legacy_dem_takes_numpy_bool_targets_as_at_daa2041` passes in both modes.
 
 ## Proven / not proven
 
-Proven for t31 82edc39 (loop V's final native head) on emulated aarch64 (qemu neoverse-n2, manylinux_2_28 rootfs, GCC
+Proven for t31 462ab47 (loop V's final native head) on emulated aarch64 (qemu neoverse-n2, manylinux_2_28 rootfs, GCC
 14 toolset): the wheel builds with `SDIM_REQUIRE_NATIVE=1` and passes auditwheel; its code has no fused multiply-add
 instruction; native neon, native scalar and numba give the x86_64 bits on all 4872 ISA digest cases (5 of 5 runs;
 neon on neoverse-n2, neoverse-n1 and a64fx) and on every fingerprint key finished (13 of 17 clean runs at 05:16, plus

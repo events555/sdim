@@ -1,13 +1,13 @@
 # b16 on Linux aarch64 (emulated): results
 
-Candidate `origin/wp7-merge-b16` 53a604b (`test-wp7-native-integration` from 01:46 to 02:07 PST) = the dist/t18
+Candidate `origin/wp7-merge-b16` 7d4d116 (`test-wp7-native-integration` from 01:46 to 02:07 PST) = the dist/t18
 snapshot the runs used. Same setup as the other results files in this directory: static `qemu-aarch64` (TCG,
 `-cpu neoverse-n2` unless a row names another CPU) + static proot + the `quay.io/pypa/manylinux_2_28_aarch64` rootfs,
 a Perlmutter compute node pinned to CPUs 64-127 and two login nodes. Times are PST on 2026-12-15. Nothing here ran on
-GitHub Actions. b17 (81ec04d) replaced b16 at 02:07, so the test queue below was stopped at 02:11 (claimed files
+GitHub Actions. b17 (16e71e5) replaced b16 at 02:07, so the test queue below was stopped at 02:11 (claimed files
 finish); the full runs moved to b17.
 
-Native changes b15 (7cedd38) -> b16: dem_build.cpp holds each mechanism's probability and source text before Python
+Native changes b15 (8704fc0) -> b16: dem_build.cpp holds each mechanism's probability and source text before Python
 code can run; dem_sampler.cpp re-checks the list length and item type per mechanism; first_call.cpp re-checks the
 parameters' length per block; dem_walk.cpp includes MSVC's `<intrin.h>` and writes `floor_sse41` with
 `_mm_round_sd(..., _MM_FROUND_TO_NEG_INF)`, both inside `#if SDIM_WALK_X86`. No floating-point expression and no
@@ -27,7 +27,7 @@ b15); the only libm import is `log`.
 ## Fingerprints
 
 Not run on b16's own tree: its floating-point object code has the same instruction counts as b15's, and the
-fingerprint runs of b15 (t17) and b17 (t19, RESULTS-b18.md), on either side of it, are clean. b15 (7cedd38, its own
+fingerprint runs of b15 (t17) and b17 (t19, RESULTS-b18.md), on either side of it, are clean. b15 (8704fc0, its own
 wheels, `fingerprints.py --check benchmarks/fingerprints.json --q <q>`, one process per mode and q, 01:26:53-03:05:47):
 
 | mode | q values | result |

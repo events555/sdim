@@ -1,14 +1,14 @@
-"""fuzz-dem-2: classify every finding of a fuzz_dem campaign (OLD bc3bd5d vs b17 81ec04d) into
-(a) known and documented, (b) commit 03327bb, (c) harness / cascade, or UNEXPLAINED.
+"""fuzz-dem-2: classify every finding of a fuzz_dem campaign (OLD daa2041 vs b17 16e71e5) into
+(a) known and documented, (b) commit 1a5e69d, (c) harness / cascade, or UNEXPLAINED.
 
 python classify_b17.py OUT/findings.jsonl [--show N] [--sigs]   (exit 1 if a finding is UNEXPLAINED)
 
 Rules are per finding (seed, block, signature); a seed-level rule needs evidence in the same seed:
-  F1      NEW raises "a generator refers to target -..." (union_find compile refuses negative targets, 41e03bb)
+  F1      NEW raises "a generator refers to target -..." (union_find compile refuses negative targets, 1057018)
   F1-cascade  a decoder / fallback block after the first F1 refusal of the seed: NEW has no `dec` (NameError) or still
           holds a decoder compiled by an earlier block (e.g. genie, 29295), OLD the union_find decoder it accepted
-  0efe7be '<' vs '<=' TypeError text for a str / None probability (exact-merge stream; known since b12m)
-  03327bb legacy/scalar blocks; seeds whose text has a non-ASCII digit (b12m: 21856, 92426, 94746, 48546, 68886, 74116)
+  27b5e0d '<' vs '<=' TypeError text for a str / None probability (exact-merge stream; known since b12m)
+  1a5e69d legacy/scalar blocks; seeds whose text has a non-ASCII digit (b12m: 21856, 92426, 94746, 48546, 68886, 74116)
           refused by b17's readers, and every later block of that seed (the case continues with another model)
   class-split, N2, apply_fired: the seed lists of the b12m report (fuzz-dem.md, signature table)
   LLVM    a numba-path env aborts with 'LLVM ERROR: Unable to allocate section memory' (recheck each new seed with recheck_b17.sh)
@@ -28,7 +28,7 @@ APPLY_FIRED = {4571, 84925, 105942, 11917, 38752, 53594, 102064}
 # The value is the class.
 RECHECKED = {
     29630: "(c) memory cap of the campaign, fresh recheck: OLD std::bad_alloc abort in the campaign; fresh at 4 GB 0 differences in 4 envs (also b12m HARNESS)",
-    38514: "(a) F1 fix (41e03bb), OLD process ends: OLD compiles union_find for a target -1 (block 6) and its decode (block 9, "
+    38514: "(a) F1 fix (1057018), OLD process ends: OLD compiles union_find for a target -1 (block 6) and its decode (block 9, "
            "union_find._decode_sparse) reads an invalid index, signal 11, also fresh; b17 refuses at block 6, 3 b17 envs 0 differences",
 }
 CLASS_SPLIT_KEYS = ("dem/from_circuit", "dem/str", "dem/mechs", "dem/file", "fallback", "dem/to_lines_alias")
@@ -54,15 +54,15 @@ def main():
         elif sig.startswith("case|crash|exit -6") and "LLVM ERROR: Unable to allocate section memory" in d:
             c = "(c) numba JIT abort after an intended MemoryError (fresh recheck: 26452)"
         elif key.startswith("legacy/"):
-            c = "(b) 03327bb legacy targets"
+            c = "(b) 1a5e69d legacy targets"
         elif s in ascii_seeds:
-            c = "(b) 03327bb ASCII digits (+ later blocks of the seed)"
+            c = "(b) 1a5e69d ASCII digits (+ later blocks of the seed)"
         elif "a generator refers to target -" in d:
-            c = "(a) F1 fix (41e03bb)"
+            c = "(a) F1 fix (1057018)"
         elif s in f1_first and r.get("idx", -1) > f1_first[s] and (key.startswith("dec/") or key == "fallback"):
             c = "(c) cascade of the F1 refusal"
         elif sig.endswith("|exc-msg|TypeError|TypeError") and "'<' not supported" in d and "'<=' not supported" in d:
-            c = "(a) '<' vs '<=' text (0efe7be)"
+            c = "(a) '<' vs '<=' text (27b5e0d)"
         elif s in CLASS_SPLIT and key in CLASS_SPLIT_KEYS:
             c = "(a) class split (b12m list)"
         elif s in N2 and key == "dem/to_lines":

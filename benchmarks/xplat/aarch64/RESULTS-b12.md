@@ -1,11 +1,11 @@
 # b12 on Linux aarch64 (emulated): results
 
-Candidate `origin/wp7-merge-b12` 462192d (`test-wp7-native-integration` from 23:13 to 23:50 PST). The runs used the
-tree of the b12 cut caf43c5 (dist/b12); 462192d differs from it only in native/src/dem_walk.cpp, an x86 inline-asm
+Candidate `origin/wp7-merge-b12` 021b640 (`test-wp7-native-integration` from 23:13 to 23:50 PST). The runs used the
+tree of the b12 cut 5356780 (dist/b12); 021b640 differs from it only in native/src/dem_walk.cpp, an x86 inline-asm
 guard (`#if SDIM_WALK_X86 && (defined(__GNUC__) || defined(__clang__))`) that aarch64 never compiles. On aarch64 the
 two files give the same translation unit (`g++ -E -P`, 72,899 lines, sha256 1ef798e7... both) and the same object code
 (`objdump -d`, 207,093 lines, sha256 89308a2f... both) with the wheel build's compiler and flags, so every result below
-holds for 462192d. Same setup as the other results files in this directory: static `qemu-aarch64` (TCG, `-cpu
+holds for 021b640. Same setup as the other results files in this directory: static `qemu-aarch64` (TCG, `-cpu
 neoverse-n2` unless a row names another CPU) + static proot + the `quay.io/pypa/manylinux_2_28_aarch64` rootfs, a
 Perlmutter compute node pinned to CPUs 64-127 and two login nodes. Times are PST on 2026-12-14/15. Nothing here ran on
 GitHub Actions.
@@ -99,6 +99,6 @@ sstress native and numba seeds 7/99/1234 (proot, 76-255 s): 320 checks each, 0 m
 - Proven (emulated): the b12 aarch64 wheel reproduces every x86_64 fingerprint bit for bit in all three CI modes, also
   with a perturbed libm; native neon, native scalar and numba give the x86_64 bits on 4872 directed cases on CPUs with
   SVE2, SVE-512 and without SVE; the new C++ decode_tables equal the numba kernels on aarch64; the cache/thread stress
-  set passes; every test failure is a known wall-clock bound. All of it holds for 462192d (same aarch64 object code).
+  set passes; every test failure is a known wall-clock bound. All of it holds for 021b640 (same aarch64 object code).
 - Not proven here: real silicon, the wall-clock tests (they need native speed), the other CPython versions (only
   cp311 b12a ran, see RESULTS-b12a.md).

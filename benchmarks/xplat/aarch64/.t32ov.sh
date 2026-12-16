@@ -1,5 +1,5 @@
 #!/bin/bash
-# t32 (833185b) = t31 82edc39 + docs + pure-Python sdim/dem_legacy.py (+ tests/test_audit_restored.py); no native,
+# t32 (76749b0) = t31 462ab47 + docs + pure-Python sdim/dem_legacy.py (+ tests/test_audit_restored.py); no native,
 # CMake or pyproject change. Copies of the t31 venvs get t32's sdim/*.py laid over the installed files that differ
 # (new file + mv -f), then a check that every installed sdim/*.py equals t32's; then the files that exercise the change
 # run in both modes from the t32 checkout (qworker.sh, same result lines as the queues).

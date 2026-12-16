@@ -757,7 +757,7 @@ def _merge_pair(a: float, b: float) -> float:
 def _merge_other(a, b) -> float:
     """
     `merge_lines`' merge of two probabilities that `_merge_pair` declines (not floats, or not
-    hashable). They are compared as bc3bd5d's `_merge_pair` compared them first, so that one that
+    hashable). They are compared as daa2041's `_merge_pair` compared them first, so that one that
     cannot be compared with a float fails with the same TypeError ("'<' not supported ...").
     """
     if 0.0 < a < 1.0 and 0.0 < b < 1.0:

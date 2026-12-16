@@ -1,5 +1,5 @@
 """
-Audit (WP7 Part A): checks 0989e45's claim that shepherd's decoders of before (bc3bd5d) give the new
+Audit (WP7 Part A): checks 43ab3c2's claim that shepherd's decoders of before (daa2041) give the new
 digests of shepherd/tests/test_edges.py::_NO_TABLE_PREDICTIONS on the shots of the new DEM stream.
 
     NEW/bin/python -P edges_cross_decode.py NEW_CHECKOUT/shepherd/tests save shots.npy

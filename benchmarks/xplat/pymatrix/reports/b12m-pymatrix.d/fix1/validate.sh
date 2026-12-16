@@ -1,7 +1,7 @@
 #!/bin/bash
 # validate.sh CELL MODE REPS [WHOLE]: runs test_compile_time_is_linear_in_rounds REPS times (and the whole file once
-# if WHOLE=1) from a private copy of the cell's repo with the fixed tests/test_dem_backward.py (= 252b6ff merged
-# into 462192d). MODE native: venv-native, SDIM_REQUIRE_NATIVE=1; numba: venv-pure, SDIM_NO_NATIVE=1.
+# if WHOLE=1) from a private copy of the cell's repo with the fixed tests/test_dem_backward.py (= eec1bdb merged
+# into 021b640). MODE native: venv-native, SDIM_REQUIRE_NATIVE=1; numba: venv-pure, SDIM_NO_NATIVE=1.
 set -u
 CELL=$1 MODE=$2 REPS=$3 WHOLE=${4:-0}
 V=/tmp/sdim-matrix-$USER/b12m/$CELL

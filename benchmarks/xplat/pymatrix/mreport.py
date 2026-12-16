@@ -34,19 +34,19 @@ KNOWN = [
     dict(id="F1", cls="test bug", cond=lambda v: v["numpy"] < (2,),
          test=r"^shepherd/tests/test_pymatching_batch\.py::test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables",
          text="NumPy 1.x: the reference helper XORs a Python int with np.uint64 (float64, no bitwise_xor); "
-              "fixed on wp7-pyver 011c16e"),
+              "fixed on wp7-pyver 6de8522"),
     dict(id="F3", cls="product bug (numerics of the thread-count cost; samples unaffected)", cond=lambda v: v["numpy"] < (2, 3),
          test=r"^tests/test_native_first_call\.py::test_native_block_states_and_sum_match_numpy",
          text="NumPy < 2.3 sums float64 in 8192-item buffers, native numpy_sum is whole-array pairwise; "
-              "fix on wp7-pyver 45c841e"),
+              "fix on wp7-pyver 340e726"),
     dict(id="F2", cls="dependency version (numba < 0.59)", cond=lambda v: v.get("numba", (99,)) < (0, 59),
          test=r"^tests/test_jit_modes\.py::", log=r"TimeoutExpired: Command .* timed out after \d+ seconds",
          text="numba < 0.59 compiles sdim's inline='always' kernels about 10x slower (InlineInlinables deep-copies "
-              "their IR), so the test's child process exceeds its timeout=600; floor numba>=0.59 on wp7-pyver e04e573"),
+              "their IR), so the test's child process exceeds its timeout=600; floor numba>=0.59 on wp7-pyver d879351"),
     dict(id="F5", cls="test bug", cond=lambda v: v["numpy"] < (1, 24),
          test=r"^tests/test_native_first_call\.py::test_native_tableau_identity_copies_and_basis_check_match_numpy",
          text="NumPy 1.23: int64 * Python int >= 2**32 has dtype 'q', not 'l', so the native check declines; "
-              "fixed on wp7-pyver d03a1bc"),
+              "fixed on wp7-pyver e201e8a"),
     dict(id="T1", cls="flaky test (CPU-time ratio, thin margin on Python 3.14)", cond=lambda v: v["python"] >= (3, 14),
          test=r"^tests/test_dem_robustness\.py::test_bytecode_scan_is_a_small_part_of_the_symbolic_call$",
          text="asserts scan/total CPU time < 0.4; the ratio is 0.33-0.36 on 3.14 (0.24 on 3.12) whatever the "
@@ -56,16 +56,16 @@ KNOWN = [
          test=r"^tests/test_dem_backward\.py::test_compile_time_is_linear_in_rounds$", log=r"large / small < 9",
          text="timed _compile(c).mechanisms(True) with the cyclic collector running, which from_circuit pauses; on "
               "3.11 its collections add a step between 600 and 1200 rounds, ratio 7.4-11 vs bound 9; fixed on "
-              "wp7-pyver 252b6ff (times inside sdim.dem._gc_paused)"),
+              "wp7-pyver eec1bdb (times inside sdim.dem._gc_paused)"),
     dict(id="A", cls="dependency version (cirq-core >= 1.8) + thin test tolerance", cond=lambda v: v["cirq-core"] >= (1, 8),
          test=r"^tests/test_tomography\.py::test_random_circuits\[", log=r"The sum of the amplitudes is not approximately 1",
          text="cirq-core 1.8 no longer renormalizes final_state_vector, so the complex64 reference drifts up to 1.14e-5 "
-              "against the 1.1e-5 bound (about 15% per run of [1000-3]); fixed on wp7-pyver 15afa36 (complex128)"),
+              "against the 1.1e-5 bound (about 15% per run of [1000-3]); fixed on wp7-pyver 2625c25 (complex128)"),
     dict(id="B", cls="test bug (time bound includes numba's first compile)",
          test=r"^tests/test_tableau_runner\.py::test_matches_gate_loop_at_large_dimension\[narrow-",
          log=r"assert time\.perf_counter\(\) - start < 20",
          text="a cold numba cache compiles the int32 narrow-copy kernels inside the 20 s bound (20-31 s; warm 0.03 s); "
-              "fixed on wp7-pyver 803da9b (the bound leaves numba's compile events out)"),
+              "fixed on wp7-pyver e9b329d (the bound leaves numba's compile events out)"),
 ]
 SKIP_KNOWN = [
     dict(id="locator", file=r"tests/test_jit_modes\.py", reason=r"no NUMBA_CACHE_LOCATOR_CLASSES",

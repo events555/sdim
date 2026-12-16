@@ -1,6 +1,6 @@
 # Python x dependency matrix: b11
 
-- Candidate: /global/u1/s/sohan100/sdim-wp7-val/dist/b11, COMMIT c05a317c663148f6a3ec3fe666dfc26244fac684
+- Candidate: /global/u1/s/sohan100/sdim-wp7-val/dist/b11, COMMIT c1dcfe2052e22df6849958826392c28ab1b4b011
   - sha256 c6b9f6bf462c9646... repo.tar.gz
   - sha256 a2b36b7aea38eed3... wheels/native/sdim-1.4.0-cp312-cp312-linux_x86_64.whl
   - sha256 08c41c74dbb5613a... wheels/pure/sdim-1.4.0-py3-none-any.whl
@@ -43,14 +43,14 @@ Columns: results = jobs with a result / jobs; fp = fingerprint jobs with `--chec
 | py313-new | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py314-new | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py314-new | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
-| py311-old | `t:native:shepherd/tests/test_pymatching_batch.py` | 1 | 40 | shepherd/tests/test_pymatching_batch.py::test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables | test bug | F1 | NumPy 1.x: the reference helper XORs a Python int with np.uint64 (float64, no bitwise_xor); fixed on wp7-pyver 011c16e |
-| py312-old | `t:native:shepherd/tests/test_pymatching_batch.py` | 1 | 40 | shepherd/tests/test_pymatching_batch.py::test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables | test bug | F1 | NumPy 1.x: the reference helper XORs a Python int with np.uint64 (float64, no bitwise_xor); fixed on wp7-pyver 011c16e |
+| py311-old | `t:native:shepherd/tests/test_pymatching_batch.py` | 1 | 40 | shepherd/tests/test_pymatching_batch.py::test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables | test bug | F1 | NumPy 1.x: the reference helper XORs a Python int with np.uint64 (float64, no bitwise_xor); fixed on wp7-pyver 6de8522 |
+| py312-old | `t:native:shepherd/tests/test_pymatching_batch.py` | 1 | 40 | shepherd/tests/test_pymatching_batch.py::test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables | test bug | F1 | NumPy 1.x: the reference helper XORs a Python int with np.uint64 (float64, no bitwise_xor); fixed on wp7-pyver 6de8522 |
 | py312-old | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
-| py312-old | `t:native:tests/test_native_first_call.py` | 1 | 1 | tests/test_native_first_call.py::test_native_block_states_and_sum_match_numpy | product bug (numerics of the thread-count cost; samples unaffected) | F3 | NumPy < 2.3 sums float64 in 8192-item buffers, native numpy_sum is whole-array pairwise; fix on wp7-pyver 45c841e |
-| py312-old | `t:numba:shepherd/tests/test_pymatching_batch.py` | 1 | 40 | shepherd/tests/test_pymatching_batch.py::test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables | test bug | F1 | NumPy 1.x: the reference helper XORs a Python int with np.uint64 (float64, no bitwise_xor); fixed on wp7-pyver 011c16e |
+| py312-old | `t:native:tests/test_native_first_call.py` | 1 | 1 | tests/test_native_first_call.py::test_native_block_states_and_sum_match_numpy | product bug (numerics of the thread-count cost; samples unaffected) | F3 | NumPy < 2.3 sums float64 in 8192-item buffers, native numpy_sum is whole-array pairwise; fix on wp7-pyver 340e726 |
+| py312-old | `t:numba:shepherd/tests/test_pymatching_batch.py` | 1 | 40 | shepherd/tests/test_pymatching_batch.py::test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables | test bug | F1 | NumPy 1.x: the reference helper XORs a Python int with np.uint64 (float64, no bitwise_xor); fixed on wp7-pyver 6de8522 |
 | py312-old | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py313-old | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
-| py313-old | `t:native:tests/test_native_first_call.py` | 1 | 1 | tests/test_native_first_call.py::test_native_block_states_and_sum_match_numpy | product bug (numerics of the thread-count cost; samples unaffected) | F3 | NumPy < 2.3 sums float64 in 8192-item buffers, native numpy_sum is whole-array pairwise; fix on wp7-pyver 45c841e |
+| py313-old | `t:native:tests/test_native_first_call.py` | 1 | 1 | tests/test_native_first_call.py::test_native_block_states_and_sum_match_numpy | product bug (numerics of the thread-count cost; samples unaffected) | F3 | NumPy < 2.3 sums float64 in 8192-item buffers, native numpy_sum is whole-array pairwise; fix on wp7-pyver 340e726 |
 | py313-old | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py314-old | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py314-old | `t:numba:tests/test_dem_robustness.py` | 1 | 1 | tests/test_dem_robustness.py::test_bytecode_scan_is_a_small_part_of_the_symbolic_call | flaky test (CPU-time ratio, thin margin on Python 3.14) | T1 | asserts scan/total CPU time < 0.4; the ratio is 0.33-0.36 on 3.14 (0.24 on 3.12) whatever the dependencies, so a rare outlier fails it (b11 matrix: 1 failure, 0 in ~600 reruns) |

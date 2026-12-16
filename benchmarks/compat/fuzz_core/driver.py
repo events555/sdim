@@ -1,5 +1,5 @@
 """
-fuzz-core driver: differential fuzzing of OLD (bc3bd5d) against one or two candidate snapshots.
+fuzz-core driver: differential fuzzing of OLD (daa2041) against one or two candidate snapshots.
 
     python driver.py run --env old=/v-old/bin/python --env b12m-native=/v-b12m/bin/python:SDIM_REQUIRE_NATIVE=1 \
         --env b12m-pure=/v-b12m/bin/python:SDIM_NO_NATIVE=1 --env b17-native=/v-b17/bin/python:SDIM_REQUIRE_NATIVE=1 \

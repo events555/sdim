@@ -1,4 +1,4 @@
-# Windows checks: b17 (81ec04d)
+# Windows checks: b17 (16e71e5)
 
 This is supporting evidence, not a real Windows/MSVC validation. The LLVM-MinGW
 build uses GNU-mode Clang and Wine's UCRT implementation, not Microsoft's UCRT.
@@ -21,7 +21,7 @@ build uses GNU-mode Clang and Wine's UCRT implementation, not Microsoft's UCRT.
   frame-event log probes are disabled by their non-GNU fallback under cl.exe.
 - The separate MSVC review reports UBSan-reproduced signed overflow in a
   decoder ball-allocation size for an extreme direct native argument. Its
-  reported fix is `c7aced3` on that review's branch; this finding has not
+  reported fix is `bc4b740` on that review's branch; this finding has not
   been independently reproduced by this Windows run.
 
 ## Wine validation

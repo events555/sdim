@@ -1,6 +1,6 @@
 # Benchmark fairness review (bench-review, branch `wp7-bench-review`)
 
-Subject: `benchmarks/compare/` and `benchmarks/COMPARISON.md` at origin/wp7-bench-wp76 (5f8ad1e).
+Subject: `benchmarks/compare/` and `benchmarks/COMPARISON.md` at origin/wp7-bench-wp76 (cb9b9d1).
 Scripts: `benchmarks/compare/review/` on `wp7-bench-review`.
 
 Limits of this review:
@@ -148,5 +148,5 @@ The counts are arithmetically right. The issue is what the sdim side measured (d
 - Read-only, no timing, no lock. Run `python3.11 benchmarks/compare/review/fairness_lint.py` (needs Python 3.7+; `--skip-table` for the adapter check only). Exit status 1 on any problem.
 - Check 1 (AST): in `sdim_adapter.py`, `step_dem`, `step_frame_compile`, `step_dem_compile`, `step_decoder_compile` must not time a lambda that closes over an object from `_circuit/_dem/_program/_dem_sampler/_decoder/ctx.get` built outside it. A `to_sdim(...)` or `*_fresh` call inside the timed callable passes.
 - Check 2: every summary row (wins/compared, ratio range to the printed digits, first-call losses) must equal the `recount.py` output.
-- Current result on 5f8ad1e: check 2 passes for all 19 rows; check 1 fails 4 times, exactly the cache-reuse defect: lines 196 (dem), 207 (frame_compile), 233 (dem_compile), 257 (decoder_compile).
+- Current result on cb9b9d1: check 2 passes for all 19 rows; check 1 fails 4 times, exactly the cache-reuse defect: lines 196 (dem), 207 (frame_compile), 233 (dem_compile), 257 (decoder_compile).
 - No timings were taken for this follow-up (none were needed).

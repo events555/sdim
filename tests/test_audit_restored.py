@@ -1,5 +1,5 @@
 """
-Audit (WP7): the bc3bd5d form of a test that the integration branch replaced, made exact, the
+Audit (WP7): the daa2041 form of a test that the integration branch replaced, made exact, the
 accuracy of rank >= 2 line probabilities against mpmath (audit finding A2), and the errors of deleting
 `Circuit.operations` and `Program.initial_tableau`, which became properties (audit finding B4-2).
 
@@ -35,8 +35,8 @@ def _is_ordered_subsequence(draws, expected):
 
 
 # tests/test_frame_cache_threads.py::test_reading_the_reference_shot_does_not_rewind_random_in_another_thread
-# in its bc3bd5d form (10 programs, an unbounded concurrent draw loop over the whole read), with the
-# uniqueness check, which a 53-bit draw may fail by chance (d2ba5d7), replaced by an exact one: the other
+# in its daa2041 form (10 programs, an unbounded concurrent draw loop over the whole read), with the
+# uniqueness check, which a 53-bit draw may fail by chance (bc2d72b), replaced by an exact one: the other
 # thread's draws are, in order, a subsequence of the generator's stream from the state before the reads
 # (the main thread may draw too). A rewind repeats an earlier value and breaks the order.
 def test_reading_the_reference_shot_does_not_rewind_random_in_another_thread_draw_loop():
@@ -73,7 +73,7 @@ def test_reading_the_reference_shot_does_not_rewind_random_in_another_thread_dra
 
 
 # tests/test_line_probability_rank1.py::test_higher_ranks_keep_the_formula asserted equality with glibc's
-# -expm1(q ** (1 - k) * log1p(-p)) until b1459c8, which made each step of rank >= 2 lines round once
+# -expm1(q ** (1 - k) * log1p(-p)) until f9f687b, which made each step of rank >= 2 lines round once
 # (audit finding A2): glibc's log1p and expm1 are not correctly rounded, so on Linux 242 of the 3,018
 # inputs of benchmarks/compat/line_probability_sweep.py change, by 1 or 2 ulp. The relaxed test only
 # checks 2 ulp from the C library; this pins the new rule against mpmath instead: the result is exactly
@@ -136,7 +136,7 @@ def _raised(call):
 
 @pytest.mark.parametrize("cls", [Circuit, _SubCircuit])
 def test_deleted_operations_fail_as_a_deleted_dataclass_field(cls):
-    """bc3bd5d's `operations` was a dataclass field with the class default None: deleting it again raised
+    """daa2041's `operations` was a dataclass field with the class default None: deleting it again raised
     AttributeError, and code that iterates the operations raised TypeError on the None."""
     circuit = cls(2, 3)
     circuit.add_gate("H", 0)
@@ -152,8 +152,8 @@ def test_deleted_operations_fail_as_a_deleted_dataclass_field(cls):
 
 
 @pytest.mark.parametrize("cls", [Circuit, _SubCircuit])
-def test_program_of_a_circuit_with_deleted_operations_fails_as_at_bc3bd5d(cls):
-    """bc3bd5d iterated the None that a deleted `operations` reads as: TypeError from Program and
+def test_program_of_a_circuit_with_deleted_operations_fails_as_at_daa2041(cls):
+    """daa2041 iterated the None that a deleted `operations` reads as: TypeError from Program and
     Program.append_circuit, with or without sdim._native (whose gate scan refused None)."""
     circuit = cls(2, 3)
     circuit.add_gate("H", 0)
@@ -168,8 +168,8 @@ def test_program_of_a_circuit_with_deleted_operations_fails_as_at_bc3bd5d(cls):
 
 
 @pytest.mark.parametrize("dimension", [3, 6])
-def test_simulate_with_a_float_shot_count_fails_as_at_bc3bd5d(dimension):
-    """bc3bd5d's TableauRunner.compile converted shots with int() before anything else and its shot
+def test_simulate_with_a_float_shot_count_fails_as_at_daa2041(dimension):
+    """daa2041's TableauRunner.compile converted shots with int() before anything else and its shot
     loop called range(shots): NaN and infinity raised ValueError and OverflowError, also at the
     composite dimensions the compiled loop skips, and 1.0 raised TypeError, also with sdim._native,
     whose lazy single shot skips the loop."""
@@ -186,8 +186,8 @@ def test_simulate_with_a_float_shot_count_fails_as_at_bc3bd5d(dimension):
 
 
 @pytest.mark.parametrize("dimension", [2, 3])
-def test_shot_counts_near_int64_max_stream_as_at_bc3bd5d(dimension):
-    """bc3bd5d streamed iter_measurements(sys.maxsize) chunk by chunk and left sample_measurements to
+def test_shot_counts_near_int64_max_stream_as_at_daa2041(dimension):
+    """daa2041 streamed iter_measurements(sys.maxsize) chunk by chunk and left sample_measurements to
     NumPy's refusal of the whole array.  The packed frame setup of sdim._native (q = 2, 3) rounded the
     shot count up to whole words in int64, which overflowed above INT64_MAX - 63 (std::bad_alloc)."""
 
@@ -204,8 +204,8 @@ def test_shot_counts_near_int64_max_stream_as_at_bc3bd5d(dimension):
 
 
 @pytest.mark.parametrize("materialized", [False, True])
-def test_program_of_deleted_operations_fails_as_at_bc3bd5d(materialized):
-    """bc3bd5d iterated the None of a deleted `operations`; the extension's gate scan refused the None
+def test_program_of_deleted_operations_fails_as_at_daa2041(materialized):
+    """daa2041 iterated the None of a deleted `operations`; the extension's gate scan refused the None
     with its own message instead."""
     circuit = Circuit(2, 3)
     circuit.add_gate("M", [0, 1])
@@ -265,7 +265,7 @@ def _samples(program):
 @pytest.mark.parametrize("make", [_NoCircuitInit, _without_init, _namespace, _Slotted],
                          ids=["subclass-without-super-init", "object-new", "namespace", "slotted"])
 def test_program_runs_circuits_made_without_circuit_init(make):
-    """bc3bd5d's Program read only the fields of its circuit: a Circuit made without __post_init__ (by
+    """daa2041's Program read only the fields of its circuit: a Circuit made without __post_init__ (by
     object.__new__, or a subclass whose __init__ does not call Circuit's), and an object with the
     same fields, ran as the Circuit.  They have no _run_lock, which Program took."""
     expected = _samples(Program(_circuit_fields()))
@@ -280,8 +280,8 @@ def test_program_runs_circuits_made_without_circuit_init(make):
 
 
 @pytest.mark.parametrize("protocol", [2, pickle.HIGHEST_PROTOCOL])
-def test_a_loaded_circuit_pickles_as_at_bc3bd5d(protocol):
-    """bc3bd5d's Circuit had no __setstate__, so pickle interned the attribute names of a loaded
+def test_a_loaded_circuit_pickles_as_at_daa2041(protocol):
+    """daa2041's Circuit had no __setstate__, so pickle interned the attribute names of a loaded
     circuit and a pickle of it (or of a Program holding it) wrote each name once, sharing
     "dimension" with its GateData.  The added __setstate__ kept the unpickler's own strings, and
     such a pickle grew by a copy of the name."""
@@ -300,7 +300,7 @@ def test_a_loaded_circuit_pickles_as_at_bc3bd5d(protocol):
 @pytest.mark.parametrize("bad_first", [False, True])
 def test_merge_lines_with_a_probability_that_cannot_be_ordered_raises_bc3bd5ds_message(bad, bad_first):
     """
-    bc3bd5d's merge_lines compared 0.0 < a < 1.0 and 0.0 < b < 1.0 first, so a probability set
+    daa2041's merge_lines compared 0.0 < a < 1.0 and 0.0 < b < 1.0 first, so a probability set
     after construction that cannot be compared with a float failed with "'<' not supported ...".
     b17 compared it with <= first and said "'<=' not supported ...".
     """
@@ -317,7 +317,7 @@ def test_merge_lines_with_a_probability_that_cannot_be_ordered_raises_bc3bd5ds_m
 @pytest.mark.parametrize("where", ["class", "table"])
 @pytest.mark.parametrize("which", ["get_gate_id", "get_gate_name"])
 def test_a_replaced_gate_lookup_is_asked_for_every_instruction(where, which, monkeypatch):
-    """bc3bd5d's CircuitInstruction.__post_init__ asked gate_data.get_gate_id and get_gate_name for
+    """daa2041's CircuitInstruction.__post_init__ asked gate_data.get_gate_id and get_gate_name for
     every instruction, so a replaced lookup (on GateData or on the table) that answers each call in
     its own way made each instruction of add_gate("X", [0, 1, 2]) from its own answer.  add_gate's
     full path asked once per call and gave all three the first answer (audit b17, gate_hooks.py)."""
@@ -355,8 +355,8 @@ def test_a_replaced_gate_lookup_is_asked_for_every_instruction(where, which, mon
     assert [op.name for op in circuit.operations] == ["X", "X", "X", "CNOT", "CNOT"]
 
 
-def test_a_program_too_large_for_its_tableau_fails_in_program_as_at_bc3bd5d():
-    """bc3bd5d's Program() made the default tableau, so a size whose blocks cannot be allocated raised
+def test_a_program_too_large_for_its_tableau_fails_in_program_as_at_daa2041():
+    """daa2041's Program() made the default tableau, so a size whose blocks cannot be allocated raised
     there at once.  With the tableau pending, Program(Circuit(2**40, 2)) returned, and its first shot
     built a result list per qudit for about a minute, until memory ran out, before making it."""
     n = 2 ** 40
@@ -369,7 +369,7 @@ def test_a_program_too_large_for_its_tableau_fails_in_program_as_at_bc3bd5d():
 
 @pytest.mark.parametrize("cls", [Program, _SubProgram])
 def test_deleted_initial_tableau_fails_as_a_deleted_attribute(cls):
-    """bc3bd5d's `initial_tableau` was an instance attribute: reading or deleting it after `del` raised
+    """daa2041's `initial_tableau` was an instance attribute: reading or deleting it after `del` raised
     AttributeError with the message Python gives, which names the instance's class."""
     circuit = Circuit(2, 3)
     circuit.add_gate("H", 0)
@@ -477,7 +477,7 @@ else:
 
 @pytest.mark.parametrize("jit", [True, False])
 def test_event_sampler_leaves_counts_beyond_int64_to_the_frame_kernels(tmp_path, jit):
-    # As at bc3bd5d, in a fresh process: numba's TypingError with the JIT, and the first chunk
+    # As at daa2041, in a fresh process: numba's TypingError with the JIT, and the first chunk
     # without it (b10..b12a raised OverflowError from frame_events' np.int64(shots) in both).
     import os
     import subprocess
@@ -497,10 +497,10 @@ def test_event_sampler_leaves_counts_beyond_int64_to_the_frame_kernels(tmp_path,
     assert proc.stdout.strip() == expected
 
 
-def test_legacy_dem_takes_numpy_bool_targets_as_at_bc3bd5d():
-    # bc3bd5d packed targets and flips with `&`, which takes NumPy booleans; operator.index (03327bb)
+def test_legacy_dem_takes_numpy_bool_targets_as_at_daa2041():
+    # daa2041 packed targets and flips with `&`, which takes NumPy booleans; operator.index (1a5e69d)
     # refuses them under NumPy 2. Integers, narrow NumPy integers included, and floats keep the
-    # behaviour of 03327bb.
+    # behaviour of 1a5e69d.
     from sdim.dem_legacy import DetectorErrorModel as LegacyDetectorErrorModel
     dem = LegacyDetectorErrorModel()
     dem.add_error_mechanism(0.1, [(np.True_, np.True_)], [(np.False_, np.True_)])

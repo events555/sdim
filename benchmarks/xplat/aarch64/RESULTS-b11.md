@@ -1,6 +1,6 @@
 # b11 on Linux aarch64 (emulated): results
 
-Candidate `origin/wp7-merge-b11` c05a317, built and run with the scripts in this directory: static `qemu-aarch64`
+Candidate `origin/wp7-merge-b11` c1dcfe2, built and run with the scripts in this directory: static `qemu-aarch64`
 (TCG, default `-cpu neoverse-n2` = Azure Cobalt 100, the CPU of GitHub's `ubuntu-24.04-arm` runners) + static proot +
 the `quay.io/pypa/manylinux_2_28_aarch64` rootfs, on a Perlmutter compute node pinned to CPUs 64-127 and two login nodes.
 Times are PST on 2026-12-14; walls are measured with `date +%s`. Nothing here ran on GitHub Actions.

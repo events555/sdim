@@ -1,10 +1,10 @@
-BLOCKERS: test-only, no product failure: tests/test_dem_backward.py::test_compile_time_is_linear_in_rounds (changed in b12m by 603b908) fails on CPython 3.11, where tests.yml runs it. Fix on wp7-pyver 252b6ff; take it into the candidate.
+BLOCKERS: test-only, no product failure: tests/test_dem_backward.py::test_compile_time_is_linear_in_rounds (changed in b12m by 5074b27) fails on CPython 3.11, where tests.yml runs it. Fix on wp7-pyver eec1bdb; take it into the candidate.
 
-# b12m Python-version x dependency matrix (Linux x86_64): 462192d
+# b12m Python-version x dependency matrix (Linux x86_64): 021b640
 
 ## Verdict
 
-**b12m (462192df96d8888aaf553f961d3eb7f23438b0e5): 0 product failures on cp311-cp314 x oldest/newest dependencies.**
+**b12m (021b640fa28e2e01efe05bb4f49e702e98f7b6d4): 0 product failures on cp311-cp314 x oldest/newest dependencies.**
 - All 2391 jobs have a result. Workers started at 23:13:01 PST and the last result came at 23:42:01: 29 minutes and
   77 016 job-seconds (b12a: 77 799).
 - Passing:
@@ -18,11 +18,11 @@ BLOCKERS: test-only, no product failure: tests/test_dem_backward.py::test_compil
 
 | # | cell | test | class | root cause | fix |
 |---|---|---|---|---|---|
-| **C (new)** | py311-new, native | tests/test_dem_backward.py::test_compile_time_is_linear_in_rounds | test bug (b12m's new sizes/bound vs CPython 3.11's cyclic GC) | The test times `_compile(c).mechanisms(True)` outside `sdim.dem._gc_paused`, while the product (`from_circuit`, `compile_unit_responses`) always runs it inside. On 3.11 the collector's full collections add a step in the time per round between 600 and 1200 rounds, so the 600/2400 ratio is 6.9-14.3 against the bound 9 (two probes). | **wp7-pyver 252b6ff**: time inside `dem_module._gc_paused()`; sizes, bound and retries unchanged |
+| **C (new)** | py311-new, native | tests/test_dem_backward.py::test_compile_time_is_linear_in_rounds | test bug (b12m's new sizes/bound vs CPython 3.11's cyclic GC) | The test times `_compile(c).mechanisms(True)` outside `sdim.dem._gc_paused`, while the product (`from_circuit`, `compile_unit_responses`) always runs it inside. On 3.11 the collector's full collections add a step in the time per round between 600 and 1200 rounds, so the 600/2400 ratio is 6.9-14.3 against the bound 9 (two probes). | **wp7-pyver eec1bdb**: time inside `dem_module._gc_paused()`; sizes, bound and retries unchanged |
 | T1 (known) | py314-new, SDIM_NO_NATIVE=1 | tests/test_dem_robustness.py::test_bytecode_scan_is_a_small_part_of_the_symbolic_call | flaky test (CPU-time ratio with a thin margin on 3.14), recurred | Ratio 0.82: scan 0.034 s against total 0.041 s (normal 0.014 / 0.041). Test and code are unchanged since b12a. Reproduced under 12-way concurrent load in 2 of 84 runs, 0 of 12 alone. | none (proposal below) |
 
-- Fixed since b12a, now passing in their cells: **A** (tomography with cirq-core 1.8, py314-new numba; 15afa36) and
-  **B** (tableau_runner time bound, py311-old numba 0.59; 803da9b).
+- Fixed since b12a, now passing in their cells: **A** (tomography with cirq-core 1.8, py314-new numba; 2625c25) and
+  **B** (tableau_runner time bound, py311-old numba 0.59; e9b329d).
 
 ### Comparison with b12a, cell by cell (jobs with rc=0 out of 298; 2 of them are always the expected rc=5)
 
@@ -40,12 +40,12 @@ C, T1, and the A and B fixes. No other job changed its rc.
 
 ## Candidate and setup
 
-- `dist/b12m`, COMMIT 462192df96d8888aaf553f961d3eb7f23438b0e5 (= origin/wp7-preview-b12m). `sha256sum -c SHA256SUMS` OK:
+- `dist/b12m`, COMMIT 021b640fa28e2e01efe05bb4f49e702e98f7b6d4 (= origin/wp7-preview-b12m). `sha256sum -c SHA256SUMS` OK:
   - repo.tar.gz 3324eaa800a47c6f...;
   - native cp312 wheel 890d4aa6d6fe3908...;
   - pure wheel d557e54f61742a9d...;
   - version 1.4.0, not bumped.
-- b12m contains all of wp7-pyver up to 0c03aa2 (F1 011c16e, F2 e04e573, F3 45c841e, F5 d03a1bc, A 15afa36, B 803da9b). The
+- b12m contains all of wp7-pyver up to 4acf5d4 (F1 6de8522, F2 d879351, F3 340e726, F5 e201e8a, A 2625c25, B e9b329d). The
   archive's benchmarks/xplat/pymatrix/ is byte-identical to the tool I ran.
 - Command, the b12a recipe: `benchmarks/xplat/pymatrix/matrix.sh $HOME/sdim-wp7-val/dist/b12m -n b12m -H "<6 hosts>"`.
   - Launched on login39 at 23:11 PST.
@@ -99,7 +99,7 @@ Counts are passed / skipped / failed over the 114 files (xfailed not counted; b1
   | test_native_first_call | +11 | +11 skipped |
   | test_simulator_plumbing | +3 | +3 |
 
-  `git diff --stat 9e22103 462192d` changes 13 test files. The other 4 (test_dem_backward, test_dem_table_sampler,
+  `git diff --stat 4bdaa2e 021b640` changes 13 test files. The other 4 (test_dem_backward, test_dem_table_sampler,
   test_line_probability_rank1, test_tableau_runner) keep their counts, apart from the C failure.
 - The old cells skip one more test per mode (tests/test_jit_modes.py, "this numba has no NUMBA_CACHE_LOCATOR_CLASSES" on
   numba 0.59/0.61): expected, as in b12a.
@@ -109,7 +109,7 @@ Counts are passed / skipped / failed over the 114 files (xfailed not counted; b1
 - **Failure.** Job `t:native:tests/test_dem_backward.py`, py311-new on login27:
   `assert large / small < 9, (small, large)` at tests/test_dem_backward.py:405 with (0.0206, 0.2175), ratio 10.6, after
   the test's 3 attempts. The other 90 tests passed.
-- **What changed.** In b12m, audit commit 603b908 ("Audit rows 9, 15, 16: replacement tests in their home files") moved the
+- **What changed.** In b12m, audit commit 5074b27 ("Audit rows 9, 15, 16: replacement tests in their home files") moved the
   test from 150/1200 rounds with bound 35 to 600/2400 rounds with bound 9. Its comment assumes that both sizes lie past the
   only step in the time per round (between 300 and 600 rounds), which gives 4.3-4.8 for linear work.
 - **Measurement.** reports/b12m-pymatrix.d/linear_probe.py computes the test's exact statistic (5 attempts of 600 vs 2400
@@ -138,10 +138,10 @@ Counts are passed / skipped / failed over the 114 files (xfailed not counted; b1
   - `_gc_paused` (sdim/dem.py:515) exists because "every full collection that this allocation triggers walks the whole heap".
 - **Class.** Test bug, exposed by b12m's tighter sizes and bound on Python < 3.12. tests.yml:24/50 runs this test on 3.11,
   so CI on 3.11 would fail often.
-- **Fix: wp7-pyver 252b6ff** ("tests: time compile linearity with the collector paused, as the product runs it").
+- **Fix: wp7-pyver eec1bdb** ("tests: time compile linearity with the collector paused, as the product runs it").
   - Each timed call runs inside `dem_module._gc_paused()`. Sizes (600/2400), the bound (9), the 3 retries and the CPU
     clock are unchanged, so quadratic work is still rejected the same way.
-  - It is based on 0c03aa2 and changes only `best()`. `git merge-tree --write-tree 252b6ff 462192d` merges cleanly (tree
+  - It is based on 4acf5d4 and changes only `best()`. `git merge-tree --write-tree eec1bdb 021b640` merges cleanly (tree
     4f27523).
   - Validated with the merged file (reports/b12m-pymatrix.d/fix1/validate.sh, private repo copies, b12m wheels):
 
@@ -162,7 +162,7 @@ Counts are passed / skipped / failed over the 114 files (xfailed not counted; b1
 - **Failure.** py314-new, SDIM_NO_NATIVE=1, login31: `assert min(scan) / min(total) < 0.4` (tests/test_dem_robustness.py:420).
   - scan 0.0346 / 0.0340 / 0.0363 s, total 0.0413 / 0.0419 / 0.0417 s, ratio 0.82.
   - Normal values on login31 are scan 0.014 and total 0.040 (ratio 0.34; 0.24 on 3.12).
-- **Unchanged since b12a.** `git diff 9e22103 462192d` is empty for tests/test_dem_robustness.py. Its only sdim/dem.py hunk is
+- **Unchanged since b12a.** `git diff 4bdaa2e 021b640` is empty for tests/test_dem_robustness.py. Its only sdim/dem.py hunk is
   docstring text in `line_probability` (line 758), unrelated to the scan. So this is the same flaky test as in the b11 matrix (py314-old numba); it did not recur in b12a. Both
   failures were in SDIM_NO_NATIVE=1 on 3.14.
 - **Reproduction** with the b12m py314-new venv, numba mode, the whole file as the matrix runs it
@@ -247,7 +247,7 @@ Identical to b12a apart from durations:
 
 ## Open questions (for the coordinator)
 
-1. **Take 252b6ff (fix C) into the candidate.** It merges cleanly onto 462192d. Without it, the tests.yml job on 3.11
+1. **Take eec1bdb (fix C) into the candidate.** It merges cleanly onto 021b640. Without it, the tests.yml job on 3.11
    fails often.
 2. **T1** has now failed in 2 of the 4 matrices (b10, b11, b12a, b12m): b11 and b12m, both times on 3.14 with SDIM_NO_NATIVE=1 under load. The
    owners should decide between more interleaved repetitions, measuring the scan inside the same call, or accepting the
@@ -258,4 +258,4 @@ Identical to b12a apart from durations:
 
 ## Push log (wp7-pyver)
 
-- Before: origin/wp7-pyver = 0c03aa2 (twin instance, b12a).
+- Before: origin/wp7-pyver = 4acf5d4 (twin instance, b12a).

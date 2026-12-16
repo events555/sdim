@@ -1,8 +1,8 @@
 # Tableau b17 round-5 report
 
-Base: `81ec04d` (b17). Merge: `070190a72b3734d4670a55e8160ddeffbc1aabb9`,
+Base: `16e71e5` (b17). Merge: `1dcdac6f06254587228ae5555d97ee5cc5ab8e5b`,
 whose tree is identical to b17. The previous native-19 pilot was already
-integrated as `7288d60` and `ad6f9f3`; restoring it is not a new optimization.
+integrated as `a3fe81d` and `8831886`; restoring it is not a new optimization.
 
 ## Blockers and decision
 

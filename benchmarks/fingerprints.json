@@ -1728,7 +1728,7 @@
   "q=7/unrotated-L3-r3-d7-dep-p0.01/task_id/union_find": "142a042da9d171e435f9ec9235db4fa23733d20cb23d15af165300cd366cd467"
  },
  "meta": {
-  "commit": "ae8182ed8963668222ad2380d6c36128fe5ce28c",
+  "commit": "7eb4a467873a12eb282a5304cf9cef6a50eb8804",
   "native": "avx512",
   "numba": "0.68.1",
   "numpy": "2.5.5",

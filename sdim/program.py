@@ -1966,7 +1966,7 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
 
 # Who refuses T and T_INV when a Program is built or run.
 _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulator)"
-# Program() makes a default tableau of this many qudits or more itself, as at bc3bd5d: its n x n
+# Program() makes a default tableau of this many qudits or more itself, as at daa2041: its n x n
 # blocks (8 TiB each at 2**20) fail to allocate there at once, while a pending one is made only after
 # a shot has built its per-qudit result lists, which take all memory from about 2**31 qudits on.
 _PENDING_MAX_QUDITS = 1 << 20
@@ -2024,7 +2024,7 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
             found = bool(_member(fields[0], _NON_CLIFFORD_TABLE).any())
         else:
             # first_gate_in gives -2 for any other kind of sequence, and its binding refuses None (a deleted
-            # Circuit.operations), which must raise TypeError on iterating it, as at bc3bd5d.
+            # Circuit.operations), which must raise TypeError on iterating it, as at daa2041.
             first = (-2 if native is None or type(operations) is not list
                      else native.first_gate_in(operations, _NON_CLIFFORD_SCAN))
             if first == -2:
@@ -4301,7 +4301,7 @@ _NO_LOCK = contextlib.nullcontext()
 
 def _circuit_lock(circuit):
     # The store and its materialized list use the same RLock.  An object that is not a Circuit,
-    # which bc3bd5d ran as one when it had the fields Program reads, has no lock, as none had then.
+    # which daa2041 ran as one when it had the fields Program reads, has no lock, as none had then.
     operations = getattr(circuit, "__dict__", {}).get("operations")
     if type(operations) is _OperationStore:
         return operations
@@ -5975,7 +5975,7 @@ class Program:
         results = self._measurement_results
 
         # Before the lazy single shot, which only runs with sdim._native: a shot count that is not an
-        # integer (1.0 == 1) raises TypeError there as in the shot loop below and at bc3bd5d.
+        # integer (1.0 == 1) raises TypeError there as in the shot loop below and at daa2041.
         shot_range = range(options.shots)
         if options.shots == 1 and not records and runner is not None:
             lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)

@@ -1,4 +1,4 @@
-== Tue Dec 15 05:32:23 AM PST 2026 login31 floors setup, t31 82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99
+== Tue Dec 15 05:32:23 AM PST 2026 login31 floors setup, t31 462ab4719b8c87c3ef101e0bf1f1423d918854c9
 numpy==1.23.2 sympy==1.9 cirq-core==1.0 numba==0.59 
 sdim backend: native, isa avx2 (supported: scalar, sse2, avx2) numpy 1.23.2 numba 0.59.0 pymatching installed: False
 -- shipped test, native

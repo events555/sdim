@@ -1,8 +1,8 @@
-# b11 Python x dependency matrix (Linux x86_64) - c05a317
+# b11 Python x dependency matrix (Linux x86_64) - c1dcfe2
 
-Candidate: dist/b11 (COMMIT c05a317c663148f6a3ec3fe666dfc26244fac684; repo.tar.gz sha256 c6b9f6bf462c9646...,
+Candidate: dist/b11 (COMMIT c1dcfe2052e22df6849958826392c28ab1b4b011; repo.tar.gz sha256 c6b9f6bf462c9646...,
 native cp312 wheel a2b36b7aea38eed3..., pure wheel 08c41c74dbb5613a...; `sha256sum -c SHA256SUMS` OK, archive commit =
-COMMIT). b11 does not contain the wp7-pyver fixes (F1 011c16e is accepted for b12; F2/F3/F5 are proposals), so the
+COMMIT). b11 does not contain the wp7-pyver fixes (F1 6de8522 is accepted for b12; F2/F3/F5 are proposals), so the
 floor cells are expected to show F1, F2, F3 and F5 again.
 
 Produced by the one-command matrix (section 6), run directory `$HOME/sdim-wp7-val/pymatrix/runs/b11`; the
@@ -84,16 +84,16 @@ sample.
 ### F1, F3, F5, F2: as in b10 (fixes on wp7-pyver, not in b11)
 
 - **F1** (test bug, numpy < 2): `shepherd/tests/test_pymatching_batch.py::test_odd_cycle_is_the_shortest_cycle_of_nonzero_observables`
-  (40 parametrizations), native and numba. Fix wp7-pyver 011c16e, accepted for b12.
+  (40 parametrizations), native and numba. Fix wp7-pyver 6de8522, accepted for b12.
 - **F3** (product numerics, numpy < 2.3): `tests/test_native_first_call.py::test_native_block_states_and_sum_match_numpy`
   fails at tests/test_native_first_call.py:1198, `assert native.numpy_sum(x) == float(x.sum())`:
   751064.957412878 vs 751064.9574128782 (py312-old and py313-old, identical values). NumPy < 2.3 sums float64 in
   8192-element blocks, the native `numpy_sum` (sdim/native/dem_sampler.cpp:75) sums the whole array pairwise, so
   the Python DEM-sampler cost and the native one can differ in the last bit; only the thread-count choice uses it,
-  samples are unaffected. py314-old (numpy 2.3.2) passes. Fix wp7-pyver 45c841e.
-- **F5** (test bug, numpy < 1.24): py311-old only. Fix wp7-pyver d03a1bc.
+  samples are unaffected. py314-old (numpy 2.3.2) passes. Fix wp7-pyver 340e726.
+- **F5** (test bug, numpy < 1.24): py311-old only. Fix wp7-pyver e201e8a.
 - **F2** (dependency version, numba < 0.59): py311-old only (numba 0.57.0 is the oldest wheel, cp311 only). Proposed
-  floor numba>=0.59, wp7-pyver e04e573. Seen again in this run as a harness problem: 20 workers per host each
+  floor numba>=0.59, wp7-pyver d879351. Seen again in this run as a harness problem: 20 workers per host each
   compiling cold needed 1.3-1.9 GB per process, filled the hosts' 30 GiB per-user memory cgroups, and two jobs were
   OOM-killed (rc=137). Handling in section 5.
 
@@ -180,8 +180,8 @@ Evidence (each "ratio" sample = the test's exact statistic, min of 3 interleaved
   stop and did not restart py311-old. Its 10 results from the first wave are valid and classified: 9 passed, and
   shepherd test_pymatching_batch native has 40 failed (F1). The remaining 284 jobs are reported as not run.
   numpy 1.23.2 itself ran the full b10 job set in the b10 matrix (reports/b10-pymatrix.md section 7, numpy 1.23.2
-  with numba 0.59: 235/238 rc=0, the only failure F5, fixed by d03a1bc; fingerprints 50/50 equal), and numba 0.57
-  is the floor that wp7-pyver e04e573 proposes to drop.
+  with numba 0.59: 235/238 rc=0, the only failure F5, fixed by e201e8a; fingerprints 50/50 equal), and numba 0.57
+  is the floor that wp7-pyver d879351 proposes to drop.
 - Killed jobs (rc 143, 137, 124, -9) are never counted as results: they are rerun, or reported as "environment" and
   kept out of the comparison.
 - Informational (dependency floor): with sympy 1.9, tests/test_magic_theory.py reports 4 DeprecationWarnings from
@@ -225,7 +225,7 @@ the report.
   - py311-old (numpy 1.23.2, numba 0.57.0, sympy 1.9, cirq-core 1.0.0): partial (10/294) because the run was
     stopped externally at 21:22:57. What ran shows F1; F2 showed up as memory pressure.
   - All fingerprints, stress, sstress and race jobs of the floor cells are clean: no finding changes a sample.
-- With wp7-pyver's 011c16e (F1, accepted for b12), 45c841e (F3), d03a1bc (F5) and e04e573 (numba>=0.59, F2), every
+- With wp7-pyver's 6de8522 (F1, accepted for b12), 340e726 (F3), e201e8a (F5) and d879351 (numba>=0.59, F2), every
   failure above except T1 goes away (validated on b10, reports/b10-pymatrix.md section 7).
 - Free-threaded (informational): 3.13t cannot import sdim (numba has no free-threaded wheel). On 3.14t the pure
   wheel works with the GIL off; the native extension built from the sdist works but re-enables the GIL (no
@@ -233,6 +233,6 @@ the report.
 
 ## Pushes (branch wp7-pyver; nothing pushed to integration)
 
-- wp7-pyver d03a1bc..e8174f2 (fast-forward, 21:10 PST): e8174f2 "Python x dependency matrix: one command over CPython
+- wp7-pyver e201e8a..9aaf4b0 (fast-forward, 21:10 PST): 9aaf4b0 "Python x dependency matrix: one command over CPython
   3.11-3.14, newest and lowest deps, all modes [skip ci]" - benchmarks/xplat/pymatrix/ (matrix.sh, mworker.sh,
   pkgcheck.sh, mjobs.py, mreport.py, stress_cache.py, perturb.c, constraints, README.md). Tooling only.

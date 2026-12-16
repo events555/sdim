@@ -1,4 +1,4 @@
-"""Public-API fuzz of the native code changed between b12m (462192d) and b17 (81ec04d).
+"""Public-API fuzz of the native code changed between b12m (021b640) and b17 (16e71e5).
 
 Usage: python -P fuzz_b17.py <mode> <cases> <seed>
   mode: dem | decode | hostile | reent | bounds | all

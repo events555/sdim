@@ -1,6 +1,6 @@
 # Python x dependency matrix: b17-py313-old
 
-- Candidate: /global/u1/s/sohan100/sdim-wp7-val/dist/t19, COMMIT 81ec04deff9f5cb77f0ba8800cd375749be96ca3
+- Candidate: /global/u1/s/sohan100/sdim-wp7-val/dist/t19, COMMIT 16e71e5562adfb7b98550295ac0dcc224108724f
   - sha256 bf0355ef2655d25d... repo.tar.gz
   - sha256 4a59bdc9ec0c06a3... wheels/native/sdim-1.4.0-cp312-cp312-linux_x86_64.whl
   - sha256 2cfdf612ec628032... wheels/pure/sdim-1.4.0-py3-none-any.whl

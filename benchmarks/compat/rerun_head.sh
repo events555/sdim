@@ -5,7 +5,7 @@
 #
 # TAG names a validated build in $HOME/sdim-wp7-val/dist/TAG (wheels/{native,pure}, repo.tar.gz, COMMIT).
 # It makes /tmp/sdim-audit/venv-TAG-{native,pure} with the pinned requirements, the wheels and the head's
-# shepherd (no deps), then compares against OLD (venv-test-pure, bc3bd5d). Outputs:
+# shepherd (no deps), then compares against OLD (venv-test-pure, daa2041). Outputs:
 # /tmp/sdim-audit/{pk,dc}-TAG/ with report.txt and compare-*.txt; a summary at the end.
 # Run it on the login node with at most 12 processes (JOBS corpus workers, default 12); it is niced and single-threaded per process.
 set -eu

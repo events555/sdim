@@ -1,6 +1,6 @@
 # b12a Python-version x dependency matrix (Linux x86_64)
 
-- Candidate: `dist/b12a`, COMMIT 9e221039a22694b96e86b458f6b8f1c6e0004927 (= origin/test-wp7-native-integration
+- Candidate: `dist/b12a`, COMMIT 4bdaa2ea0ce821cd31963d97cdcc11774ef51df1 (= origin/test-wp7-native-integration
   = origin/wp7-merge-b12a), `sha256sum -c SHA256SUMS` OK; the archive's commit id matches.
   - repo.tar.gz 551f6e82..., native cp312 wheel a7e64189..., pure py3-none-any wheel f9db472e...
 - Tool: the one-command matrix `benchmarks/xplat/pymatrix/matrix.sh dist/b12a -n b12a -H "..."` (on wp7-pyver), with
@@ -31,8 +31,8 @@ tests/test_dem_sampler.py (16 jobs), there are **2 single-test failures**, both 
 
 | # | cell | test | class | root cause | fix |
 |---|---|---|---|---|---|
-| A | py314-new (cirq-core 1.8.0), SDIM_NO_NATIVE=1 | tests/test_tomography.py::test_random_circuits[1000-3] | dependency version (cirq-core 1.8.0) + thin test tolerance; flaky, about 15% per run | cirq 1.8.0 removed the final-state renormalization; complex64 drift up to 1.14e-5 vs bound 1.1e-5 | wp7-pyver 15afa36: the reference helper simulates in complex128 |
-| B | py311-old (numba 0.59.0), SDIM_NO_NATIVE=1 | tests/test_tableau_runner.py::test_matches_gate_loop_at_large_dimension[narrow-65537-frame] | test bug (wall-clock bound includes JIT compilation); depends on job order and cache state | cold numba compile of the int32 narrow-copy kernels: 20-31 s inside a 20 s bound | wp7-pyver 803da9b: bound excludes numba's compile time |
+| A | py314-new (cirq-core 1.8.0), SDIM_NO_NATIVE=1 | tests/test_tomography.py::test_random_circuits[1000-3] | dependency version (cirq-core 1.8.0) + thin test tolerance; flaky, about 15% per run | cirq 1.8.0 removed the final-state renormalization; complex64 drift up to 1.14e-5 vs bound 1.1e-5 | wp7-pyver 2625c25: the reference helper simulates in complex128 |
+| B | py311-old (numba 0.59.0), SDIM_NO_NATIVE=1 | tests/test_tableau_runner.py::test_matches_gate_loop_at_large_dimension[narrow-65537-frame] | test bug (wall-clock bound includes JIT compilation); depends on job order and cache state | cold numba compile of the int32 narrow-copy kernels: 20-31 s inside a 20 s bound | wp7-pyver e9b329d: bound excludes numba's compile time |
 
 ## Per-version results
 
@@ -86,7 +86,7 @@ Per Python (both dependency sets): failed tests native / SDIM_NO_NATIVE=1: **cp3
   from Cirq in both modes).
 
 - Class: dependency version (cirq-core 1.8.0) exposing a float32 reference with a thin margin; flaky; not an SDIM bug.
-- Fix (wp7-pyver 15afa36, "Simulate the Cirq reference state in complex128"): `cirq.Simulator(dtype=np.complex128)` in
+- Fix (wp7-pyver 2625c25, "Simulate the Cirq reference state in complex128"): `cirq.Simulator(dtype=np.complex128)` in
   the helper (available in cirq-core 1.0 through 1.8), plus a CHANGELOG entry under Unreleased / Fixed, because the
   public helper now returns complex128 instead of complex64. The test is unchanged.
 - Checked: every caller of the helper (tests/test_tomography.py, test_circuit_io.py, test_unitary_protocols.py,
@@ -119,7 +119,7 @@ Per Python (both dependency sets): failed tests native / SDIM_NO_NATIVE=1: **cp3
   host and venv had already cached them; with numba 0.59 (slower compiler) the frame case takes about 30 s, as observed
   (`E assert (281374.385614461 - 281344.423954622) < 20`).
 - Class: test bug (timing bound includes one-time JIT compilation), order- and cache-dependent; not an SDIM bug.
-- Fix (wp7-pyver 803da9b, "Leave numba's compiles out of the large-dimension time bound"): the bound subtracts the wall time
+- Fix (wp7-pyver e9b329d, "Leave numba's compiles out of the large-dimension time bound"): the bound subtracts the wall time
   of numba's compiles, recorded with numba's documented event API (`numba.core.event.install_recorder("numba:compile")`;
   loads from the cache are not compile events), so everything else stays bounded by 20 s. Cold: `-k large_dimension`
   24 passed on numba 0.59.0 and 0.68.1; whole file 269 passed on numba 0.59.0, 0.68.1 and native.
@@ -152,20 +152,20 @@ Per Python (both dependency sets): failed tests native / SDIM_NO_NATIVE=1: **cp3
 
 ## Push log (wp7-pyver)
 
-Pushed at about 22:17 PST (commit time of 15afa36: 22:16:52), before the 23:00 b12 cut: `git push origin HEAD:refs/heads/wp7-pyver` gave
-`51c57f8..15afa36  HEAD -> wp7-pyver`. It was a fast-forward, checked with `git ls-remote` and `git merge-base --is-ancestor`.
+Pushed at about 22:17 PST (commit time of 2625c25: 22:16:52), before the 23:00 b12 cut: `git push origin HEAD:refs/heads/wp7-pyver` gave
+`10a8949..2625c25  HEAD -> wp7-pyver`. It was a fast-forward, checked with `git ls-remote` and `git merge-base --is-ancestor`.
 
 | commit | subject |
 |---|---|
-| 8ad97e7 | Merge test-wp7-native-integration b12a (9e22103) into wp7-pyver [skip ci]. Against 9e22103 it adds only benchmarks/xplat/pymatrix/ |
-| 803da9b | Leave numba's compiles out of the large-dimension time bound [skip ci] (fix B, tests/test_tableau_runner.py) |
-| 15afa36 | Simulate the Cirq reference state in complex128 [skip ci] (fix A, sdim/circuit_io.py and CHANGELOG.md) |
+| 28d92e8 | Merge test-wp7-native-integration b12a (4bdaa2e) into wp7-pyver [skip ci]. Against 4bdaa2e it adds only benchmarks/xplat/pymatrix/ |
+| e9b329d | Leave numba's compiles out of the large-dimension time bound [skip ci] (fix B, tests/test_tableau_runner.py) |
+| 2625c25 | Simulate the Cirq reference state in complex128 [skip ci] (fix A, sdim/circuit_io.py and CHANGELOG.md) |
 
-`git diff 9e22103 15afa36 -- sdim tests CHANGELOG.md` is the two fixes only. For b12, take 803da9b and 15afa36 (or
+`git diff 4bdaa2e 2625c25 -- sdim tests CHANGELOG.md` is the two fixes only. For b12, take e9b329d and 2625c25 (or
 merge wp7-pyver; besides them it adds only benchmarks/xplat/pymatrix/).
 
 Tooling: A and B are now entries of the KNOWN registry of benchmarks/xplat/pymatrix/mreport.py (and of its README), so a
 matrix run on a later candidate classifies them if they recur. `reports/b12a-pymatrix-auto.md` was regenerated with them
 (`matrix.sh dist/b12a -n b12a -r`): "By class: dependency version (cirq-core >= 1.8) + thin test tolerance: 1, expected: 16,
 test bug (time bound includes numba's first compile): 1", 0 UNCLASSIFIED. This commit and the b12a reports went into
-wp7-pyver after 15afa36 (see the next line).
+wp7-pyver after 2625c25 (see the next line).

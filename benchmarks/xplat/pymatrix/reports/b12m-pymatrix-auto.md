@@ -1,6 +1,6 @@
 # Python x dependency matrix: b12m
 
-- Candidate: /global/u1/s/sohan100/sdim-wp7-val/dist/b12m, COMMIT 462192df96d8888aaf553f961d3eb7f23438b0e5
+- Candidate: /global/u1/s/sohan100/sdim-wp7-val/dist/b12m, COMMIT 021b640fa28e2e01efe05bb4f49e702e98f7b6d4
   - sha256 3324eaa800a47c6f... repo.tar.gz
   - sha256 890d4aa6d6fe3908... wheels/native/sdim-1.4.0-cp312-cp312-linux_x86_64.whl
   - sha256 d557e54f61742a9d... wheels/pure/sdim-1.4.0-py3-none-any.whl
@@ -36,7 +36,7 @@ Columns: results = jobs with a result / jobs; fp = fingerprint jobs with `--chec
 |---|---|---|---|---|---|---|---|
 | py312-new | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py312-new | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
-| py311-new | `t:native:tests/test_dem_backward.py` | 1 | 1 | tests/test_dem_backward.py::test_compile_time_is_linear_in_rounds | test bug (timed outside the product's GC pause) | C | timed _compile(c).mechanisms(True) with the cyclic collector running, which from_circuit pauses; on 3.11 its collections add a step between 600 and 1200 rounds, ratio 7.4-11 vs bound 9; fixed on wp7-pyver 252b6ff (times inside sdim.dem._gc_paused) |
+| py311-new | `t:native:tests/test_dem_backward.py` | 1 | 1 | tests/test_dem_backward.py::test_compile_time_is_linear_in_rounds | test bug (timed outside the product's GC pause) | C | timed _compile(c).mechanisms(True) with the cyclic collector running, which from_circuit pauses; on 3.11 its collections add a step between 600 and 1200 rounds, ratio 7.4-11 vs bound 9; fixed on wp7-pyver eec1bdb (times inside sdim.dem._gc_paused) |
 | py311-new | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py311-new | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py313-new | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |

@@ -1,4 +1,4 @@
-# Fresh DEM setup investigation: b17 (`81ec04d`)
+# Fresh DEM setup investigation: b17 (`16e71e5`)
 
 ## Disposition
 
@@ -8,10 +8,10 @@ spread, and no compared cell more than 2% slower. Production code remains
 identical to b17; this branch adds measurement and compatibility evidence.
 The coordinator clarified the round-5 gate at 02:57 PST: byte identity
 to b17 on every compared workload, including DEM contents and seeded
-rows; identity to `test` (`bc3bd5d`) wherever b17 itself equals test,
+rows; identity to `test` (`daa2041`) wherever b17 itself equals test,
 including frame rows, both global RNG states, errors and pickles.
-The documented earlier DEM changes belong to the user's commit 0989e45,
-an ancestor of b17 but not bc3bd5d; they require no new user decision.
+The documented earlier DEM changes belong to the user's commit 43ab3c2,
+an ancestor of b17 but not daa2041; they require no new user decision.
 No tests or fingerprint baselines change.
 
 The initial proposed change is retained outside the repository in
@@ -42,7 +42,7 @@ and NumPy global random states.
 | b17 native | `a055505077d9bca1e03f196ed5c5c3116a45a6254a8d0ac28b15f9c8311d111d` |
 | proposed native | `a055505077d9bca1e03f196ed5c5c3116a45a6254a8d0ac28b15f9c8311d111d` |
 | proposed pure | `a055505077d9bca1e03f196ed5c5c3116a45a6254a8d0ac28b15f9c8311d111d` |
-| test/bc3bd5d pure | `5a89c448d471f16bed277e1608df802945cc5cded869e45985575798c0dce36b` |
+| test/daa2041 pure | `5a89c448d471f16bed277e1608df802945cc5cded869e45985575798c0dce36b` |
 
 All 72 DEM-sampler row sets differ between test and b17. Twelve DEM
 contents differ in merged probability last bits. Frame rows and both

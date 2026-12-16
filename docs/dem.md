@@ -33,7 +33,7 @@ Circuit (`.chp`) and detector-model (`.qdem`, `.qxdem`, legacy `.sdem`) files ar
 with LF line separators on every platform. The readers also accept CRLF files. Numeric fields in
 `.qdem` and `.qxdem` use ASCII digits (`0`–`9`); labels and comments can contain Unicode.
 
-Seeded DEM and `sdim.magic` samples can differ from releases before `0989e45`. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
+Seeded DEM and `sdim.magic` samples can differ from releases before `43ab3c2`. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
 
 ## The mechanisms that fired
 A compiled sampler can also return which mechanisms fired in each shot and what each drew, which a decoder test or a look at one failed shot needs.

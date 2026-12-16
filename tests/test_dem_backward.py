@@ -403,7 +403,7 @@ def test_compile_time_is_linear_in_rounds():
             break
     # Both sizes lie past the step in the time per round between 300 and 600 rounds (seen in every
     # version), so the ratio does not depend on where a platform puts that step: 4.3 to 4.8 for linear
-    # work (bc3bd5d, native and pure). Work quadratic in the rounds, x * r / 150 times the linear work, gives
+    # work (daa2041, native and pure). Work quadratic in the rounds, x * r / 150 times the linear work, gives
     # 4 * (1 + 16x) / (1 + 4x): over 9 from x = 0.18, and 14 for the quadratic version (x about 4/3, which
     # gave a ratio of about 40 from 150 to 1200 rounds). A bound of 35 from 150 to 1200 only rejects x > 0.93.
     assert large / small < 9, (small, large)

@@ -11,7 +11,7 @@
 "timeout":600.0,
 "memory_mb":2048,
 "provisional":false,
-"versions":{"sdim":{"sdim":"1.4.0 (native wheel)","numpy":"2.5.5","numba":"0.68.1","sdim_commit":"462192df96d8888aaf553f961d3eb7f23438b0e5","pymatching":"2.4.0"}},
+"versions":{"sdim":{"sdim":"1.4.0 (native wheel)","numpy":"2.5.5","numba":"0.68.1","sdim_commit":"021b640fa28e2e01efe05bb4f49e702e98f7b6d4","pymatching":"2.4.0"}},
 "finished":"2026-12-15T08:36:22",
 "analysis":{
 "stats":[

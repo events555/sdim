@@ -1,6 +1,6 @@
 """
 fuzz-dem driver: randomized differential fuzzing of sdim.dem, fault counts, sdim.magic and the
-shepherd decoders, OLD (origin/test bc3bd5d) against NEW (the candidate, native and pure).
+shepherd decoders, OLD (origin/test daa2041) against NEW (the candidate, native and pure).
 
     python driver.py run --env old=/v-old/bin/python --env new-native=/v-new/bin/python \
         --env new-pure=/v-new/bin/python:SDIM_NO_NATIVE=1 --seeds 0:100000 --jobs 15 --out OUT \

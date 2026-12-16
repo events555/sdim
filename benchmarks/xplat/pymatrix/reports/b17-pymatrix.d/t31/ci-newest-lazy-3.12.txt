@@ -1,4 +1,4 @@
-== Tue Dec 15 05:16:06 AM PST 2026 login28 Python 3.12, t31 82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99
+== Tue Dec 15 05:16:06 AM PST 2026 login28 Python 3.12, t31 462ab4719b8c87c3ef101e0bf1f1423d918854c9
 sdim backend: native, isa avx2 (supported: scalar, sse2, avx2)
 pymatching installed: False
 -- shipped test, no pymatching, native

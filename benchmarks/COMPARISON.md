@@ -11,10 +11,10 @@ it agrees with sdim statistically and times every step under the same rules.
 against QuickQudits. The matched packed sampler wins were 48/48 against Stim
 and 15/76 against xtim. No alternate API replaces a default result.
 
-We verified `origin/wp7-merge-t31` at `82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99`
+We verified `origin/wp7-merge-t31` at `462ab4719b8c87c3ef101e0bf1f1423d918854c9`
 and the installed native wheel SHA-256
 `af6148deee200f22c0379294451890c5a0df32baeb75993b8938838c8d714a0b`.
-Same harness (`96ca9ba`), settings and competitors as b17. We ran each full
+Same harness (`e1b0c3f`), settings and competitors as b17. We ran each full
 suite once with `--suites NAME --quiet-machine --timeout 600`. First came
 xtim and Stim, then packed xtim and both Stim tableau APIs. After releasing
 and reacquiring the lock we ran the sdim self-checks, QuickQudits and packed
@@ -47,11 +47,11 @@ These were separate runs, not interleaved A/B. Across all variants, 62 warm
 and 206 first-call SDIM times rose by more than 2% versus b17. First calls
 are individual observations, not medians.
 
-## b17 81ec04d
+## b17 16e71e5
 
-This separate full run used the same harness (`96ca9ba`), node, commands,
+This separate full run used the same harness (`e1b0c3f`), node, commands,
 competitors and settings as b12m below. The installed native wheel was from
-`git rev-parse origin/wp7-merge-b17` = `81ec04deff9f5cb77f0ba8800cd375749be96ca3`,
+`git rev-parse origin/wp7-merge-b17` = `16e71e5562adfb7b98550295ac0dcc224108724f`,
 SHA-256 `4a59bdc9ec0c06a3b25bddc186dddfdabe1fbe991c25b5735c0ae062692d7a9f`.
 The four statistical analyses were unchanged. Of 1,951 records, 1,838 were OK,
 101 unsupported and 12 excluded by the memory check. No exclusion counts as a win.
@@ -83,7 +83,7 @@ The detailed tables and committed suite summaries below are the **b12m baseline*
 
 On 2026-12-15 UTC we ran the full comparison on an exclusive Perlmutter CPU node.
 Each adapter ran alone on logical CPU 0, one thread at a time. The four suite sections
-use the fresh-input harness at `96ca9ba` and the installed b12m native wheel. From the extracted b12m archive,
+use the fresh-input harness at `e1b0c3f` and the installed b12m native wheel. From the extracted b12m archive,
 with this revision's `benchmarks/compare/` scripts and the source package moved **outside** the checkout so it cannot shadow the wheel:
 
 ```bash
@@ -112,7 +112,7 @@ for the qudit dimension and L for the code distance; the hand-written parts writ
 ### Later decoder remeasurement
 
 The nine historically losing decoder cells were remeasured with the b17 native wheel
-(`81ec04d`) and Stim+PyMatching on Perlmutter node `nid004964`. Each value is the median of
+(`16e71e5`) and Stim+PyMatching on Perlmutter node `nid004964`. Each value is the median of
 five fresh-process rounds, with the two tools and an experimental candidate interleaved under
 a node-local lock and pinned to CPU 1. Six groups potentially affected by an unlocked
 diagnostic were rerun in full, irrespective of their values. Each process used one thread.
@@ -577,11 +577,11 @@ the runner takes each tool's Python from `--python TOOL=PATH` or `COMPARE_PYTHON
 ### Which code
 
 Shepherd and the installed native wheel are from b12m
-(`git rev-parse origin/wp7-merge-b12`: `462192df96d8888aaf553f961d3eb7f23438b0e5`, wheel SHA-256
+(`git rev-parse origin/wp7-merge-b12`: `021b640fa28e2e01efe05bb4f49e702e98f7b6d4`, wheel SHA-256
 `890d4aa6d6fe3908a2847fe4bd38b52007673712b11cb24a17af88cb7d20c250`).
-The comparison harness was taken from `96ca9bae8f1417ecb58b02b792bce610c6697dd3`, not the wheel snapshot.
+The comparison harness was taken from `e1b0c3fea40290609d6e71281fef55c7122e3bbb`, not the wheel snapshot.
 The MSVC guard in b12m does not change the Linux x86-64 extension: its SHA-256 in both
-`caf43c5` and `462192d` is `b77c0f46e1dfdd47516d72d0966fbd8a67f6d43fa38ba78614fe6a5e018aeb8e`.
+`5356780` and `021b640` is `b77c0f46e1dfdd47516d72d0966fbd8a67f6d43fa38ba78614fe6a5e018aeb8e`.
 The wheel hashes differ. The table captions identify the process holding `/tmp/sdim-bench.lock`.
 The verified source archive has no Git metadata and the adapter falls back to the
 project version. The summaries supply the wheel label and commit from the distribution
@@ -648,8 +648,8 @@ Every other comparison relies on sdim's two samplers agreeing, so this suite che
 each other on the same statistics, at q = 2 to 2147483629.
 
 <!-- BEGIN suite:sdim -->
-Run 2026-12-15T08:33:12 to 2026-12-15T08:36:22: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.1/1.1/1.0 at the start and 1.0/1.0/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 462192df96d8.
-- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 462192df96d8888aaf553f961d3eb7f23438b0e5
+Run 2026-12-15T08:33:12 to 2026-12-15T08:36:22: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.1/1.1/1.0 at the start and 1.0/1.0/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 021b640fa28e.
+- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 021b640fa28e2e01efe05bb4f49e702e98f7b6d4
 
 Two-proportion z-tests of the circuit sampler (frame) against the DEM sampler, of every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every non-zero value of every column, and for d > 2 the joint values: the rate of D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are zero on both sides are not tested. `threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 when the two agree (lower when many tests are on rates near 0 or 1). `resolution` is the standard error of the difference of two rates at the median rate of the tested columns, and `detectable` = (threshold + 1.96) x resolution is the difference of a rate near that median that its own test detects with probability about 97.5% (a rate further from 1/2 has a smaller standard error).
 
@@ -734,8 +734,8 @@ The closest comparison of the first full run, repetition-L3-r3-d2-biased10-p0.01
 ## stim at d = 2: sdim against stim
 
 <!-- BEGIN suite:stim -->
-Run 2026-12-15T08:36:22 to 2026-12-15T08:56:00: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/1.0/1.0 at the start and 1.0/1.0/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 462192df96d8.
-- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 462192df96d8888aaf553f961d3eb7f23438b0e5
+Run 2026-12-15T08:36:22 to 2026-12-15T08:56:00: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/1.0/1.0 at the start and 1.0/1.0/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 021b640fa28e.
+- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 021b640fa28e2e01efe05bb4f49e702e98f7b6d4
 - stim: numpy 2.5.5, pymatching 2.4.0, stim 1.16.0, stim_module stim._stim_sse2
 
 **Setup comparisons use fresh sdim inputs.** The first call of a step is in a warm adapter process, not a fresh interpreter. Reused inputs are shown separately below.
@@ -1349,8 +1349,8 @@ stim simulates qubits only. At d > 2 its adapter reports the circuit itself (`bu
 ## xtim at d = 2: per-Pauli and biased channels, DEM lines, speed
 
 <!-- BEGIN suite:xtim -->
-Run 2026-12-15T08:56:03 to 2026-12-15T09:00:10: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/1.0/1.0 at the start and 1.2/1.1/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 462192df96d8.
-- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 462192df96d8888aaf553f961d3eb7f23438b0e5
+Run 2026-12-15T08:56:03 to 2026-12-15T09:00:10: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.0/1.0/1.0 at the start and 1.2/1.1/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 021b640fa28e.
+- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 021b640fa28e2e01efe05bb4f49e702e98f7b6d4
 - xtim: engine xtim-engine-19, numpy 2.5.5, xtim 4.4.0, xtim_commit 112136dcacde
 
 **Setup comparisons use fresh sdim inputs.** The first call of a step is in a warm adapter process, not a fresh interpreter. Reused inputs are shown separately below.
@@ -2081,9 +2081,9 @@ axes of (|kappa_g| + |img_g|)), with nothing that depends on d (`MAGIC.md` secti
 ## sdim against QuickQudits at prime d
 
 <!-- BEGIN suite:quickqudits -->
-Run 2026-12-15T09:00:12 to 2026-12-15T09:37:19: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.2/1.1/1.0 at the start and 1.1/1.1/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 462192df96d8.
+Run 2026-12-15T09:00:12 to 2026-12-15T09:37:19: AMD EPYC 7763 64-Core Processor, 256 cores, 515140 MB, Python 3.12.12; load average 1.2/1.1/1.0 at the start and 1.1/1.1/1.0 at the end; 1 thread(s) per tool; timeout 600.0 s per cell. sdim from commit 021b640fa28e.
 - quickqudits: llvmlite 0.50.0, matplotlib 3.11.2, numba 0.68.1, numpy 2.5.5, quickqudits 1.0.1, quickqudits_commit 20094b0bb533
-- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 462192df96d8888aaf553f961d3eb7f23438b0e5
+- sdim: numba 0.68.1, numpy 2.5.5, pymatching 2.4.0, sdim 1.4.0 (native wheel), sdim_commit 021b640fa28e2e01efe05bb4f49e702e98f7b6d4
 
 **Setup comparisons use fresh sdim inputs.** The first call of a step is in a warm adapter process, not a fresh interpreter. Reused inputs are shown separately below.
 

@@ -65,7 +65,7 @@ EXPECTED_STREAM = (
     re.compile(r"^magic/sample"),
     re.compile(r"^error/dem/sample_seed_big$"),
 )
-# Keys whose values may differ in the last bits of merged probabilities (b1459c8, the exact merge,
+# Keys whose values may differ in the last bits of merged probabilities (f9f687b, the exact merge,
 # listed in benchmarks/fingerprints-changes-exact-merge.txt): compared numerically by `_close_text`.
 EXPECTED_ROUNDING = (re.compile(r"^dem/(text|text_nomerge|to_lines|to_lines_approx|to_generator_lines|file_round_trip"
                                 r"|fault_count_distribution|labels)$"),
@@ -74,7 +74,7 @@ EXPECTED_ROUNDING = (re.compile(r"^dem/(text|text_nomerge|to_lines|to_lines_appr
 # Documented behaviour changes (key pattern -> where it is documented): listed apart, not findings.
 DOCUMENTED = (
     (re.compile(r"^error/(dem_text|magic_text)/unicode_"),
-     "CHANGELOG.md Unreleased/Fixed: readers require ASCII digits in numeric fields (03327bb)"),
+     "CHANGELOG.md Unreleased/Fixed: readers require ASCII digits in numeric fields (1a5e69d)"),
 )
 
 

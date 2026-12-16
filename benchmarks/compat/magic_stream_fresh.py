@@ -1,7 +1,7 @@
 """
 Fresh-seed check that sdim.magic's sampler draws the same law in two installed wheels (audit, WP7).
 
-0989e45 changed the seeded stream of sdim.magic's sampler. Its evidence (q = 3, 5; 360 tests) has
+43ab3c2 changed the seeded stream of sdim.magic's sampler. Its evidence (q = 3, 5; 360 tests) has
 no committed script. This one samples the verification circuits of tests/test_magic_chains.py (the
 circuits of the frozen digests, more rounds too) in each side's interpreter with fresh seeds, and
 compares them with benchmarks/compare/harness.compare_stats: A/B (new vs ref) and an A/A control.

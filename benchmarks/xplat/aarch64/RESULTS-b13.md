@@ -1,7 +1,7 @@
 # b13 on Linux aarch64 (emulated): results
 
-Candidate `origin/wp7-merge-b13` 8513304 (`test-wp7-native-integration` from 00:05 to 00:51 PST). `git archive
-8513304` is the dist/t14 snapshot the runs used (`diff -r`: identical). Same setup as the other results files in this
+Candidate `origin/wp7-merge-b13` d8aba66 (`test-wp7-native-integration` from 00:05 to 00:51 PST). `git archive
+d8aba66` is the dist/t14 snapshot the runs used (`diff -r`: identical). Same setup as the other results files in this
 directory: static `qemu-aarch64` (TCG, `-cpu neoverse-n2` unless a row names another CPU) + static proot + the
 `quay.io/pypa/manylinux_2_28_aarch64` rootfs, a Perlmutter compute node pinned to CPUs 64-127 and two login nodes.
 Times are PST on 2026-12-15. Nothing here ran on GitHub Actions.

@@ -38,7 +38,7 @@ python benchmarks/bench_wheel_frames.py /old/venv/bin/python /new/venv/bin/pytho
 ```
 
 Provisional measurements on shared Linux x86-64, CPython 3.12.3, NumPy 2.5.5, numba 0.68.1:
-baseline product tree `bc3bd5d` versus the combined wheel built at `1d4d82c`, one thread,
+baseline product tree `daa2041` versus the combined wheel built at `62bd247`, one thread,
 three warm-ups and eleven batches of 8192 shots. Times are median [min, max], in us/shot.
 
 | q | distance | Previous wheel | Combined wheel | Speedup |
@@ -55,7 +55,7 @@ C++ scatter was **1.41x** faster than the previous wheel's NumPy implementation 
 `bench_sparse_rows.py` can also time one installed wheel with and without `SDIM_NO_NATIVE=1`.
 Neither benchmark establishes a speedup for every circuit or CPU.
 
-In a separate comparison at the `580138e` checkpoint against Stim 1.16.0, each tool,
+In a separate comparison at the `dcd4b54` checkpoint against Stim 1.16.0, each tool,
 distance and output format ran in a fresh process, so a
 previous format's allocations cannot affect the next. With one thread and `--target 0.1
 --repeats 7`, medians [min, max] in us/shot on the shared machine were as follows. Compare
@@ -277,7 +277,7 @@ jobs across threads according to numba's thread count.
 
 ## Measured scaling
 
-The default run below ran at commit 14d95ec on an otherwise idle 2-core Linux container (AMD EPYC
+The default run below ran at commit 137d58b on an otherwise idle 2-core Linux container (AMD EPYC
 9V74, 2 numba threads) with 7.6 GB of memory, Python 3.12.3, numba 0.68.1 and numpy 2.5.5. It
 took 417 s. These are its value tables. The run also prints the peak RSS and the shots of each
 cell.
@@ -368,7 +368,7 @@ The peak RSS of every stage stayed at or below 1.7 GB, except `dem.to_lines()` a
 stage grew to the 3.7 GB address-space cap, peaked at 3.0 GB of RSS and ended in MemoryError.
 
 On this machine the int64 DEM sampler takes several times longer per shot than on the 4-core
-machine of earlier runs (1.5 us against 0.22 at d = 5), and commit ef47bf8, the commit of those
+machine of earlier runs (1.5 us against 0.22 at d = 5), and commit 0700dd2, the commit of those
 runs, measures the same here, so the difference is the machine and not the code. The narrow
 dtypes, which write an eighth of the bytes, are hit far less.
 

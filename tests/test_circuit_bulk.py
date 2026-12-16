@@ -1090,7 +1090,7 @@ def test_a_gate_table_change_no_watched_dict_sees_is_checked_again(change, d):
 @pytest.mark.parametrize("where", ["GateData", "the table"])
 @pytest.mark.parametrize("d", [2, 3, 65537])
 def test_a_get_gate_id_replaced_after_known_calls_is_asked(where, d):
-    """bc3bd5d asked gate_data.get_gate_id for every add_gate and add_gates: one replaced on GateData
+    """daa2041 asked gate_data.get_gate_id for every add_gate and add_gates: one replaced on GateData
     or on the gate table is asked after the same calls were made (and kept), and only while it is."""
     from sdim.gatedata import GateData
 

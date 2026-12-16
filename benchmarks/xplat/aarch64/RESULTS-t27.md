@@ -1,11 +1,11 @@
-# t27 (61121ee) = b22 (4b5a339) wheels on Linux aarch64 (emulated): results
+# t27 (cef8b72) = b22 (838ae30) wheels on Linux aarch64 (emulated): results
 
-Candidate: dist/t27 = 61121ee (snapshot 03:47 PST), loop V's trial whose native code is final: t26 da7fb31 (= b21,
-RESULTS-t26.md) + f893722 (`#pragma GCC unroll n` -> `SDIM_WALK_UNROLL(n)`, which is `_Pragma("GCC unroll n")` under
-GCC and clang and nothing elsewhere) + c7aced3 (`decode_tables.cpp`: the ball arrays reserve `n * min(n, size)` and
+Candidate: dist/t27 = cef8b72 (snapshot 03:47 PST), loop V's trial whose native code is final: t26 cf503a5 (= b21,
+RESULTS-t26.md) + 55716eb (`#pragma GCC unroll n` -> `SDIM_WALK_UNROLL(n)`, which is `_Pragma("GCC unroll n")` under
+GCC and clang and nothing elsewhere) + bc4b740 (`decode_tables.cpp`: the ball arrays reserve `n * min(n, size)` and
 throw `std::length_error` when that overflows; integer) + `sdim/dem.py` `_merge_other` (the TypeError of a probability
 that cannot be compared with a float) + `tests/_timing.py` `time_budget()` + test changes (audit_restored,
-fork_resolution, law_oracle, native_dem_args). **b22 = 4b5a339 = t28a = t27 + 361e0f2/258e57a**, which change only
+fork_resolution, law_oracle, native_dem_args). **b22 = 838ae30 = t28a = t27 + bff64d8/0ab0a48**, which change only
 `pyproject.toml` `sdist.exclude` and `.github/scripts/bump_version.sh`: neither reaches a wheel, so the t27 wheels here
 are b22's. Same setup as the other results files in this directory (static `qemu-aarch64 -cpu neoverse-n2`, static
 proot, the `quay.io/pypa/manylinux_2_28_aarch64` rootfs, one Perlmutter compute node, CPUs 64-127). Times are PST on

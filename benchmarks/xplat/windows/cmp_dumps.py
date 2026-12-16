@@ -1,4 +1,4 @@
-# Compare CI's real-Windows fingerprint dump (d95e5bf) with a dump made under Wine at d95e5bf.
+# Compare CI's real-Windows fingerprint dump (51c7348) with a dump made under Wine at 51c7348.
 import collections, os, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1]); wn = sys.argv[2]
 ci = {n: z.read(n) for n in z.namelist()}

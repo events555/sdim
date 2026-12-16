@@ -226,7 +226,7 @@ At the end the kit prints a block of at most 60 lines between these two markers:
 ```
 
 **Paste that block into the chat.** If we ask for more, send the zip file it names, for example
-`sdim-xplat-win-amd64-9e221039.zip`. The zip is in the work directory. It contains the logs,
+`sdim-xplat-win-amd64-4bdaa2ea.zip`. The zip is in the work directory. It contains the logs,
 `report.md`, `report.json`, and the fingerprint dumps of any fingerprint that differs from CI's.
 It is usually a few MB.
 

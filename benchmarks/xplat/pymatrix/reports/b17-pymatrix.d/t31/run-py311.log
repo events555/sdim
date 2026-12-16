@@ -1,5 +1,5 @@
 PREP t31-py311 Tue Dec 15 04:55:03 AM PST 2026
-[04:55:03] candidate /global/homes/s/sohan100/sdim-wp7-val/dist/t31 commit 82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99
+[04:55:03] candidate /global/homes/s/sohan100/sdim-wp7-val/dist/t31 commit 462ab4719b8c87c3ef101e0bf1f1423d918854c9
 [04:55:03] python 3.11: 3.11.17 /global/homes/s/sohan100/sdim-wp7-val/pymatrix/python/cpython-3.11-linux-x86_64-gnu/bin/python3.11
   build cp311 rc=0 secs=72 compiler_warnings=0 out=sdim-1.4.0-cp311-cp311-linux_x86_64.whl 
   build sdist rc=0 secs=2 compiler_warnings=0 out=sdim-1.4.0.tar.gz 
@@ -13,7 +13,7 @@ py311-old: 304 jobs
 /tmp/pymatrix-t31/runs/t31-py311/cells/py311-old/jobs.txt: 54 priority jobs first, 251 after
 /tmp/pymatrix-t31/runs/t31-py311/cells/py311-new/jobs.txt: 54 priority jobs first, 251 after
 START t31-py311 Tue Dec 15 04:56:17 AM PST 2026
-[04:56:17] candidate /global/homes/s/sohan100/sdim-wp7-val/dist/t31 commit 82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99
+[04:56:17] candidate /global/homes/s/sohan100/sdim-wp7-val/dist/t31 commit 462ab4719b8c87c3ef101e0bf1f1423d918854c9
   build cp311 rc=0 secs=72 compiler_warnings=0 out=sdim-1.4.0-cp311-cp311-linux_x86_64.whl 
   build sdist rc=0 secs=2 compiler_warnings=0 out=sdim-1.4.0.tar.gz 
 [04:56:17] cell py311-old: cirq-core==1.0.0 llvmlite==0.42.0 numba==0.59.0 numpy==1.23.2 sympy==1.9

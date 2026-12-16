@@ -29,7 +29,7 @@ Keep it off Lustre.
 | `fp_canon.sh <label> [args]` | CI's fingerprint step: `fingerprints.py --check benchmarks/fingerprints.json --all-modes --dump`. `MODES=` limits it to the current backend, `PY='C:\venv-pure\Scripts\python.exe' SDIM_NO_NATIVE=1` selects the pure package, `SRC` the checkout. |
 | `run_shards.sh <label> <n> <tests\|shepherd/tests> [regex]` | One `python -P -m pytest --import-mode=append` process per test file, `n` at a time, from the checkout, so the installed package is tested. `test_tomography.py` is excluded, as in CI. Writes `out/<label>/summary.txt`. |
 | `run_candidate.sh A\|B <repo.tar.gz> <tag>` | The whole recheck of one candidate snapshot on two nodes: build (stops if it fails), install, smoke and the UCRT shim self-check on both; then A runs the plain `--all-modes` fingerprints beside the native sdim tests (P=10), then the pure-package tests; B runs the `SDIM_WINE_LIBM_PERTURB=1` fingerprints beside the shepherd tests (P=8), then the pure-package fingerprints plain and with `SDIM_WINE_LIBM_PERTURB=2`. `WHEELS` is the wheel directory of setup.sh; extra `CXXFLAGS` reach the first configure. |
-| `fp_calib_d95.sh <label> <q...>` | Calibration: d95e5bf, the commit of the last real Windows CI run (48901025953), in numba mode against its own baseline. |
+| `fp_calib_d95.sh <label> <q...>` | Calibration: 51c7348, the commit of the last real Windows CI run (48901025953), in numba mode against its own baseline. |
 | `cmp_dumps.py <CI dump zip> <dump dir>` | Diffs a fingerprint dump made under Wine against CI's `--dump` artifact, file by file. |
 | `stub_exposure.sh <ucrtbase.spec>` | Lists imports of the Windows Python and the venvs that hit functions Wine's ucrtbase only stubs. |
 | `msvc_lint.sh <checkout> [python with nanobind]` | No MSVC needed: compiles every `native/src` file with `g++ -fsyntax-only` after a pre-include that loads the standard, Python and nanobind headers and then switches the predefined macros to MSVC x64's (`_MSC_VER`, `_M_X64`, `_WIN32`; no `__GNUC__`, `__clang__`, `__x86_64__`, `__SIZEOF_INT128__`). It poisons `__int128`, `__attribute__`, `__restrict__`, GNU inline assembly (`asm`, `__asm__`; MSVC x64 has none) and every `__builtin_*` that `native/src` names, and rejects variable-length arrays. Then, without a compiler, it requires `native/src` to be ASCII (C4819), rejects integer literals with a single `L`/`UL` suffix and every plain `long` that is not in its reviewed list (`long` is 32 bits on Windows). It finds GNU extensions that GCC and clang (llvm-mingw too) accept and MSVC rejects. It does not find MSVC's own conformance gaps or includes that only libstdc++ or libc++ provide transitively. |
@@ -85,10 +85,10 @@ SRC=$PWD SDIM_WINE_UCRT_SHIM=1 $T/run_shards.sh shepherd 8 shepherd/tests
 Wine's ucrtbase is not Microsoft's UCRT, and llvm-mingw is not MSVC. Equal fingerprints under Wine
 are supporting evidence, not proof, of equality on real Windows.
 
-- **Plain Wine is blind to libm.** At d95e5bf, real Windows CI changed 454 numba keys for
+- **Plain Wine is blind to libm.** At 51c7348, real Windows CI changed 454 numba keys for
   q = 3, 5, 1000003 and 2147483629. Under plain Wine those keys are all equal. The dump diff traces
   every one of them to 1-ulp differences in DEM probabilities.
-- **The perturbed libm makes the run sensitive to libm.** At d95e5bf with salt 1, 407 keys change,
+- **The perturbed libm makes the run sensitive to libm.** At 51c7348 with salt 1, 407 keys change,
   and 370 of them are among CI's 454. A candidate that stays equal under the perturbation does not
   depend on the last bits of libm on its fingerprinted paths.
 - **The build flags differ from CI's.** MinGW clang takes the GNU branch of
@@ -108,7 +108,7 @@ Known Wine and host artifacts:
 
 What only real Windows can show:
 
-- That MSVC compiles `native/src` at all. Since d95e5bf, the last real Windows CI run, the
+- That MSVC compiles `native/src` at all. Since 51c7348, the last real Windows CI run, the
   extension grew from 3 to 25 translation units. Only `cpu.cpp` and `axpy_mod.cpp` are unchanged
   since then; the other 23 have never been compiled by MSVC or by any MSVC-mode front end.
   llvm-mingw's clang is GNU-mode and accepts GNU extensions that MSVC rejects (`msvc_lint.sh` and
@@ -134,7 +134,7 @@ first copy on the runner's PATH, a JDK's 14.40, for an extension built by toolse
 warned about the mismatch. If the DLL fails to load, `sdim._backend` falls back to numba without a
 warning; only `report()` shows the `ImportError`.
 
-This branch carries two fixes, in separate commits (8a3551e and 7f67496), so either can be
+This branch carries two fixes, in separate commits (336287a and a7d5436), so either can be
 integrated alone:
 
 - **delvewheel with `--add-path C:\Windows\System32`** in `[tool.cibuildwheel.windows]` of

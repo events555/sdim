@@ -1,8 +1,8 @@
-BLOCKERS: P1 (public shepherd CompiledMatchingDecoder segfaults in sdim._native.graph_columns on a wrapping num_observables; fix + regression test pushed: wp7-sanitize 954df01). Everything else NO ISSUES.
+BLOCKERS: P1 (public shepherd CompiledMatchingDecoder segfaults in sdim._native.graph_columns on a wrapping num_observables; fix + regression test pushed: wp7-sanitize 680333e). Everything else NO ISSUES.
 
-# Sanitizer gate H4 on wp7-preview-b12m 462192d (loop C)
+# Sanitizer gate H4 on wp7-preview-b12m 021b640 (loop C)
 
-- Tree: origin/wp7-preview-b12m = 462192df96d8888aaf553f961d3eb7f23438b0e5 (verified at start); snapshot
+- Tree: origin/wp7-preview-b12m = 021b640fa28e2e01efe05bb4f49e702e98f7b6d4 (verified at start); snapshot
   `dist/b12m/repo.tar.gz` sha256 3324eaa8… verified. Nodes: login28 (ASan, release/pure, fix builds), login31 (TSan).
 - Toolchain/pins: GCC 14.3, CPython 3.12.12, NumPy 2.5.5, numba 0.68.1, nanobind 3.1.0, pymatching 2.4.0; Zen3 (scalar/SSE2/AVX2).
 - Everything is reproducible with `sanitize-b12m.d/run.sh <repo.tar.gz>`; logs under `sanitize-b12m.d/logs/`.
@@ -33,17 +33,17 @@ BLOCKERS: P1 (public shepherd CompiledMatchingDecoder segfaults in sdim._native.
       edge_u=a(range(m)), edge_cu=a([1] * m), edge_v=a([-1] * m), edge_cv=a([1] * m),
       edge_obs=np.zeros((m, 1), np.int64), edge_weight=np.ones(m))
   ```
-  462192d release wheel: `Segmentation fault`, rc 139. ASan+UBSan: `dem_edges.cpp:1059:90: runtime error: signed integer overflow:
+  021b640 release wheel: `Segmentation fault`, rc 139. ASan+UBSan: `dem_edges.cpp:1059:90: runtime error: signed integer overflow:
   8 * 2305843009213693953 cannot be represented in type 'long int'` (#0 graph_columns dem_edges.cpp:1059). Pure (SDIM_NO_NATIVE=1): `built`.
 - Exposure: the class is importable under a non-underscore name, its keyword constructor is used directly by shepherd's own tests
   (tests/test_pymatching_lift.py), and unpickling rebuilds it (`__setstate__` → `_build`). The input is self-inconsistent
   (num_observables disagrees with edge_obs), and `compile_decoder_for_dem` never produces it. Reported by the round-4 dem reviewer as
   `edges/repro_graph_columns_obs_overflow.py`. I classify it as a blocker only because it is a native crash reachable from a public
   constructor, and the fix is one bounded check; if the coordinator treats `CompiledMatchingDecoder(...)` as internal, it is b13 hardening.
-- Fix: **wp7-sanitize 954df01**. The check is now `no < 0 || (no > 0 && m > INT64_MAX / no) || obs.size() != m * no`, so native returns None
+- Fix: **wp7-sanitize 680333e**. The check is now `no < 0 || (no > 0 && m > INT64_MAX / no) || obs.size() != m * no`, so native returns None
   and the decoder takes the Python path, exactly as without the native module. The check runs once per decoder, outside any loop, so it is
   performance-neutral. Regression test `test_pymatching_lift.py::test_observable_count_whose_product_with_the_edges_wraps_is_left_to_python`:
-  - 462192d: segfault (release), UBSan halt (ASan).
+  - 021b640: segfault (release), UBSan halt (ASan).
   - Fixed: pass (pure, ASan+UBSan, Release).
   - Fixed builds on test_pymatching_lift, test_pymatching_batch, test_edges, test_matching_edges and test_matching_edges_targets:
     - Release (`warn` variant, -O3 -Wall -Wextra): 384 passed. 0 warnings in dem_edges.cpp.
@@ -67,12 +67,12 @@ If user code mutates the circuit from inside a patched `random` draw during `sim
 
 There is never a memory error (public_probe.py, 0 reports under ASan). This is a contrived scenario; noted for completeness.
 
-## Reviewer reproducers (round 4) on 462192d under ASan+UBSan: reachability
+## Reviewer reproducers (round 4) on 021b640 under ASan+UBSan: reachability
 
-None of the reviewer fix commits (db22dde, 0f365ac, 73b3245, 99c6352, caf6633, 26587b9) is an ancestor of 462192d, so every finding is
+None of the reviewer fix commits (3bf3503, 174641e, a34d336, 60b0e81, 973fb57, 8eb57a7) is an ancestor of 021b640, so every finding is
 still present on direct `sdim._native` calls. Outcomes: `logs/login28/logs/repro-asan/summary.tsv` and per-repro logs.
 
-| finding | 462192d under ASan (direct call) | public API? | why |
+| finding | 021b640 under ASan (direct call) | public API? | why |
 |---|---|---|---|
 | core F1 r01 make_instructions | SEGV module.cpp:242 | no | `cls` is always CircuitInstruction; monkeypatching `CircuitInstruction.__setattr__` to clear controls through `Circuit.add_gate` gives no crash (probe f1) |
 | core F2 r02 gate_table_copy | SEGV | no | only internal classes are passed |
@@ -127,7 +127,7 @@ Public-API probe (`public_probe.py`: cases f6, f4, f1, threads with 3 samplers a
    - Configs pure, asan, asan-scalar, asan-sse2, fortify/release, and tsan (threads, mutate, boundary).
    - Every job's output is byte-identical across configs: md5 cases 083564d6, mutate 96e6a203, boundary 95e9fe4a, invalid 73adc24c,
      threads af6b7ed1 (`logs/login28/fuzz/md5.txt`). 0 sanitizer reports.
-6. New native code review c05a317..462192d (17 files, +1545/−367):
+6. New native code review c1dcfe2..021b640 (17 files, +1545/−367):
    - decode_tables.cpp (new): N1.
    - tableau_run.cpp support-index collapse: fine; single-qubit gates keep the union, CNOT resets it; fuzz parity.
    - getrandbits Draw path; store_checks.cpp; compile.hpp `instruction_int64`; numpy_out.hpp RawArray; module.cpp refactor.
@@ -140,8 +140,8 @@ Public-API probe (`public_probe.py`: cases f6, f4, f1, threads with 3 samplers a
   sources. dem_edges.cpp under -Wall -Wextra: 0 warnings. The AVX-512 walk is uncovered on this Zen3 node.
 - Harness: pytest's fd capture swallows a sanitizer report when UBSan/ASan halts the process (rc 1, empty log). All suite runs above
   exited 0 with a pytest summary, so no halt was missed; single-test reproductions used `-s`.
-- Private-API memory-safety findings (core F1–F6, frame r1/r2/r4/r5, dem F1–F5, edges max_lines/nd/presolve, N1) remain on 462192d
+- Private-API memory-safety findings (core F1–F6, frame r1/r2/r4/r5, dem F1–F5, edges max_lines/nd/presolve, N1) remain on 021b640
   until the reviewer fix commits land (b13).
 
 ## Pushes
-- wp7-sanitize 954df01: graph_columns overflow-safe size check + regression test (P1). The branch was fast-forwarded to 462192d first.
+- wp7-sanitize 680333e: graph_columns overflow-safe size check + regression test (P1). The branch was fast-forwarded to 021b640 first.

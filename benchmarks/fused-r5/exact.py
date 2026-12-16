@@ -1,4 +1,4 @@
-"""Public-API byte oracle shared by b17, the candidate and test/bc3bd5d."""
+"""Public-API byte oracle shared by b17, the candidate and test/daa2041."""
 import hashlib
 import json
 import random

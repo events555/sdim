@@ -530,7 +530,7 @@ class TableauRunner:
         Returns:
             TableauRunner | None: The compiled operations, or None if the gate-by-gate loop runs.
         """
-        # As at bc3bd5d, convert shots first: a NaN or infinite count raises ValueError or
+        # As at daa2041, convert shots first: a NaN or infinite count raises ValueError or
         # OverflowError whatever the tableau and the circuits are.
         shot_work = max(int(shots), 1)
         if not cls.supports(tableau):
@@ -1112,7 +1112,7 @@ def _fresh_keys():
 def _construct(cls, instructions, codes, qs, ts, args_a, args_b, measured, d, n, program, has_noise=None):
     """
     The runner `TableauRunner.compile` returns.  A subclass with its own constructor gets the nine
-    arguments of bc3bd5d, with or without sdim._native, and the stock constructor derives the rows
+    arguments of daa2041, with or without sdim._native, and the stock constructor derives the rows
     and the noise flag from them.
     """
     if cls.__init__ is TableauRunner.__init__:

@@ -339,7 +339,7 @@ class GateData:
 _GET_GATE_NAME = GateData.get_gate_name
 # GateData.get_gate_id as defined here.  The known calls of Circuit.add_gate (sdim.circuit._known_call
 # and the C++ path) resolve names as it does, and are used only while GateData and the gate table
-# have this one: bc3bd5d asked gate_data.get_gate_id for every instruction.
+# have this one: daa2041 asked gate_data.get_gate_id for every instruction.
 _GET_GATE_ID = GateData.get_gate_id
 
 

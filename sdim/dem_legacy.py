@@ -23,7 +23,7 @@ import numpy as np
 
 
 def _as_index(value):
-    # NumPy 2 booleans have no __index__; bc3bd5d accepted them through `&`.
+    # NumPy 2 booleans have no __index__; daa2041 accepted them through `&`.
     return int(value) if isinstance(value, np.bool_) else operator.index(value)
 
 

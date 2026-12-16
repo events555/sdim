@@ -1,6 +1,6 @@
 # WP7 sanitizer audit, round 2: candidate b11
 
-Target: origin/wp7-merge-b11 `c05a317`, merged into my branch `wp7-sanitize` as `ee0999c`. That is b10 `cdb535b` plus the fused, frame, tableau, decode, xplat and bench heads. The native code new since b10 had never run under a sanitizer:
+Target: origin/wp7-merge-b11 `c1dcfe2`, merged into my branch `wp7-sanitize` as `7db50d6`. That is b10 `d540b31` plus the fused, frame, tableau, decode, xplat and bench heads. The native code new since b10 had never run under a sanitizer:
 - `frame_packed.cpp`: compact op list, ApplyOps, gate-records kernel;
 - `tableau_run.cpp`, `store_checks.cpp`, `frame_prep.cpp`, `decode_presolve.cpp`;
 - `numpy_out.hpp` (copy at or below 32 KiB, wrap above);
@@ -13,16 +13,16 @@ Setup:
 - Isolation: each build has its own venv under `/tmp/sdim-sanitize-b11/<variant>`.
 - Resources: `nice -n 19`, at most 16 processes.
 
-Rules kept: no GitHub Actions were triggered, approved or re-run. No test was weakened and `fingerprints.json` was not touched. Every commit is `[skip ci]` with the Co-authored-by trailer. Pushes went only to `wp7-sanitize`, fast-forward.
+Rules kept: no GitHub Actions were triggered, approved or re-run. No test was weakened and `fingerprints.json` was not touched. Every commit is `[skip ci]`. Pushes went only to `wp7-sanitize`, fast-forward.
 
 ## Verdict
 
-**Cold mismatch fixed.** The differential checks found one error-semantics bug, B1/B7, fixed by `99fe553`. The product change is small and safe for the tested paths. No ASan, UBSan or TSan diagnostics were found in the workloads. In the original sweep and fuzz tables, "fixed" refers to the interim warm-only fix `9bc8cda`. See **B1/B7 final validation** for the separate checks of `99fe553` and the b12a merge.
+**Cold mismatch fixed.** The differential checks found one error-semantics bug, B1/B7, fixed by `1109111`. The product change is small and safe for the tested paths. No ASan, UBSan or TSan diagnostics were found in the workloads. In the original sweep and fuzz tables, "fixed" refers to the interim warm-only fix `098a49c`. See **B1/B7 final validation** for the separate checks of `1109111` and the b12a merge.
 
 **B1 (LOW, error semantics, a b11 regression):**
 - **The bug:** for shot counts ≥ 2**63, native b11 raised a nanobind `TypeError: init_sampled_noise(): incompatible function arguments`. The fallback error depends on the sampler, count and prior calls.
 - **Not affected:** results, RNG consumption and memory safety.
-- **Fix:** `99fe553` preserves both cold and warm behavior. `9bc8cda` alone handled only warm calls.
+- **Fix:** `1109111` preserves both cold and warm behavior. `098a49c` alone handled only warm calls.
 
 **Everything else gave 0 ASan, 0 UBSan and 0 TSan reports of any kind, sdim frame or not:**
 - every test file under ASan+UBSan;
@@ -36,17 +36,17 @@ Rules kept: no GitHub Actions were triggered, approved or re-run. No test was we
 
 Apart from B1, the fuzz found no difference between native and fallback in results, RNG consumption or exception type and message. Every remaining test failure is a harness artifact and is explained below.
 
-**Harness bug fixed (H5):** the audit's own "4 numba threads" jobs had silently run single-threaded, in b10 and in this round. This is now fixed (`d36269d`) and the affected jobs were re-run. The coverage lost was small, because the tests force threads themselves. Details are under H5.
+**Harness bug fixed (H5):** the audit's own "4 numba threads" jobs had silently run single-threaded, in b10 and in this round. This is now fixed (`25b8120`) and the affected jobs were re-run. The coverage lost was small, because the tests force threads themselves. Details are under H5.
 
 ## Builds
 
 | variant | source | wheel sha256 |
 | --- | --- | --- |
-| asan (unfixed b11) | `ee0999c` | `c3d842c47c7d14da96c62e65a96aa6492528a5346b28b59185ef24fb2ae7fc57` |
-| asan (with the B1 fix) | `7bf85cb`/`d36269d` (native identical to `9bc8cda`) | `5d99b1020d2d55b6d0eb136833efeda422af2e68f4cda1aa7565f2eb69bd33a2` |
-| tsan (unfixed b11) | `ee0999c` | `9d4a2792607fb9ba05ac7224d6b73ff8ed93eab2d3520358e47c39673c3ffa68` |
-| fortify (with the B1 fix) | `9bc8cda` | `6abdc054519ee85831dabdfc8276186fb0c6d2e4fefeac5c2aec634f6017e26b` |
-| warn | `d36269d` | `2971b91a2977f47c7f697c348da654cef4215c875fb192aef4a4880b66f22c4e` |
+| asan (unfixed b11) | `7db50d6` | `c3d842c47c7d14da96c62e65a96aa6492528a5346b28b59185ef24fb2ae7fc57` |
+| asan (with the B1 fix) | `c1affd2`/`25b8120` (native identical to `098a49c`) | `5d99b1020d2d55b6d0eb136833efeda422af2e68f4cda1aa7565f2eb69bd33a2` |
+| tsan (unfixed b11) | `7db50d6` | `9d4a2792607fb9ba05ac7224d6b73ff8ed93eab2d3520358e47c39673c3ffa68` |
+| fortify (with the B1 fix) | `098a49c` | `6abdc054519ee85831dabdfc8276186fb0c6d2e4fefeac5c2aec634f6017e26b` |
+| warn | `25b8120` | `2971b91a2977f47c7f697c348da654cef4215c875fb192aef4a4880b66f22c4e` |
 
 The flags and runtime options are those of round 1 (`benchmarks/sanitize/build.sh` and `run.sh`; see `RESULTS-b10.md`):
 - **asan:** `-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -D_GLIBCXX_ASSERTIONS`, RelWithDebInfo. `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:detect_odr_violation=0`, `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`, `PYTHONMALLOC=malloc`.
@@ -75,7 +75,7 @@ The commands run from the `wp7-sanitize` checkout on login29 with `SAN_DIR=/tmp/
    - Failures, all expected:
      - H1;
      - H3: 11 cases of `test_native.py::test_native_gives_the_bytes_of_numba_for_every_isa`, which asserts the default ISA;
-     - 3 cases of `test_frame_packed.py`: the B1 regression tests (`f5c1d7c` version) running against the unfixed venv. That is the expected result: they detect the bug.
+     - 3 cases of `test_frame_packed.py`: the B1 regression tests (`72e9a47` version) running against the unfixed venv. That is the expected result: they detect the bug.
 3. **ASan+UBSan fingerprints**
    - Command: `SDIM_NATIVE_ISA=<isa> run.sh asan python -P benchmarks/fingerprints.py --check --quiet --q 2 3 5 65537 1000003 2147483629`.
    - Result: scalar, sse2 and avx2 each gave **`1482 equal, 0 changed, 0 missing, 0 new`**, rc=0, 0 reports.
@@ -141,8 +141,8 @@ Notes on the table:
   - All are huge shot counts: `2**63`, `2**64`, `np.uint64(2**63)` and `np.uint64(2**64-1)`, each passed to det, meas, iter and iter-meas, 24 times per value.
   - In every one of them the `rng=` digest is equal. Only the exception differs.
   - Records are counted after joining the multi-line nanobind TypeError; the 144 diff lines are those records.
-- **asan sse2 invalid/threads:** these ran only in the first fuzz round, before the harness fixes in `7bf85cb`; those outputs are archived in `fuzz/old-*`. In that round invalid mode differed only on huge-shot lines (B1), and threads mode was vacuous (see the next note).
-- **The threads mode before `7bf85cb` tested nothing.** It called `.shape` on tuples (`sample_detectors` returns `(det, obs)`, and `iter_detectors` yields tuples), and one `try` wrapped all of a thread's operations, so the first exception ended the thread silently. Each thread now runs 12 operations, each in its own `try`, and reports its errors. All threads rows above are from the fixed harness.
+- **asan sse2 invalid/threads:** these ran only in the first fuzz round, before the harness fixes in `c1affd2`; those outputs are archived in `fuzz/old-*`. In that round invalid mode differed only on huge-shot lines (B1), and threads mode was vacuous (see the next note).
+- **The threads mode before `c1affd2` tested nothing.** It called `.shape` on tuples (`sample_detectors` returns `(det, obs)`, and `iter_detectors` yields tuples), and one `try` wrapped all of a thread's operations, so the first exception ended the thread silently. Each thread now runs 12 operations, each in its own `try`, and reports its errors. All threads rows above are from the fixed harness.
 - **Totals:** 73,750 lines in the current matrix (pure, fortify, tsan and the fixed asan avx2/scalar), plus 54,876 on the unfixed ASan builds and 3,546 archived, so about 132,000 lines.
 - **No `fresh=0` anywhere.**
 - **numpy_out's 32 KiB split is reached on both sides.** Measured by wrapping the fuzz's `digest`:
@@ -151,7 +151,7 @@ Notes on the table:
 
 ## FORTIFY_RESULTS
 
-- **Suite:** `suite.sh fortify 6` on the fixed `9bc8cda` build (uninstrumented -O3, `_FORTIFY_SOURCE=3`, `_GLIBCXX_ASSERTIONS`).
+- **Suite:** `suite.sh fortify 6` on the fixed `098a49c` build (uninstrumented -O3, `_FORTIFY_SOURCE=3`, `_GLIBCXX_ASSERTIONS`).
   - Result: **112 files, 7142 passed, 6 skipped, 0 failed.** The only non-zero exit is the script-only `test_dem_sampler.py` (rc=5).
   - The counts match the ASan run: 7135 + 4 failures + the 3 B1 tests added since that run started.
   - `grep -E "buffer overflow detected|stack smashing|Assertion .* failed|Aborted|core dumped"` over all 112 logs found **0** matches.
@@ -173,12 +173,12 @@ Notes on the table:
 
 | id | where | report | verdict |
 | --- | --- | --- | --- |
-| **B1** | `native/src/frame_packed.cpp` `init_sampled_noise` (b11, from `a8da0e5`) | Native argument conversion raised `TypeError` for `shots` ≥ 2**63. The fallback raises different errors in fresh and warmed processes. | **Real bug, LOW (error semantics only). Fixed in `99fe553`.** Details below. |
+| **B1** | `native/src/frame_packed.cpp` `init_sampled_noise` (b11, from `56d8005`) | Native argument conversion raised `TypeError` for `shots` ≥ 2**63. The fallback raises different errors in fresh and warmed processes. | **Real bug, LOW (error semantics only). Fixed in `1109111`.** Details below. |
 | H1 | `test_dem_postselect.py::test_peak_memory_stays_at_one_call_of_rows` | peak RSS over 1.15× under ASan/TSan | Harness (shadow memory and redzones). Passes on FORTIFY (33 passed). Same as round 1. |
 | H2 | shepherd `test_benchmarks.py` (2 tests) | `ERROR: Failed to mmap` under `RLIMIT_AS` | Harness. Passes on FORTIFY (9 passed). Same as round 1. |
 | H3 | `test_native.py::test_native_gives_the_bytes_of_numba_for_every_isa` (11) | `assert 'scalar' == 'avx2'` | Harness: it fails only when the ISA is forced. Same as round 1. |
 | H4 | `test_dem_sampler.py` | rc=5 | Harness: a script with no tests. |
-| H5 | `benchmarks/sanitize/run.sh` (the audit's own harness) | The "4 numba threads" jobs ran with 1 thread. | **Harness bug, fixed in `d36269d`, affected jobs re-run.** Details below. |
+| H5 | `benchmarks/sanitize/run.sh` (the audit's own harness) | The "4 numba threads" jobs ran with 1 thread. | **Harness bug, fixed in `25b8120`, affected jobs re-run.** Details below. |
 | H6 | `test_law_oracle.py::test_expression_cost_does_not_grow_with_the_record_count` | `assert (271638.665 - 271637.610) < 1.0`: 1.055 s against a 1 s wall-clock limit | Harness: a timing assertion under ASan with 7 parallel workers. The timed call is the test oracle `tests/_law.py` `propagate_fault` (plain Python and NumPy, no sdim import). Passes on FORTIFY (112 passed, 2.6 s for the file). |
 | W1 | `native/src/frame_events_q.cpp:1096` | `-Wmissing-field-initializers` | False positive, unchanged since round 1. |
 | N1 | `native/src/decode_presolve.cpp` | review | Hardening note, low, unchanged since round 1: it trusts table contents from shepherd's own builder; not reachable from the public API. |
@@ -196,9 +196,9 @@ Notes on the table:
     - a numba `TypingError`;
     - `OverflowError: Python int too large to convert to C long`.
   - Once any valid call has compiled the kernels, every API raises `OverflowError: int too big to convert`.
-  - My first fix, `f5c1d7c`, let the native call decline (return None) so the fallback raised. Its test passed only because earlier tests in the same file had warmed the kernels; in isolation it failed.
+  - My first fix, `72e9a47`, let the native call decline (return None) so the fallback raised. Its test passed only because earlier tests in the same file had warmed the kernels; in isolation it failed.
   - `iter_detectors`/`iter_measurements` also reached the native `run()`/`draw()` bindings, which still raised the TypeError.
-- **Interim fix, `9bc8cda` (warm calls only):**
+- **Interim fix, `098a49c` (warm calls only):**
   - `init_sampled_noise` took `nb::handle shots_obj` and read it with `PyLong_AsLongLongAndOverflow` (`frame_packed.cpp:1462-1467` at that revision).
   - For any integer outside int64 (Python int, or NumPy int through `__index__`), it raises exactly the `OverflowError: int too big to convert` that `PyLong_AsLongLong` raises. That is the warm kernel's message, and nothing is changed.
   - Non-integers and negative values are still declined to the Python path. Negative shots never get there anyway: Program raises `ValueError: Cannot sample a negative number of shots` first.
@@ -219,8 +219,8 @@ Notes on the table:
   - LOW. Error type and message only; no wrong result, no RNG change, no memory error.
   - It is reachable only with shot counts ≥ 2**63, which cannot be sampled anyway.
   - It is a b11 regression against b10 and the fallback.
-- **Integration:** take `99fe553` (B4-3, below), which contains `9bc8cda`; neither `f5c1d7c` nor `9bc8cda` alone.
-- **Residual, measured 21:20 PST:** `9bc8cda` matches the *warm* fallback, not a fresh process's.
+- **Integration:** take `1109111` (B4-3, below), which contains `098a49c`; neither `72e9a47` nor `098a49c` alone.
+- **Residual, measured 21:20 PST:** `098a49c` matches the *warm* fallback, not a fresh process's.
   - Setup: a fresh process per call on the fixed FORTIFY build; 4 APIs × {2**63, 2**64}, native against `SDIM_NO_NATIVE=1`.
   - Native always raises `OverflowError: int too big to convert`.
   - The cold fallback raises one of:
@@ -229,16 +229,16 @@ Notes on the table:
     - `OverflowError: Python int too large to convert to C long` (iter at 2**63).
   - The generators are consumed the same either way: in all 8 cold pairs the digest of both generators after the error is equal. The tests compare against the warmed fallback, so they do not depend on order: each of the four tests passes alone in a fresh process, natively and under `NUMBA_DISABLE_JIT=1`.
 - **B7, the coordinator's finding on b12a:**
-  - b12a carries `ba75759`, so it has `f5c1d7c`'s test, which fails when run alone. `9bc8cda`'s tests do not.
+  - b12a carries `f33de4f`, so it has `72e9a47`'s test, which fails when run alone. `098a49c`'s tests do not.
   - Always declining the call fixed cold behavior but broke warm parity: ordinary native calls do not compile numba's signed seeding kernel. The direct seeding test also requires an overflow error without modifying the buffers.
-- **Final fix, `99fe553` (B4-3), supersedes the interim fix and tests above:**
+- **Final fix, `1109111` (B4-3), supersedes the interim fix and tests above:**
   - Until the extension has seeded noise once in the process (`sdim/program.py:648`), `Program._array_sampler` (`sdim/program.py:4985` on b12a) runs a count ≥ 2**63 without the extension in the calling thread only (`sdim/_backend.py:68`), including lazy chunks (`sdim/program.py:3374`). The fallback determines the exception in a fresh process.
   - After the first native seed, `init_sampled_noise` uses `PyLong_AsLongLong` (`native/src/frame_packed.cpp:1462`) to raise the warm kernel's `OverflowError: int too big to convert` before writing any buffers. The same call history gives the same exception and generator states with and without the extension.
   - With `NUMBA_DISABLE_JIT=1` the flag stays false. `operator.index` reads a custom count once. The override exits on exceptions and does not span iterator yields.
 
 ### B1/B7 final validation (login29)
 
-`99fe553` is the small, targeted product change selected for b12. The b12a merge (`9e22103` into `wp7-sanitize`) leaves that correction intact. `bf6d36e` pins the cold exception **class paths** only. The differential assertion still compares the full installed-library messages and both complete RNG states, so a library wording change on both paths is not itself a failure.
+`1109111` is the small, targeted product change selected for b12. The b12a merge (`4bdaa2e` into `wp7-sanitize`) leaves that correction intact. `5dcf767` pins the cold exception **class paths** only. The differential assertion still compares the full installed-library messages and both complete RNG states, so a library wording change on both paths is not itself a failure.
 
 Fresh processes used the installed wheel (`python -P`), with its backend and package path asserted, and the same wheel with `SDIM_NO_NATIVE=1`. `_beyond_int64_outcomes` in `tests/test_frame_packed.py` ran each cold combination separately, then ran the same 12 calls per warm and mixed history. Seed 3 for each generator before each call; compare the SHA-256 of `pickle.dumps((random.getstate(), np.random.get_state()))`. Only function addresses in numba's multiline dispatcher reprs were normalized: they differed even between two fallback processes.
 
@@ -248,11 +248,11 @@ Fresh processes used the installed wheel (`python -P`), with its backend and pac
 | `iter_detectors` | `OverflowError: Python int too large to convert to C long` | numba `TypingError` |
 | `iter_measurements` | numba `TypingError` | numba `TypingError` |
 
-- Before: `9bc8cda` mismatched all 8 cold Python-int pairs. After: **12/12 cold, 12/12 warm, 12/12 mixed** matched exceptions and RNG digests. Warm means each backend saw only its own ordinary calls; mixed means fallback calls before ordinary backend calls. Both warm histories gave `OverflowError: int too big to convert`. All 36 pairs had digest `765c3c7e049a57aee76bf1706fc56b631f7febc10c22a2daecfc937dfcc2ba48`.
-- b11 + `99fe553`, fresh `build.sh asan`, `tsan` and `fortify` installs: 519 passed under ASan+UBSan and 519 under FORTIFY (frame packed/cache/cache threads/sampler, program, native and first-call). TSan `ONLY="sdim_test_frame_packed|sdim_test_frame_cache_threads|stress_shared_.*|stress_perthread_.*" P=2`: 152 passed and 1,920 checks, 0 mismatches/errors. `SDIM_NATIVE_ISA=avx2 JOBS="invalid:0:1 threads:200:1" P=3 benchmarks/sanitize/fuzz_b11.sh pure fortify asan asan-sse2 asan-scalar tsan`: 521 invalid and 160 four-thread lines per configuration, no differences, worker errors or sanitizer reports. This extends the earlier TSan and SSE2 coverage.
+- Before: `098a49c` mismatched all 8 cold Python-int pairs. After: **12/12 cold, 12/12 warm, 12/12 mixed** matched exceptions and RNG digests. Warm means each backend saw only its own ordinary calls; mixed means fallback calls before ordinary backend calls. Both warm histories gave `OverflowError: int too big to convert`. All 36 pairs had digest `765c3c7e049a57aee76bf1706fc56b631f7febc10c22a2daecfc937dfcc2ba48`.
+- b11 + `1109111`, fresh `build.sh asan`, `tsan` and `fortify` installs: 519 passed under ASan+UBSan and 519 under FORTIFY (frame packed/cache/cache threads/sampler, program, native and first-call). TSan `ONLY="sdim_test_frame_packed|sdim_test_frame_cache_threads|stress_shared_.*|stress_perthread_.*" P=2`: 152 passed and 1,920 checks, 0 mismatches/errors. `SDIM_NATIVE_ISA=avx2 JOBS="invalid:0:1 threads:200:1" P=3 benchmarks/sanitize/fuzz_b11.sh pure fortify asan asan-sse2 asan-scalar tsan`: 521 invalid and 160 four-thread lines per configuration, no differences, worker errors or sanitizer reports. This extends the earlier TSan and SSE2 coverage.
 - Final b12a merge, separate native and pure wheels, `python -P -m pytest -q -p no:cacheprovider -p no:randomly --import-mode=append tests/test_frame_packed.py`: `-k beyond_int64` **14 passed per wheel**; each of the 14 node IDs also passed alone in its own pytest invocation per wheel. Whole file in normal and reversed collection order: **145 passed native; 143 passed, 2 native-only skips pure**, each order. Reverse used `pytest_collection_modifyitems` with `items.reverse()`. Focused `NUMBA_DISABLE_JIT=1`: 17 native passed, 16 pure passed and 1 skipped.
 - Related merged suites (frame cache, cache threads, arrays, sampler, events, values, program and native first call): 561 passed native; 433 passed, 128 skipped pure. Both `STRESS_SHARED=0` and `1` with `stress_cache.py 40 1234` gave 320 checks each, 0 mismatches/errors. `fuzz_b11.py invalid 0 1` matched across native, pure and the original b11 fallback (521 lines).
-- On both b11 + `99fe553` and the b12a merge, `python -P benchmarks/fingerprints.py --check --all-modes` gave `modes: 4, failed: none`: AVX2 and numba 1,726 equal each, scalar and SSE2 994 equal each. After the clean run and `python -m compileall -q <site-packages> benchmarks`, `XLIBM_MODE=<1 or 2> LD_PRELOAD=<libperturb.so> python -P benchmarks/fingerprints.py --check --quiet` gave 1,726 equal per mode on each build. No changed, missing or new keys.
+- On both b11 + `1109111` and the b12a merge, `python -P benchmarks/fingerprints.py --check --all-modes` gave `modes: 4, failed: none`: AVX2 and numba 1,726 equal each, scalar and SSE2 994 equal each. After the clean run and `python -m compileall -q <site-packages> benchmarks`, `XLIBM_MODE=<1 or 2> LD_PRELOAD=<libperturb.so> python -P benchmarks/fingerprints.py --check --quiet` gave 1,726 equal per mode on each build. No changed, missing or new keys.
 - Portability scope: CPython 3.12.12, NumPy 2.5.5 and numba 0.68.1 here. The other Python versions and dependency floors were not run in this audit.
 
 ### H5: "4-thread" sanitizer jobs ran single-threaded
@@ -262,7 +262,7 @@ Fresh processes used the installed wheel (`python -P`), with its backend and pac
   - Round 1's ASan "nt4" item was launched the same way.
   - Checked: `NUMBA_NUM_THREADS=4 run.sh fortify python -c ...` printed `1 1 1` (environment, numba config, `get_num_threads()`).
   - The b10 report's claims that `NUMBA_NUM_THREADS=4` made `dem._thread_count()` return 4 (items 3 and 6) are therefore wrong.
-- **Fix, `d36269d`:**
+- **Fix, `25b8120`:**
   - `run.sh` takes `SAN_NUMBA_THREADS` (default 1; a stray caller `NUMBA_NUM_THREADS` is still ignored), and `tsan_jobs.sh` passes it.
   - `tsan_jobs.sh` also gets `ONLY=` and `LOG_TAG=`, so subsets can re-run without clearing the main logs.
   - Checked: `SAN_NUMBA_THREADS=4` gives `4 4`; without it, and with a caller's `NUMBA_NUM_THREADS=4`, it gives `1 1`.
@@ -306,7 +306,7 @@ Fresh processes used the installed wheel (`python -P`), with its backend and pac
 - So a real product change would need `PROTECT_STACK` **and** `-fstack-protector-strong` (or a toolchain that enables it by default; Ubuntu's GCC does). I did not check the default of the manylinux images that build the released wheels.
 - The variant measured here has both.
 
-**The two wheels.** Both are built from `d36269d` (native code equal to `9bc8cda`) by `benchmarks/sanitize/protect_stack_build.sh d36269d OUT`. A rebuild with that script gave `.so` files byte-identical to the measured ones.
+**The two wheels.** Both are built from `25b8120` (native code equal to `098a49c`) by `benchmarks/sanitize/protect_stack_build.sh 25b8120 OUT`. A rebuild with that script gave `.so` files byte-identical to the measured ones.
 
 | build | flags | wheel sha256 | `_native` .so | `__stack_chk_fail` |
 |---|---|---|---|---|
@@ -371,15 +371,15 @@ The round-2 scratch directory `/tmp/sdim-sanitize-b11` on login29 is kept for th
 
 ## Push log
 
-- `wp7-sanitize` `ee0999c`: merge of wp7-merge-b11 c05a317 (the round-2 target).
-- `wp7-sanitize` `f5c1d7c`: first B1 fix, declining huge shots. Superseded by `9bc8cda`.
-- `wp7-sanitize` `ba75759`: `fuzz_b11.py` (b11 differential fuzz) and the new-surface TSan jobs.
-- `wp7-sanitize` `9bc8cda`: **B1 fix**. Native `init_sampled_noise` raises the compiled kernel's `OverflowError` for shots outside int64; regression tests in `test_frame_packed.py`. Superseded by `99fe553`.
-- `wp7-sanitize` `7bf85cb`: fuzz harness fixes (threads mode, invalid-mode warm-up, `np.uint64` huge values), `fuzz_b11.sh`, and `suite.sh` `FILES`/`LOG_TAG`.
-- `wp7-sanitize` `d36269d`: H5 fix (`SAN_NUMBA_THREADS`), `tsan_jobs.sh` `ONLY`/`LOG_TAG`, README.
-- `wp7-sanitize` `7e5f0ca`: stack-protector A/B tools (`protect_stack_build.sh`, `protect_stack_ab.sh`/`.py`) and README; results in the PROTECT_STACK section.
-- `wp7-sanitize` `ef320ba`: b11 audit report and timing data.
-- `wp7-sanitize` `99fe553`: B7/B4-3, shot counts ≥ 2**63 as without the extension until it seeded; order-independent fresh-process tests.
-- `wp7-sanitize` `2b320b5`: merge of `wp7-merge-b12a` (`9e22103`); no code change to B4-3.
-- `wp7-sanitize` `078bb6a`: identify `99fe553` as the integrated correction.
-- `wp7-sanitize` `7cd77b6`, `bf6d36e`, `7bea9c9`: identical parallel b12a merge, portable class expectations, reconciliation with the pushed report. No additional product changes.
+- `wp7-sanitize` `7db50d6`: merge of wp7-merge-b11 c1dcfe2 (the round-2 target).
+- `wp7-sanitize` `72e9a47`: first B1 fix, declining huge shots. Superseded by `098a49c`.
+- `wp7-sanitize` `f33de4f`: `fuzz_b11.py` (b11 differential fuzz) and the new-surface TSan jobs.
+- `wp7-sanitize` `098a49c`: **B1 fix**. Native `init_sampled_noise` raises the compiled kernel's `OverflowError` for shots outside int64; regression tests in `test_frame_packed.py`. Superseded by `1109111`.
+- `wp7-sanitize` `c1affd2`: fuzz harness fixes (threads mode, invalid-mode warm-up, `np.uint64` huge values), `fuzz_b11.sh`, and `suite.sh` `FILES`/`LOG_TAG`.
+- `wp7-sanitize` `25b8120`: H5 fix (`SAN_NUMBA_THREADS`), `tsan_jobs.sh` `ONLY`/`LOG_TAG`, README.
+- `wp7-sanitize` `3e4c80f`: stack-protector A/B tools (`protect_stack_build.sh`, `protect_stack_ab.sh`/`.py`) and README; results in the PROTECT_STACK section.
+- `wp7-sanitize` `a3f55df`: b11 audit report and timing data.
+- `wp7-sanitize` `1109111`: B7/B4-3, shot counts ≥ 2**63 as without the extension until it seeded; order-independent fresh-process tests.
+- `wp7-sanitize` `10f3ced`: merge of `wp7-merge-b12a` (`4bdaa2e`); no code change to B4-3.
+- `wp7-sanitize` `3e371b0`: identify `1109111` as the integrated correction.
+- `wp7-sanitize` `cac6641`, `5dcf767`, `b3fc20d`: identical parallel b12a merge, portable class expectations, reconciliation with the pushed report. No additional product changes.

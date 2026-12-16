@@ -1,4 +1,4 @@
-== Tue Dec 15 05:33:46 AM PST 2026 login13 rerun of py314-new native:scalar|none|65537, t31 82edc39e9be4f9ecfbf3d85377d35c1c5ba3bf99
+== Tue Dec 15 05:33:46 AM PST 2026 login13 rerun of py314-new native:scalar|none|65537, t31 462ab4719b8c87c3ef101e0bf1f1423d918854c9
 wheel 888672b1a5d4e65c987f26eb6e634b279db97760964003482ac22e666b938122  /tmp/pymatrix-t31-ref/t31-py314/wheels/cp314/sdim-1.4.0-cp314-cp314-linux_x86_64.whl
 sdim backend: native, isa avx2 (supported: scalar, sse2, avx2) numpy 2.5.5 numba 0.68.1
 run 1: rc=0 secs=167 :: check against benchmarks/fingerprints.json: 244 equal, 0 changed, 0 missing, 0 new

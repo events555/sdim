@@ -152,7 +152,7 @@ _append_known = _first_append_known
 def _lookups_replaced(gate_data):
     """
     Whether get_gate_id or get_gate_name of this GateData is not sdim.gatedata's: replaced on
-    GateData or set on the table.  bc3bd5d asked both once per instruction (in
+    GateData or set on the table.  daa2041 asked both once per instruction (in
     CircuitInstruction.__post_init__), so add_gate then makes the instructions one by one, as it
     does for a subclass of GateData.
     """
@@ -712,7 +712,7 @@ def _run_lock_of(circuit):
     """
     circuit._run_lock, made here once for a Circuit that has none: one made without __post_init__
     or __setstate__ (with object.__new__, or by a subclass whose __init__ does not call Circuit's),
-    which bc3bd5d ran as any other.  As __post_init__ makes it: the store's lock, else a new one.
+    which daa2041 ran as any other.  As __post_init__ makes it: the store's lock, else a new one.
     """
     try:
         return circuit._run_lock
@@ -787,7 +787,7 @@ class Circuit:
 
     def __setstate__(self, state):
         # Interned names, as pickle sets them without a __setstate__ (a loaded circuit pickles again
-        # to the bytes it did at bc3bd5d, whose Circuit had none).
+        # to the bytes it did at daa2041, whose Circuit had none).
         self.__dict__.update((sys.intern(k) if type(k) is str else k, v) for k, v in state.items())
         self._run_lock = RLock()
     
@@ -1361,7 +1361,7 @@ Circuit.operations = property(_get_operations, _set_operations, _del_operations,
 
 # A forked child has only the thread that called fork, so a lock that another thread held at the
 # fork stays held in the child, and the child's next call on that object would wait forever
-# (bc3bd5d had no locks).  At a fork, _before_fork finds the locks of the objects that the other
+# (daa2041 had no locks).  At a fork, _before_fork finds the locks of the objects that the other
 # threads' sdim frames hold in local variables (every frame that holds one of these locks holds
 # its object or circuits there) or that the modules of their frames hold, and the child releases
 # those held by a thread it does not have.  Nothing is recorded or checked outside a fork.

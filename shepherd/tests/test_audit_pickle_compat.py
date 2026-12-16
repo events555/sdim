@@ -2,7 +2,7 @@
 Pickles of shepherd decoders made by earlier versions load and work (WP7 audit, finding B2-1).
 
 `OLD_MATCHING_DECODER` is `pickle.dumps(MatchingDecoder(), protocol=2)` made by origin/test
-bc3bd5d, before MatchingDecoder had its `fast` setting (98a38d7).
+daa2041, before MatchingDecoder had its `fast` setting (9746d8e).
 """
 
 from __future__ import annotations

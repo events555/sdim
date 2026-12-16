@@ -1,6 +1,6 @@
 # b12a on Linux aarch64 (emulated): results
 
-Candidate `origin/wp7-merge-b12a` 9e22103 (= `test-wp7-native-integration` at 21:16 PST), built and run with the scripts
+Candidate `origin/wp7-merge-b12a` 4bdaa2e (= `test-wp7-native-integration` at 21:16 PST), built and run with the scripts
 in this directory: static `qemu-aarch64` (TCG, `-cpu neoverse-n2` = Azure Cobalt 100, the CPU of GitHub's
 `ubuntu-24.04-arm` runners, unless a row names another CPU) + static proot + the `quay.io/pypa/manylinux_2_28_aarch64`
 rootfs, on a Perlmutter compute node pinned to CPUs 64-127 and two login nodes. Times are PST on 2026-12-14/15; walls

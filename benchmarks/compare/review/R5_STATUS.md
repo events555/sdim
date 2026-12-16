@@ -1,8 +1,8 @@
-FINAL-HEAD t31 bench-review: ISSUES (2 caveats, no blocker; none flips a headline direction) 82edc39
+FINAL-HEAD t31 bench-review: ISSUES (2 caveats, no blocker; none flips a headline direction) 462ab47
 
 ## Final head t31 (first table, 05:10 PST)
 
-Setup: nid005722 (job 63212446, quiet, load 0.00), `flock /tmp/sdim-bench.lock`, `taskset -c 0`, one thread, fresh process per cell, my own driver (`benchmarks/compare/review/r5_driver.py`, cells `r5_cells3.py`, runner `r5_run3.sh`, aggregation `r5_final.py`, raw `t31_raw.jsonl`). t31 wheel verified by SHA256SUMS (82edc39); b17 wheel (dist/t19) as control; venvs built with UV_LINK_MODE=copy. Each cell: 2 fresh-process runs, each the median of 9; the table shows the median of the 2 runs (spread between runs at most 1.15x, almost all 1.00-1.02x). 175 of 176 commands produced a result line. Ratio = sdim/competitor, so >1 is an sdim LOSS. This is a different node than the bench session's, so absolute values differ; only the side of 1 and the ratio range are compared.
+Setup: nid005722 (job 63212446, quiet, load 0.00), `flock /tmp/sdim-bench.lock`, `taskset -c 0`, one thread, fresh process per cell, my own driver (`benchmarks/compare/review/r5_driver.py`, cells `r5_cells3.py`, runner `r5_run3.sh`, aggregation `r5_final.py`, raw `t31_raw.jsonl`). t31 wheel verified by SHA256SUMS (462ab47); b17 wheel (dist/t19) as control; venvs built with UV_LINK_MODE=copy. Each cell: 2 fresh-process runs, each the median of 9; the table shows the median of the 2 runs (spread between runs at most 1.15x, almost all 1.00-1.02x). 175 of 176 commands produced a result line. Ratio = sdim/competitor, so >1 is an sdim LOSS. This is a different node than the bench session's, so absolute values differ; only the side of 1 and the ratio range are compared.
 
 ```
 step | key | flags | sdim t31 | b17 ctl | t31/b17 | vs stim | vs xtim | vs qq   (ratio >1 = sdim slower; competitor value in brackets)
@@ -91,8 +91,8 @@ none so far. The re-timing is queued behind the bench session on `/tmp/sdim-benc
 
 ## Status
 - 04:40 PST: still no timing slot; the b17 run (flock pid 703199) held the lock since 03:25, my queued batch has not started. Plan: if it starts by ~05:00 run the shortened batch, otherwise the final report states the timed reproduction as NOT DONE (cannot time without breaking lock rules).
-- 03:28 PST: the bench session's b17 full run (`/tmp/bench/81ec04d`) took the lock at about 03:25 and will hold it for roughly an hour; my 61-cell batch then runs (two copies queued, so each cell gets two fresh-process runs). If it has not started by 04:45 I will cut the batch, not the lock rules.
-- 02:57 PST. Branch `wp7-bench-review` merged with `origin/wp7-bench-wp76` and b17 (81ec04d), pushed.
+- 03:28 PST: the bench session's b17 full run (`/tmp/bench/16e71e5`) took the lock at about 03:25 and will hold it for roughly an hour; my 61-cell batch then runs (two copies queued, so each cell gets two fresh-process runs). If it has not started by 04:45 I will cut the batch, not the lock rules.
+- 02:57 PST. Branch `wp7-bench-review` merged with `origin/wp7-bench-wp76` and b17 (16e71e5), pushed.
 - Own driver written (`benchmarks/compare/review/r5_driver.py`, `r5_cells.py`, `r5_cells2.py`, `r5_run.sh`, `r5_analyze.py`): one fresh process per cell and step, `taskset -c 0`, all thread variables 1, setup inputs built outside the timer, median of 9. 61 + 59 commands queued under the outer flock (b12m wheel, then b17).
 - Venvs (b12m and b17 wheels) built node-local in `/tmp/sdim-bench-review` on nid004963 and nid006755.
 - Correctness cross-checks done on b17 (nid006755, no timing): see Results.

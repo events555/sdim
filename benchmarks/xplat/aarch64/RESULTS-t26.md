@@ -1,9 +1,9 @@
-# t26 (da7fb31) on Linux aarch64 (emulated): results
+# t26 (cf503a5) on Linux aarch64 (emulated): results
 
-Candidate: dist/t26 = da7fb31 (snapshot 03:24 PST), the coordinator's likely final candidate: b19 353af3a + t24
-d857717 (review-native-core 8b1233f, audit 83e8623, sanitize a26fa5a, bench-review, xplat-arm64 9ac2b62, xplat-kit,
-xplat-windows) + t25 (review-native-dem c980942, xplat-linux af8e89e) + startup c0c7364..review-startup 4dea450 (lazy
-JIT, fork-safe no-JIT lock) + loop V fix 758c360. Its native sources are a superset of t24's (= b20 if its SDE sweep is
+Candidate: dist/t26 = cf503a5 (snapshot 03:24 PST), the coordinator's likely final candidate: b19 0eb544f + t24
+428901d (review-native-core c77f4f5, audit 2790d88, sanitize 5165093, bench-review, xplat-arm64 29d00aa, xplat-kit,
+xplat-windows) + t25 (review-native-dem 8e870fa, xplat-linux 5db9b4a) + startup 0b1bdd6..review-startup 6403562 (lazy
+JIT, fork-safe no-JIT lock) + loop V fix a1c1325. Its native sources are a superset of t24's (= b20 if its SDE sweep is
 clean), so these runs also cover t24's native code; t24's own wheel was not built here. Same setup as the other results
 files in this directory: static `qemu-aarch64` (TCG, `-cpu neoverse-n2` unless a row names another CPU) + static proot
 + the `quay.io/pypa/manylinux_2_28_aarch64` rootfs, on one Perlmutter compute node pinned to CPUs 64-127. Times are

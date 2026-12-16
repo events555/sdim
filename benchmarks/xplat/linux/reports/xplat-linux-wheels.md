@@ -1,8 +1,8 @@
-FINAL-HEAD t32 linux-wheels: newest and slim fail only the optional PyMatching import; 194afcf rechecks and floors pass 833185b
+FINAL-HEAD t32 linux-wheels: newest and slim fail only the optional PyMatching import; 410b18d rechecks and floors pass 76749b0
 
 # Final head t32
 
-Linux x86_64, source `833185b25b4eae6433a874210be48f93bd2dcfd2`.
+Linux x86_64, source `76749b04d9db4b0fe8251c8ecf6e415f9111b5fa`.
 Verified the commit and all three trial SHA256SUMS before extraction. These are local
 replays, not hosted jobs. Counts are passed / failed / skipped. Minutes include the
 job's package installs but not preparing the base image.
@@ -12,12 +12,12 @@ job's package installs but not preparing the base image.
 | wheels / pure | PASS | 2 strict distribution checks | 0.27 |
 | tests / wheel, build and metadata steps | PASS | 2 strict distribution checks | 2.10 |
 | tests / test, 3.13 newest, original | FAIL | 6201 / 1 / 40 | 27.10 |
-| 3.13 newest, 194afcf, affected file only | PASS | 12 / 0 / 0 | 3.82 |
+| 3.13 newest, 410b18d, affected file only | PASS | 12 / 0 / 0 | 3.82 |
 | 3.13 newest, separate editable shepherd + fingerprint continuation | PASS | 1726 AVX2, 1726 numba, 994 scalar, 994 SSE2 equal; zero changed, missing or new | 15.58 (18.72 with reinstall) |
-| tests / test, 3.11 floors, 194afcf | PASS | 6237 / 0 / 5 | 35.28 |
+| tests / test, 3.11 floors, 410b18d | PASS | 6237 / 0 / 5 | 35.28 |
 | wheels / source, 3.13 native then numba | PASS | 216 / 0 / 38; 174 / 0 / 80 | 3.30 |
 | wheels / no-compiler, original | FAIL | 5710 / 1 / 531 | 26.25 |
-| no-compiler, 194afcf affected file then editable steps | PASS | 12 / 0 / 0; 162 / 0 / 80 | 3.42 |
+| no-compiler, 410b18d affected file then editable steps | PASS | 12 / 0 / 0; 162 / 0 / 80 | 3.42 |
 
 ## Test-only failure
 
@@ -25,7 +25,7 @@ job's package installs but not preparing the base image.
 the child interpreter imports the PyMatching decoders before checking for the optional
 dependency. `pip install -e . pytest stim` does not install it. The exception was
 `ModuleNotFoundError: No module named 'pymatching'`, then the decoder's `ImportError`.
-This is a test-tree issue. `194afcf` guards just those imports with
+This is a test-tree issue. `410b18d` guards just those imports with
 `importlib.util.find_spec('pymatching')`. No need to add the extra to the test matrix.
 
 Replaced only that file in the temporary checkout for the recheck and floors.
@@ -74,4 +74,4 @@ per replay, six compiler jobs, one thread each for numba, OpenBLAS and OpenMP.
 tomography. The Ubuntu `linux_x86_64` wheel tests the local compiler and sdist,
 not the manylinux release build. No uploads or Actions runs.
 
-FINAL-HEAD t32 linux-wheels: newest and slim fail only the optional import; 194afcf rechecks, floors, source, pure and all fingerprint modes pass 833185b
+FINAL-HEAD t32 linux-wheels: newest and slim fail only the optional import; 410b18d rechecks, floors, source, pure and all fingerprint modes pass 76749b0

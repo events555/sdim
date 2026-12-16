@@ -1,5 +1,5 @@
 #!/bin/bash
-# fuzz-core: randomized differential fuzzing, OLD (origin/test bc3bd5d) vs candidate wheel modes.
+# fuzz-core: randomized differential fuzzing, OLD (origin/test daa2041) vs candidate wheel modes.
 #
 #   run.sh [CANDIDATE] [--control SNAPSHOT] [--smoke | --minutes M] [--threads] [--cases N]
 #           [--first S] [--lanes 1|2]
@@ -66,7 +66,7 @@ WORK=${FZC_WORK:-/tmp/fuzz-core-run}
 export UV_CACHE_DIR=${UV_CACHE_DIR:-$WORK/uv-cache}
 REQ=${FZC_REQ:-$HOME/sdim-wp7-val/dist/requirements-val.txt}
 REPO_URL=${FZC_REPO:-git@github.com:events555/sdim.git}
-OLD_SHA=bc3bd5d19de690550410a1e393b1132bc164a547   # origin/test, the OLD of WP7 (FZC_OLD_TREE: an unpacked tree instead)
+OLD_SHA=daa204113ce3cb25c4aa6aca972fa3dd8a4b40e2   # origin/test, the OLD of WP7 (FZC_OLD_TREE: an unpacked tree instead)
 mkdir -p "$WORK"
 export TMPDIR="$WORK"
 TAG=$(basename "${CAND%.tar.gz}")
@@ -77,7 +77,7 @@ venv() {  # venv DIR
   [ -x "$1/bin/python" ] || { "$UV" venv -q -p "$PY" "$1"; VIRTUAL_ENV="$1" "$UV" pip install -q -r "$REQ"; }
 }
 
-# OLD = origin/test (bc3bd5d): a pure wheel (flit_core) in its own venv, built once.
+# OLD = origin/test (daa2041): a pure wheel (flit_core) in its own venv, built once.
 OLDV="$WORK/venv-old"
 if [ ! -f "$OLDV/.built" ]; then
   venv "$OLDV"

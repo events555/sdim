@@ -1,6 +1,6 @@
 # Python x dependency matrix: b12a
 
-- Candidate: /global/u1/s/sohan100/sdim-wp7-val/dist/b12a, COMMIT 9e221039a22694b96e86b458f6b8f1c6e0004927
+- Candidate: /global/u1/s/sohan100/sdim-wp7-val/dist/b12a, COMMIT 4bdaa2ea0ce821cd31963d97cdcc11774ef51df1
   - sha256 551f6e82919e4526... repo.tar.gz
   - sha256 a7e641890ec97659... wheels/native/sdim-1.4.0-cp312-cp312-linux_x86_64.whl
   - sha256 f9db472ed3b9408e... wheels/pure/sdim-1.4.0-py3-none-any.whl
@@ -42,10 +42,10 @@ Columns: results = jobs with a result / jobs; fp = fingerprint jobs with `--chec
 | py313-new | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py314-new | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py314-new | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
-| py314-new | `t:numba:tests/test_tomography.py` | 1 | 1 | tests/test_tomography.py::test_random_circuits | dependency version (cirq-core >= 1.8) + thin test tolerance | A | cirq-core 1.8 no longer renormalizes final_state_vector, so the complex64 reference drifts up to 1.14e-5 against the 1.1e-5 bound (about 15% per run of [1000-3]); fixed on wp7-pyver 15afa36 (complex128) |
+| py314-new | `t:numba:tests/test_tomography.py` | 1 | 1 | tests/test_tomography.py::test_random_circuits | dependency version (cirq-core >= 1.8) + thin test tolerance | A | cirq-core 1.8 no longer renormalizes final_state_vector, so the complex64 reference drifts up to 1.14e-5 against the 1.1e-5 bound (about 15% per run of [1000-3]); fixed on wp7-pyver 2625c25 (complex128) |
 | py311-old | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py311-old | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
-| py311-old | `t:numba:tests/test_tableau_runner.py` | 1 | 1 | tests/test_tableau_runner.py::test_matches_gate_loop_at_large_dimension | test bug (time bound includes numba's first compile) | B | a cold numba cache compiles the int32 narrow-copy kernels inside the 20 s bound (20-31 s; warm 0.03 s); fixed on wp7-pyver 803da9b (the bound leaves numba's compile events out) |
+| py311-old | `t:numba:tests/test_tableau_runner.py` | 1 | 1 | tests/test_tableau_runner.py::test_matches_gate_loop_at_large_dimension | test bug (time bound includes numba's first compile) | B | a cold numba cache compiles the int32 narrow-copy kernels inside the 20 s bound (20-31 s; warm 0.03 s); fixed on wp7-pyver e9b329d (the bound leaves numba's compile events out) |
 | py312-old | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py312-old | `t:numba:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |
 | py313-old | `t:native:tests/test_dem_sampler.py` | 5 | 0 |  | expected | no-tests | tests/test_dem_sampler.py holds no tests, so pytest exits with 5 |

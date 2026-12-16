@@ -1,12 +1,12 @@
 # b17, b18 and b19 on Linux aarch64 (emulated): results
 
-Candidates: `origin/wp7-merge-b17` 81ec04d (= dist/t19), `origin/wp7-merge-b18` 9d89d7d (= dist/t20) and
-`origin/wp7-merge-b19` 353af3a. Same setup as the other results files in this directory: static `qemu-aarch64` (TCG,
+Candidates: `origin/wp7-merge-b17` 16e71e5 (= dist/t19), `origin/wp7-merge-b18` 74065b1 (= dist/t20) and
+`origin/wp7-merge-b19` 0eb544f. Same setup as the other results files in this directory: static `qemu-aarch64` (TCG,
 `-cpu neoverse-n2` unless a row names another CPU) + static proot + the `quay.io/pypa/manylinux_2_28_aarch64` rootfs,
 on one Perlmutter compute node pinned to CPUs 64-127. Times are PST on 2026-12-15. Nothing here ran on GitHub
 Actions.
 
-Native changes b16 (53a604b) -> b17: `circuit_append.cpp` (argument and overflow checks) and `decode_tables.cpp`
+Native changes b16 (7d4d116) -> b17: `circuit_append.cpp` (argument and overflow checks) and `decode_tables.cpp`
 (the native decode lift and its checks); integer code only. b17 -> b18: `dem_walk.cpp` `make_plan` checks that
 `bin_ptr` never decreases before its loop reads and writes the bins' mechanisms (the in-loop `hi < lo` check moves up
 front). b18 -> b19: no file of the sdim wheel or of shepherd's package changes; only

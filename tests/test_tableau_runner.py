@@ -435,7 +435,7 @@ def test_run_refuses_another_tableau(always_compile):
 
 
 class _NineArguments(TableauRunner):
-    """A subclass with the constructor of bc3bd5d."""
+    """A subclass with the constructor of daa2041."""
 
     def __init__(self, instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits):
         super().__init__(instructions, codes, qs, ts, args_a, args_b, measured, dimension, num_qudits)
@@ -458,7 +458,7 @@ class _Inherited(TableauRunner):
 @pytest.mark.parametrize("read_operations", [False, True])
 @pytest.mark.parametrize("plain", [False, True])
 def test_subclasses_compile_and_run_as_the_stock_class(always_compile, cls, read_operations, plain):
-    # compile gives a subclass with its own constructor the nine arguments of bc3bd5d, with or
+    # compile gives a subclass with its own constructor the nine arguments of daa2041, with or
     # without sdim._native, from a store or from the list the circuit's operations returned, and
     # the subclass's shot is the stock class's.  sdim._native compiles that list in one pass when
     # the circuit is plain, without MUL or negative qudit indices, noisy or not.
