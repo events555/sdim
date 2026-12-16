@@ -63,7 +63,14 @@ def _channel(op, q):
 
 def _add(dst, src, scale, q):
     for t, v in src.items():
-        value = (dst.get(t, 0) + scale * v) % q
+        # Signed unit responses need no full-width product or division by q.
+        if v == 1:
+            term = scale
+        elif v == q - 1:
+            term = -scale
+        else:
+            term = scale * v
+        value = (dst.get(t, 0) + term) % q
         if value:
             dst[t] = value
         else:

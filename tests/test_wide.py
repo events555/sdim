@@ -40,6 +40,19 @@ def test_correlated_paulis_multiply_and_cancel_beyond_int64(q):
     assert o.tolist() == [[2]] * 3
 
 
+def test_signed_responses_wrap_and_cancel_at_large_dimension():
+    q = 2**16384 - 1
+    c = Circuit(2, 3)
+    c.add_gate("N2", 0, 1, pauli_probs={"X*,I": 1.0})
+    c.add_gate("CNOT_INV", 0, 1)
+    c.add_gate("M", [0, 1])
+    for expr in ("rec[0]", "rec[1]", "rec[0]+rec[1]", "rec[0]-rec[1]"):
+        c.add_gate("DETECTOR", expr=expr)
+    for row, _ in wide.compile_sampler(c, dimension=q, seed=13).iter_sparse(32):
+        x = row[0]
+        assert 0 < x < q and row == {0: x, 1: q - x, 3: 2 * x % q}
+
+
 def test_depolarizing_excludes_identity_and_covers_every_other_pauli():
     # Two Bell pairs convert each X and Z component into a separate readout.
     c = Circuit(4, 3)
