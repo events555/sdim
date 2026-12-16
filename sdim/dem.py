@@ -3291,23 +3291,50 @@ class CompiledDemSampler:
         # With bit_packed, the rows are bit-packed and `packed` is the number of detectors.
         packed = self._num_detectors if bit_packed else None
         dtype = np.dtype(np.uint8) if bit_packed else self._dtype
+        nd = (self._num_detectors + 7) // 8 if bit_packed else self._num_detectors
+        no = (self._num_observables + 7) // 8 if bit_packed else self._num_observables
+        det = np.zeros((shots, nd), dtype=dtype)
+        obs = np.zeros((shots, no), dtype=dtype)
+        self._sample_rows(det, obs, packed)
+        return det, obs
 
-        def zeros(rows):
-            if bit_packed:
-                return (np.zeros((rows, (self._num_detectors + 7) // 8), dtype=dtype),
-                        np.zeros((rows, (self._num_observables + 7) // 8), dtype=dtype))
-            return (np.zeros((rows, self._num_detectors), dtype=dtype),
-                    np.zeros((rows, self._num_observables), dtype=dtype))
+    def sample_into(self, detectors: np.ndarray, observables: np.ndarray) -> None:
+        """Overwrite two reusable dense arrays with the next shots, as in `sample`.
 
-        det, obs = zeros(shots)
+        The arrays must be writable, aligned, C-contiguous NumPy arrays of
+        the sampler's dtype, with shapes (shots, num_detectors) and
+        (shots, num_observables). They must not overlap. Invalid buffers
+        raise ValueError before either array or the stream changes.
+
+        Use multiples of 256 shots to avoid buffering a partial block.
+        Consume the rows before reusing the arrays. Do not share them
+        with another running call.
+        """
+        for name, a, width in (("detectors", detectors, self._num_detectors),
+                               ("observables", observables, self._num_observables)):
+            if type(a) is not np.ndarray or a.ndim != 2 or a.shape[1] != width or a.dtype != self._dtype:
+                raise ValueError(f"{name} must be a NumPy array of shape (shots, {width}) and dtype {self._dtype}")
+            if not (a.flags.c_contiguous and a.flags.aligned and a.flags.writeable):
+                raise ValueError(f"{name} must be C-contiguous, aligned and writable")
+        if len(detectors) != len(observables):
+            raise ValueError("detectors and observables must have the same number of shots")
+        if np.shares_memory(detectors, observables):
+            raise ValueError("detectors and observables must not overlap")
+        detectors.fill(0)
+        observables.fill(0)
+        self._sample_rows(detectors, observables, None)
+
+    def _sample_rows(self, det, obs, packed) -> None:
+        """Fill zeroed output rows, keeping only the unused part of the last block."""
+        shots = len(det)
         if not self._live or shots == 0:
-            return det, obs
+            return
         with self._lock:
             block, rest = self._next_block, self._kept()
             done = 0
             if rest is not None:
                 done = min(shots, _SAMPLE_CHUNK - rest.used)
-                (rest.take_bit_packed if bit_packed else rest.take_dense)(det[:done], obs[:done])
+                (rest.take_bit_packed if packed is not None else rest.take_dense)(det[:done], obs[:done])
                 rest = rest.advanced(done)
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
@@ -3318,14 +3345,14 @@ class CompiledDemSampler:
                 rest = _Undrawn(block, shots - done, packed)
                 block = self._draw(block, det[done:], obs[done:], packed)
             elif done < shots:
-                rest_det, rest_obs = zeros(_SAMPLE_CHUNK)
+                rest_det = np.zeros((_SAMPLE_CHUNK, det.shape[1]), dtype=det.dtype)
+                rest_obs = np.zeros((_SAMPLE_CHUNK, obs.shape[1]), dtype=obs.dtype)
                 block = self._draw(block, rest_det, rest_obs, packed)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
                 rest = _Rest(rest_det, None, rest_obs, shots - done, packed)
             # The stream moves on only here, so a call that raised above (an interrupt, say) left it as it was.
             self._next_block, self._rest = block, rest
-        return det, obs
 
     def _sample_fired(self, shots: int) -> tuple:
         """

@@ -35,6 +35,47 @@ with LF line separators on every platform. The readers also accept CRLF files. N
 
 Seeded DEM and `sdim.magic` samples can differ from releases before `43ab3c2`. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
 
+## Large dimensions and distances
+`N2` with `prob` uses four Pauli exponents, not a table of q^4 probabilities. The fixed-width simulator uses q below 2**31 so that products of residues fit in signed 64-bit integers. Increasing distance still increases the work. For example, a rotated surface code with d rounds has d(d^2 - 1) detectors per shot. At d = 31 and q = 2147483647, `dtype="auto"` needs 119,040 bytes per shot for the detectors alone.
+
+For repeated dense batches, `sample_into` overwrites the same two arrays without allocating a new output for each call. Use a multiple of 256 shots to avoid keeping a partial block. The arrays must have the sampler's dtype and be writable, aligned, C-contiguous and non-overlapping. The stream is the same as `sample` with the same seed and `fast` setting.
+
+```python
+import numpy as np
+
+sampler = dem.compile_sampler(seed=7, dtype="auto")
+det = np.empty((512, sampler.num_detectors), dtype=sampler.dtype)
+obs = np.empty((512, sampler.num_observables), dtype=sampler.dtype)
+nonzero = 0
+for _ in range(10):
+    sampler.sample_into(det, obs)
+    nonzero += np.count_nonzero(det)
+```
+
+Use `sample_sparse` instead if the consumer needs only nonzero detectors. It avoids writing every detector of each shot.
+
+## Arbitrary-precision detector shifts
+`sdim.wide` takes a Clifford circuit as a template and computes the detector and logical observable **changes from their noiseless values** at a new integer dimension q >= 2. It does not simulate a full tableau, return raw measurements or run a decoder. For prime q below 2**31, `sdim.dem` is usually much faster.
+
+```python
+from sdim import Circuit
+from sdim.wide import compile_sampler
+
+template = Circuit(2, 3)
+template.add_gate("N2", 0, 1, prob=0.01)
+template.add_gate("CNOT_INV", 0, 1)
+template.add_gate("M", [0, 1])
+template.add_gate("DETECTOR", expr="rec[-2]")
+template.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+sampler = compile_sampler(template, dimension=2**127 - 1, seed=7)
+det, obs = sampler.sample(256)  # Object arrays of Python integers
+first = next(sampler.iter_sparse(1))  # Next shot: two dicts, missing entries are zero
+```
+
+The template dimension validates the original gates, not the new arithmetic. Use explicit inverses and signed expressions. For example, `2*rec[-1]` means twice the record, not its negative at the new q. `MUL` must be invertible there. Use `prob` or `pauli_probs` for noise. Listed exponents must fit both dimensions. `prob_dist`, T gates, nonlinear expressions, mixed absolute and relative references in one expression, and checks that fail the noiseless determinism test are refused. Use signed sums of integer multiples of records.
+
+One backward pass propagates sparse responses modulo q. The sampler compares random bits with the binary probabilities and draws exponents without reducing fixed-width random words modulo q. It uses a different stream from `sdim.dem`. A single consumer can stream shots with `iter_sparse` without keeping an array of all shots. Time and memory depend on the circuit, the number of response entries, the output and the bit length of q.
+
 ## The mechanisms that fired
 A compiled sampler can also return which mechanisms fired in each shot and what each drew, which a decoder test or a look at one failed shot needs.
 ```python

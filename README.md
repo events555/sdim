@@ -6,7 +6,7 @@ sdim is a stabilizer circuit simulator for **qudits** (multi-level quantum syste
 
 The following are relevant details for the project:
 - Simulates Clifford circuits, and samples noisy Clifford+T circuits exactly at odd prime dimensions (see [Non-Clifford circuits](#non-clifford-circuits)).
-- Works in any dimension from 2 to 2**31 - 1. Prime dimensions use an extended tableau; composite dimensions use a Weyl tableau whose measurements are computed exactly, see the [notes on composite dimensions](https://github.com/events555/sdim/blob/main/sdim/tableau/COMPOSITE.md).
+- The circuit simulator works from q = 2 to 2**31 - 1. Prime dimensions use an extended tableau; composite dimensions use a [Weyl tableau](https://github.com/events555/sdim/blob/main/sdim/tableau/COMPOSITE.md). For larger q, [sdim.wide](https://github.com/events555/sdim/blob/main/docs/dem.md#arbitrary-precision-detector-shifts) samples Clifford detector shifts with Python integers.
 - Builds detector error models of noisy circuits at prime dimensions and samples them (see [Detector error models](#detector-error-models)).
 - Does not currently support `.stim` circuit notation, only a variant based on Scott Aaronson's original `.chp`
 - Runs on Python 3.11 to 3.14, tested with the newest releases of its dependencies and with the oldest ones it supports.
@@ -72,8 +72,8 @@ detectors, observables = dem.sample(100_000, seed=7, dtype='auto') # Same values
 
 Noise gates take these parameters:
 - `N1`: `noise_channel` (`'d'` depolarizing, `'f'` flip, `'p'` phase) and `prob`.
-- `N2`: `prob` for two-qudit depolarizing, or `prob_dist`, a full table over all q^4 Paulis (q up to 53).
-- Either gate: `pauli_probs`, a table of Paulis such as `{"X": 0.01, "X2": 0.002, "Z": 0.01}`, or of classes of Paulis such as `{"Z*": 0.01, "X*": 0.001, "X*Z*": 0.0001}`, which costs the same at every q.
+- `N2`: `prob` for two-qudit depolarizing noise at any supported q. Only `prob_dist` needs all q^4 probabilities (10 million entries at most, so the largest prime q is 53).
+- Either gate: `pauli_probs` lists only the errors you want, such as `{"X,X2": 0.01}` for `N2`, or whole classes such as `{"Z*": 0.01, "X*": 0.001, "X*Z*": 0.0001}` for `N1`.
 
 [Noise gates](https://github.com/events555/sdim/blob/main/docs/noise.md) describes each form and how the DEM represents it.
 
@@ -85,7 +85,7 @@ The dimension has to be prime, every detector and observable must be determinist
 - `return_fired=True`: the mechanisms that fired in each shot.
 - `postselect=`: keep only the shots whose listed detectors are 0.
 - `sample_sparse`: detectors in sparse form, for large circuits.
-- `bit_packed=True` at q = 2, `fast=True` and `dtype='auto'`: faster sampling and smaller arrays.
+- `bit_packed=True` at q = 2, `fast=True`, `dtype='auto'` and `sample_into` for reusable output arrays.
 - `sdim.fault_count`: sampling by the number of faults, for rare logical errors.
 - Threads, forks, and chunked sampling with `iter_detectors`.
 

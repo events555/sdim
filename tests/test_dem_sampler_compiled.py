@@ -88,6 +88,48 @@ def _calls(sampler, sizes):
 _SPLIT = (1, 255, 256, 3, 700, 0, 1000, 2785)
 
 
+@pytest.mark.parametrize("q,fast", [(2, False), (257, True), (2 ** 31 - 1, False)])
+def test_sample_into_reuses_buffers_and_continues_the_stream(q, fast):
+    model = _model(q, 9, 1, 20, [0.002])
+    sampler = model.compile_sampler(seed=19, dtype="auto", fast=fast)
+    expected = model.compile_sampler(seed=19, dtype="auto", fast=fast).sample(1025)
+    det = np.empty((512, 9), dtype=sampler.dtype)
+    obs = np.empty((512, 1), dtype=sampler.dtype)
+    sampler.sample(7, bit_packed=q == 2)
+    offset = 7
+    for n in (0, 252, 512, 211):
+        det.fill(1)
+        obs.fill(1)
+        sampler.sample_into(det[:n], obs[:n])
+        for got, want in zip((det, obs), expected):
+            np.testing.assert_array_equal(got[:n], want[offset:offset + n])
+            assert (got[n:] == 1).all()
+        offset += n
+    for got, want in zip(sampler.sample(1025 - offset), expected):
+        np.testing.assert_array_equal(got, want[offset:])
+
+
+def test_sample_into_validates_before_writing_or_drawing():
+    model = _model(3, 1, 1, 8, _MIXED)
+    sampler = model.compile_sampler(seed=11)
+    det = np.full((256, 1), 4)
+    obs = np.empty_like(det)
+    obs.flags.writeable = False
+    for bad in (obs, det, det[:-1], det.astype(np.uint8), det[:, 0], det[::-1]):
+        with pytest.raises(ValueError, match="observables"):
+            sampler.sample_into(det, bad)
+        assert (det == 4).all()
+    for got, want in zip(sampler.sample(256), model.sample(256, seed=11)):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_sample_into_clears_empty_model():
+    sampler = DetectorErrorModel(3, 5, 0, []).compile_sampler()
+    det = np.ones((512, 5), dtype=sampler.dtype)
+    sampler.sample_into(det, np.empty((512, 0), dtype=sampler.dtype))
+    assert not det.any()
+
+
 # --------------------------------------------------------------------------
 # DetectorErrorModel.sample's values for fixed seeds
 
