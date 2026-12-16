@@ -1,6 +1,8 @@
 """Arbitrary-precision detector shifts, checked against the fixed-width compiler and closed forms."""
 
 from collections import Counter
+from decimal import Decimal
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -98,6 +100,52 @@ def test_distinct_noise_sites_across_bit_blocks():
     assert 0.72 < np.mean(d) < 0.78
     assert (d.sum(axis=0) > 0).all()
     assert 0.54 < np.mean(d[:, 1:] * d[:, :-1]) < 0.59
+
+
+def test_sparse_gaps_resolve_both_sides_of_an_80_bit_boundary():
+    # The exact CDF after eight trials is dyadic with 80 fractional bits.
+    boundary = ((1 << 80) - 1023**8) << 48
+    table = wide._gap_table(4097, 1, 1024)
+    for fraction, expected in ((boundary - 1, 7), (boundary, 8)):
+        rng = Mock()
+        rng.getrandbits.side_effect = divmod(fraction, 1 << 64)
+        assert next(wide._hits(rng, 4097, 1, 1024, table)) == expected
+
+
+def test_sparse_gaps_do_not_round_subnormal_noise_to_zero():
+    den = 1 << 1074
+    rng = Mock()
+    rng.getrandbits.side_effect = [0] * 17 + [(1 << 64) - 1]
+    assert list(wide._hits(rng, 1025, 1, den, wide._gap_table(1025, 1, den))) == [0]
+
+
+def test_very_long_quiet_run_uses_a_single_uniform_draw():
+    n, den = 2**41, 2**40
+    rng = Mock()
+    rng.getrandbits.side_effect = [1 << 63]
+    expected = int(Decimal("0.5").ln() / (1 - Decimal(1) / den).ln())
+    assert next(wide._hits(rng, n, 1, den, wide._gap_table(n, 1, den))) == expected
+
+
+def test_sparse_batched_n2_matches_materialized_gates_at_composite_q():
+    n, q = 1100, 2**256
+    c = Circuit(2 * n, 3)
+    a, b = list(range(n)), list(range(n, 2 * n))
+    c.add_gate("N2", a, b, pauli_probs={"X*,I": 0.001})
+    c.add_gate("CNOT_INV", a, b)
+    c.add_gate("M", a + b)
+    for i in range(n):
+        c.add_gate("DETECTOR", expr=f"rec[{i}]")
+        c.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[{i + n}]")
+    sampler = wide.compile_sampler(c, dimension=q, seed=5)
+    rows = list(sampler.iter_sparse(17)) + list(sampler.iter_sparse(239))
+    assert len(c.operations) == 6 * n
+    assert rows == list(wide.compile_sampler(c, dimension=q, seed=5).iter_sparse(256))
+    counts = Counter(t for d, _ in rows for t in d)
+    assert 210 < counts.total() < 355 and min(counts) < 76 and max(counts) >= 1024
+    for d, o in rows:
+        assert o == {t: q - v for t, v in d.items()}
+        assert all(0 < v < q for v in d.values())
 
 
 def test_non_determinism_checked_at_target_dimension():

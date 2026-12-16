@@ -8,21 +8,96 @@ sdim.dem instead when the dimension fits the fixed-width kernels.
 
 from bisect import bisect_right
 from collections import defaultdict
-from itertools import accumulate, chain
+from contextlib import nullcontext
+from itertools import accumulate, chain, repeat
 import operator
 from random import Random
 
 import numpy as np
 
-from .circuit import Circuit, _run_lock_of, operations_of
+from .circuit import Circuit, _OperationStore, _run_lock_of, operations_of
 from .dem import _LINEAR_SOURCE, _linear_terms, _raise_random_targets
 from .pauli_channel import STAR, canonical_pauli_probs
 
 
-def _hits(rng, n, numerator, denominator):
+_SCALE = 1 << 128
+_RADIX = 1024
+
+
+def _gap_table(n, num, den):
+    """Lower bounds on P(first hit within k sites), one table per base-1024 digit."""
+    if n < 256 or num * 64 > den:
+        return ()
+    tables = []
+    step = _SCALE * num // den
+    while n:
+        # Join two disjoint intervals: P(A or B) = P(A) + (1-P(A))*P(B).
+        cdf = 0
+        row = []
+        for _ in range(min(n, _RADIX - 1)):
+            cdf += (_SCALE - cdf) * step >> 128
+            row.append(cdf)
+        tables.append(row)
+        step = cdf + (((_SCALE - cdf) * step) >> 128)
+        n //= _RADIX
+    return tables[::-1]
+
+
+def _resolve_gap(rng, u, hi, num, den):
+    """Invert a geometric CDF in [0, hi], refining the same uniform fraction."""
+    lo, bits = 0, 64
+    while lo < hi:
+        k = (lo + hi + 1) // 2
+        # Round survival upwards after each product. The error is less
+        # than 2*k units (k leaves and k-1 products, all factors <= 1).
+        scale = 1 << bits
+        survival = scale
+        for digit in bin(k)[2:]:
+            survival = (survival * survival + scale - 1) >> bits
+            if digit == "1":
+                survival -= survival * num // den
+        lower = scale - survival
+        if u < lower:
+            hi = k - 1
+        elif u >= lower + 2 * k or bits >= k * (den.bit_length() - 1):
+            lo = k
+        else:
+            u = (u << 64) | rng.getrandbits(64)
+            bits += 64
+    return lo
+
+
+def _hits(rng, n, numerator, denominator, table):
     """Independent Bernoulli trials with an exact dyadic probability."""
     if numerator == denominator:
         yield from range(n)
+        return
+    if table:
+        start = 0
+        while start < n:
+            u = rng.getrandbits(64)
+            top = ((u + 1) << 64) - 1
+            if top < table[-1][-1]:
+                gap = bisect_right(table[-1], top)
+                cdf = table[-1][gap - 1] if gap else 0
+            else:
+                gap = cdf = 0
+                for row in table:
+                    # Largest digit whose combined lower bound is <= top.
+                    limit = top if not cdf else (((top + 1 - cdf) << 128) - 1) // (_SCALE - cdf)
+                    digit = bisect_right(row, limit)
+                    gap = gap * _RADIX + digit
+                    if digit:
+                        cdf += (_SCALE - cdf) * row[digit - 1] >> 128
+            # The next threshold exceeds the entire bucket. Check that
+            # this one is below it even with all rounding errors included.
+            if cdf + 2 * gap > u << 64:
+                gap = _resolve_gap(rng, u, min(gap, n - start), numerator, denominator)
+            start += gap
+            if start >= n:
+                return
+            yield start
+            start += 1
         return
     # Compare 4096 independent binary fractions to p in parallel. Only
     # equal prefixes need the next bit. Equality at the last bit loses.
@@ -45,54 +120,64 @@ def _hits(rng, n, numerator, denominator):
             below ^= low
 
 
-def _channel(op, q):
-    params = op.params
+def _channel(name, params, q):
     if params.get("prob_dist") is not None:
         raise ValueError("A dense prob_dist depends on the template dimension. Use prob or pauli_probs.")
     if "pauli_probs" in params:
-        entries = canonical_pauli_probs(params["pauli_probs"], q, 2 if op.name == "N2" else 1)
+        entries = canonical_pauli_probs(params["pauli_probs"], q, 2 if name == "N2" else 1)
         weights = [p.as_integer_ratio() for p in entries.values()]
         denom = max((b for _, b in weights), default=1)
         ends = tuple(accumulate(a * (denom // b) for a, b in weights))
         return (ends[-1] if ends else 0), denom, ends, tuple(entries)
     p = float(params["prob"])
     if not 0 <= p <= 1:
-        raise ValueError(f"{op.name} needs a probability between 0 and 1")
+        raise ValueError(f"{name} needs a probability between 0 and 1")
     return (*p.as_integer_ratio(), (), ())
 
 
-def _add(dst, src, scale, q):
+def _add(dst, src, scale, q, minus_one):
     for t, v in src.items():
         # Signed unit responses need no full-width product or division by q.
-        if v == 1:
+        if scale == 1:
+            term = v
+        elif v == 1:
             term = scale
-        elif v == q - 1:
-            term = -scale
+        elif v == minus_one:
+            term = q - scale
+        elif scale == minus_one:
+            term = q - v
         else:
-            term = scale * v
-        value = (dst.get(t, 0) + term) % q
+            term = (scale * v) % q
+        value = dst.get(t)
+        if value is None:
+            if term:
+                dst[t] = term
+            continue
+        value += term
+        if value >= q:
+            value -= q
         if value:
             dst[t] = value
         else:
             dst.pop(t, None)
 
 
-def _sum(a, b, scale, q):
-    # A noise location retains its maps. Never change a retained map in place.
-    if not b:
-        return a
-    out = a.copy()
-    _add(out, b, scale, q)
-    return out
+def _blocks(ops, reverse=False):
+    if type(ops) is _OperationStore:
+        for controls, targets, _, kind, params, _, _, name in reversed(ops.blocks) if reverse else ops.blocks:
+            yield name, params, controls, targets if kind & 2 else None
+    else:
+        for op in reversed(ops) if reverse else ops:
+            yield op.name, op.params, (op.qudit_index,), (op.target_index,)
 
 
-def _record_incidence(ops, q):
+def _record_incidence(ops, q, minus_one):
     records, annotations = [], [[], []]
-    for op in ops:
-        if op.name in ("M", "M_X"):
-            records.append({})
-        elif op.name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
-            expr = op.params.get("expr")
+    for name, params, controls, _ in _blocks(ops):
+        if name in ("M", "M_X"):
+            records.extend({} for _ in controls)
+        elif name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+            expr = params.get("expr")
             terms = (0, False, (), ()) if expr == "0" else None
             if isinstance(expr, str) and _LINEAR_SOURCE.fullmatch(expr):
                 terms = _linear_terms(expr, q)
@@ -102,7 +187,9 @@ def _record_incidence(ops, q):
             if needed > len(records):
                 raise ValueError(f"Not enough measurements for {expr!r}")
             offset = len(records) - needed if shifted else 0
-            annotations[op.name == "LOGICAL_OBSERVABLE"].append((offset, indices, values))
+            # Share one full-width -1 across all signed checks.
+            values = tuple(minus_one if v == minus_one else v for v in values)
+            annotations[name == "LOGICAL_OBSERVABLE"].append((offset, indices, values))
     nd, no = map(len, annotations)
     for target, (offset, indices, values) in enumerate(chain(*annotations)):
         for i, v in zip(indices, values):
@@ -110,8 +197,28 @@ def _record_incidence(ops, q):
     return records, nd, no
 
 
+def _backward_ops(ops, q):
+    for name, params, controls, targets in _blocks(ops, reverse=True):
+        if name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE") or len(controls) == 0:
+            continue
+        law = _channel(name, params, q) if name in ("N1", "N2") else None
+        for a, b in zip(reversed(controls), reversed(targets) if targets is not None else repeat(None)):
+            yield name, params, a, b, law
+
+
 def _compile(ops, n, q):
-    records, nd, no = _record_incidence(ops, q)
+    minus_one = q - 1
+    records, nd, no = _record_incidence(ops, q, minus_one)
+
+    def combine(a, b, scale):
+        # A noise location retains its maps. Never change a retained map in place.
+        if not b:
+            return a
+        if not a and scale == 1:
+            return b
+        out = a.copy()
+        _add(out, b, minus_one if scale == -1 else scale, q, minus_one)
+        return out
 
     def index(i):
         i = operator.index(i)
@@ -123,48 +230,44 @@ def _compile(ops, n, q):
     # Python integers for both the residues and intermediate products.
     groups = defaultdict(list)
     x, z = defaultdict(dict), defaultdict(dict)
-    for op in reversed(ops):
-        g = op.name
-        if g in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE"):
-            continue
-        a = index(op.qudit_index)
+    for g, params, a, b, law in _backward_ops(ops, q):
+        a = index(a)
         if g in ("N2", "CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"):
-            b = index(op.target_index)
+            b = index(b)
             if a == b:
                 raise ValueError(f"{g} needs two different qudits")
         sign = -1 if g.endswith("_INV") else 1
         if g in ("N1", "N2"):
             if g == "N2":
                 maps = (x[a], z[a], x[b], z[b])
-            elif "pauli_probs" in op.params or op.params["noise_channel"] == "d":
+            elif "pauli_probs" in params or params["noise_channel"] == "d":
                 maps = (x[a], z[a])
-            elif op.params["noise_channel"] in ("f", "p"):
-                maps = (x[a] if op.params["noise_channel"] == "f" else z[a],)
+            elif params["noise_channel"] in ("f", "p"):
+                maps = (x[a] if params["noise_channel"] == "f" else z[a],)
             else:
-                raise ValueError(f"Unknown N1 noise channel {op.params['noise_channel']!r}")
-            law = _channel(op, q)
+                raise ValueError(f"Unknown N1 noise channel {params['noise_channel']!r}")
             if law[0] and any(maps):
                 groups[law].append(maps)
         elif g in ("CNOT", "CNOT_INV"):
-            x[a] = _sum(x[a], x[b], sign, q)
-            z[b] = _sum(z[b], z[a], -sign, q)
+            x[a] = combine(x[a], x[b], sign)
+            z[b] = combine(z[b], z[a], -sign)
         elif g in ("CZ", "CZ_INV"):
-            x[a] = _sum(x[a], z[b], sign, q)
-            x[b] = _sum(x[b], z[a], sign, q)
+            x[a] = combine(x[a], z[b], sign)
+            x[b] = combine(x[b], z[a], sign)
         elif g == "SWAP":
             x[a], x[b], z[a], z[b] = x[b], x[a], z[b], z[a]
         elif g in ("H", "H_INV"):
-            x[a], z[a] = _sum({}, z[a], sign, q), _sum({}, x[a], -sign, q)
+            x[a], z[a] = combine({}, z[a], sign), combine({}, x[a], -sign)
         elif g in ("P", "P_INV"):
-            x[a] = _sum(x[a], z[a], sign, q)
+            x[a] = combine(x[a], z[a], sign)
         elif g == "MUL":
-            k = int(op.params.get("a", op.params.get("scalar"))) % q
-            x[a], z[a] = _sum({}, x[a], k, q), _sum({}, z[a], pow(k, -1, q), q)
+            k = int(params.get("a", params.get("scalar"))) % q
+            x[a], z[a] = combine({}, x[a], k), combine({}, z[a], pow(k, -1, q))
         elif g in ("M", "M_X", "RESET"):
             keep, discard = (z, x) if g == "M_X" else (x, z)
             if discard[a]:
                 _raise_random_targets(sorted(discard[a]), nd)
-            keep[a] = {} if g == "RESET" else _sum(keep[a], records.pop(), 1, q)
+            keep[a] = {} if g == "RESET" else combine(keep[a], records.pop(), 1)
         elif g not in ("I", "X", "X_INV", "Z", "Z_INV"):
             raise ValueError(f"Unsupported gate {g} in a Clifford detector template")
     for response in z.values():
@@ -181,6 +284,8 @@ class WideSampler:
         self._num_detectors = nd
         self._num_observables = no
         self._groups = groups
+        self._draws = [(law, sites, _gap_table(len(sites), law[0], law[1]))
+                       for law, sites in groups.items()]
         self._rng = Random(seed)
 
     @property
@@ -201,22 +306,34 @@ class WideSampler:
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
         q, rng, nd = self.dimension, self._rng, self.num_detectors
+        minus_one = q - 1
+        bits = minus_one.bit_length()
+        draw = rng.getrandbits
         for _ in range(shots):
             row = {}
-            for (num, denom, ends, keys), sites in self._groups.items():
-                for i in _hits(rng, len(sites), num, denom):
+            for (num, denom, ends, keys), sites, table in self._draws:
+                for i in _hits(rng, len(sites), num, denom, table):
                     maps = sites[i]
                     if ends:
                         key = keys[bisect_right(ends, rng.randrange(num))]
-                        coeffs = [rng.randrange(1, q) if k == STAR else k for k in key]
-                    else:
-                        while True:
-                            coeffs = [rng.randrange(q) for _ in maps]
-                            if any(coeffs):
-                                break
-                    for k, response in zip(coeffs, maps):
-                        if k:
-                            _add(row, response, k, q)
+                        for k, response in zip(key, maps):
+                            if k and response:
+                                if k == STAR:
+                                    k = rng.randrange(1, q)
+                                _add(row, response, k, q, minus_one)
+                        continue
+                    # Reject the all-zero tuple, not each zero component.
+                    # A nonzero component counts even if its response is empty.
+                    nonzero = False
+                    while not nonzero:
+                        for response in maps:
+                            k = draw(bits)
+                            while k >= q:
+                                k = draw(bits)
+                            if k:
+                                nonzero = True
+                                if response:
+                                    _add(row, response, k, q, minus_one)
             yield ({t: v for t, v in row.items() if t < nd},
                    {t - nd: v for t, v in row.items() if t >= nd})
 
@@ -247,4 +364,5 @@ def compile_sampler(template: Circuit, *, dimension: int, seed: int | None = Non
         raise ValueError("dimension must be at least 2")
     with _run_lock_of(template):
         ops = operations_of(template)
-        return WideSampler(q, *_compile(ops, template.num_qudits, q), seed)
+        with ops if type(ops) is _OperationStore else nullcontext():
+            return WideSampler(q, *_compile(ops, template.num_qudits, q), seed)

@@ -74,7 +74,11 @@ first = next(sampler.iter_sparse(1))  # Next shot: two dicts, missing entries ar
 
 The template dimension validates the original gates, not the new arithmetic. Use explicit inverses and signed expressions. For example, `2*rec[-1]` means twice the record, not its negative at the new q. `MUL` must be invertible there. Use `prob` or `pauli_probs` for noise. Listed exponents must fit both dimensions. `prob_dist`, T gates, nonlinear expressions, mixed absolute and relative references in one expression, and checks that fail the noiseless determinism test are refused. Use signed sums of integer multiples of records.
 
-One backward pass propagates sparse responses modulo q. The sampler compares random bits with the binary probabilities and draws exponents without reducing fixed-width random words modulo q. It uses a different stream from `sdim.dem`. A single consumer can stream shots with `iter_sparse` without keeping an array of all shots. Time and memory depend on the circuit, the number of response entries, the output and the bit length of q.
+One backward pass propagates sparse responses modulo q. An `N2` site retains four unit responses, not a table of q⁴ errors. Depolarizing noise draws four uniform exponents by rejection and retries only the all-zero tuple. A `pauli_probs` channel chooses one listed alternative per hit, with independent nonzero exponents for its stars.
+
+For large groups of sites with the same low error probability, the sampler jumps between hits using a geometric distribution. Integer bounds and extra random bits at ambiguous boundaries preserve the supplied binary probabilities, even below 2⁻⁶⁴. A group of N sites uses O(log N) lookup tables of bounded size and normally at most O(log N) lookups per hit or final gap. Smaller or noisier groups compare random bits in parallel. The seed stream differs from `sdim.dem`. Splitting the same shots across calls gives the same stream.
+
+For large distances, compile once and consume `iter_sparse` one shot at a time. It stores only nonzero shifts for the current shot. Dense `sample` must allocate one entry per detector and observable per shot. Neither form removes the cost of compiling the circuit, processing the responses of fired sites or working with integers whose bit length grows with q.
 
 ## The mechanisms that fired
 A compiled sampler can also return which mechanisms fired in each shot and what each drew, which a decoder test or a look at one failed shot needs.
