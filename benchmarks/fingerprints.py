@@ -400,7 +400,8 @@ def _magic_circuit(q: int, ops, num_qudits: int, detectors, observables=(), p: f
 
 def magic_circuits(q: int) -> dict:
     """Noisy circuits with T gates that `sdim.magic` accepts at an odd prime q, by name."""
-    # The analysis example of the README: two qudits, T gates on qudit 0 before and after a CNOT.
+    # The analysis example of docs/t-gates.md (once in the README): two qudits, T gates on qudit 0
+    # before and after a CNOT.
     readme = [("H", 0), ("H", 1), ("T", 0), ("T_INV", 0), ("CNOT", 1, 0), ("T", 0), ("M_X", 1),
               ("T_INV", 0), ("M_X", 0)]
     # A two-qudit magic state protocol: qudits 0 and 1 hold (T x T) sum_k |kk>, ancilla 2 measures

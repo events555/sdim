@@ -4369,7 +4369,8 @@ class Program:
     including applying gates and managing measurement results.
 
     Calls sharing one Program take turns, including reads of its lazy results and tableau.
-    An iterator releases the lock between chunks. See the README for mutation and RNG rules.
+    An iterator releases the lock between chunks. See docs/dem.md in the repository ("The Pauli
+    frame simulator" and "Threads, forks and iterators") for mutation and RNG rules.
 
     Attributes:
         stabilizer_tableau: The current state of the quantum system.

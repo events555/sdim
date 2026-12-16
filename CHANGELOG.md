@@ -195,6 +195,10 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   (previously d and L). Parameter names, CLI options, error messages, benchmark and
   fingerprint keys, generated tables and earlier changelog entries are unchanged.
   Python docstrings and comments use the same notation.
+- Documentation layout: the README is a short overview again, in the layout of 1.x. The detailed
+  guides that had grown inside it moved, unchanged apart from headings and links, to `docs/`:
+  `installation.md`, `dem.md` (detector error models and sampling), `noise.md`, `t-gates.md`
+  (non-Clifford circuits, whose examples `tests/test_readme_magic.py` runs) and `shepherd.md`.
 - shepherd: `get_study("path/to/file.py:NAME")` splits at the last colon, so Windows paths with a
   drive letter and POSIX paths containing a colon load the file. A name with a colon after `.py:`
   (such as `x.py:A:B`) is now looked up as a built-in study and raises "unknown study".

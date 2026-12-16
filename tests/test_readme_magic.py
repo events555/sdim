@@ -1,9 +1,10 @@
 """
-The code of the README section on non-Clifford circuits runs, and prints what its comments say.
+The code of the guide to non-Clifford circuits (docs/t-gates.md, linked from the README) runs,
+and prints what its comments say.
 
-The section's ```python blocks are run in order in one namespace, as a reader would paste them.
+The guide's ```python blocks are run in order in one namespace, as a reader would paste them.
 A line `print(...)  # text` must print a line that `text` starts with. The refusals that the
-section's table lists for sdim are raised as it says.
+guide's table lists for sdim are raised as it says.
 """
 
 from __future__ import annotations
@@ -16,15 +17,14 @@ import pytest
 from sdim import Circuit, Program
 from sdim.dem import DetectorErrorModel
 
-README = Path(__file__).resolve().parents[1] / "README.md"
-HEADING = "## Non-Clifford circuits: qudit T gates"
+GUIDE = Path(__file__).resolve().parents[1] / "docs" / "t-gates.md"
+HEADING = "# Non-Clifford circuits: qudit T gates"
 
 
 def section() -> str:
-    text = README.read_text(encoding="utf-8")
-    start = text.index(HEADING + "\n")
-    end = text.find("\n## ", start + len(HEADING))
-    return text[start:end if end >= 0 else len(text)]
+    text = GUIDE.read_text(encoding="utf-8")
+    assert text.startswith(HEADING + "\n")
+    return text
 
 
 def test_section_examples_run_and_print_what_they_say():
@@ -38,7 +38,7 @@ def test_section_examples_run_and_print_what_they_say():
     printed = []
     namespace = {"print": lambda *args: printed.append(" ".join(map(str, args)))}
     for i, block in enumerate(blocks):
-        exec(compile(block, f"<README non-Clifford block {i}>", "exec"), namespace)
+        exec(compile(block, f"<docs/t-gates.md block {i}>", "exec"), namespace)
     assert len(printed) == len(expected)
     for out, comment in zip(printed, expected):
         assert comment == out or comment.startswith(out + ":"), (out, comment)
