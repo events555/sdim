@@ -282,23 +282,59 @@ class MagicOperatorModel(NamedTuple):
             if any(j < nd for j in an.img(g)):
                 return False, (f"the late axis {g} (instruction {int(an.axis_instruction[g])}) has a detector in "
                                "its row img")
-        key = {g: (tuple(sorted(an.img(g).items())), tuple(sorted(self.kappa(g).items())),
-                   tuple(sorted(self.hidden(g).items())), int(self.phase[g]) % d) for g in late}
-        lam = 2 if d == 3 else 1
+        key = {g: self._operator_key(g) for g in late}
         model = self.model
         for m in np.flatnonzero(self.late_mechanism).tolist():
             for r in model.rows(m):
                 if any(j < nd for j in model.f(r)):
                     return False, f"mechanism {m} ({model.source(m)}) comes after t_c and shifts a detector"
-                sums: dict = {}
-                for g, t in model.tau(r).items():
-                    w = int(an.axis_sign[g])
-                    e = (-w * (t % 2)) % 4 if d == 2 else lam * w % d * t % d
-                    k = key.get(g, ("axis", g))
-                    sums[k] = (sums.get(k, 0) + e) % (4 if d == 2 else d)
-                if any(v % 2 if d == 2 else v for v in sums.values()):
+                if self._rotated_groups(r, key):
                     return False, f"mechanism {m} ({model.source(m)}) comes after t_c and rotates the late axes"
         return True, None
+
+    @property
+    def invisible_residues(self) -> int:
+        """
+        xtim's `invisible_residues`: rank img[A] - rank img[A] on the detectors.
+
+        A is the set of the axes, grouped by their operator as in `r2b_available`, that some row
+        of the model rotates. The difference counts the directions of the readouts that these
+        rotations move and that no detector sees.
+        """
+        from .magic import _row_reduce
+        an = self.model.analysis
+        d = int(an.dimension)
+        nd = an.num_detectors
+        key = {g: self._operator_key(g) for g in range(an.num_axes)}
+        rotated = set()
+        for r in range(self.model.num_rows):
+            rotated |= self._rotated_groups(r, key)
+        imgs = [dict(k[0]) for k in rotated if k[0]]
+        on_detectors = [{j: y for j, y in img.items() if j < nd} for img in imgs]
+        return len(_row_reduce(imgs, d)) - len(_row_reduce([x for x in on_detectors if x], d))
+
+    def _operator_key(self, g: int) -> tuple:
+        """The operator of axis g as (img_g, kappa'_g, varsigma_g, b'_g): axes with equal keys are one axis."""
+        an = self.model.analysis
+        return (tuple(sorted(an.img(g).items())), tuple(sorted(self.kappa(g).items())),
+                tuple(sorted(self.hidden(g).items())), int(self.phase[g]) % int(an.dimension))
+
+    def _rotated_groups(self, r: int, key: dict) -> set:
+        """
+        The groups of `key` that row r rotates: those whose exponents lam w_g tau_g sum to a non-zero
+        residue mod q, or at q = 2 whose exponents -w_g (tau_g mod 2) mod 4 have an odd sum. An axis
+        outside `key` is a group of its own.
+        """
+        an = self.model.analysis
+        d = int(an.dimension)
+        lam = 2 if d == 3 else 1
+        sums: dict = {}
+        for g, t in self.model.tau(r).items():
+            w = int(an.axis_sign[g])
+            e = (-w * (t % 2)) % 4 if d == 2 else lam * w % d * t % d
+            k = key.get(g, ("axis", g))
+            sums[k] = (sums.get(k, 0) + e) % (4 if d == 2 else d)
+        return {k for k, v in sums.items() if (v % 2 if d == 2 else v)}
 
     @property
     def num_gauge(self) -> int:
