@@ -308,8 +308,8 @@ class _DiagSweep(magic._Sweep):
              3: ((0, 1), (2, 0), (4, 1), (6, 2)), 4: ((0, 1), (2, 0), (4, 1), (6, 2))}
     rng = np.random.default_rng(0)
 
-    def __init__(self, circuit):
-        super().__init__(circuit)
+    def __init__(self, circuit, merge=False):
+        super().__init__(circuit, merge)
         gid, a, b = self.gid.copy(), self.mul_a.copy(), self.mul_inv.copy()
         for i in np.flatnonzero(np.isin(gid, (3, 4, 7, 8))).tolist():
             lifts = self.LIFTS[int(gid[i])]
@@ -362,8 +362,8 @@ class _FeedbackSweep(magic._Sweep):
     has two such records.
     """
 
-    def __init__(self, circuit):
-        super().__init__(circuit)
+    def __init__(self, circuit, merge=False):
+        super().__init__(circuit, merge)
         gid, qa, qb = self.gid.copy(), self.qa.copy(), self.qb.copy()
         n, hits = len(gid), 0
         for i in range(n - 1):

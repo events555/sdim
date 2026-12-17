@@ -1,0 +1,806 @@
+{
+ "xtim": "4.4.0 xtim-engine-19",
+ "seed": 17,
+ "circuits": [
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nT_DAG 0\nZ_ERROR(0.1) 1\nT 1\nS_DAG 0\nX_ERROR(0.1) 1\nCX 0 1\nZ_ERROR(0.1) 1\nCX 0 1\nS 0\nT_DAG 1\nT 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 1\nT_DAG 1\nZ 1\nZ_ERROR(0.1) 0\nS 0\nDEPOLARIZE1(0.1) 1\nX 1\nDEPOLARIZE1(0.1) 0\nX 1\nS_DAG 0\nZ 1\nT 1\nT_DAG 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 0\nT 1\nX 0\nT_DAG 0\nT_DAG 0\nT 0\nX_ERROR(0.1) 1\nT 0\nX 0\nT_DAG 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nX 0\nZ_ERROR(0.1) 1\nT_DAG 0\nS_DAG 0\nT 1\nZ_ERROR(0.1) 0\nT_DAG 1\nS 0\nT 0\nX 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 1\nZ_ERROR(0.1) 0\nX 0\nS_DAG 1\nT 1\nDEPOLARIZE1(0.1) 0\nS 1\nS_DAG 1\nZ_ERROR(0.1) 1\nT_DAG 1\nS 1\nX 0\nZ_ERROR(0.1) 0\nT_DAG 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nX_ERROR(0.1) 0\nS 0\nX 0\nT 1\nT 1\nT_DAG 1\nT_DAG 1\nX 0\nS_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nCX 0 1\nDEPOLARIZE1(0.1) 0\nS_DAG 1\nX_ERROR(0.1) 0\nS 1\nS_DAG 1\nS 1\nDEPOLARIZE1(0.1) 1\nCX 0 1\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nCZ 0 1\nS_DAG 0\nSWAP 0 1\nX_ERROR(0.1) 1\nZ 1\nX_ERROR(0.1) 0\nZ 1\nSWAP 0 1\nDEPOLARIZE1(0.1) 1\nS 0\nCZ 0 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nS 1\nZ 0\nDEPOLARIZE1(0.1) 1\nT 0\nZ 0\nZ 0\nZ_ERROR(0.1) 0\nT_DAG 0\nZ 0\nS_DAG 1\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 1\nH 1\nX 1\nZ_ERROR(0.1) 0\nS 0\nDEPOLARIZE1(0.1) 0\nS_DAG 0\nZ_ERROR(0.1) 1\nX 1\nH 1\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 1\nT 0\nT 0\nT 0\nS 0\nZ_ERROR(0.1) 1\nS_DAG 0\nX_ERROR(0.1) 0\nT_DAG 0\nT_DAG 0\nX_ERROR(0.1) 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nS_DAG 0\nDEPOLARIZE1(0.1) 1\nH 1\nX 0\nT 1\nT_DAG 1\nX 0\nH 1\nS 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nZ 1\nZ_ERROR(0.1) 0\nS_DAG 0\nH 0\nX_ERROR(0.1) 0\nH 0\nH 0\nX_ERROR(0.1) 1\nH 0\nS 0\nZ 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nX 1\nZ_ERROR(0.1) 0\nZ 0\nS_DAG 0\nT 1\nT_DAG 1\nT 1\nDEPOLARIZE1(0.1) 1\nT_DAG 1\nS 0\nZ 0\nX 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nDEPOLARIZE1(0.1) 1\nH 0\nT 0\nT 0\nZ 1\nZ 1\nX_ERROR(0.1) 0\nT_DAG 0\nT_DAG 0\nH 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 0\nH 0\nDEPOLARIZE1(0.1) 0\nS 0\nZ 1\nX 0\nCZ 1 0\nCZ 1 0\nX 0\nZ 1\nS_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nH 0\nT_DAG 1\nS 0\nZ_ERROR(0.1) 0\nT_DAG 0\nT 0\nX_ERROR(0.1) 1\nS_DAG 0\nT 1\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 0\nH 0\nS_DAG 1\nH 1\nSWAP 1 0\nX_ERROR(0.1) 1\nCX 0 1\nCX 0 1\nSWAP 1 0\nZ_ERROR(0.1) 1\nH 1\nS 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nH 0\nZ 1\nX_ERROR(0.1) 1\nX 0\nX_ERROR(0.1) 1\nCX 1 0\nCX 1 0\nX 0\nZ 1\nZ_ERROR(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT_DAG 0\nZ 1\nX 0\nT_DAG 1\nT 1\nX 0\nZ 1\nZ_ERROR(0.1) 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nS_DAG 1\nCZ 1 0\nDEPOLARIZE1(0.1) 1\nCZ 1 0\nS 1\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 0\nZ 1\nT_DAG 0\nX_ERROR(0.1) 1\nT 1\nT 1\nDEPOLARIZE1(0.1) 1\nH 0\nZ_ERROR(0.1) 0\nH 0\nT_DAG 1\nZ_ERROR(0.1) 0\nT_DAG 1\nT 0\nZ 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nH 0\nCX 0 1\nSWAP 0 1\nX_ERROR(0.1) 1\nS_DAG 0\nH 0\nH 0\nS 0\nSWAP 0 1\nCX 0 1\nH 0\nX_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nCZ 0 1\nS_DAG 1\nX 0\nZ 1\nZ 1\nX 0\nS 1\nCZ 0 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT_DAG 1\nDEPOLARIZE1(0.1) 0\nZ 0\nDEPOLARIZE1(0.1) 0\nT_DAG 1\nT_DAG 0\nZ_ERROR(0.1) 1\nX 1\nX 1\nT 0\nT 1\nZ 0\nT 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nH 0\nDEPOLARIZE1(0.1) 0\nT 0\nCZ 0 1\nT_DAG 0\nT 0\nX_ERROR(0.1) 0\nCZ 0 1\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 0\nX 0\nX_ERROR(0.1) 1\nCZ 0 1\nT 1\nX_ERROR(0.1) 0\nT_DAG 1\nCZ 0 1\nX 0\nX_ERROR(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nS 0\nZ_ERROR(0.1) 1\nSWAP 0 1\nZ_ERROR(0.1) 1\nT_DAG 0\nZ_ERROR(0.1) 1\nT 0\nSWAP 0 1\nS_DAG 0\nZ_ERROR(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nX 0\nS_DAG 1\nS_DAG 0\nT 1\nT_DAG 1\nS 0\nS 1\nX 0\nDEPOLARIZE1(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nS_DAG 1\nT_DAG 1\nS_DAG 1\nZ_ERROR(0.1) 1\nS_DAG 0\nS 0\nX_ERROR(0.1) 0\nS 1\nDEPOLARIZE1(0.1) 1\nT 1\nDEPOLARIZE1(0.1) 0\nS 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 0\nZ 1\nT 0\nX 0\nX 0\nX_ERROR(0.1) 1\nX 0\nX 0\nT_DAG 0\nZ 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nX 1\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nZ_ERROR(0.1) 1\nX 1\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nH 0\nS 0\nCZ 0 1\nS 0\nZ_ERROR(0.1) 1\nS_DAG 0\nCZ 0 1\nS_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nDEPOLARIZE1(0.1) 1\nT 1\nX_ERROR(0.1) 1\nZ 1\nX 0\nX_ERROR(0.1) 1\nCX 0 1\nS 1\nS_DAG 1\nDEPOLARIZE1(0.1) 0\nCX 0 1\nX 0\nDEPOLARIZE1(0.1) 0\nZ 1\nT_DAG 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 0\nH 0\nS 0\nX_ERROR(0.1) 1\nH 1\nH 1\nX_ERROR(0.1) 0\nT 0\nT_DAG 0\nH 1\nH 1\nDEPOLARIZE1(0.1) 0\nS_DAG 0\nX_ERROR(0.1) 0\nH 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nH 0\nZ_ERROR(0.1) 0\nS 0\nS_DAG 1\nX 1\nT_DAG 0\nH 1\nH 1\nT 0\nX 1\nS 1\nX_ERROR(0.1) 1\nS_DAG 0\nDEPOLARIZE1(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nH 0\nZ 1\nT_DAG 0\nT_DAG 1\nT_DAG 0\nT 0\nT 1\nT 0\nZ 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nT 1\nT 0\nH 1\nH 1\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nT_DAG 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nZ 1\nT 0\nS_DAG 0\nT 0\nT_DAG 0\nS 0\nT_DAG 0\nZ 1\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nDEPOLARIZE1(0.1) 0\nT 1\nDEPOLARIZE1(0.1) 1\nT 1\nX_ERROR(0.1) 1\nX 0\nDEPOLARIZE1(0.1) 0\nX 0\nT_DAG 1\nT_DAG 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 0\nH 0\nT_DAG 0\nS_DAG 1\nZ 1\nX_ERROR(0.1) 1\nH 1\nCZ 0 1\nX_ERROR(0.1) 0\nCZ 0 1\nH 1\nZ 1\nS 1\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT_DAG 1\nS_DAG 0\nX_ERROR(0.1) 1\nT 0\nH 0\nT 0\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nH 0\nT_DAG 0\nS 0\nT 1\nX_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "NONCOMMUTING_MAGIC"
+  },
+  {
+   "text": "H 0\nCX 0 1\nX_ERROR(0.1) 0\nT 0\nT_DAG 0\nT 1\nT_DAG 1\nT 0\nT_DAG 0\nZ_ERROR(0.1) 0\nCX 0 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nSWAP 1 0\nSWAP 0 1\nZ 0\nCZ 1 0\nDEPOLARIZE1(0.1) 0\nH 0\nH 0\nCZ 1 0\nZ_ERROR(0.1) 1\nZ 0\nSWAP 0 1\nX_ERROR(0.1) 0\nSWAP 1 0\nZ_ERROR(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 0\nH 0\nX_ERROR(0.1) 1\nX 1\nS 0\nZ 1\nX_ERROR(0.1) 0\nZ 1\nS_DAG 0\nX 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT_DAG 0\nS_DAG 1\nT_DAG 1\nZ 1\nZ_ERROR(0.1) 0\nZ 1\nZ 1\nZ 1\nZ_ERROR(0.1) 0\nT 1\nS 1\nT 0\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 0\nDEPOLARIZE1(0.1) 1\nT 0\nT_DAG 1\nZ_ERROR(0.1) 1\nT_DAG 0\nT_DAG 1\nH 0\nH 0\nT 1\nT 0\nT 1\nX_ERROR(0.1) 1\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nCZ 0 1\nT_DAG 1\nS 0\nT_DAG 0\nS_DAG 0\nS 0\nZ_ERROR(0.1) 0\nT 0\nS_DAG 0\nT 1\nZ_ERROR(0.1) 1\nCZ 0 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nT_DAG 1\nZ_ERROR(0.1) 0\nS 0\nCX 0 1\nCX 0 1\nS_DAG 0\nT 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nS 1\nS_DAG 1\nX 1\nX 1\nS 1\nS_DAG 1\nDEPOLARIZE1(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nX_ERROR(0.1) 1\nS 0\nH 1\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nX_ERROR(0.1) 1\nS_DAG 1\nS 1\nX_ERROR(0.1) 0\nT 0\nH 1\nS_DAG 0\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 0\nS 1\nZ_ERROR(0.1) 0\nX 1\nX_ERROR(0.1) 0\nX 1\nT 0\nX 0\nDEPOLARIZE1(0.1) 1\nX 0\nX_ERROR(0.1) 1\nT_DAG 0\nX 1\nX 1\nS_DAG 1\nDEPOLARIZE1(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 0\nX 0\nX_ERROR(0.1) 0\nS 0\nZ 1\nH 1\nZ_ERROR(0.1) 1\nH 1\nZ 1\nS_DAG 0\nX 0\nX_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 1\nH 0\nDEPOLARIZE1(0.1) 0\nT_DAG 1\nZ_ERROR(0.1) 0\nX 1\nZ_ERROR(0.1) 0\nX 1\nZ_ERROR(0.1) 1\nT 1\nH 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 1\nH 0\nZ 0\nH 0\nX_ERROR(0.1) 0\nZ 1\nZ 1\nH 0\nZ 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nCX 1 0\nS 1\nX_ERROR(0.1) 0\nS 1\nDEPOLARIZE1(0.1) 0\nT_DAG 1\nT 1\nS_DAG 1\nS_DAG 1\nCX 1 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 1\nH 0\nT 0\nT_DAG 0\nX_ERROR(0.1) 1\nT 1\nZ_ERROR(0.1) 0\nT_DAG 1\nT 0\nX_ERROR(0.1) 1\nT_DAG 0\nDEPOLARIZE1(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 1\nH 0\nZ 1\nX_ERROR(0.1) 1\nT_DAG 1\nH 0\nH 0\nDEPOLARIZE1(0.1) 1\nH 0\nH 0\nT 1\nZ 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nS 1\nH 1\nH 1\nCZ 1 0\nT 0\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nCZ 1 0\nH 1\nH 1\nS_DAG 1\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 0\nSWAP 0 1\nZ_ERROR(0.1) 0\nT 0\nX_ERROR(0.1) 1\nCZ 1 0\nZ_ERROR(0.1) 0\nS_DAG 1\nCZ 1 0\nCZ 1 0\nDEPOLARIZE1(0.1) 0\nS 1\nZ_ERROR(0.1) 0\nCZ 1 0\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nZ_ERROR(0.1) 0\nSWAP 0 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nX_ERROR(0.1) 1\nT_DAG 0\nX_ERROR(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nH 0\nT 0\nH 0\nT_DAG 0\nT 0\nX_ERROR(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 0\nT 0\nX_ERROR(0.1) 0\nH 0\nT_DAG 0\nS 0\nT 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nDEPOLARIZE1(0.1) 0\nH 0\nT 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nH 0\nT 0\nH 0\nT 0\nS 0\nZ_ERROR(0.1) 1\nT_DAG 0\nX_ERROR(0.1) 1\nX 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nDEPOLARIZE1(0.1) 1\nT 0\nZ_ERROR(0.1) 1\nH 0\nT 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "LAW_LIMITATION_PROPAGATION"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nH 0\nT 0\nH 0\nT 0\nX_ERROR(0.1) 0\nZ 0\nT 0\nZ 0\nX_ERROR(0.1) 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nX 0\nT_DAG 0\nZ 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nX_ERROR(0.1) 1\nT 0\nX_ERROR(0.1) 0\nH 0\nT_DAG 0\nZ 0\nT_DAG 0\nS 0\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nZ_ERROR(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nX_ERROR(0.1) 0\nT 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 0\nT 0\nX_ERROR(0.1) 0\nH 0\nT 0\nZ 0\nT_DAG 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 0\nT 0\nH 0\nZ_ERROR(0.1) 1\nT 0\nX 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 0\nH 0\nT 0\nH 0\nT_DAG 0\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nX_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "NONCOMMUTING_MAGIC"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 1\nT 0\nH 0\nZ_ERROR(0.1) 0\nT_DAG 0\nZ 0\nDEPOLARIZE1(0.1) 0\nT 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nDEPOLARIZE1(0.1) 0\nT 0\nZ 0\nT_DAG 0\nX 0\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT_DAG 0\nX 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nT 0\nDEPOLARIZE1(0.1) 1\nH 0\nT_DAG 0\nT 0\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "LAW_LIMITATION_PROPAGATION"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT_DAG 0\nZ 0\nX_ERROR(0.1) 0\nT 0\nDEPOLARIZE1(0.1) 0\nT 0\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nZ_ERROR(0.1) 0\nH 0\nDEPOLARIZE1(0.1) 0\nT 0\nDEPOLARIZE1(0.1) 1\nX 0\nT_DAG 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 0\nT 0\nH 0\nT 0\nT 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 0\nT 0\nH 0\nT 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nX_ERROR(0.1) 0\nT 0\nH 0\nT_DAG 0\nDEPOLARIZE1(0.1) 1\nS 0\nT_DAG 0\nX_ERROR(0.1) 0\nS 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nH 0\nT 0\nH 0\nT_DAG 0\nX_ERROR(0.1) 1\nT_DAG 0\nZ_ERROR(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nZ 0\nT 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nDEPOLARIZE1(0.1) 1\nZ 0\nDEPOLARIZE1(0.1) 0\nT 0\nZ 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 0\nT 0\nH 0\nT_DAG 0\nX_ERROR(0.1) 1\nZ 0\nZ_ERROR(0.1) 1\nT 0\nS 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 0\nT 0\nH 0\nT 0\nT 0\nX 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nZ_ERROR(0.1) 0\nH 0\nZ_ERROR(0.1) 0\nT_DAG 0\nZ_ERROR(0.1) 1\nS 0\nT 0\nZ_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nZ_ERROR(0.1) 1\nT_DAG 0\nZ_ERROR(0.1) 1\nT_DAG 0\nDEPOLARIZE1(0.1) 1\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nZ_ERROR(0.1) 0\nH 0\nZ_ERROR(0.1) 1\nT 0\nDEPOLARIZE1(0.1) 1\nT 0\nX 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 0\nT 0\nH 0\nZ_ERROR(0.1) 0\nT 0\nS 0\nDEPOLARIZE1(0.1) 1\nT 0\nS 0\nX_ERROR(0.1) 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nZ_ERROR(0.1) 0\nH 0\nT_DAG 0\nS 0\nT 0\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 1\nT 0\nX_ERROR(0.1) 1\nH 0\nT 0\nT 0\nT 0\nX_ERROR(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 0\nT 0\nDEPOLARIZE1(0.1) 0\nH 0\nT_DAG 0\nX 0\nT_DAG 0\nZ_ERROR(0.1) 0\nX 0\nX_ERROR(0.1) 0\nT 0\nDEPOLARIZE1(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 0\nT 0\nH 0\nT 0\nZ_ERROR(0.1) 0\nT 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT_DAG 0\nDEPOLARIZE1(0.1) 1\nZ 0\nZ_ERROR(0.1) 1\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nDEPOLARIZE1(0.1) 1\nT 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nX 0\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nX_ERROR(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "NONCOMMUTING_MAGIC"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nH 0\nT 0\nH 0\nZ_ERROR(0.1) 0\nT_DAG 0\nS 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nX 0\nX_ERROR(0.1) 1\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT_DAG 0\nT 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nZ_ERROR(0.1) 1\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nDEPOLARIZE1(0.1) 1\nX 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nDEPOLARIZE1(0.1) 1\nH 0\nT 0\nZ 0\nT_DAG 0\nDEPOLARIZE1(0.1) 1\nZ 0\nT_DAG 0\nDEPOLARIZE1(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nX_ERROR(0.1) 0\nT 0\nH 0\nT_DAG 0\nZ 0\nT_DAG 0\nZ_ERROR(0.1) 0\nX 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nT 0\nH 0\nT_DAG 0\nDEPOLARIZE1(0.1) 1\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "LAW_LIMITATION_PROPAGATION"
+  },
+  {
+   "text": "H 0\nT 0\nDEPOLARIZE1(0.1) 1\nH 0\nT_DAG 0\nZ 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nT 0\nZ_ERROR(0.1) 0\nH 0\nT_DAG 0\nS 0\nT_DAG 0\nS 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nDEPOLARIZE1(0.1) 1\nZ 0\nZ_ERROR(0.1) 0\nT_DAG 0\nS 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 1\nT 0\nX_ERROR(0.1) 1\nH 0\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nT 0\nZ_ERROR(0.1) 1\nT 0\nDEPOLARIZE1(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nT 0\nDEPOLARIZE1(0.1) 1\nH 0\nT_DAG 0\nT 0\nDEPOLARIZE1(0.1) 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 0\nT 0\nX_ERROR(0.1) 1\nH 0\nZ_ERROR(0.1) 0\nT_DAG 0\nX 0\nT 0\nZ 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 0\nT 0\nZ_ERROR(0.1) 1\nH 0\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "NONCOMMUTING_MAGIC"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 0\nT 0\nX_ERROR(0.1) 1\nH 0\nT_DAG 0\nX 0\nT_DAG 0\nDEPOLARIZE1(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nT 0\nDEPOLARIZE1(0.1) 1\nH 0\nT 0\nDEPOLARIZE1(0.1) 0\nS 0\nT_DAG 0\nDEPOLARIZE1(0.1) 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "NONCOMMUTING_MAGIC"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nX_ERROR(0.1) 1\nT 0\nH 0\nZ_ERROR(0.1) 0\nT 0\nZ_ERROR(0.1) 0\nT_DAG 0\nS 0\nX_ERROR(0.1) 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 0\nH 0\nZ_ERROR(0.1) 1\nT 0\nZ_ERROR(0.1) 1\nH 0\nX_ERROR(0.1) 0\nT 0\nX 0\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "LAW_LIMITATION_PROPAGATION"
+  },
+  {
+   "text": "H 0\nT 0\nH 0\nT 0\nZ_ERROR(0.1) 1\nX 0\nT_DAG 0\nX_ERROR(0.1) 0\nS 0\nZ_ERROR(0.1) 1\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 0\nT 0\nZ_ERROR(0.1) 1\nH 0\nZ_ERROR(0.1) 1\nT 0\nZ_ERROR(0.1) 1\nT_DAG 0\nZ 0\nX_ERROR(0.1) 1\nT_DAG 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "OUTSIDE_T_DEPTH_1"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 0\nT 0\nH 0\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nZ 0\nT 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 1\nS_DAG 0\nZ 1\nSWAP 0 1\nCX 1 0\nCX 0 1\nZ 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z 0\nDEPOLARIZE1(0.1) 0\nS_DAG 1\nT 1\nS_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "CX 0 1\nS 1\nX 0\nX 0\nZ_ERROR(0.1) 0\nS_DAG 1\nS_DAG 1\nSWAP 1 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nH 0\nDEPOLARIZE1(0.1) 1\nCZ 0 1\nX_ERROR(0.1) 0\nH 1\nS 1\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "SWAP 1 0\nDEPOLARIZE1(0.1) 0\nS_DAG 0\nS_DAG 1\nZ 1\nS 0\nS 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X 1\nDEPOLARIZE1(0.1) 0\nZ 0\nX 0\nCZ 1 0\nZ 0\nDEPOLARIZE1(0.1) 0\nS_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S_DAG 0\nT_DAG 0\nT 1\nX 0\nX_ERROR(0.1) 1\nS 0\nT 1\nZ 1\nSWAP 0 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 1\nCZ 1 0\nDEPOLARIZE1(0.1) 1\nT_DAG 1\nX_ERROR(0.1) 1\nH 0\nDEPOLARIZE1(0.1) 0\nT_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nS 1\nH 0\nT_DAG 0\nCZ 1 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "SWAP 0 1\nT 1\nX_ERROR(0.1) 1\nSWAP 0 1\nCX 1 0\nCX 0 1\nX_ERROR(0.1) 1\nZ 0\nCX 0 1\nS_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S_DAG 1\nH 0\nZ_ERROR(0.1) 1\nH 1\nT 0\nX 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nZ 0\nS_DAG 1\nX_ERROR(0.1) 1\nCZ 0 1\nT_DAG 1\nCZ 1 0\nT_DAG 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nT 1\nH 0\nT 1\nZ_ERROR(0.1) 1\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 1\nX 0\nS 0\nH 0\nH 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nT_DAG 0\nDEPOLARIZE1(0.1) 0\nS_DAG 1\nT 1\nCZ 0 1\nS 1\nS 0\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X 1\nZ_ERROR(0.1) 0\nS 0\nZ_ERROR(0.1) 1\nZ 0\nS 1\nX 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "CZ 1 0\nT_DAG 1\nT 0\nT_DAG 1\nDEPOLARIZE1(0.1) 0\nS 1\nT 1\nZ_ERROR(0.1) 1\nS 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "SWAP 0 1\nDEPOLARIZE1(0.1) 1\nX 1\nZ_ERROR(0.1) 0\nH 0\nZ 0\nT_DAG 1\nZ 1\nSWAP 0 1\nT 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 1\nZ_ERROR(0.1) 1\nS_DAG 1\nT_DAG 0\nT_DAG 1\nH 0\nX_ERROR(0.1) 1\nCZ 0 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "CX 0 1\nCX 0 1\nX_ERROR(0.1) 1\nX 0\nT 1\nCZ 0 1\nZ_ERROR(0.1) 0\nS_DAG 0\nT_DAG 1\nZ 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nCX 1 0\nT_DAG 1\nZ 0\nZ 0\nS_DAG 0\nZ_ERROR(0.1) 1\nT_DAG 0\nT 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nS_DAG 0\nZ_ERROR(0.1) 1\nH 1\nDEPOLARIZE1(0.1) 1\nH 1\nDEPOLARIZE1(0.1) 0\nS_DAG 0\nS_DAG 1\nH 0\nDEPOLARIZE1(0.1) 1\nCX 1 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nS_DAG 1\nS 0\nCX 1 0\nCX 1 0\nDEPOLARIZE1(0.1) 0\nCX 1 0\nSWAP 1 0\nDEPOLARIZE1(0.1) 1\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nH 1\nZ_ERROR(0.1) 1\nT_DAG 1\nS 0\nX_ERROR(0.1) 0\nT 1\nT_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 1\nX 1\nX_ERROR(0.1) 1\nT_DAG 1\nX_ERROR(0.1) 1\nZ 0\nS_DAG 0\nDEPOLARIZE1(0.1) 0\nZ 0\nZ 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z 1\nT 1\nCX 0 1\nDEPOLARIZE1(0.1) 1\nZ 1\nZ_ERROR(0.1) 1\nT 0\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nDEPOLARIZE1(0.1) 1\nT_DAG 1\nZ 1\nZ_ERROR(0.1) 1\nS 1\nS_DAG 0\nS 0\nDEPOLARIZE1(0.1) 1\nT 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 1\nS_DAG 0\nT 0\nX_ERROR(0.1) 0\nH 1\nCZ 0 1\nDEPOLARIZE1(0.1) 1\nT_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "SWAP 1 0\nDEPOLARIZE1(0.1) 1\nT 1\nZ_ERROR(0.1) 0\nT_DAG 1\nZ_ERROR(0.1) 1\nX 1\nZ_ERROR(0.1) 0\nT 1\nT_DAG 1\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nX 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X 1\nT 1\nZ_ERROR(0.1) 1\nT_DAG 1\nZ_ERROR(0.1) 1\nZ 0\nT_DAG 1\nH 0\nX_ERROR(0.1) 0\nH 0\nH 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X 0\nT_DAG 0\nT_DAG 1\nT_DAG 1\nT_DAG 0\nH 0\nDEPOLARIZE1(0.1) 0\nZ 0\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "SWAP 1 0\nT_DAG 1\nS_DAG 1\nX 1\nZ_ERROR(0.1) 0\nCX 1 0\nS_DAG 1\nX 0\nX_ERROR(0.1) 0\nS_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T_DAG 1\nDEPOLARIZE1(0.1) 0\nS_DAG 1\nX 0\nZ_ERROR(0.1) 0\nSWAP 1 0\nDEPOLARIZE1(0.1) 1\nS_DAG 1\nX 1\nT 1\nH 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nX 0\nZ_ERROR(0.1) 0\nS 0\nZ_ERROR(0.1) 0\nCX 1 0\nCZ 0 1\nSWAP 1 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 1\nT 1\nS_DAG 0\nT 1\nT 0\nH 1\nCX 0 1\nT 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nX 0\nDEPOLARIZE1(0.1) 0\nT 1\nS 0\nDEPOLARIZE1(0.1) 1\nS_DAG 0\nS 0\nDEPOLARIZE1(0.1) 1\nS_DAG 0\nT_DAG 0\nX_ERROR(0.1) 1\nT 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T_DAG 1\nZ_ERROR(0.1) 0\nS 1\nT_DAG 1\nT 1\nS_DAG 1\nSWAP 0 1\nCX 0 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 0\nZ_ERROR(0.1) 0\nT 1\nX 1\nX_ERROR(0.1) 1\nCX 0 1\nDEPOLARIZE1(0.1) 1\nS_DAG 1\nZ_ERROR(0.1) 1\nCZ 1 0\nS 0\nCZ 1 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T_DAG 1\nS 0\nT_DAG 0\nT 1\nT 1\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nZ 0\nDEPOLARIZE1(0.1) 1\nX 0\nX 0\nZ 0\nX 0\nX_ERROR(0.1) 1\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 0\nCX 0 1\nT 1\nS 0\nS 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 1\nT 0\nX 1\nS 1\nS_DAG 0\nX 0\nT_DAG 1\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 0\nT_DAG 1\nCX 0 1\nT 1\nZ 1\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nH 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S_DAG 1\nT_DAG 0\nS_DAG 0\nT 0\nX 0\nH 0\nT 0\nS 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "SWAP 0 1\nX 0\nZ_ERROR(0.1) 1\nZ 1\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nT_DAG 1\nX_ERROR(0.1) 1\nX 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z 1\nCZ 1 0\nX_ERROR(0.1) 0\nH 0\nSWAP 1 0\nH 0\nT_DAG 1\nX_ERROR(0.1) 0\nT 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T_DAG 0\nS_DAG 1\nX_ERROR(0.1) 1\nCX 1 0\nX 0\nZ_ERROR(0.1) 1\nS_DAG 1\nDEPOLARIZE1(0.1) 1\nX 0\nDEPOLARIZE1(0.1) 0\nZ 1\nS_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nT_DAG 0\nZ 0\nT 1\nX_ERROR(0.1) 1\nSWAP 0 1\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T 1\nT 0\nCZ 1 0\nZ_ERROR(0.1) 0\nT 1\nX 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z 0\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nT 1\nS 1\nZ 0\nCX 0 1\nX 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X_ERROR(0.1) 0\nX 1\nT 0\nSWAP 0 1\nDEPOLARIZE1(0.1) 1\nZ 1\nCZ 1 0\nX_ERROR(0.1) 0\nS 1\nT 0\nZ_ERROR(0.1) 0\nT 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T 0\nX_ERROR(0.1) 0\nT_DAG 1\nH 1\nSWAP 1 0\nX_ERROR(0.1) 0\nX 0\nCZ 1 0\nSWAP 1 0\nZ 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "CZ 0 1\nX 1\nDEPOLARIZE1(0.1) 1\nX 1\nCX 1 0\nT 0\nH 0\nT_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S_DAG 1\nT_DAG 0\nZ_ERROR(0.1) 1\nZ 0\nS 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "H 1\nX 0\nX_ERROR(0.1) 1\nS 1\nZ_ERROR(0.1) 1\nS_DAG 1\nCX 1 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nX 0\nS_DAG 0\nX 1\nH 0\nT_DAG 0\nS 1\nS_DAG 1\nT_DAG 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T_DAG 1\nS 0\nCZ 1 0\nS 1\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nS_DAG 0\nDEPOLARIZE1(0.1) 1\nT 1\nZ 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 0\nT_DAG 1\nX 0\nCX 0 1\nT_DAG 1\nX_ERROR(0.1) 1\nH 0\nDEPOLARIZE1(0.1) 1\nCZ 1 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T 0\nX 1\nDEPOLARIZE1(0.1) 0\nT_DAG 1\nZ_ERROR(0.1) 1\nS 1\nS_DAG 0\nT_DAG 1\nS_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "CZ 1 0\nZ 1\nX_ERROR(0.1) 1\nX 1\nX_ERROR(0.1) 1\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "CX 1 0\nS 0\nZ_ERROR(0.1) 1\nX 0\nT_DAG 0\nZ_ERROR(0.1) 0\nT_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z 1\nCZ 1 0\nT 0\nT 0\nH 1\nT 1\nT 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "X 0\nS_DAG 1\nS_DAG 1\nZ 0\nZ_ERROR(0.1) 0\nH 1\nT_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "CX 0 1\nT 0\nZ_ERROR(0.1) 0\nT_DAG 0\nH 0\nS 0\nX_ERROR(0.1) 1\nT_DAG 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z 0\nT 1\nT 0\nZ_ERROR(0.1) 0\nS 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 1\nT_DAG 0\nT_DAG 0\nZ_ERROR(0.1) 1\nT 0\nT_DAG 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T_DAG 0\nX 1\nDEPOLARIZE1(0.1) 1\nS 0\nT 0\nS 0\nZ_ERROR(0.1) 0\nT_DAG 0\nH 0\nX_ERROR(0.1) 0\nSWAP 1 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 1\nCZ 1 0\nS 1\nX 0\nZ 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nH 0\nS 1\nX 0\nX_ERROR(0.1) 1\nT_DAG 1\nT_DAG 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T_DAG 1\nS_DAG 0\nDEPOLARIZE1(0.1) 0\nT_DAG 1\nCX 0 1\nZ 0\nSWAP 1 0\nZ_ERROR(0.1) 1\nSWAP 1 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 1\nS_DAG 0\nX 1\nT 1\nZ 1\nZ_ERROR(0.1) 1\nS_DAG 0\nDEPOLARIZE1(0.1) 1\nT_DAG 0\nT_DAG 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 1\nDEPOLARIZE1(0.1) 0\nX 0\nS 1\nS_DAG 0\nS 0\nX_ERROR(0.1) 0\nX 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S 0\nZ_ERROR(0.1) 0\nH 0\nZ_ERROR(0.1) 1\nH 0\nDEPOLARIZE1(0.1) 1\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T 0\nS_DAG 1\nS 0\nZ_ERROR(0.1) 0\nT 0\nX_ERROR(0.1) 0\nT 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "DEPOLARIZE1(0.1) 1\nS_DAG 1\nX 0\nX_ERROR(0.1) 1\nX 1\nS 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "S_DAG 0\nCZ 0 1\nX_ERROR(0.1) 1\nT_DAG 1\nX 1\nCX 0 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "SWAP 1 0\nS_DAG 1\nZ_ERROR(0.1) 0\nS 1\nX 0\nX 1\nZ 0\nZ 0\nDEPOLARIZE1(0.1) 0\nS 0\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "Z_ERROR(0.1) 0\nZ 1\nZ_ERROR(0.1) 1\nSWAP 0 1\nX_ERROR(0.1) 0\nZ 0\nS 1\nZ_ERROR(0.1) 1\nX 1\nH 1\nS 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "CZ 0 1\nDEPOLARIZE1(0.1) 1\nH 0\nT_DAG 0\nT 1\nH 1\nSWAP 1 0\nX_ERROR(0.1) 1\nX 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  },
+  {
+   "text": "T_DAG 0\nX 1\nSWAP 0 1\nDEPOLARIZE1(0.1) 0\nCX 0 1\nS_DAG 0\nX_ERROR(0.1) 1\nT 0\nT 0\nT 1\nM 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "verdict": "accept"
+  }
+ ]
+}

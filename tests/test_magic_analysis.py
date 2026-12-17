@@ -64,8 +64,9 @@ def check_against_reference(circ):
         # by the statevector tests only.
         return "skipped"
     if expect.clashes:
+        # The reference tests the gates as written. sdim.magic would merge first (section 17).
         with pytest.raises(magic.MagicCircuitError) as error:
-            magic.analyze(circuit)
+            magic._analyze(circuit, True, merge=None)
         g, h = expect.clashes[0]
         assert error.value.code == "NONCOMMUTING_T_GATES"
         assert error.value.gates == (expect.axis_pos[g], expect.axis_pos[h])
@@ -328,9 +329,13 @@ def test_dimension_refusals():
         magic.analyze("H 0")
 
 
-@pytest.mark.parametrize("d,tail", [(5, ["T", "T_INV"]), (3, ["T", "T", "T"]), (7, ["T"]), (2147483629, ["T_INV"])])
+@pytest.mark.parametrize("d,tail", [(5, ["T", "T"]), (3, ["T", "T"]), (7, ["T"]), (2147483629, ["T_INV"])])
 def test_noncommuting_gates_are_named(d, tail):
-    """The test is pairwise on the gates as written: trailing gates that multiply to a Clifford are not merged."""
+    """
+    The first pair of gates whose axes do not commute is named. Trailing gates about one axis that
+    multiply to a non-Clifford gate (T^2) are not merged away. Those that multiply to a Clifford
+    are, see tests/test_magic_merge.py.
+    """
     circuit = sdim.Circuit(2, d)
     circuit.add_gate("H", 1)
     circuit.add_gate("T", 1)
