@@ -20,8 +20,8 @@ from sdim.gatedata import (GateData, MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GAT
                            parse_pauli_product, t_phase_exponent, t_phase_order)
 from sdim.unitary import (generate_ccz_matrix, generate_ch_matrix, generate_cs_matrix, generate_h_matrix,
                           generate_p_matrix, generate_pauli_rotation_matrix, generate_t_matrix, weyl_matrix)
-from tests._statevector import branches, gate_matrix, p_phases, pauli_matrix, pauli_product, rotation_matrix, \
-    record_law, t_phases
+from tests._statevector import branches, detector_law, gate_matrix, p_phases, pauli_matrix, pauli_product, \
+    record_law, rotation_matrix, t_phases
 
 SMALL = (2, 3, 5, 7)
 LARGE = (65537, 1000003, 2147483629)
@@ -989,3 +989,92 @@ def test_diagonal_decompositions_in_closed_form(d):
             assert state == [j, k] and phase == expected % m, (name, j, k)
         state, phase = _basis_phase(decompose("CCZ", (0, 1, 2), {}, d), (j, k, c), d)
         assert state == [j, k, c] and phase == j * k % d * c % d * per_omega % m
+
+
+# --------------------------------------------------------------------------
+# q = 2: the exact laws of small noisy circuits with the new gates, against xtim
+
+
+def _stim_circuit(text):
+    """
+    The sdim circuit at q = 2 of the Stim text of tests/testdata/xtim/make_gate_laws.py, with the
+    new gates as sdim gates (TPP, SPP, CH, CS, CCZ, FEEDBACK), not expanded.
+    """
+    import re
+    lines = [line.split() for line in text.strip().splitlines()]
+    n = 1 + max(int(q) for line in lines for q in re.findall(r"(?<![\[\-0-9])(\d+)(?![\]0-9])", " ".join(line[1:]))
+                if not line[0].startswith(("DETECTOR", "OBSERVABLE")))
+    c = Circuit(n, 2)
+    records = 0
+    for name, *args in lines:
+        base, _, arg = name.partition("(")
+        p = float(arg.rstrip(")")) if arg and not base.startswith("OBSERVABLE") else None
+        if base in ("R", "RX"):
+            if records or any(op.name != "RESET" for op in c.operations):
+                c.add_gate("RESET", [int(q) for q in args])
+            if base == "RX":
+                c.add_gate("H", [int(q) for q in args])
+        elif base in ("M", "MX"):
+            c.add_gate("M" if base == "M" else "M_X", [int(q) for q in args])
+            records += len(args)
+        elif base in ("H", "T", "T_DAG"):
+            c.add_gate(base, [int(q) for q in args])
+        elif base in ("CS", "CS_DAG", "CH"):
+            c.add_gate(base, int(args[0]), int(args[1]))
+        elif base == "CCZ":
+            c.add_gate("CCZ", [int(q) for q in args])
+        elif base in ("TPP", "TPP_DAG", "SPP", "SPP_DAG"):
+            c.add_gate(base, args)
+        elif base == "CX" and args[0].startswith("rec"):
+            c.add_gate("CNOT", args[0], int(args[1]))
+        elif base in ("DEPOLARIZE1", "X_ERROR", "Z_ERROR"):
+            c.add_gate("N1", [int(q) for q in args], prob=p, noise_channel={"DEPOLARIZE1": "d", "X_ERROR": "f",
+                                                                             "Z_ERROR": "p"}[base])
+        elif base == "DETECTOR":
+            c.add_gate("DETECTOR", expr=" + ".join(args))
+        elif base == "OBSERVABLE_INCLUDE":
+            c.add_gate("LOGICAL_OBSERVABLE", expr=" + ".join(args))
+        else:
+            raise ValueError(name)
+    return c
+
+
+def _law_dict(law):
+    return {"".join(map(str, idx)): float(law[idx]) for idx in np.ndindex(law.shape) if law[idx] > 1e-15}
+
+
+def _xtim_gate_laws():
+    import json
+    import pathlib
+    return json.loads((pathlib.Path(__file__).parent / "testdata" / "xtim" / "gate_laws.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("name", sorted(_xtim_gate_laws()["circuits"]))
+def test_qubit_laws_match_xtim(name):
+    """
+    The statevector law of each circuit, with sdim's own CS, CS_DAG, CCZ, CH, TPP, SPP and feedback, equals
+    the exact law that xtim computed (stored by tests/testdata/xtim/make_gate_laws.py), to 1e-12.
+    """
+    from sdim.stim_io import from_stim
+    entry = _xtim_gate_laws()["circuits"][name]
+    for circuit in (_stim_circuit(entry["stim"]), from_stim(entry["stim"])):
+        ours = _law_dict(detector_law(circuit))
+        assert set(ours) == set(entry["law"])
+        assert max(abs(ours[k] - entry["law"][k]) for k in ours) < 1e-12
+
+
+def test_qubit_laws_match_xtim_live():
+    """The stored laws are what xtim computes now (runs only with SDIM_XTIM_PYTHON set)."""
+    from tests._xtim import require_xtim, run_xtim
+    require_xtim()
+    import importlib.util
+    import pathlib
+    path = pathlib.Path(__file__).parent / "testdata" / "xtim" / "make_gate_laws.py"
+    spec = importlib.util.spec_from_file_location("make_gate_laws", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    stored = _xtim_gate_laws()["circuits"]
+    for name, text in module.CIRCUITS.items():
+        law = run_xtim(module.LAW, text=text)["law"]
+        assert set(law) == set(stored[name]["law"])
+        assert max(abs(law[k] - stored[name]["law"][k]) for k in law) < 1e-12
