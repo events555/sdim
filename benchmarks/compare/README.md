@@ -63,7 +63,8 @@ Useful options:
 - `--filter rotated-L5`: run only circuits whose key contains this text.
 - `--threads N`: threads per tool. The default is 1.
 - `--timeout S`: seconds per cell. The default is 300.
-- `--memory-mb M`: memory limit per adapter process. The default is 2048 MB.
+- `--memory-mb M`: memory limit per adapter process. The default is 2048 MiB. The runner
+  monitors resident memory through Linux `/proc`; it cannot enforce that limit on macOS or Windows.
 - `--report-only`: rebuild the summaries, tables and plots from saved results without running
   anything: from `results/raw/` when it is there, from the summaries otherwise.
 - `--list`: print the jobs and exit.
@@ -82,6 +83,8 @@ A run writes, per suite:
   suite's analysis (every verdict, rate and z value), the circuits by key, and one row per cell:
   status, unit, shots, first call, median, minimum, maximum, resident memory, the job's seed,
   repeats and target, reason and the cell's small extras. Floats keep 10 significant digits.
+  Peak resident memory is in MiB on Linux and macOS. The raw records use `null` for unavailable
+  metrics, including load averages and peak resident memory on Windows.
 - `results/raw/exchange/`: files that one job leaves for a later job of another tool (the stim
   job's decomposed DEM, which the sdim job decodes with). The adapters find it through the
   environment variable `COMPARE_EXCHANGE`.
