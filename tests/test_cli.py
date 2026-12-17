@@ -84,10 +84,80 @@ def test_odd_dimension_text_and_dets(tmp_path):
     assert main(["detect", "--in", str(path), "--dimension", "5", "--shots", "1", "--out_format", "b8"]) == 1
 
 
-def test_analyze_errors_writes_the_dem_text(circuit_file, tmp_path):
-    out = tmp_path / "dem.qdem"
+_T_CIRCUIT = """
+RX 0
+R 1
+T 0
+DEPOLARIZE1(0.01) 0
+CX 0 1
+DEPOLARIZE2(0.02) 0 1
+CX 0 1
+T_DAG 0
+MX 0
+M 1
+DETECTOR(3, 4) rec[-2]
+DETECTOR(5, 6) rec[-1]
+"""
+
+
+def test_analyze_errors_writes_xtims_dem_text(circuit_file, tmp_path):
+    from sdim.magic import detector_error_model_text
+
+    out = tmp_path / "dem.txt"
     assert main(["analyze_errors", "--in", str(circuit_file), "--out", str(out)]) == 0
-    assert out.read_text().rstrip("\n") == str(DetectorErrorModel.from_circuit(from_stim(_CIRCUIT))).rstrip("\n")
+    text = out.read_text()
+    assert text.rstrip("\n") == detector_error_model_text(_CIRCUIT).rstrip("\n")
+    # Stim reads it, and it is the DEM that Stim makes of the circuit.
+    assert stim.DetectorErrorModel(text).approx_equals(stim.Circuit(_CIRCUIT).detector_error_model(), atol=1e-12)
+
+
+def test_analyze_errors_options(tmp_path):
+    from sdim.magic import detector_error_model_text, to_dem
+
+    path = tmp_path / "t.stim"
+    path.write_text(_T_CIRCUIT)
+    circuit, info = from_stim(_T_CIRCUIT, return_info=True)
+    out = tmp_path / "out.txt"
+    for flags, options in [([], {}), (["--clifford-cutoff", "inf"], {"clifford_cutoff": None}),
+                           (["--clifford-cutoff", "1"], {"clifford_cutoff": 1}), (["--erasure"], {"erasure": True})]:
+        assert main(["analyze_errors", "--in", str(path), "--out", str(out)] + flags) == 0
+        expected = detector_error_model_text(circuit, detector_coordinates=info.detector_coords, **options)
+        assert out.read_text().rstrip("\n") == expected.rstrip("\n")
+    assert "detector(3, 4) D0" in out.read_text()
+    assert main(["analyze_errors", "--in", str(path), "--out", str(out), "--format", "qxdem"]) == 0
+    assert out.read_text().rstrip("\n") == str(to_dem(circuit)).rstrip("\n")
+    assert main(["analyze_errors", "--in", str(path), "--out", str(out), "--format", "xdem"]) == 0
+    assert out.read_text().startswith("xdem 1")
+    assert main(["analyze_errors", "--in", str(path), "--format", "qxdem", "--erasure"]) == 1
+    with pytest.raises(SystemExit) as usage:
+        main(["analyze_errors", "--in", str(path), "--clifford-cutoff", "x"])
+    assert usage.value.code == 1
+    # At q > 2 the text is sdim's DEM syntax, which DetectorErrorModel.read_from_file reads.
+    q3 = tmp_path / "q3.stim"
+    q3.write_text("R 0 1\nH 0\nT 0\nDEPOLARIZE1(0.01) 0\nT_DAG 0\nH 0\nCX 0 1\nM 0 1\n"
+                  "DETECTOR rec[-2]\nDETECTOR rec[-1]\n")
+    assert main(["analyze_errors", "--in", str(q3), "--dimension", "3", "--out", str(out)]) == 0
+    assert DetectorErrorModel.read_from_file(str(out)).num_detectors == 2
+
+
+def test_analyze_errors_matches_xtims_command_line(circuit_file, tmp_path):
+    from ._xtim import require_xtim
+    import os
+
+    python = require_xtim()
+    path = tmp_path / "t.stim"
+    path.write_text(_T_CIRCUIT)
+    for source in (circuit_file, path):
+        for flags in ([], ["--clifford-cutoff", "inf"]):
+            out = tmp_path / "ours.txt"
+            assert main(["analyze_errors", "--in", str(source), "--out", str(out)] + flags) == 0
+            env = dict(os.environ)
+            extra = os.environ.get("SDIM_XTIM_PATH")
+            if extra:
+                env["PYTHONPATH"] = extra
+            theirs = subprocess.run([python, "-m", "xtim", "analyze_errors", "--in", str(source)] + flags,
+                                    capture_output=True, text=True, env=env, check=True).stdout
+            assert stim.DetectorErrorModel(out.read_text()).approx_equals(stim.DetectorErrorModel(theirs), atol=1e-12)
 
 
 def test_exit_codes(tmp_path, capsys):

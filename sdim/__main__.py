@@ -4,6 +4,7 @@ python -m sdim: sampling and detector error models from the command line.
     python -m sdim detect         --in C [--dimension Q] --shots N [--seed S]
                                   [--out F] [--out_format 01|b8|dets|r8|txt] [--obs_out F]
     python -m sdim analyze_errors --in C [--dimension Q] [--out F]
+                                  [--clifford-cutoff T|inf] [--erasure] [--format dem|xdem|qxdem]
 
 The verbs are those of xtim's and Stim's command lines. `--in` reads a Stim circuit (a file ending in
 `.stim`, or any file with `--stim`) through `sdim.stim_io.from_stim` at the dimension `--dimension`
@@ -24,12 +25,21 @@ Stim's, byte for byte:
 At q > 2 the shifts are residues mod q, so only `txt` (one line per shot of residues separated by spaces,
 the default there) and `dets` (`D<k>=<value>` for each non-zero value) apply.
 
-`analyze_errors` writes the detector error model: the `.qdem` text of `sdim.dem` for a circuit without
-non-Clifford gates, and the `.qxdem` text of `sdim.magic.to_dem` otherwise.
+`analyze_errors` writes the detector error model of `sdim.magic.detector_error_model_text`, as xtim's
+`analyze_errors` does: at q = 2 Stim's DEM text, which Stim and PyMatching read, and at q > 2 sdim's DEM
+syntax, which `sdim.dem.DetectorErrorModel.read_from_file` reads. A fault with a Clifford residue becomes
+pattern lines that flip at most `--clifford-cutoff` detectors (2 by default, `inf` for every pattern),
+and the dropped mass is reported in a comment. `--erasure` writes each such fault as one erasure line
+instead, which no decoder reads. The detector coordinates of a Stim circuit are kept. `--format xdem`
+writes xtim's extended xdem file (q = 2), and `--format qxdem` the exact extended model of
+`sdim.magic.to_dem` (or the `.qdem` text of `sdim.dem` for a circuit without non-Clifford gates), at
+every q.
 
 Exit codes, as xtim's: 0 success, 2 a circuit that cannot be read (the message gives the line), 3 a
-circuit that `sdim.magic` refuses (`MagicCircuitError`), 4 a circuit with no detector error model (a
-`ValueError` from `sdim.dem`), 1 anything else (unreadable files, usage errors).
+circuit outside the class of `sdim.magic` (a `MagicCircuitError` other than
+`NONDETERMINISTIC_DETECTOR`), 4 a circuit with no detector error model (a detector or observable that
+is random without noise, or another `ValueError` of the model, such as a line budget), 1 anything
+else (unreadable files, usage errors).
 """
 from __future__ import annotations
 
@@ -58,6 +68,7 @@ class _Exit(Exception):
 
 
 def _read(path: str, stim_text: bool, dimension: int):
+    """The circuit of `path`, and the `StimInfo` of a Stim circuit (None for a .chp file)."""
     from .circuit_io import read_circuit
     from .stim_io import from_stim
 
@@ -70,11 +81,11 @@ def _read(path: str, stim_text: bool, dimension: int):
         except (OSError, UnicodeDecodeError) as error:
             raise _Exit(_USAGE, f"cannot read {path}: {error}") from None
         try:
-            return from_stim(text, dimension)
+            return from_stim(text, dimension, return_info=True)
         except ValueError as error:
             raise _Exit(_PARSE, str(error)) from None
     try:
-        return read_circuit(str(p))
+        return read_circuit(str(p)), None
     except ValueError as error:
         raise _Exit(_PARSE, str(error)) from None
 
@@ -88,7 +99,7 @@ def _has_magic(circuit) -> bool:
 def _refusal(error: Exception) -> _Exit:
     from .magic import MagicCircuitError
 
-    if isinstance(error, MagicCircuitError):
+    if isinstance(error, MagicCircuitError) and error.code != "NONDETERMINISTIC_DETECTOR":
         return _Exit(_REJECT, str(error))
     return _Exit(_NO_DEM, str(error))
 
@@ -155,7 +166,7 @@ def _open_out(path):
 
 
 def _detect(args) -> None:
-    circuit = _read(args.in_file, args.stim, args.dimension)
+    circuit, _ = _read(args.in_file, args.stim, args.dimension)
     q = int(circuit.dimension)
     fmt = args.out_format or ("01" if q == 2 else "txt")
     if args.shots < 0:
@@ -181,16 +192,28 @@ def _detect(args) -> None:
 
 
 def _analyze(args) -> None:
-    circuit = _read(args.in_file, args.stim, args.dimension)
+    circuit, info = _read(args.in_file, args.stim, args.dimension)
+    cutoff = None if args.clifford_cutoff == "inf" else args.clifford_cutoff
     try:
-        if _has_magic(circuit):
-            from .magic import to_dem
+        if args.format == "qxdem":
+            if args.erasure or args.clifford_cutoff != 2:
+                raise _Exit(_USAGE, "--clifford-cutoff and --erasure are options of --format dem: the exact "
+                                    "model cuts nothing")
+            if _has_magic(circuit):
+                from .magic import to_dem
 
-            text = str(to_dem(circuit))
+                text = str(to_dem(circuit))
+            else:
+                from .dem import DetectorErrorModel
+
+                text = str(DetectorErrorModel.from_circuit(circuit))
         else:
-            from .dem import DetectorErrorModel
+            from .magic import detector_error_model_text
 
-            text = str(DetectorErrorModel.from_circuit(circuit))
+            coords = info.detector_coords if info is not None and info.detector_coords else None
+            text = detector_error_model_text(circuit, clifford_cutoff=cutoff, erasure=args.erasure,
+                                             detector_coordinates=coords, format="stim" if args.format == "dem"
+                                             else "xdem", stim_info=info)
     except ValueError as error:
         raise _refusal(error) from None
     out, close = _open_out(args.out)
@@ -199,6 +222,18 @@ def _analyze(args) -> None:
     finally:
         if close:
             out.close()
+
+
+def _cutoff(text: str):
+    if text == "inf":
+        return "inf"
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected an integer or inf, not {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"expected a non-negative integer or inf, not {value}")
+    return value
 
 
 def main(argv=None) -> int:
@@ -223,6 +258,13 @@ def main(argv=None) -> int:
     dp.add_argument("--obs_out", default=None, metavar="FILE", help="also write the observables here")
     ap = sub.add_parser("analyze_errors", help="write the detector error model")
     common(ap)
+    ap.add_argument("--clifford-cutoff", dest="clifford_cutoff", type=_cutoff, default=2, metavar="T|inf",
+                    help="keep the patterns of a Clifford fault that flip at most T detectors (default 2)")
+    ap.add_argument("--erasure", action="store_true",
+                    help="write each Clifford fault as one erasure line (read by no decoder)")
+    ap.add_argument("--format", choices=("dem", "xdem", "qxdem"), default="dem",
+                    help="dem (default): xtim's DEM text; xdem: xtim's extended file (q = 2); "
+                         "qxdem: sdim's exact extended model")
     args = parser.parse_args(argv)
     try:
         if args.verb == "detect":
