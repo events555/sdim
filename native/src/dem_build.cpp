@@ -11,6 +11,7 @@
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
+#include <cmath>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -154,9 +155,58 @@ void decode(double x, uint64_t& m, int& e) {
     throw nb::value_error(message.c_str());
 }
 
+// a * b = p + e exactly (Dekker's product), when every partial product below stays a normal number.
+// It needs each operation rounded on its own: this file is compiled without fused multiply-adds.
+inline void two_product(double a, double b, double& p, double& e) {
+    p = a * b;
+    constexpr double split = 134217729.0;  // 2**27 + 1
+    double t = split * a;
+    const double ah = t - (t - a), al = a - ah;
+    t = split * b;
+    const double bh = t - (t - b), bl = b - bh;
+    e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+}
+
+// a + b = s + e exactly (Knuth's two-sum).
+inline void two_sum(double a, double b, double& s, double& e) {
+    s = a + b;
+    const double bb = s - a;
+    e = (a - (s - bb)) + (b - bb);
+}
+
+// merge_pair_exact's result from double-double arithmetic, or false where it cannot be sure of it:
+// an operand below 2**-400 (where the products could leave the normal range) or a sum within the
+// error bound of the midpoint between two doubles.  Then the integer path decides.
+bool merge_pair_fast(double a, double b, double& out) {
+    if (!(a >= 0x1p-400 && b >= 0x1p-400)) return false;
+    double ph, pl, sh, sl, th, tl, x, err;
+    two_product(a, b, ph, pl);  // a b = ph + pl
+    two_sum(a, b, sh, sl);      // a + b = sh + sl
+    two_sum(sh, -ph, th, tl);   // sh - ph = th + tl, so a + b - a b = th + tl + sl - pl exactly
+    // Within 2**-52 (|tl| + |sl| + |pl|) of tl + sl - pl: two roundings, each below 2**-53 of that sum.
+    const double low = (tl + sl) - pl;
+    two_sum(th, low, x, err);   // th + low = x + err exactly
+    const double bound = 0x1p-50 * ((std::fabs(tl) + std::fabs(sl)) + std::fabs(pl));
+    // a + b - a b lies within `bound` of x + err, with x positive and at most 1.  x is its rounding
+    // when that whole interval lies strictly inside the half-gaps to the doubles next to x.
+    uint64_t bits;
+    std::memcpy(&bits, &x, sizeof bits);
+    const uint64_t up_bits = bits + 1, down_bits = bits - 1;
+    double up, down;
+    std::memcpy(&up, &up_bits, sizeof up);
+    std::memcpy(&down, &down_bits, sizeof down);
+    if (err + bound < (up - x) * 0.5 && err - bound > (down - x) * 0.5) {
+        out = x;
+        return true;
+    }
+    return false;
+}
+
 double merge_pair_exact(double a, double b) {
     if (!(0.0 <= a && a <= 1.0)) refuse_merge(a);
     if (!(0.0 <= b && b <= 1.0)) refuse_merge(b);
+    double fast;
+    if (merge_pair_fast(a, b, fast)) return fast;
     uint64_t ma, mb;
     int ea, eb;
     decode(a, ma, ea);

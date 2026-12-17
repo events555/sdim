@@ -6038,19 +6038,40 @@ def _split_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str):
     return table
 
 
+# The rows of `_class_rows` by the entries of the table, as in _CLASS_SPLITS.
+_CLASS_ROWS: dict = {}
+
+
 def _class_rows(d: int):
     """
     The `class_rows(pauli_probs, num_qudits)` that sdim._native's noise rows call for a gate whose
     params hold pauli_probs alone: the rows `_noise_rows` makes of a table of class keys, as
     (channel, code, pi_T) for each subgroup of its split, or None for a table of Pauli keys (which
     `_noise_rows` reads itself).  It raises what `_table_of_pauli_probs` raises; the native call then
-    gives None, and `_noise_rows` raises the same error, naming the gate.
+    gives None, and `_noise_rows` raises the same error, naming the gate.  The rows of a table are
+    kept by its entries (with their types), as its split is in _CLASS_SPLITS.
     """
+    known = _CLASS_ROWS
+
     def class_rows(pauli_probs, num_qudits):
+        key = None
+        if type(pauli_probs) is dict:
+            try:
+                key = (d, num_qudits, tuple([(k, type(v), v) for k, v in pauli_probs.items()]))
+                rows = known.get(key)
+            except TypeError:
+                key = rows = None
+            if rows is not None:
+                return rows
         split = _split_of_pauli_probs(pauli_probs, d, num_qudits, "pauli_probs")
         if type(split) is not tuple:
             return None
-        return tuple((_CLASS_CODE_NAMES[code], code, float(pi)) for code, pi in split)
+        rows = tuple((_CLASS_CODE_NAMES[code], code, float(pi)) for code, pi in split)
+        if key is not None:
+            if len(known) >= _MAX_CLASS_SPLITS:
+                known.clear()
+            known[key] = rows
+        return rows
     return class_rows
 
 
