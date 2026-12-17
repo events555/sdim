@@ -1,14 +1,16 @@
 """
-Drawing blocks of shots of `sdim.magic.MagicSampler`, with a thread count and with fired lists.
+Drawing blocks of shots of `sdim.magic.MagicSampler`, with a thread count and with fired lists and coins.
 
 `sdim.dem._draw_blocks` draws the blocks of a magic model on numba's thread count. The functions
 here draw the same blocks, from the same stream and with the same kernel, on a given number of
-threads, and with the walk variant that also lists the fired mechanisms
+threads, and with the walk variant that also lists the fired mechanisms and the coins
 (`sdim.dem._sample_chunks_magic_fired`). Each block depends on its own random state only, so the
 rows do not depend on the number of threads.
 """
 
 from __future__ import annotations
+
+from typing import NamedTuple
 
 import numpy as np
 
@@ -16,7 +18,82 @@ from ._lazy_jit import thread_count
 from .dem import (_SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD, FiredMechanisms,
                   _fired_in_index_order, _run_tasks, _sample_chunks_magic, _sample_chunks_magic_fired)
 
-__all__ = []
+__all__ = ["MagicCoins"]
+
+
+class MagicCoins(NamedTuple):
+    """
+    The coins that `sdim.magic.MagicSampler` drew in each shot, in CSR form.
+
+    A shot whose faults rotate an axis with a non-empty row img gets terms (run, W, A), and for
+    each term the sampler draws a coin u_k uniform on Z_q for every gauge column k of the run's
+    row kappa' that the shot has not drawn yet (step 3 of `MagicSampler`, sections 6.4 and 15.4
+    of `MAGIC.md`). Shot s drew the coins `column[offsets[s]:offsets[s + 1]]`, with the values
+    `value[offsets[s]:offsets[s + 1]]`, in the order of the draws. A column is a gauge column of
+    the sampler's model in the coordinates of section 15.4, the columns of the rows kappa' of the
+    runs. A shot without terms draws no coin.
+
+    A shot's detectors and observables are a function of its fired faults and of these coins
+    alone: the other columns enter no term. `MagicSampler._shot(faults, coins.of_shot(s))`
+    computes that function.
+
+    Attributes:
+        offsets (np.ndarray): int64, length shots + 1.
+        column (np.ndarray): int64 gauge columns, distinct within a shot.
+        value (np.ndarray): int64 residues mod q.
+    """
+
+    offsets: np.ndarray
+    column: np.ndarray
+    value: np.ndarray
+
+    @property
+    def num_shots(self) -> int:
+        return len(self.offsets) - 1
+
+    def of_shot(self, shot: int) -> dict:
+        """The coins of one shot as a dict {gauge column: value}, in the order of the draws."""
+        a, b = int(self.offsets[shot]), int(self.offsets[shot + 1])
+        return dict(zip(self.column[a:b].tolist(), self.value[a:b].tolist()))
+
+
+def no_coins(shots: int) -> MagicCoins:
+    """The coins of `shots` shots that drew none."""
+    return MagicCoins(np.zeros(shots + 1, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64))
+
+
+def coins_of(raw: tuple) -> MagicCoins:
+    """The `MagicCoins` of the walk's (coin_counts, coin_column, coin_value)."""
+    counts, column, value = raw
+    offsets = np.zeros(len(counts) + 1, dtype=np.int64)
+    np.cumsum(counts, out=offsets[1:])
+    return MagicCoins(offsets, column, value)
+
+
+def coin_rows(coins: MagicCoins, lo: int, hi: int) -> MagicCoins:
+    """The coins of shots lo .. hi - 1, as copies with offsets that start at 0."""
+    a, b = int(coins.offsets[lo]), int(coins.offsets[hi])
+    return MagicCoins(coins.offsets[lo:hi + 1] - a, coins.column[a:b].copy(), coins.value[a:b].copy())
+
+
+def join_coins(parts: list) -> MagicCoins:
+    """The coins of several batches of shots, one batch after the other."""
+    if len(parts) == 1:
+        return parts[0]
+    if not parts:
+        return no_coins(0)
+    starts = np.cumsum([0] + [len(c.column) for c in parts])
+    offsets = np.concatenate([parts[0].offsets[:1]] + [c.offsets[1:] + n for c, n in zip(parts, starts)])
+    return MagicCoins(offsets, np.concatenate([c.column for c in parts]), np.concatenate([c.value for c in parts]))
+
+
+def kept_coins(coins: MagicCoins, keep) -> MagicCoins:
+    """The coins of the shots s with keep[s], in order."""
+    counts = np.diff(coins.offsets)
+    entry_keep = np.repeat(keep, counts)
+    offsets = np.zeros(int(np.count_nonzero(keep)) + 1, dtype=np.int64)
+    np.cumsum(counts[keep], out=offsets[1:])
+    return MagicCoins(offsets, coins.column[entry_keep], coins.value[entry_keep])
 
 
 def check_threads(threads) -> int | None:
@@ -50,7 +127,8 @@ def draw(arrays, stream, first: int, det, obs, threads: int | None, fired_arrays
     Returns:
         int, or (int, tuple): The block after the last one used, and with `fired_arrays` the raw
             fired lists (counts, mechanism_index, coefficients) of the rows, each shot's
-            mechanisms in increasing index.
+            mechanisms in increasing index, followed by the raw coins (coin_counts, coin_column,
+            coin_value) of the rows.
     """
     cost, args = arrays.cost, arrays.bins + arrays.walk
     shots = det.shape[0]
@@ -68,10 +146,10 @@ def draw(arrays, stream, first: int, det, obs, threads: int | None, fired_arrays
         info_mech, always_mech, num_draws = fired_arrays
 
         def task(i):
-            counts, mech, coef = _sample_chunks_magic_fired(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK,
-                                                            states, *args, *arrays.axes, info_mech, always_mech)
-            _fired_in_index_order(counts, mech, coef, num_draws)
-            parts[i] = (counts, mech, coef)
+            raw = _sample_chunks_magic_fired(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *args,
+                                             *arrays.axes, info_mech, always_mech)
+            _fired_in_index_order(raw[0], raw[1], raw[2], num_draws)
+            parts[i] = raw
 
     _run_tasks(task, n_tasks, n_threads)
     if fired_arrays is None:

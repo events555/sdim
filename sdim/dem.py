@@ -8391,7 +8391,9 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
     The magic walk has no sparse rows, so `axes` with `sparse` raises ValueError, and `bit_rows`
     goes with no other flag. `axes` with `record` is `_sample_chunks_magic_fired`, the walk of
     `sdim.magic.MagicSampler` that also lists the mechanisms that fire: it draws the stream of
-    `_sample_chunks_magic` and writes the same rows.
+    `_sample_chunks_magic` and writes the same rows. It also lists the coins that `_rotate` drew
+    in each shot (gauge column and value, in the order of the draws) and returns them after the
+    fired lists.
     """
     if axes and sparse:
         raise ValueError(f"{name}: the walk with axes has no sparse rows")
@@ -8543,7 +8545,11 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
             fired_counts, mechanism_index, coefficients): the number of
             non-zero detectors of each row from block c_lo on, their indices
             (int64, increasing in a row) and values, then the fired lists of
-            the same rows as `_sample_chunks_fired` returns them.
+            the same rows as `_sample_chunks_fired` returns them. For
+            `_sample_chunks_magic_fired`, the three arrays of
+            `_sample_chunks_fired`, then (coin_counts, coin_column, coin_value):
+            the number of coins each row drew and their gauge columns and
+            values, shot after shot, each shot's coins in the order of the draws.
         """
         shots = obs.shape[0]
         if sparse:
@@ -8595,6 +8601,14 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
             tlist = np.empty(n_ax, dtype=np.int64)
             uval = np.zeros(n_cols, dtype=np.int64)
             ustamp = np.full(n_cols, -1, dtype=np.int64)
+            if record:
+                # The coins of each shot, in the order `_rotate` drew them: their count per shot,
+                # their gauge columns and their values.
+                coin_counts = np.zeros(n_rows, dtype=np.int64)
+                cstamp = np.full(n_cols, -1, dtype=np.int64)
+                ccol = np.empty(64, dtype=np.int64)
+                cval = np.empty(64, dtype=np.int64)
+                ncoin = 0
         for c in range(c_lo, c_hi):
             s0 = states[c, 0]
             s1 = states[c, 1]
@@ -8825,10 +8839,36 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                     if na != 0:
                         s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, na, tval, chain,
                                                  term_run, term_w, term_a, uval, ustamp, s0, s1, s2, s3)
+                        if record:
+                            # _rotate drew a coin for each column of each term's kappa' that the shot had
+                            # not drawn, term by term. The terms are a function of the sorted totals, so
+                            # computing them again lists the same columns in the same order.
+                            n_terms = _chain_terms(tlist, na, tval, d, ch_end, run_of, run_start, run_end,
+                                                   sign_prefix, net_runs, run_live, term_run, term_w, term_a)
+                            nc0 = ncoin
+                            for i in range(n_terms):
+                                r = term_run[i]
+                                for e in range(kap_ptr[r], kap_ptr[r + 1]):
+                                    k = kap_col[e]
+                                    if cstamp[k] != shot:
+                                        cstamp[k] = shot
+                                        if ncoin == ccol.shape[0]:
+                                            grown = np.empty(2 * ncoin, dtype=np.int64)
+                                            grown[:ncoin] = ccol
+                                            ccol = grown
+                                            grown = np.empty(2 * ncoin, dtype=np.int64)
+                                            grown[:ncoin] = cval
+                                            cval = grown
+                                        ccol[ncoin] = k
+                                        cval[ncoin] = uval[k]
+                                        ncoin += 1
+                            coin_counts[shot - row0] = ncoin - nc0
         if sparse:
             dirty[0] = 0
             return nz_counts, di[:nz], dv[:nz], counts, fm[:nf].copy(), fc[:nc].copy()
         if record:
+            if axes:
+                return counts, fm[:nf].copy(), fc[:nc].copy(), coin_counts, ccol[:ncoin].copy(), cval[:ncoin].copy()
             return counts, fm[:nf].copy(), fc[:nc].copy()
 
     kernel.__name__ = kernel.__qualname__ = name

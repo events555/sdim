@@ -277,6 +277,19 @@ def test_infidelity_of_the_zero_decoder_and_the_genie():
     assert r.giveup_fraction == 1.0
 
 
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_the_status_gives_each_shot_from_its_faults_and_coins(d):
+    from sdim._magic_sample import fired_rows
+    loop = magic.compile_loop(canonical_circuit(d), seed=1)
+    det, obs, status = loop.sample(600)
+    sampler, model = loop._sampler, loop.operator_model.model
+    assert status.coins.num_shots == 600 and len(status.coins.column) > 0
+    for shot in range(600):
+        x, columns = sampler._shot(fired_rows(model, status.fired, shot), status.coins.of_shot(shot))
+        assert sorted(status.coins.of_shot(shot)) == columns
+        assert np.array_equal(x, np.concatenate((det[shot], obs[shot])))
+
+
 def test_postselected_infidelity_counts_only_accepted_shots():
     d = 5
     loop = magic.compile_loop(random_noise_circuit(d), seed=1)

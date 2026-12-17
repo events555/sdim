@@ -1,10 +1,11 @@
 """
-Tests of the options of `sdim.magic.MagicSampler.sample`: fired faults, counts with post-selection,
-threads and bit packing.
+Tests of the options of `sdim.magic.MagicSampler.sample`: fired faults, coins, counts with
+post-selection, threads and bit packing.
 
 The rows with any option are those of the default call for the same seed. Every shot's values lie
 in the support of the exact law of the faults the sampler reports for it, and a shot whose faults
-rotate no axis is exactly their summed shift.
+rotate no axis is exactly their summed shift. With the coins it reports, the faults give each
+shot's values exactly.
 """
 from __future__ import annotations
 
@@ -72,6 +73,39 @@ def test_fired_rows_are_the_default_rows_and_explain_each_shot(d):
                 for g, y in model.tau(r).items():
                     T2[g] = (T2.get(g, 0) + c * y) % d
             assert F == {j: y for j, y in F2.items() if y} and T == {g: y for g, y in T2.items() if y}
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE[-1:])
+def test_fired_faults_and_coins_give_each_shot(d):
+    model = magic.model(noisy(circuits.shared_gauge(d), everywhere=True)[0])
+    plain = magic.compile_sampler(model, seed=12).sample(1200)
+    s = magic.compile_sampler(model, seed=12)
+    # Mix the options, split calls inside a block, and use two threads.
+    parts = [s.sample(100), s.sample(300, return_fired=True, return_coins=True, threads=2),
+             s.sample(77, return_coins=True), s.sample(723, return_fired=True, return_coins=True)]
+    assert np.array_equal(np.concatenate([p[0] for p in parts]), plain[0])
+    assert np.array_equal(np.concatenate([p[1] for p in parts]), plain[1])
+    assert isinstance(parts[2][2], magic.MagicCoins) and parts[2][2].num_shots == 77
+    drawn = 0
+    for det, obs, fired, coins in (parts[1], parts[3]):
+        assert coins.num_shots == len(det)
+        for shot in range(len(det)):
+            faults = fired_rows(model, fired, shot)
+            u = coins.of_shot(shot)
+            x, columns = s._shot(faults, u)
+            # The shot drew exactly the coins its terms read, and they give its values.
+            assert sorted(u) == columns and all(0 <= v < d for v in u.values())
+            assert np.array_equal(x, np.concatenate((det[shot], obs[shot])))
+            drawn += len(u)
+    assert drawn > 0
+    # Post-selection keeps the coins of the kept shots.
+    nd = model.analysis.num_detectors
+    full_det, _, full_coins = magic.compile_sampler(model, seed=12).sample(1200, return_coins=True)
+    det, obs, coins, discarded = magic.compile_sampler(model, seed=12).sample(1200, postselect=range(nd),
+                                                                              return_coins=True)
+    kept = np.flatnonzero(~(full_det != 0).any(axis=1))
+    assert discarded == 1200 - len(kept) and coins.num_shots == len(kept)
+    assert [coins.of_shot(i) for i in range(len(kept))] == [full_coins.of_shot(k) for k in kept.tolist()]
 
 
 @pytest.mark.parametrize("d", (3, 5))

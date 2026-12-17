@@ -223,9 +223,10 @@ from ._sampling import _bit_packed_rows
 from .program import Program
 
 __all__ = ["CliffordCorrection", "CliffordCorrector", "CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis",
-           "InfidelityResult", "MagicAnalysis", "MagicCircuitError", "MagicDetectorErrorModel", "MagicLaw", "MagicLoop",
-           "MagicModel", "MagicOperatorModel", "MagicSampler", "MagicStatus", "analyze", "compile_corrector",
-           "compile_loop", "compile_sampler", "exact_correction", "model", "operator_model", "score_plain", "to_dem"]
+           "InfidelityResult", "MagicAnalysis", "MagicCircuitError", "MagicCoins", "MagicDetectorErrorModel", "MagicLaw",
+           "MagicLoop", "MagicModel", "MagicOperatorModel", "MagicSampler", "MagicStatus", "analyze",
+           "compile_corrector", "compile_loop", "compile_sampler", "exact_correction", "model", "operator_model",
+           "score_plain", "to_dem"]
 
 _T, _T_INV = 23, 24
 _CS, _CS_INV, _CCZ, _CH, _TPP, _TPP_INV, _SPP, _SPP_INV, _FEEDBACK = range(25, 34)
@@ -4224,7 +4225,7 @@ class MagicSampler:
         return int(self._model._axes.num_gauge_columns)
 
     def sample(self, shots: int, *, postselect=None, return_fired: bool = False, counts: bool = False,
-               threads=None, bit_packed: bool = False):
+               threads=None, bit_packed: bool = False, return_coins: bool = False):
         """
         Draws the next `shots` samples of the stream.
 
@@ -4244,6 +4245,12 @@ class MagicSampler:
         outcome (the sampler draws nothing for it), and a table mechanism the row of its table.
         The rows are those of the call without `return_fired`: the walk is the same, and the
         lists cost one index per fired mechanism and one number per row.
+
+        With `return_coins` the call also returns the coins that each shot drew for its terms
+        (step 3 above), as a `MagicCoins`: per shot the gauge columns, in the coordinates of
+        section 15.4 of `MAGIC.md`, and the values, in the order of the draws. A shot's row is a
+        function of its fired faults and its coins alone. The stream and the rows are those of
+        the call without it, and the coins cost two numbers each.
 
         `counts` returns, as the last item, the dict {"attempts", "passed", "discarded",
         "early"} of xtim's `XdemSampler.sample`: `early` counts the discarded shots whose masked
@@ -4268,14 +4275,16 @@ class MagicSampler:
                 discarded shots. Defaults to False.
             threads (int, optional): Number of threads. Defaults to None.
             bit_packed (bool): Pack the rows, at q = 2. Defaults to False.
+            return_coins (bool): Return the coins as well. Defaults to False.
 
         Returns:
             tuple: Detector values with shape (shots, num_detectors) and observable values with
                 shape (shots, num_observables), as residues mod q of the sampler's dtype (uint8
                 bytes when bit_packed). With `return_fired`, a third item, the
-                `FiredMechanisms` of the shots. With `postselect`, the kept shots only, and a
-                last item: the number of discarded shots, an int, or the counts dict with
-                `counts`. Without `postselect`, `counts` appends the dict.
+                `FiredMechanisms` of the shots. With `return_coins`, the `MagicCoins` of the
+                shots next. With `postselect`, the kept shots only, and a last item: the number
+                of discarded shots, an int, or the counts dict with `counts`. Without
+                `postselect`, `counts` appends the dict.
 
         Raises:
             TypeError: If shots or threads is not an integer.
@@ -4287,7 +4296,7 @@ class MagicSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
-        if not (return_fired or counts or threads is not None or bit_packed):
+        if not (return_fired or counts or threads is not None or bit_packed or return_coins):
             if postselect is not None:
                 mask = _postselect_indices(postselect, self._num_detectors)
                 return _postselected(self.sample(shots), mask)
@@ -4298,7 +4307,14 @@ class MagicSampler:
             raise ValueError(f"bit_packed rows hold one bit per value, so they need q = 2, not q = {self._dimension}")
         mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
         early_needed = counts and mask is not None and len(mask) > 0
-        result = self._draw(shots, return_fired or early_needed, threads)
+        result = self._draw(shots, return_fired or return_coins or early_needed, threads)
+        coins = None
+        if len(result) == 4:
+            coins = result[3]
+            result = result[:3]
+            if return_coins and mask is not None and len(mask) and shots:
+                from ._magic_sample import kept_coins
+                coins = kept_coins(coins, ~(np.asarray(result[0])[:, mask] != 0).any(axis=1))
         tally = None
         if counts:
             if mask is None or len(mask) == 0 or shots == 0:
@@ -4307,14 +4323,17 @@ class MagicSampler:
                 rejected = np.flatnonzero((np.asarray(result[0])[:, mask] != 0).any(axis=1))
                 tally = {"attempts": shots, "passed": shots - len(rejected), "discarded": len(rejected),
                          "early": self._early(result[2], rejected, mask)}
-            if not return_fired and len(result) == 3:
-                result = result[:2]
+        if not return_fired and len(result) == 3:
+            result = result[:2]
         if mask is not None:
             result = _postselected(result, mask)
             if tally is not None:
                 result = result[:-1] + (tally,)
         elif tally is not None:
             result = result + (tally,)
+        if return_coins:
+            at = 3 if return_fired else 2
+            result = result[:at] + (coins,) + result[at:]
         with self._lock:
             self._counters["shots"] += shots
             if return_fired:
@@ -4427,22 +4446,25 @@ class MagicSampler:
         return early
 
     def _draw(self, shots: int, fired: bool, threads):
-        """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms)."""
-        from ._magic_sample import draw, fired_lists
+        """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
+        from ._magic_sample import coin_rows, coins_of, draw, fired_lists, join_coins, no_coins
         det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
         obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
         if not self._has_mechanisms or shots == 0:
             if fired:
-                return det, obs, _no_fired(shots)
+                return det, obs, _no_fired(shots), no_coins(shots)
             return det, obs
         if fired:
             walk_arrays, layout = self._fired_arrays()
         a = self._arrays
 
+        def rows_of(lists, lo, hi):
+            return _fired_rows(lists[0], lo, hi), coin_rows(lists[1], lo, hi)
+
         def blocks(first, rows_det, rows_obs):
             if fired:
                 block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
-                return block, fired_lists(raw, walk_arrays[2], layout)
+                return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
             if threads is None:
                 return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes), None
             return draw(a, self._stream, first, rows_det, rows_obs, threads), None
@@ -4461,7 +4483,7 @@ class MagicSampler:
                         again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                         again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
                         rest_fired = (block - 1, blocks(block - 1, again_det, again_obs)[1])
-                    parts.append(_fired_rows(rest_fired[1], used, used + done))
+                    parts.append(rows_of(rest_fired[1], used, used + done))
                 rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
@@ -4477,7 +4499,7 @@ class MagicSampler:
                 obs[done:] = rest_obs[:shots - done]
                 if fired:
                     rest_fired = (block - 1, lists)
-                    parts.append(_fired_rows(lists, 0, shots - done))
+                    parts.append(rows_of(lists, 0, shots - done))
                 rest = (rest_det, rest_obs, shots - done)
             # The stream moves on only here, so a call that raised above left it as it was.
             self._next_block, self._rest = block, rest
@@ -4486,7 +4508,7 @@ class MagicSampler:
             elif fired:
                 self._rest_fired = rest_fired
         if fired:
-            return det, obs, _join_fired(parts)
+            return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
         return det, obs
 
     def _fault_rows(self, faults) -> tuple:
@@ -5416,6 +5438,7 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
 
 # The operator model of section 5.4 of `MAGIC.md` lives in its own module.
 from ._magic_law import MagicLaw  # noqa: E402
+from ._magic_sample import MagicCoins  # noqa: E402
 from ._magic_operator import MagicOperatorModel, operator_model  # noqa: E402
 from ._magic_loop import (CliffordCorrection, CliffordCorrector, InfidelityResult, MagicLoop,  # noqa: E402
                           MagicStatus, compile_loop, score_plain)

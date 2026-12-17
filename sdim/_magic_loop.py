@@ -225,6 +225,8 @@ class MagicStatus(NamedTuple):
             {observable: value}.
         rotating (np.ndarray): (shots,) whether a fired fault rotates an axis with a non-empty
             row img.
+        coins: The `MagicCoins` the sampler drew in each shot: with the fired faults they give
+            the shot's detectors and observables.
     """
 
     detectors: np.ndarray
@@ -234,6 +236,7 @@ class MagicStatus(NamedTuple):
     rank: np.ndarray
     open: list
     rotating: np.ndarray
+    coins: object = None
 
     @property
     def num_shots(self) -> int:
@@ -401,12 +404,13 @@ class MagicLoop:
         return self._sample_from(self._sampler, shots, postselect, counts, threads)
 
     def _sample_from(self, sampler, shots, postselect, counts, threads):
-        result = sampler.sample(shots, postselect=postselect, return_fired=True, counts=counts, threads=threads)
-        det, obs, fired = result[:3]
-        status = self._status(det, obs, fired)
-        return (det, obs, status) + tuple(result[3:])
+        result = sampler.sample(shots, postselect=postselect, return_fired=True, counts=counts, threads=threads,
+                                return_coins=True)
+        det, obs, fired, coins = result[:4]
+        status = self._status(det, obs, fired, coins)
+        return (det, obs, status) + tuple(result[4:])
 
-    def _status(self, det, obs, fired) -> MagicStatus:
+    def _status(self, det, obs, fired, coins=None) -> MagicStatus:
         from ._magic_sample import fired_hypothesis
         model = self.operator_model.model
         faults = fired_hypothesis(model, fired)
@@ -419,7 +423,7 @@ class MagicLoop:
             data = self.data()
             g = given(data, law(data, composite(data, _rows_of(faults, shot))), [int(v) for v in det[shot]])
             open_[shot] = g.basis
-        return MagicStatus(det, obs, fired, faults, base.rank.copy(), open_, rotating)
+        return MagicStatus(det, obs, fired, faults, base.rank.copy(), open_, rotating, coins)
 
     # ------------------------------------------------------------------ scores
     def _flip_scores(self, status: MagicStatus, flips) -> np.ndarray:
