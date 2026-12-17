@@ -1,4 +1,6 @@
-from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME
+from .gatedata import (GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
+                       FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
+                       parse_pauli_product)
 from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -9,6 +11,7 @@ from bisect import bisect_right
 from _thread import RLock, get_ident
 import math
 import os
+import re
 import sys
 import numpy as np
 import operator
@@ -19,7 +22,49 @@ _GATE_PARAMS = {
     "N1": {"noise_channel", "prob", "pauli_probs"},
     "N2": {"prob", "prob_dist", "pauli_probs"},
     "MUL": {"a", "scalar"},
+    "CCZ": {"qudits"},
+    "TPP": {"pauli"},
+    "TPP_INV": {"pauli"},
+    "SPP": {"pauli"},
+    "SPP_INV": {"pauli"},
+    "FEEDBACK": {"rec", "pauli"},
+    "OUTPUT_QUBITS": {"name", "qudits"},
+    "DECISION": {"index", "rec"},
 }
+# The gates that only sdim.magic runs (see sdim.gatedata): their checks read the dimension or
+# their parameters, so add_gate never remembers their calls (see _remember_call).
+_MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
+# OUTPUT_QUBITS and DECISION: annotations with parameters that every simulator skips.
+_SKIPPED_ANNOTATIONS = frozenset(("OUTPUT_QUBITS", "DECISION"))
+# A measurement record as a control: rec[k], with k >= 0 the record k and k < 0 counting back
+# from the records before the gate, as in a DETECTOR expression.
+_RECORD = re.compile(r"\s*rec\s*\[\s*([+-]?\s*[0-9]+)\s*\]\s*")
+
+
+def _record_index(text: str):
+    """The k of a control or target written rec[k], or None for any other text."""
+    match = _RECORD.fullmatch(text)
+    return None if match is None else int(match.group(1).replace(" ", ""))
+
+
+def _magic_instruction_text(gate_id, qudit, target, params):
+    """
+    How str(Circuit) writes an instruction of CCZ, TPP, TPP_INV, SPP, SPP_INV or FEEDBACK, whose
+    qudits are in their parameters: the id, then the three qudits of a CCZ, the Pauli product of a
+    TPP or SPP, or the qudit and rec[k] of a FEEDBACK.  None for every other gate, whose line is
+    "id qudit target" as it has always been.
+    """
+    if gate_id == 27 and type(params) is dict and "qudits" in params:
+        return f"{gate_id} " + " ".join(str(q) for q in params["qudits"])
+    if 29 <= gate_id <= 32 and type(params) is dict and "pauli" in params:
+        return f"{gate_id} {params['pauli']}"
+    if gate_id == 33 and type(params) is dict and "rec" in params:
+        return f"{gate_id} {qudit} rec[{params['rec']}]"
+    if gate_id == 34 and type(params) is dict and "qudits" in params:
+        return f"{gate_id} {params['name']} " + " ".join(str(q) for q in params["qudits"])
+    if gate_id == 35 and type(params) is dict and "rec" in params:
+        return f"{gate_id} {params['index']} rec[{params['rec']}]"
+    return None
 
 # A single qudit index.  NumPy integers come from indexing arrays and from random generators.
 _INTEGER_TYPES = (int, np.integer)
@@ -230,7 +275,8 @@ def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name
     in _KNOWN_VALUE_TYPES (not a prob_dist, whose checks read the dimension), or with a dict given
     as pauli_probs alone (see _known_call).
     """
-    if type(gate_data) is not GateData or primary_name in NON_CLIFFORD_GATES or primary_name == "MUL":
+    if (type(gate_data) is not GateData or primary_name in _MAGIC_GATES or primary_name in _SKIPPED_ANNOTATIONS
+            or primary_name == "MUL"):
         return
     gate = gate_data.gateMap.get(primary_name)
     if gate is None or gate.gate_id != gate_id:
@@ -299,6 +345,10 @@ class CircuitInstruction:
         self.name = self.gate_data.get_gate_name(self.gate_id)
 
     def __str__(self):
+        if self.gate_id is not None and self.gate_id >= 27:
+            text = _magic_instruction_text(self.gate_id, self.qudit_index, self.target_index, self.params)
+            if text is not None:
+                return text
         return f"{self.gate_id} {self.qudit_index} {self.target_index}"
 
 
@@ -678,7 +728,13 @@ class _OperationStore:
 
     def __str__(self):
         lines = []
-        for controls, targets, gate_id, kind, *_ in self.blocks[:]:
+        for controls, targets, gate_id, kind, params, *_ in self.blocks[:]:
+            if type(gate_id) is int and gate_id >= 27:
+                text = [_magic_instruction_text(gate_id, c, t, params)
+                        for c, t in zip(controls, repeat(None) if targets is None else targets)]
+                if None not in text:
+                    lines.extend(text)
+                    continue
             if not kind & 1:
                 lines.append(f"{gate_id} None None")
             elif kind & 2:
@@ -829,6 +885,10 @@ class Circuit:
         """
         if _append_known(self, gate_name, control, target, kwargs):
             return
+        if (type(control) is str or type(target) is str) and self._takes_text(gate_name):
+            # A measurement record (CNOT rec[-1] 3) or a Pauli product (TPP X0*Y1).
+            self._add_text_gate(gate_name, control, target, kwargs)
+            return
         fields = self.__dict__
         operations = fields.get("operations")
         # Lists of Python ints for uniform processing (see _qudit_list).  A list is converted here,
@@ -847,6 +907,9 @@ class Circuit:
                     # _qudit_list raises the error, outside this block: inside it, the error would
                     # carry this one as its __context__ and print the traceback twice.
                     converted = None
+                if converted is None and any(type(c) is str for c in control) and self._takes_text(gate_name):
+                    self._add_text_gate(gate_name, control, target, kwargs)
+                    return
                 control = _qudit_list(control, "control") if converted is None else converted
             else:
                 control = _exact_array_qudit_list(control, "control")
@@ -861,6 +924,9 @@ class Circuit:
                     converted = [*map(_index, target)]
                 except TypeError:
                     converted = None
+                if converted is None and any(type(t) is str for t in target) and self._takes_text(gate_name):
+                    self._add_text_gate(gate_name, control, target, kwargs)
+                    return
                 target = _qudit_list(target, "target") if converted is None else converted
             else:
                 target = _exact_array_qudit_list(target, "target")
@@ -891,6 +957,10 @@ class Circuit:
         else:
             key = None
         gate_name_upper, primary_name = self._check_gate(gate_name, has_control, has_target, kwargs)
+        if primary_name == "CCZ" and has_control:
+            # CCZ a b c: the qudits in groups of three, one gate per group (see _add_ccz).
+            self._add_ccz(gate_name, control)
+            return
 
         if not has_control:
             if not has_target:
@@ -985,9 +1055,14 @@ class Circuit:
         elif gate and gate.arg_count == 2 and not (has_control and has_target):
             raise ValueError(f"{primary_name} acts on two qudits: give both a control and a target qudit.")
 
-        # T and T_INV exist only for odd prime q (see sdim.gatedata.t_phase_exponent).
-        if primary_name in NON_CLIFFORD_GATES:
+        # T, T_INV and the other gates that only sdim.magic runs exist only for prime q, q = 2
+        # included (see sdim.gatedata.t_phase_exponent).
+        if primary_name in _MAGIC_GATES:
             _check_t_dimension(self.dimension, primary_name)
+            if gate and gate.arg_count != 1 and primary_name in _GATE_PARAMS:
+                self._check_magic_gate(primary_name, has_control, has_target, kwargs)
+        elif primary_name in _SKIPPED_ANNOTATIONS:
+            self._check_annotation(primary_name, has_control, has_target, kwargs)
 
         # Gates other than N1, N2 and MUL (H, CNOT, M, TICK, DETECTOR, ...): of the code below, only
         # the defaults apply to them.
@@ -1063,6 +1138,204 @@ class Circuit:
 
         return gate_name_upper, primary_name
 
+    def _check_magic_gate(self, primary_name: str, has_control: bool, has_target: bool, kwargs: dict) -> None:
+        """
+        The checks of _check_gate for CCZ, TPP, TPP_INV, SPP, SPP_INV and FEEDBACK, whose qudits or
+        Pauli product are parameters.  Stores the parameters in their canonical form, in place:
+        a CCZ's "qudits" as a tuple of three distinct ints in [0, num_qudits), a Pauli product as
+        its canonical text (sdim.gatedata.parse_pauli_product), and a FEEDBACK's "rec" as an int.
+
+        Raises:
+            ValueError: For qudits given in the wrong place, a missing or unknown parameter, or an
+                invalid value.
+        """
+        allowed = _GATE_PARAMS[primary_name]
+        unknown = set(kwargs) - allowed
+        if unknown:
+            raise ValueError(f"{primary_name} does not take {sorted(unknown)}; its parameters are {sorted(allowed)}.")
+        missing = sorted(allowed - set(kwargs))
+        if primary_name == "CCZ":
+            if has_target or (has_control and kwargs) or (not has_control and not kwargs):
+                raise ValueError("CCZ acts on three qudits: give them as a list, add_gate('CCZ', [a, b, c]) (a list of "
+                                 "3 k qudits adds k gates), or as qudits=(a, b, c).")
+            if not has_control:
+                try:
+                    qudits = tuple(map(_index, kwargs["qudits"]))
+                except TypeError:
+                    raise ValueError(f"CCZ qudits must be three qudit indices, not {kwargs['qudits']!r}.") from None
+                n = self.num_qudits
+                if len(qudits) != 3 or any(not -n <= q < n for q in qudits):
+                    raise ValueError(f"CCZ qudits must be three qudit indices of the circuit's {n} qudits, "
+                                     f"not {kwargs['qudits']!r}.")
+                qudits = tuple(q + n if q < 0 else q for q in qudits)
+                if len(set(qudits)) != 3:
+                    raise ValueError(f"CCZ needs three different qudits, not {qudits}.")
+                kwargs["qudits"] = qudits
+            return
+        if primary_name == "FEEDBACK":
+            if not has_control or has_target or missing:
+                raise ValueError("FEEDBACK is a Pauli controlled by a measurement record: write it as "
+                                 "add_gate('CNOT', 'rec[-1]', qudit) (or CNOT_INV, CZ, CZ_INV, CY), or give its qudit "
+                                 "with rec= and pauli= ('X', 'X_INV', 'Z', 'Z_INV' or 'Y').")
+            record = kwargs["rec"]
+            if isinstance(record, (bool, np.bool_)) or not hasattr(record, "__index__"):
+                raise ValueError(f"FEEDBACK rec must be an integer record index, not {record!r}.")
+            kwargs["rec"] = _index(record)
+            if kwargs["pauli"] not in FEEDBACK_GATE_OF_PAULI:
+                raise ValueError(f"FEEDBACK pauli must be one of {sorted(FEEDBACK_GATE_OF_PAULI)}, "
+                                 f"not {kwargs['pauli']!r}.")
+            return
+        # TPP, TPP_INV, SPP, SPP_INV
+        if has_control or has_target or missing:
+            raise ValueError(f"{primary_name} acts on the qudits of its Pauli product: give the product, as in "
+                             f"add_gate('{primary_name}', 'X0*Y1*Z2') or add_gate('{primary_name}', pauli='X0*Y1*Z2').")
+        kwargs["pauli"] = parse_pauli_product(kwargs["pauli"], self.dimension, self.num_qudits).text
+
+    def _check_annotation(self, primary_name: str, has_control: bool, has_target: bool, kwargs: dict) -> None:
+        """
+        The checks of OUTPUT_QUBITS (params "name", a word, and "qudits", distinct qudits of the
+        circuit, stored as a tuple of ints in [0, num_qudits)) and DECISION (params "index", a
+        non-negative int, and "rec", a record index or the text rec[k], stored as an int).
+
+        Raises:
+            ValueError: For qudits given as arguments, a missing or unknown parameter, or an
+                invalid value.
+        """
+        allowed = _GATE_PARAMS[primary_name]
+        if has_control or has_target or set(kwargs) != allowed:
+            raise ValueError(f"{primary_name} is an annotation without qudit arguments; give its parameters "
+                             f"{sorted(allowed)}, as in " + ("add_gate('OUTPUT_QUBITS', name='out', qudits=[0, 1])."
+                                                            if primary_name == "OUTPUT_QUBITS" else
+                                                            "add_gate('DECISION', index=0, rec=-1)."))
+        if primary_name == "OUTPUT_QUBITS":
+            name = kwargs["name"]
+            if type(name) is not str or not name or any(c.isspace() for c in name):
+                raise ValueError(f"OUTPUT_QUBITS name must be a word without spaces, not {name!r}.")
+            try:
+                qudits = tuple(map(_index, [kwargs["qudits"]] if isinstance(kwargs["qudits"], _INTEGER_TYPES)
+                                   else kwargs["qudits"]))
+            except TypeError:
+                raise ValueError(f"OUTPUT_QUBITS qudits must be qudit indices, not {kwargs['qudits']!r}.") from None
+            n = self.num_qudits
+            if any(not -n <= q < n for q in qudits):
+                raise ValueError(f"OUTPUT_QUBITS qudits must be qudits of the circuit's {n} qudits, not {qudits}.")
+            qudits = tuple(q + n if q < 0 else q for q in qudits)
+            if len(set(qudits)) != len(qudits):
+                raise ValueError(f"OUTPUT_QUBITS names a qudit twice: {qudits}.")
+            kwargs["qudits"] = qudits
+            return
+        index, record = kwargs["index"], kwargs["rec"]
+        if isinstance(index, (bool, np.bool_)) or not hasattr(index, "__index__") or _index(index) < 0:
+            raise ValueError(f"DECISION index must be a non-negative integer, not {index!r}.")
+        kwargs["index"] = _index(index)
+        if type(record) is str:
+            parsed = _record_index(record)
+            if parsed is None:
+                raise ValueError(f"DECISION rec must be a record index or rec[k], not {record!r}.")
+            record = parsed
+        elif isinstance(record, (bool, np.bool_)) or not hasattr(record, "__index__"):
+            raise ValueError(f"DECISION rec must be a record index or rec[k], not {record!r}.")
+        kwargs["rec"] = _index(record)
+
+    def _add_ccz(self, gate_name: str, qudits: list) -> None:
+        """Adds CCZ on each group of three of the qudits, in order, as add_gate('CCZ', qudits=group)."""
+        if len(qudits) % 3:
+            raise ValueError(f"CCZ acts on three qudits, and {len(qudits)} qudits do not split into groups of three.")
+        for i in range(0, len(qudits), 3):
+            self.add_gate(gate_name, qudits=tuple(qudits[i:i + 3]))
+
+    def _takes_text(self, gate_name) -> bool:
+        """
+        Whether the gate takes text in place of qudits: a Pauli product (TPP, TPP_INV, SPP,
+        SPP_INV) or a measurement record (CNOT, CNOT_INV, CZ, CZ_INV, CY).  Any other gate given
+        text raises the TypeError of a qudit index that is not an integer, as it always has.
+        """
+        if type(gate_name) is not str:
+            return False
+        name_upper = gate_name.upper()
+        primary = self.gate_data.aliasMap.get(name_upper, name_upper)
+        return primary in PAULI_PRODUCT_GATES or primary in FEEDBACK_PAULIS or name_upper in FEEDBACK_PAULIS
+
+    def _add_text_gate(self, gate_name: str, control, target, kwargs: dict) -> None:
+        """
+        Adds a gate whose control or target is given as text: a Pauli product of TPP, TPP_INV, SPP
+        or SPP_INV (add_gate('TPP', 'X0*Y1'), or a list of products, one gate each), or a
+        measurement record rec[k] that controls a Pauli (add_gate('CNOT', 'rec[-1]', 3)).
+
+        A record control makes a FEEDBACK gate on the target qudit: CNOT (alias CX) applies X^m,
+        CNOT_INV X^-m, CZ Z^m, CZ_INV Z^-m and CY the Weyl operator Y^m, with m the recorded value in
+        Z_q.  CZ and CZ_INV take the record on either side.  Records and qudits pair up as the
+        qudits of a two-qudit gate do: one with each entry of a list, or two lists in order.
+
+        Raises:
+            ValueError: For text that is neither, a record on the wrong side, a gate that takes no
+                record, or a mix of records and qudits on one side.
+        """
+        name_upper = gate_name.upper() if type(gate_name) is str else gate_name
+        primary = self.gate_data.aliasMap.get(name_upper, name_upper)
+        if primary in PAULI_PRODUCT_GATES:
+            if target is not None or "pauli" in kwargs:
+                raise ValueError(f"{primary} takes one Pauli product: add_gate('{primary}', 'X0*Y1*Z2').")
+            products = [control] if type(control) is str else list(control)
+            if not products or any(type(p) is not str for p in products):
+                raise ValueError(f"{primary} takes Pauli products as text, such as 'X0*Y1*Z2', not {control!r}.")
+            for product in products:
+                self.add_gate(gate_name, pauli=product, **kwargs)
+            return
+
+        def side(value, what):
+            # (records, qudits) of one side: a list of record indices or of ints, or None.
+            if value is None:
+                return None, None
+            items = [value] if type(value) is str or not isinstance(value, (list, tuple)) else list(value)
+            if any(type(v) is str for v in items):
+                records = [_record_index(v) if type(v) is str else None for v in items]
+                if None in records:
+                    bad = next(v for v, r in zip(items, records) if r is None)
+                    if type(bad) is str:
+                        raise TypeError(f"{primary} {what} {bad!r} is neither a qudit index nor a measurement record "
+                                        "rec[k] such as rec[-1].")
+                    raise ValueError(f"{primary} {what} {bad!r}: records and qudits cannot be mixed on one side.")
+                return records, None
+            return None, value
+
+        control_records, control_qudits = side(control, "control")
+        target_records, target_qudits = side(target, "target")
+        if primary not in FEEDBACK_PAULIS and name_upper not in FEEDBACK_PAULIS:
+            raise ValueError(f"{primary} takes qudit indices, not {control if control_records or control_qudits is None else target!r}. "
+                             "A measurement record controls CNOT, CNOT_INV, CZ, CZ_INV and CY only "
+                             "(add_gate('CNOT', 'rec[-1]', 3)), and text names the Pauli product of TPP and SPP.")
+        pauli_gate = primary if primary in FEEDBACK_PAULIS else name_upper
+        if kwargs:
+            raise ValueError(f"{pauli_gate} with a measurement record takes no parameters, not {sorted(kwargs)}.")
+        if control_records is not None and target_records is not None:
+            raise ValueError(f"{pauli_gate} takes one measurement record and one qudit, not two records.")
+        if target_records is not None:
+            if pauli_gate not in ("CZ", "CZ_INV"):
+                raise ValueError(f"{pauli_gate} takes its measurement record as the control: "
+                                 f"add_gate('{pauli_gate}', 'rec[-1]', qudit).")
+            records, qudits = target_records, control_qudits
+        else:
+            records, qudits = control_records, target_qudits
+        if qudits is None:
+            raise ValueError(f"{pauli_gate} with a measurement record needs the qudit it acts on: "
+                             f"add_gate('{pauli_gate}', 'rec[-1]', qudit).")
+        qudits = _qudit_list(qudits, "target")
+        if len(records) == 1:
+            records = records * len(qudits)
+        elif len(qudits) == 1:
+            qudits = qudits * len(records)
+        elif len(records) != len(qudits):
+            raise ValueError("Invalid combination of control and target qubits")
+        pauli = FEEDBACK_PAULI_NAMES[pauli_gate]
+        start = 0
+        while start < len(records):
+            end = start + 1
+            while end < len(records) and records[end] == records[start]:
+                end += 1
+            self.add_gate("FEEDBACK", qudits[start:end], rec=records[start], pauli=pauli)
+            start = end
+
     @contextmanager
     def building(self):
         """
@@ -1113,6 +1386,13 @@ class Circuit:
         """
         if _append_known(self, gate_name, control, target, kwargs):
             return
+        if ((type(control) is str or type(target) is str
+                or (type(control) is list and any(type(c) is str for c in control))
+                or (type(target) is list and any(type(t) is str for t in target)))
+                and self._takes_text(gate_name)):
+            # A measurement record or a Pauli product: add_gate makes these gates.
+            self.add_gate(gate_name, control, target, **kwargs)
+            return
         fields = self.__dict__
         operations = fields.get("operations")
         controls = _bulk_qudit_list(control, "control")
@@ -1147,6 +1427,10 @@ class Circuit:
             before = tuple(kwargs.items())
 
         name_upper = gate_name.upper()
+        if gate_data.aliasMap.get(name_upper, name_upper) == "CCZ" and controls is not None:
+            # One gate per group of three qudits, each with its own parameters (see add_gate).
+            self.add_gate(gate_name, controls, targets, **kwargs)
+            return
         if gate_data.aliasMap.get(name_upper, name_upper) not in gate_data.gateMap:
             # An unknown gate.  add_gate reports a pairing or repeated-qudit error before it
             # reports the name, and adds nothing when there are no qudits, so it decides.

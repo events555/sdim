@@ -16,6 +16,57 @@ shepherd runs such circuits as tasks (see [Circuits with T gates](shepherd.md#ci
 
 `T` and `T_INV` (alias `T_DAG`) are diagonal: `T = diag(1, xi, xi^-1)` with `xi = exp(2 pi i / 9)` at q = 3, and `T = diag(w^(k^3 / 6))` with `w = exp(2 pi i / q)` and 1/6 taken mod q for q >= 5. So T**3 = Z at q = 3 and T**q = 1 for q >= 5. For q >= 5 this is the third-level gate of Howard and Vala (Phys. Rev. A 86, 022316, equation (24)) with gamma' = 1, up to a diagonal Clifford and a global phase. At q = 3 it is their example (0, 1, 8) of equation (28), in units of 2 pi / 9. The other form found for qutrits, `diag(xi, 1, xi^-1)`, is `X T^dag X^dag`. `sdim.gatedata.t_phase_exponent` gives the phases as exact integers. `circuit_io` reads and writes T gates, and `circuit_to_cirq_circuit` exports them to Cirq.
 
+## Gates beyond T
+
+sdim has the gates of xtim beyond `T` at every prime q, q = 2 included. They are defined in section 16.2 of [`sdim/tableau/MAGIC.md`](https://github.com/events555/sdim/blob/main/sdim/tableau/MAGIC.md), and each one reduces to xtim's gate at q = 2. Here `P` is sdim's phase gate, `diag(w^(k (k - 1) / 2))` at odd q and `S = diag(1, i)` at q = 2, and a Pauli product is in Weyl form, `W(x, z) = w^(x z / 2) X^x Z^z` (`i^(x z) X^x Z^z` at q = 2, so `Y = i X Z`).
+
+| Gate | Definition | `add_gate` | Circuit file |
+|---|---|---|---|
+| `T`, `T_INV` (alias `T_DAG`) | the qudit T gate, and `diag(1, exp(i pi / 4))` at q = 2 | `add_gate("T", q)` | `T 0` |
+| `CS`, `CS_INV` (alias `CS_DAG`) | `CS |j, k> = |j> P^j |k>`: `diag(1, 1, 1, i)` at q = 2 | `add_gate("CS", c, t)` | `CS 0 1` |
+| `CCZ` | `CCZ |a, b, c> = w^(a b c) |a, b, c>` | `add_gate("CCZ", [a, b, c])`, 3 k qudits for k gates, or `qudits=(a, b, c)` | `CCZ 0 1 2` |
+| `CH` | `T_Y CZ T_Y^-1` with `T_Y` the T gate about `Y = W(1, 1)` on the target: the controlled Hadamard at q = 2 | `add_gate("CH", c, t)` | `CH 0 1` |
+| `TPP`, `TPP_INV` (alias `TPP_DAG`) | the T gate about a Pauli product P: `sum_j t(j) Pi_j` with `Pi_j` the projector on `P = w^j`. `TPP Z0` is `T 0` | `add_gate("TPP", "X0*Y1*Z2")` or `pauli=` | `TPP X0*Y1*Z2` |
+| `SPP`, `SPP_INV` (alias `SPP_DAG`) | the P gate about a Pauli product, a Clifford gate: Stim's `SPP` at q = 2 | `add_gate("SPP", "X0*Z1")` | `SPP X0*Z1` |
+| Pauli controlled by a record (`FEEDBACK`) | `X^m` on q for `CNOT`, `X^-m` for `CNOT_INV`, `Z^m` for `CZ`, `Z^-m` for `CZ_INV`, `W(1, 1)^m` for `CY`, with m the recorded value | `add_gate("CNOT", "rec[-1]", q)` | `CNOT rec[-1] 3` |
+
+A Pauli product is written as Stim writes the targets of `SPP`: factors joined by `*`, each `X`, `Y` or `Z`, the qudit, and an optional power, such as `X0^2*Z3^-1`. A power is taken mod q. A qudit takes one factor, except that at odd q it may take one `X` and one `Z` factor (`X0*Z0^2` is the label (1, 2) on qudit 0). At q = 2 a `!` before a factor negates the product, as in Stim. `sdim.gatedata.parse_pauli_product` reads a product, and the gate stores its canonical text in `params["pauli"]`. A record `rec[k]` counts from the first record for k >= 0 and back from the gate for k < 0, as in a `DETECTOR` expression.
+
+```python
+from sdim import Circuit
+
+circuit = Circuit(3, 5)
+circuit.add_gate("H", [0, 1, 2])
+circuit.add_gate("CCZ", [0, 1, 2])
+circuit.add_gate("CS", 0, 1)
+circuit.add_gate("TPP", "X0*Y1*Z2^-1")
+circuit.add_gate("M", 0)
+circuit.add_gate("CNOT", "rec[-1]", 2)           # X^m on qudit 2, m the outcome of M 0
+print(circuit.operations[-1].params)             # {'rec': -1, 'pauli': 'X'}
+```
+
+`sdim.unitary` has their matrices (`generate_cs_matrix`, `generate_ccz_matrix`, `generate_ch_matrix`, `generate_pauli_rotation_matrix`), `circuit_to_cirq_circuit` exports all but the Paulis controlled by records, and `str(Circuit)` writes the qudits of `CCZ`, `TPP` and `SPP` and the record of a Pauli controlled by one. The stabilizer simulators and `sdim.dem` refuse every one of them, `SPP` and the Paulis controlled by records included, and point to `sdim.magic`.
+
+`sdim.magic` runs `CS`, `CS_INV`, `CCZ`, `CH`, `TPP`, `TPP_INV`, `SPP` and `SPP_INV` as products of sdim Clifford gates and weighted T gates on single qudits (`sdim/_magic_gates.py`, section 16.3 of `MAGIC.md`), so a circuit with them is accepted under the same two conditions as a circuit with T gates. A rotation `T^w` of weight w is stored with its axis: `MagicAnalysis.axis_sign` holds w as a signed residue (mod 9 at q = 3, mod q otherwise), so `T` and `T_INV` keep +1 and -1, and the text form of `MagicDetectorErrorModel` writes an axis of another weight as `T^<w>` (format qxdem v3). `CCZ` is seven rotations of weight +-1 (+-2 at q = 3) on the sums of its qudits, and `CS` three rotations of weight +-1/2 and -1 (1, 1 and -2 at q = 3):
+
+```python
+from sdim import Circuit
+from sdim.magic import analyze
+
+circuit = Circuit(2, 5)
+circuit.add_gate("H", [0, 1])
+circuit.add_gate("CS", 0, 1)
+circuit.add_gate("CS_INV", 0, 1)
+circuit.add_gate("H_INV", [0, 1])
+circuit.add_gate("M", [0, 1])
+circuit.add_gate("DETECTOR", expr="rec[0]")
+circuit.add_gate("DETECTOR", expr="rec[1]")
+analysis = analyze(circuit)
+print(analysis.axis_sign.tolist())               # [-2, -2, -1, 1, 2, 2]: 1/2 = 3 = -2 mod 5
+```
+
+`OUTPUT_QUBITS` (`add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 1])`) and `DECISION` (`add_gate("DECISION", index=0, rec=-1)`) are annotations that every simulator skips, like `TICK`.
+
 ## Which circuits are accepted
 
 A circuit is accepted when all of the following hold:
@@ -34,9 +85,10 @@ Every refusal is a `ValueError` (`MagicCircuitError` is a subclass whose message
 
 | Where | Refused | Error |
 |---|---|---|
-| `Circuit.add_gate`, circuit files | `T` or `T_INV` at q = 2 or at composite q: sdim has no T gate there | `ValueError` |
-| `Program` (tableau and Pauli frame simulators), `sdim.dem`, `sdim.dem_legacy` | any circuit with `T` or `T_INV`, before any other work. The message names the gate and its instruction and points to `sdim.magic` | `ValueError` |
-| `sdim.magic` | q = 2 or composite q (only a circuit without T gates gets this far, since `add_gate` refuses T there), or q >= 2**31 (not reachable through `Circuit`, which refuses that dimension first) | `MagicCircuitError` `UNSUPPORTED_DIMENSION` |
+| `Circuit.add_gate`, circuit files | `T`, `T_INV` or any gate of [Gates beyond T](#gates-beyond-t) at composite q: sdim has no T gate there | `ValueError` |
+| `Program` (tableau and Pauli frame simulators), `sdim.dem`, `sdim.dem_legacy` | any circuit with `T`, `T_INV` or a gate of [Gates beyond T](#gates-beyond-t), `SPP` and the Paulis controlled by records included, before any other work. The message names the gate and its instruction and points to `sdim.magic` | `ValueError` |
+| `sdim.magic` | q = 2 (the qubit law is not in `sdim.magic` yet) or composite q (only a circuit without T gates gets this far, since `add_gate` refuses T there), or q >= 2**31 (not reachable through `Circuit`, which refuses that dimension first) | `MagicCircuitError` `UNSUPPORTED_DIMENSION` |
+| `sdim.magic` | a Pauli controlled by a measurement record (`CNOT rec[-1] q` and the like, `FEEDBACK`). `err.gates` holds its instruction index | `MagicCircuitError` `UNSUPPORTED_GATE` |
 | `sdim.magic` | two T gates whose axes do not commute. The message names both gates, and `err.gates` holds their instruction indices. Gates that multiply to a Clifford are not merged first, so `T; H; T; T_INV` on one qudit at q = 5 and `T; H; T; T; T` at q = 3 are refused although their last gates cancel or make `Z`; merge such gates by hand | `MagicCircuitError` `NONCOMMUTING_T_GATES` |
 | `sdim.magic` | detectors or observables that are random without noise. The message names them (`D0`, `L1`, ...), and `err.targets` holds every one | `MagicCircuitError` `NONDETERMINISTIC_DETECTOR` |
 | `sdim.magic.model`, `to_dem`, `compile_sampler` | a noise gate that `sdim.dem` refuses, for example a `pauli_probs` channel of class keys with no exact split into independent mechanisms (`analyze` also refuses an `N2` on one qudit twice) | `ValueError` |
@@ -64,7 +116,7 @@ except MagicCircuitError as err:
     print(err.code, err.gates)               # NONCOMMUTING_T_GATES (0, 2)
 ```
 
-Not covered, so not offered: q = 2 (xtim simulates qubits), the gates CS and CCZ, and Paulis controlled by measurement results. shepherd samples tasks with T gates in dense batches, since the exact sampler has no sparse output.
+Not covered, so not offered: the law at q = 2 (sdim has the qubit gates of [Gates beyond T](#gates-beyond-t), but `sdim.magic` refuses q = 2) and Paulis controlled by measurement results in `sdim.magic`. shepherd samples tasks with T gates in dense batches, since the exact sampler has no sparse output.
 
 ## The analysis
 

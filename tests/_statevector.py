@@ -9,7 +9,10 @@ branches are explored depth first, so memory holds one statevector per level of 
 
 What it supports:
     - every gate sdim has: I, X, X_INV, Z, Z_INV, H, H_INV, P, P_INV, CNOT, CNOT_INV, CZ, CZ_INV,
-      SWAP, MUL (with a= or scalar=), and the non-Clifford T and T_INV;
+      SWAP, MUL (with a= or scalar=), the non-Clifford T, T_INV, CS, CS_INV, CCZ, CH, TPP and
+      TPP_INV, and SPP and SPP_INV (at q = 2 too);
+    - FEEDBACK, a Pauli controlled by a measurement record (CNOT rec[-1] q and the like): each
+      branch knows its record, so it applies the Pauli to the power of the recorded value;
     - mid-circuit M, M_X and RESET, with sdim's semantics: M records the Z outcome; M_X applies
       H_INV, records the Z outcome and applies H, so the qudit is left in the matching X
       eigenstate; RESET measures Z without a record and moves the outcome back to |0>;
@@ -23,7 +26,7 @@ What it supports:
 
 The gate matrices below are written out here and do not come from sdim.  The answers depend only on
 the Circuit container (gate names, qudits and parameters), not on sdim's tableau, frame simulator or
-detector code.  Prime dimensions only (q = 2 included, without T).
+detector code.  Prime dimensions only (q = 2 included).
 
 This is a small-q test tool and is dense by design: a state of n qudits holds q**n amplitudes and a
 gate matrix q**2 (two-qudit: q**4) entries, and each measurement multiplies the work by up to q.
@@ -38,6 +41,7 @@ contraction.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import re
 from collections import namedtuple
@@ -49,8 +53,11 @@ import numpy as np
 Fault = namedtuple("Fault", ["after", "qudit", "x", "z"])
 
 _ONE_QUDIT = {"I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "MUL", "T", "T_INV"}
-_TWO_QUDIT = {"CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"}
-_NO_STATE = {"TICK", "DETECTOR", "LOGICAL_OBSERVABLE"}
+_TWO_QUDIT = {"CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP", "CS", "CS_INV", "CH"}
+_PAULI_PRODUCT = {"TPP", "TPP_INV", "SPP", "SPP_INV"}
+# The Pauli (x, z) of FEEDBACK per unit of its record, in Weyl form (Y = W(1, 1)); -1 is q - 1.
+_FEEDBACK = {"X": (1, 0), "X_INV": (-1, 0), "Z": (0, 1), "Z_INV": (0, -1), "Y": (1, 1)}
+_NO_STATE = {"TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION"}
 _PRUNE = 1e-12            # outcome probabilities below this (relative to the branch) are dropped
 MAX_ENTRIES = 2 ** 22     # largest statevector or gate matrix, in complex entries (64 MiB)
 
@@ -66,19 +73,34 @@ def _is_prime(n: int) -> bool:
     return n >= 2 and all(n % p for p in range(2, int(n ** 0.5) + 1))
 
 
+def t_phases(d: int) -> np.ndarray:
+    """The diagonal of the qudit T gate (see t_matrix), as complex numbers t(k), k = 0 .. q - 1."""
+    return np.diag(t_matrix(d)).copy()
+
+
+def p_phases(d: int) -> np.ndarray:
+    """The diagonal of sdim's P: w^(k (k - 1) / 2) at odd q, (1, i) at q = 2."""
+    if d == 2:
+        return np.array([1, 1j])
+    k = np.arange(d)
+    return np.exp(2j * np.pi * ((k * (k - 1) // 2) % d) / d)
+
+
 def t_matrix(d: int) -> np.ndarray:
     """
     The qudit T gate, written out independently of sdim.unitary.
 
-    q = 3: diag(1, xi, xi^-1) with xi = exp(2 pi i / 9).  q >= 5 prime: diag(w^(k^3 * 6^-1 mod q)) with
-    w = exp(2 pi i / q).
+    q = 2: diag(1, exp(i pi / 4)).  q = 3: diag(1, xi, xi^-1) with xi = exp(2 pi i / 9).  q >= 5
+    prime: diag(w^(k^3 * 6^-1 mod q)) with w = exp(2 pi i / q).
 
     Raises:
-        ValueError: If q is not an odd prime.
+        ValueError: If q is not prime.
     """
     _check_size(d * d, f"the T matrix at d = {d}")
-    if d == 2 or not _is_prime(d):
-        raise ValueError(f"the oracle's T needs an odd prime dimension, not {d}")
+    if not _is_prime(d):
+        raise ValueError(f"the oracle's T needs a prime dimension, not {d}")
+    if d == 2:
+        return np.diag([1, np.exp(1j * np.pi / 4)]).astype(complex)
     if d == 3:
         xi = np.exp(2j * np.pi / 9)
         return np.diag([1, xi, xi ** -1]).astype(complex)
@@ -107,8 +129,8 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
         np.ndarray: The complex matrix.
 
     Raises:
-        ValueError: For an unknown gate, a MUL scalar that is not invertible mod q, T at q = 2, or a
-            matrix above MAX_ENTRIES entries.
+        ValueError: For an unknown gate, a MUL scalar that is not invertible mod q, or a matrix above
+            MAX_ENTRIES entries.
     """
     _check_size(d ** (4 if name in _TWO_QUDIT else 2), f"the {name} matrix at d = {d}")
     w = np.exp(2j * np.pi / d)
@@ -152,7 +174,86 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
         m = np.zeros((d * d, d * d), dtype=complex)
         m[b * d + a, a * d + b] = 1
         return m
+    if name in ("CS", "CS_INV"):
+        # |a, b> -> |a> P^a |b>.
+        phase = p_phases(d)[b] ** a
+        return np.diag(phase if name == "CS" else phase.conj())
+    if name == "CH":
+        # T_Y CZ T_Y^dag with T_Y the T gate about Y = W(1, 1) on the target.
+        t_y = np.kron(np.eye(d), _product_rotation("TPP", "Y0", d))
+        return t_y @ gate_matrix("CZ", d) @ t_y.conj().T
     raise ValueError(f"the statevector oracle has no matrix for gate {name}")
+
+
+def weyl(d: int, x: int, z: int) -> np.ndarray:
+    """The Weyl operator W(x, z) = w^(x z / 2) X^x Z^z (i^(x z) X^x Z^z at q = 2) on one qudit."""
+    phase = 1j ** (x * z % 4) if d == 2 else np.exp(2j * np.pi * (x * z * (d + 1) // 2 % d) / d)
+    return phase * pauli_matrix(d, x, z)
+
+
+def rotation_matrix(d: int, factors, n: int, phases, negated: bool = False) -> np.ndarray:
+    """
+    sum_j phases[j] Pi_j on n qudits, Pi_j the projector on the eigenspace w^j of the Weyl operator
+    s W(u) of the factors (qudit, x, z) (s = -1 when negated).  phases = t_phases(d) gives the T gate
+    about the product and p_phases(d) the P gate about it.
+    """
+    _check_size(d ** (2 * n), f"a rotation matrix of {n} qudits at d = {d}")
+    singles = [np.eye(d, dtype=complex) for _ in range(n)]
+    for qudit, x, z in factors:
+        singles[qudit] = singles[qudit] @ weyl(d, x % d, z % d)
+    w = np.ones((1, 1), dtype=complex)
+    for single in singles:
+        w = np.kron(w, single)
+    if negated:
+        w = -w
+    out = np.zeros_like(w)
+    power = np.eye(w.shape[0], dtype=complex)
+    powers = []
+    for _ in range(d):
+        powers.append(power)
+        power = power @ w
+    omega = np.exp(2j * np.pi / d)
+    for j in range(d):
+        projector = sum(omega ** (-j * m % d) * powers[m] for m in range(d)) / d
+        out += phases[j] * projector
+    return out
+
+
+@functools.lru_cache(maxsize=256)
+def _product_rotation(name: str, text: str, d: int) -> np.ndarray:
+    """The matrix of TPP, TPP_INV, SPP or SPP_INV about the stored product, on its own qudits in their order."""
+    factors, negated = pauli_product(text, d)
+    local = [(position, x, z) for position, (_, x, z) in enumerate(factors)]
+    phases = t_phases(d) if name.startswith("TPP") else p_phases(d)
+    u = rotation_matrix(d, local, len(local), phases, negated)
+    u = u if name in ("TPP", "SPP") else u.conj().T
+    u.flags.writeable = False
+    return u
+
+
+_FACTOR = re.compile(r"(!?)([XYZ])([0-9]+)(?:\^([+-]?[0-9]+))?")
+
+
+def pauli_product(text: str, d: int):
+    """
+    The factors (qudit, x, z) and the sign of a Pauli product as sdim stores it ("X0*Y1^2*Z2",
+    "X0*Z0^2" for the label (1, 2) on qudit 0, "!X0*Z1" negated at q = 2).
+    """
+    labels, order, negations = {}, [], 0
+    for part in text.split("*"):
+        match = _FACTOR.fullmatch(part)
+        if match is None:
+            raise ValueError(f"the oracle cannot read the factor {part!r} of {text!r}")
+        bang, letter, qudit, power = match.groups()
+        negations += bool(bang)
+        e = int(power) if power else 1
+        x, z = {"X": (e, 0), "Z": (0, e), "Y": (e, e)}[letter]
+        qudit = int(qudit)
+        if qudit not in labels:
+            order.append(qudit)
+            labels[qudit] = (0, 0)
+        labels[qudit] = ((labels[qudit][0] + x) % d, (labels[qudit][1] + z) % d)
+    return [(qudit, *labels[qudit]) for qudit in order], negations % 2 == 1
 
 
 def pauli_matrix(d: int, x: int, z: int) -> np.ndarray:
@@ -188,6 +289,13 @@ class Sim:
         d = self.d
         t = u.reshape(d, d, d, d)
         self.psi = np.moveaxis(np.tensordot(t, self.psi, axes=([2, 3], [q1, q2])), (0, 1), (q1, q2))
+
+    def many(self, u: np.ndarray, qudits) -> None:
+        """Applies the q^k x q^k matrix u to the k qudits, the first of them being the first tensor factor."""
+        d, k = self.d, len(qudits)
+        t = u.reshape((d,) * (2 * k))
+        self.psi = np.moveaxis(np.tensordot(t, self.psi, axes=(list(range(k, 2 * k)), list(qudits))),
+                               list(range(k)), list(qudits))
 
     def pauli(self, q: int, x: int, z: int) -> None:
         """Applies X^x Z^z to qudit q."""
@@ -263,8 +371,9 @@ def _steps(circuit, faults, with_noise: bool) -> list:
     """
     The circuit as a list of steps for the branch explorer, with the faults inserted.
 
-    A step is ("U1", q, u), ("U2", q1, q2, u), ("M", q), ("MX", q), ("RESET", q) or
-    ("NOISE", qudits, terms).  Gates that do not act on the state are left out.
+    A step is ("U1", q, u), ("U2", q1, q2, u), ("UK", qudits, u), ("M", q), ("MX", q), ("RESET", q),
+    ("FEEDBACK", q, record, x, z) or ("NOISE", qudits, terms).  Gates that do not act on the state are
+    left out.
     """
     d, n = circuit.dimension, circuit.num_qudits
     by_location = {}
@@ -282,9 +391,25 @@ def _steps(circuit, faults, with_noise: bool) -> list:
                 steps.append(("U1", q, pauli_matrix(d, x, z)))
 
     add_faults(-1)
+    records = 0
     for i, instruction in enumerate(circuit.operations):
         name = instruction.name
-        if name in _ONE_QUDIT:
+        if name in _PAULI_PRODUCT:
+            factors, _ = pauli_product(instruction.params["pauli"], d)
+            qudits = [_qudit(qudit, n) for qudit, _, _ in factors]
+            steps.append(("UK", qudits, _product_rotation(name, instruction.params["pauli"], d)))
+        elif name == "CCZ":
+            qudits = [_qudit(qudit, n) for qudit in instruction.params["qudits"]]
+            a, rest = np.divmod(np.arange(d ** 3), d * d)
+            b, c = np.divmod(rest, d)
+            steps.append(("UK", qudits, np.diag(np.exp(2j * np.pi * (a * b * c % d) / d))))
+        elif name == "FEEDBACK":
+            k = int(instruction.params["rec"])
+            if not -records <= k < records:
+                raise ValueError(f"FEEDBACK at instruction {i} refers to rec[{k}] with {records} records before it")
+            x, z = _FEEDBACK[instruction.params["pauli"]]
+            steps.append(("FEEDBACK", _qudit(instruction.qudit_index, n), k + records if k < 0 else k, x % d, z % d))
+        elif name in _ONE_QUDIT:
             if name != "I":
                 steps.append(("U1", _qudit(instruction.qudit_index, n), gate_matrix(name, d, instruction.params)))
         elif name in _TWO_QUDIT:
@@ -294,8 +419,10 @@ def _steps(circuit, faults, with_noise: bool) -> list:
             steps.append(("U2", q1, q2, gate_matrix(name, d)))
         elif name == "M":
             steps.append(("M", _qudit(instruction.qudit_index, n)))
+            records += 1
         elif name == "M_X":
             steps.append(("MX", _qudit(instruction.qudit_index, n)))
+            records += 1
         elif name == "RESET":
             steps.append(("RESET", _qudit(instruction.qudit_index, n)))
         elif name in ("N1", "N2"):
@@ -367,6 +494,14 @@ def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 20
                 continue
             if kind == "U2":
                 sim.two(step[3], step[1], step[2])
+                continue
+            if kind == "UK":
+                sim.many(step[2], step[1])
+                continue
+            if kind == "FEEDBACK":
+                m = record[step[2]]
+                if m:
+                    sim.one(weyl(d, step[3] * m % d, step[4] * m % d), step[1])
                 continue
             children = []
             if kind == "NOISE":
