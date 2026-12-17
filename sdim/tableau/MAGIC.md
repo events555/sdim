@@ -986,7 +986,7 @@ $A$ is built in time order as follows.
 
 1. For each factor $(\mu, x, z)$, in the order of the text, a basis change on $\mu$ that takes $\widehat W(x, z)$ to a phase times $Z_\mu$:
    - If $x = 0$, nothing, and let $e = z$.
-   - If $x \ne 0$, a shear by $m = -z/x$, which takes $\widehat W(x, z)$ to a phase times $\widehat W(x, 0)$, then `H`, which takes $\widehat W(x, 0)$ to $\widehat W(0, x)$, and let $e = x$. The shear is nothing for $m = 0$ (an `X` factor), `P` for $m = 1$ and `P_INV` for $m = -1$ (a `Y` factor, as in xtim: `S_DAG` then `H`). For any other $m$, which only odd $q$ has, let $s_m = (m+1)/2$ and $t_m = (m-1)/2$, so that $m = s_m^2 - t_m^2$, and the shear is `MUL` $s_m$, `P`, `MUL` $1/s_m$, `MUL` $t_m$, `P_INV`, `MUL` $1/t_m$. Here $\mathrm{MUL}_s^{\dagger}\,P\,\mathrm{MUL}_s = P^{s^2}Z^{(s^2-s)/2}$ is a shear by $s^2$ times a Pauli.
+   - If $x \ne 0$, a shear by $m = -z/x$, which takes $\widehat W(x, z)$ to a phase times $\widehat W(x, 0)$, then `H`, which takes $\widehat W(x, 0)$ to $\widehat W(0, x)$, and let $e = x$. The shear is nothing for $m = 0$ (an `X` factor), `P_INV` for $m = -1$ (a `Y` factor, as in xtim: `S_DAG` then `H`) and `P` for $m = 1$. At $q = 2$, where $1 = -1$, it is `P_INV`. For any other $m$, which only odd $q$ has, let $s_m = (m+1)/2$ and $t_m = (m-1)/2$, so that $m = s_m^2 - t_m^2$, and the shear is `MUL` $s_m$, `P`, `MUL` $1/s_m$, `MUL` $t_m$, `P_INV`, `MUL` $1/t_m$. Here $\mathrm{MUL}_s^{\dagger}\,P\,\mathrm{MUL}_s = P^{s^2}Z^{(s^2-s)/2}$ is a shear by $s^2$ times a Pauli.
    - If $e \ne 1$, `MUL` $e$, which takes $Z^e$ to $Z$ (odd $q$ only, since $e = 1$ at $q = 2$).
 2. `CNOT` from $\mu$ to $\nu$ for every factor after the first. It takes $Z_\mu Z_\nu$ to $Z_\nu$.
 3. At odd $q$ the product is now $\omega^{c}Z_\nu$, with $c$ the sum of the phases that the gates of item 1 add. Then $X_\nu^{c}$, which takes $\omega^cZ_\nu$ to $Z_\nu$, as `X` ($c = 1$), `X_INV` ($c = -1$), or `MUL` $1/c$, `X`, `MUL` $c$ (since $\mathrm{MUL}_c\,X\,\mathrm{MUL}_c^{\dagger} = X^c$). At $q = 2$ the gates of item 1 add no phase, since $HXH = Z$ and $S^{\dagger}YS = X$, and item 3 is empty.
@@ -1006,7 +1006,7 @@ They are the rules of the table of section 5.1 read forward. For example a facto
 
 Proof. The rules give $AQA^{\dagger} = sZ_\nu$. Property 2 gives $T_Q = T_{A^{\dagger}(sZ_\nu)A} = A^{\dagger}\,T_{sZ_\nu}\,A$, and $T_{Z_\nu} = T_\nu$. At $q = 2$, $T_{-Z} = e^{i\pi/4}\,T^{\dagger}$ by property 4. $\square$
 
-At $q = 2$ the list is gate for gate the ladder of xtim and Tsim/Clifft: `H` for an `X` factor, `S_DAG` and `H` for a `Y` factor, `CX` from each other factor to the first, `T` (`T_DAG` for a negated product), and the ladder undone. The list has at most 8 single-qudit gates per factor, one `CNOT` per factor after the first, and 3 gates for the phase, on each side. Each scalar is one modular inverse. So the cost is linear in the weight of $Q$ and does not depend on $q$.
+At $q = 2$ the list is gate for gate the ladder of xtim and Tsim/Clifft: `H` for an `X` factor, `S_DAG` and `H` for a `Y` factor, `CX` from each other factor to the first, `T` (`T_DAG` for a negated product), and the ladder undone, where `sdim._magic_gates` writes the undone `H` and `CX` as `H_INV` and `CNOT_INV`, the same gates at $q = 2$. The list has at most 8 single-qudit gates per factor, one `CNOT` per factor after the first, and 3 gates for the phase, on each side. Each scalar is one modular inverse. So the cost is linear in the weight of $Q$ and does not depend on $q$.
 
 ##### The axis of TPP
 
