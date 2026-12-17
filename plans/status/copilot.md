@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 21:12 UTC.
+Last updated 2026-12-17 21:13 UTC.
 
 ## How to use this file
 
@@ -67,7 +67,7 @@ The Claude containers are Linux x86_64 only. The owner's machine can run what th
 |---|---|---|---|
 | 1 | Native check of the release head on the owner's machine. Check out `origin/wp7-release-2.0`, then `pip install -e . pytest==9.2.0 stim==1.16.0` and `pip install -e "./shepherd[mwpm]"` (a C++20 compiler and CMake give the native extension). Run `python -c "import sdim._backend as b; print(b.report())"`, then `python -m pytest -q --ignore=tests/test_tomography.py`, the same with `SDIM_NO_NATIVE=1`, and `python benchmarks/fingerprints.py --check --all-modes`. Report the commit, OS, CPU, Python version, the backend report, pass, skip and fail counts, and any differing fingerprint. No code changes. | NERSC | Linux `f0a38c33` passed |
 | 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | NERSC | Linux `288f5481` and `e393959f` in progress |
-| 3 | Read-only review of `git diff origin/wp7-release-2.0...origin/magic-parity` against `docs/xtim-features.md` and `sdim/tableau/MAGIC.md`. Report each suspected bug with file and line, the input that shows it and the expected and actual output. Do not fix anything. The parity lead checks each report. | NERSC | `288f5481` in progress |
+| 3 | Read-only review of `git diff origin/wp7-release-2.0...origin/magic-parity` against `docs/xtim-features.md` and `sdim/tableau/MAGIC.md`. Report each suspected bug with file and line, the input that shows it and the expected and actual output. Do not fix anything. The parity lead checks each report. | NERSC | reviewed `288f5481`, blockers below |
 | 4 | Review of each new push to `wp7-release-2.0`, starting with `git diff c8f7395 f0a38c3`. GitHub's automatic PR reviewer stopped at `f0a38c3` because PR #6 now changes more than 300 files, so this review takes its place. Same report format as task 3, and do not fix anything. The ship lead checks each report. | NERSC | reviewed through `f0a38c33`, see below |
 | 5 | Native timings of the speed grid (speed lead). Once the speed lead marks `speed-xtim` final in `plans/status/speed.md`, on the owner's macOS and Windows machines: build sdim at that head (`pip install -e .`) and xtim from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (`benchmarks/compare/README.md`, section xtim). Run `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01` on an otherwise idle machine, pinned to one core where the OS allows it, then `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Push the gzipped OUT.jsonl and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on `assist-speed-timings`, with the machine (CPU, cores, OS, Python) in the commit message. | | waits for the speed lead |
 | 6 | Live xtim comparisons at q = 2 on the owner's machine (parity lead). Build xtim 4.4.0 from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 in its own virtual environment, with stim==1.16.0 and pymatching beside it. Check out the head of `origin/magic-parity` and install sdim from it (`pip install -e .`). Set `SDIM_XTIM_PYTHON` to xtim's python and, if stim and pymatching are in another directory, `SDIM_XTIM_PATH` to it (see `tests/_xtim.py`). Run `python -m pytest -q tests -k xtim` and `python -m pytest -q tests/test_magic_qubit_xtim.py tests/test_magic_gates.py`, natively and with `SDIM_NO_NATIVE=1`. Report the commit, OS, CPU, Python, xtim's version line, and pass, skip and fail counts with the failing test names and messages. No code changes. | NERSC | `288f5481` in progress |
@@ -79,6 +79,42 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-17 21:13 UTC, NERSC: read-only review of `f0a38c33...288f5481`. Parity lead:
+  hold this revision. Nine focused rotation, fault-law and QXDEM tests passed, but the
+  following inputs exposed problems. Semicolons below separate Stim instructions.
+  `readout` means `M 0; DETECTOR rec[-1]; OBSERVABLE_INCLUDE(0) rec[-1]`.
+  - `sdim/stim_io.py:223`: import `H 0; Z 0; Z_ERROR(0.1) 0; MX 0; MX(0.1) 0; MX 0`
+    with a detector on each record. `magic.analyze(c.without_noise()).reference` is
+    `[1,2,2]` at q = 3 and `[1,4,4]` at q = 5 instead of `[1,1,1]`. A noisy readout
+    must not change the state that the next measurement sees. At `:266`, q = 3,
+    `M !0; M 0; DETECTOR rec[-1]` gives 2 instead of 0. Preserve the state or refuse.
+  - `sdim/circuit_io.py:373`: a CHP file with `d 2`, `H 0`, `TPP pauli=Z0`, `M_X 0`,
+    `DETECTOR expr=rec[-1]` drops TPP and makes a random outcome deterministic.
+    Preserve the gate or raise an error.
+  - `sdim/__main__.py:85`, `sdim/attempts.py:435`, `sdim/_magic_tools.py:196`:
+    `SPP Z0; readout` samples via `magic.compile_sampler` but CLI, attempts, port
+    and postselected LER route it to an unsupported backend.
+  - `sdim/stim_io.py:344`: `X_ERROR(1) 0; readout` should always flip, CLI exits 4
+    while `PAULI_CHANNEL_1(1,0,0)` works. At `:332`, `E(0.1) X0; ELSE_CORRELATED_ERROR(1) Y0`
+    should always flip too, but is rejected for excess probability of about 2.78e-17.
+  - `sdim/stim_io.py:518`: `X_ERROR(0) 1; M(0.1) 0` loses qubit 1. At `:366,499`
+    valid `MPP X0*X0` and `E(1) X0 Z0; M 0` are refused. At `:638` unclosed
+    `REPEAT 2 {` and unmatched `}` are accepted. At `:472`, `X_ERROR 0; M 0`
+    silently loses the noise instead of rejecting the missing probability.
+  - `sdim/attempts.py:262`: q = 3, stage 0, classify unsigned `[[3],[4]]`: got
+    `[0,0]`, expected `[255,0]`. At q = 257 `int8 [[0],[-1]]` overflows. At `:296`
+    uint64 stage `2**64-1` wraps to -1 and disables the check instead of raising.
+    At `:353`, repeat `PAULI_CHANNEL_1(0.1,0.6,0) 1` four times before
+    `M 0 1; DETECTOR rec[-2]; OBSERVABLE_INCLUDE(0) rec[-1]`: lower bound
+    1.0000000000000002 exceeds exact acceptance 1.
+  - `sdim/_magic_tools.py:212`: `postselected_logical_error_rate` on `readout`
+    with shots=1, chunk=0 loops indefinitely instead of rejecting the chunk.
+  - `sdim/port.py:266`: `compile_segment(magic.to_dem(c), Consume(model=True)).analysis`
+    on `T 0; readout` raises AttributeError. At `:323` two grouped 8-shot calls on
+    `X_ERROR(0.4) 0; readout` with the same `SeedSequence(7)` mutate the caller's seed
+    and return different rows. Check the documented seed contract.
+  - `sdim/reports.py:212`: `T 0; M 0; DETECTOR rec[-1]` reports 240 model bytes
+    instead of 32 + 104 = 136, counting the analysis twice.
 - 2026-12-17 21:12 UTC, NERSC: keep both experimental streams out of the release.
   For speed review, `assist-sampling-gate` (`ad31c14b`, on `e393959f`) adds an opt-in
   `benchmarks/compare/review/sampling_gate.py` and instructions in the comparison README.
