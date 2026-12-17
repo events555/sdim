@@ -187,13 +187,16 @@ def postselected_logical_error_rate(circuit: Circuit, *, p: float | None = _DEFA
     Raises:
         ValueError: If the circuit has no observable, or `sdim.magic` refuses it.
     """
-    from .gatedata import NON_CLIFFORD_GATE_IDS
+    from .gatedata import _MAGIC_ONLY_GATE_IDS
 
     shots = int(shots)
     if shots <= 0:
         raise ValueError(f"shots must be positive, got {shots}")
+    if int(chunk) <= 0:
+        raise ValueError(f"chunk must be positive, got {chunk}")
     work = circuit if p is None else scale_noise(circuit, p, p0)
-    if any(instr.gate_id in NON_CLIFFORD_GATE_IDS for instr in work.operations):
+    # SPP and record-controlled Paulis are Clifford, but only sdim.magic samples them.
+    if any(instr.gate_id in _MAGIC_ONLY_GATE_IDS for instr in work.operations):
         from .magic import compile_sampler
 
         sampler = compile_sampler(work, seed=seed, dtype="auto")

@@ -179,3 +179,19 @@ def test_large_dimensions(d):
     assert r.errors == 0 and r.kept > 0
     dem = DetectorErrorModel.from_circuit(_repetition(d, 0.01))
     assert dem.dimension == d
+
+
+def test_spp_circuits_and_a_zero_chunk():
+    c = Circuit(1, 2)
+    c.add_gate("SPP", "Z0")
+    c.add_gate("N1", 0, noise_channel="f", prob=0.1)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[0]")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = postselected_logical_error_rate(c, p=None, shots=1000, seed=1)
+    assert r.errors == 0 and 0.8 < r.acceptance < 1
+    with pytest.raises(ValueError, match="chunk"):
+        postselected_logical_error_rate(c, p=None, shots=1, chunk=0)
+
