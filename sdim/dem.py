@@ -8155,7 +8155,7 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
     return n_terms
 
 
-@njit()
+@_kernel()
 def _odd_term_flips(runs, n_odd, kap_ptr, kap_col):
     """
     The odd terms of a q = 2 shot whose row img the offset holds once more: the vector y of
