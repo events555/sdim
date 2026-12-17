@@ -298,3 +298,48 @@ def test_windows_shard_passes_a_file_without_tests(tmp_path, log, rc, want):
     assert result.returncode == 0, result.stderr
     summary = (tmp_path / "out" / "lab" / "summary.txt").read_text()
     assert summary.startswith(f"test_x rc={want} "), summary
+
+
+def _windows_install(tmp_path, with_native_wheel):
+    """Run windows/install.sh with a stand-in wine that logs its arguments; returns (result, log)."""
+    d = tmp_path / "windows"
+    (d / "shim").mkdir(parents=True)
+    for name in ("install.sh", "winenv.sh"):
+        shutil.copy(XPLAT / "windows" / name, d / name)
+    (d / "shim" / "build_shims.sh").write_text("#!/bin/bash\nmkdir -p \"$1\"\n")
+    for name in ("_wine_ucrt_shim.py", "_wine_ucrt_perturb.py", "zz_wine_ucrt_a.pth", "ucrtbase-stubs.txt"):
+        (d / "shim" / name).write_text("")
+    win = tmp_path / "sdim-win"
+    (win / "shim").mkdir(parents=True)
+    (win / "shim" / "a.dll").write_text("")
+    (win / "whl" / "pure").mkdir(parents=True)
+    (win / "whl" / "pure" / "sdim-2.0.0-py3-none-any.whl").write_text("")
+    if with_native_wheel:
+        (win / "whl" / "win").mkdir()
+        (win / "whl" / "win" / "sdim-2.0.0-cp313-cp313-win_amd64.whl").write_text("")
+    for v in ("venv", "venv-pure"):
+        (win / "prefix" / "drive_c" / v / "Lib" / "site-packages").mkdir(parents=True)
+    bin_dir = win / "wine-0-amd64-wow64" / "bin"
+    bin_dir.mkdir(parents=True)
+    log = tmp_path / "wine.log"
+    (bin_dir / "wine").write_text(f'#!/bin/bash\necho "$*" >> "{log}"\n')
+    (bin_dir / "wine").chmod(0o755)
+    (tmp_path / "shepherd").mkdir()
+    result = _run(d / "install.sh", tmp_path, tmp_path, env={"SDIM_WIN": str(win)})
+    return result, log.read_text() if log.exists() else ""
+
+
+def test_windows_install_puts_each_wheel_in_its_venv(tmp_path):
+    result, log = _windows_install(tmp_path, with_native_wheel=True)
+    assert result.returncode == 0, result.stderr
+    installs = [line for line in log.splitlines() if "--force-reinstall" in line]
+    assert len(installs) == 2
+    assert "venv\\Scripts" in installs[0] and "win_amd64.whl" in installs[0]
+    assert "venv-pure\\Scripts" in installs[1] and "py3-none-any.whl" in installs[1]
+
+
+def test_windows_install_stops_without_the_native_wheel(tmp_path):
+    """Without the win_amd64 wheel, C:\\venv must not get the pure wheel: the native backend would go untested."""
+    result, log = _windows_install(tmp_path, with_native_wheel=False)
+    assert result.returncode != 0
+    assert "--force-reinstall" not in log, log
