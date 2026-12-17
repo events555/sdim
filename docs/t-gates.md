@@ -72,7 +72,7 @@ print(analysis.axis_sign.tolist())               # [-2, -2, -1, 1, 2, 2]: 1/2 = 
 A circuit is accepted when all of the following hold:
 
 - q is an odd prime below 2**31.
-- Its gates are sdim's Clifford gates, `T`, `T_INV`, `M`, `M_X`, `RESET`, and the noise gates `N1` and `N2` with every channel that `sdim.dem` compiles. A measured qudit can be used again, with or without a `RESET`. There is no feedback.
+- Its gates are sdim's Clifford gates, `T`, `T_INV`, `M`, `M_X`, `RESET`, and the noise gates `N1` and `N2` with every channel that `sdim.dem` compiles. A measured qudit can be used again, with or without a `RESET`. Paulis controlled by measurement records are accepted (see [Paulis controlled by measurements](#paulis-controlled-by-measurements)).
 - Its detectors and observables are linear in the measurement records, as `sdim.dem` requires.
 - The T gates commute. The axis of a `T` or `T_INV` gate is the Z of its qudit pushed forward through the later Clifford gates, and the axes of every pair of T gates must commute. When they do not, gates about one axis are merged first, as in xtim (see [Merged rotations](#merged-rotations)), and the test runs on what is left.
 - Every detector and observable is deterministic without noise. The test is on the circuit with its T gates (conditions (D1) and (D2) of section 7 of `MAGIC.md`). A detector whose noiseless value is a non-zero constant is accepted, and its samples are shifts from that value like every sdim sample. Removing the T gates and asking `sdim.dem` is not the same test: an accepted circuit can fail it.
@@ -162,6 +162,24 @@ try:
     analyze(noisy)
 except MagicCircuitError as err:
     print(err.code, err.gates, err.noise_gates)   # FAULT_BETWEEN_MERGED_GATES (3, 5) (4,)
+```
+
+## Paulis controlled by measurements
+
+`circuit.add_gate("CNOT", "rec[-1]", q)` applies `X^m` to qudit `q`, where `m` is the value of the latest record in Z_q. `CNOT_INV` applies `X^-m`, `CZ` and `CZ_INV` apply `Z^m` and `Z^-m`, and `CY` applies the Weyl operator of `(m, m)`, which is `Y = iXZ` at q = 2. The record is written as in a `DETECTOR` expression: `rec[-k]` counts back from the records before the gate and `rec[k]` with k >= 0 is record k. At q = 2 these are Stim's `CX rec[-1] q`, `CZ rec[-1] q` and `CY rec[-1] q`, as xtim reads them.
+
+`sdim.magic` follows such a Pauli exactly, with or without T gates in the circuit, and also when the Pauli reaches a T gate (section 18 of `MAGIC.md`). In the deferred form of the circuit the record is a qudit of its own and the feedback is a coherent `CNOT` or `CZ` from it, as xtim makes feedback that reaches a non-Clifford gate coherent. The backward sweep reads it as a change of which records each detector, observable and T-gate axis reads, so it costs what a two-qudit gate costs, and nothing depends on q. `Program` and `sdim.dem` refuse these gates and point to `sdim.magic`.
+
+```python
+reset = Circuit(1, 5)
+reset.add_gate("H", 0)
+reset.add_gate("M", 0)                       # a random record m
+reset.add_gate("CNOT_INV", "rec[-1]", 0)     # X^-m: back to |0>
+reset.add_gate("N1", 0, prob=0.01)
+reset.add_gate("T", 0)
+reset.add_gate("M", 0)
+reset.add_gate("DETECTOR", expr="rec[1]")
+print(analyze(reset).reference.tolist())     # [0]
 ```
 
 ## The analysis

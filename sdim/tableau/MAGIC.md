@@ -62,7 +62,7 @@ It has $\widehat W(u)\widehat W(v) = \omega^{[u,v]/2}\,\widehat W(u+v)$. So $\wi
 
 #### 1.4 Circuits and the normal form
 
-A circuit is a sequence of sdim Clifford gates, `T`, `T_INV`, `M`, `M_X` and `RESET`, with Pauli faults at any place. There is no feedback. A measured qudit can be used again, with or without a `RESET`.
+A circuit is a sequence of sdim Clifford gates, `T`, `T_INV`, `M`, `M_X` and `RESET`, with Pauli faults at any place. Paulis controlled by measurement records are added in section 18, where they become coherent gates of this normal form. A measured qudit can be used again, with or without a `RESET`.
 
 A gauge event is one of the following: the start of a qudit, a `RESET`, or a measurement record. The first two prepare a fresh $\lvert 0\rangle$. For the proofs we bring the circuit to a normal form as follows:
 
@@ -1010,6 +1010,67 @@ At $q = 2$ two gates with the same sign have $e = 2$ and give $S$, and two with 
 | Refusals after the merge, and circuits that commute as written are not merged | `test_noncommuting_after_merging_is_refused_by_name`, `test_accepted_circuits_are_not_merged` | 3, 5, 7 and the three large primes |
 
 All tests are in `tests/test_magic_merge.py`.
+
+### 18. Paulis controlled by measurement records
+
+xtim reads Stim's feedback, `CX rec[-k] q`, `CY rec[-k] q` and `CZ rec[-k] q`, which apply a Pauli to qubit `q` when record `rec[-k]` is 1. This section gives the qudit version, shows that the sweep of section 5 follows it with one change, and shows that every result of sections 2 to 17 holds for circuits with feedback, also when the Pauli of a feedback reaches a T gate. `sdim/_magic_feedback.py` reads the gates, and `_magic_kernel` follows them.
+
+#### 18.1 Definition
+
+A record-controlled Pauli (the gate `FEEDBACK`, written `CNOT rec[k] q`, `CNOT_INV`, `CZ`, `CZ_INV` or `CY`) has a label $u = (x, z) \in \mathbb{Z}_q^2$ on one qudit $\nu$: $(1, 0)$ for `CNOT`, $(-1, 0)$ for `CNOT_INV`, $(0, 1)$ for `CZ`, $(0, -1)$ for `CZ_INV` and $(1, 1)$ for `CY` (`sdim.gatedata.feedback_label`). When record $r$ has the value $m \in \mathbb{Z}_q$, it applies $\widehat W(m u)$ to $\nu$, the Weyl operator of section 1.3: $X^m$, $X^{-m}$, $Z^m$, $Z^{-m}$, and $\widehat W(m, m)$, which is $X^mZ^m$ up to a phase that depends on $m$ only.
+
+At $q = 2$, $m \in \{0, 1\}$, and the gates apply $X$, $Z$ and $iXZ = Y$ when the record is 1. These are Stim's `CX`, `CZ` and `CY` with a record as control, as xtim reads them. At odd $q$ the definition is the natural one for two reasons. A record is an element of $\mathbb{Z}_q$, and $m \mapsto \widehat W(mu)$ is a group homomorphism of $\mathbb{Z}_q$, $\widehat W(mu)\widehat W(m'u) = \widehat W((m + m')u)$ (section 1.3), so two feedbacks from records $m$ and $m'$ apply the feedback of $m + m'$, with no phase that depends on the records. And `CNOT rec[k] q` is the classical control of sdim's `CNOT`, whose coherent form takes $\lvert m\rangle\lvert j\rangle$ to $\lvert m\rangle\lvert j + m\rangle$.
+
+#### 18.2 The normal form
+
+In the normal form of section 1.4 record $r$ is a fresh qudit $f_r$, created in $\lvert 0\rangle$, set by a `CNOT` from the measured qudit at the measurement, and measured in its computational basis at the end. We replace each feedback by the coherent gate
+
+$$C_u(f_r, \nu) = \sum_{m}\lvert m\rangle\langle m\rvert_{f_r}\otimes\widehat W(mu)_\nu. \tag{18.1}$$
+
+Proposition 18.1. For every set of Pauli faults, the circuit with feedback and the circuit with the gates (18.1) give the same joint law of all records.
+
+Proof. The qudit $f_r$ is acted on only by the `CNOT` that creates its value, by gates (18.1), which are diagonal on $f_r$, and by its final measurement. Faults act on the qudits of the circuit, never on $f_r$. So the measurement of $f_r$ commutes with every operation after the `CNOT`, and we can move it to right after the `CNOT`. Then $f_r$ is in the state $\lvert m\rangle$ with $m$ the record, and (18.1) applies $\widehat W(mu)$ to $\nu$. This is the feedback.
+
+$C_u$ is a Clifford gate. With $\widehat W(mu) = \omega^{m^2xz/2}X^{mx}Z^{mz}$,
+
+$$C_u(f_r, \nu) = D_{f_r}\;\mathrm{CNOT}(f_r, \nu)^x\;\mathrm{CZ}(f_r, \nu)^z, \qquad D = \sum_m\omega^{m^2xz/2}\lvert m\rangle\langle m\rvert,$$
+
+and $D$ is the Clifford gate $S_Z(xz)$ of section 2 on $f_r$. At $q = 2$, $D = \mathrm{diag}(1, i)$ for `CY` and the identity otherwise.
+
+#### 18.3 The sweep
+
+The sweep follows the targets backward through (18.1) as follows.
+
+Proposition 18.2. Let a target have the components $(x_\nu, z_\nu)$ on $\nu$ and no $X$ component on $f_r$ right after a gate (18.1). Right before it the target has the same components on every qudit but $f_r$, the same phase, no $X$ component on $f_r$, and its $Z$ component on $f_r$ has grown by $x z_\nu - z x_\nu$.
+
+Proof. By the table of section 5.1, backward through $\mathrm{CNOT}(f_r, \nu)$ the component $z_{f_r}$ gains $z_\nu$ and $x_\nu$ loses $x_{f_r} = 0$, and backward through $\mathrm{CZ}(f_r, \nu)$ the component $z_{f_r}$ loses $x_\nu$ and $z_\nu$ loses $x_{f_r} = 0$. Neither changes a Weyl phase (section 1.3). $D$ is diagonal on $f_r$, and conjugation by it changes a Pauli with no $X$ component on $f_r$ not at all. Targets start with no $X$ component on any $f_r$, since a detector is a product of $Z$ on records and an axis is a $Z$ on a qudit of the circuit, and the only gates on $f_r$ after its creation are diagonal, so this holds at every gate (18.1).
+
+In the maps of `_magic_kernel` the $X$ map of $\nu$ holds $z_\nu$ and the $Z$ map holds $-x_\nu$, so the growth is $x$ times the $X$ map plus $z$ times the $Z$ map. The kernel keeps one map per record that some feedback reads, and adds these two terms to it at each feedback (ops `FEEDBACK_X` and `FEEDBACK_Z`, with powers $x$ and $z$). At the measurement of the record, the step backward through the `CNOT` that creates $f_r$ adds $z_{f_r}$ to the component $z$ of the measured qudit (event 1 of section 5.1, the `M` rule). This is how a detector that reads the record with coefficient $c$ gains $(0, c)$. So the sweep adds the map of the record to the targets that read the record, with the rule of `M` or `M_X`. Before the creation of $f_r$ the component $z_{f_r}$ acts on $\lvert 0\rangle$, and the sweep drops it, as it drops the $Z$ part of every target at a preparation (event 4).
+
+So a feedback is a record relabel: it changes the coefficient with which each target reads the record, by the symplectic product of the target's component on $\nu$ with the label of the feedback. This holds for detectors and observables and for the axes of T gates alike.
+
+#### 18.4 Feedback that reaches a T gate
+
+xtim rewrites a feedback into a coherent gate before deferral when its Pauli reaches a non-Clifford gate (`cpp/src/coherentize_feedback.cpp` of [2]). In the normal form of 18.2 every feedback is coherent, so nothing more is needed. The axis of a T gate after a feedback on its qudit has a $Z$ component on $f_r$ and reads the record, by Proposition 18.2. Every result of sections 2 to 17 is stated for a circuit of Clifford gates, T gates, measurements and resets in normal form, and the circuit with the gates (18.1) is such a circuit, with the records as fresh qudits measured at the end. The components on $f_r$ are $Z$ components, which commute with the $Z$ components of every other target and with every measurement of a record, so the commutation test, the determinism test and the law are those of sections 5 to 8 with the reads of Proposition 18.2. The merge of section 17 reads the components on $f_r$ as part of the label of an axis, at the measurement of the record.
+
+At $q = 2$ the rules of 18.3 are the same, with $u \in \{(1, 0), (0, 1), (1, 1)\}$ and the phases of the qubit sweep. The diagonal $D$ on $f_r$ is again invisible, since targets have no $X$ component there.
+
+#### 18.5 Cost
+
+A feedback costs what a two-qudit gate costs: the entries of the maps of its qudit, merged into the map of its record. The map of a record lives from its last feedback back to its measurement. Nothing depends on $q$: the powers are residues, and no table is indexed by a record value.
+
+`Program` and `sdim.dem` refuse `FEEDBACK` with a message that points to `sdim.magic`, which accepts a circuit with feedback and without T gates on the terms of section 8, with a model of plain shifts.
+
+#### 18.6 Tests
+
+| What | Test | Dimensions |
+|---|---|---|
+| The ops of each label, records by offset and by index, refused records | `test_read_and_splice` | 5 |
+| Proposition 18.1 and 18.2: verdicts, noiseless values and the law of every Pauli at every noise place and of random pairs, against the statevector of the circuit, which runs the feedback, and of its coherent version (18.1), on an active reset by feedback whose Pauli reaches a T gate and a feedback between two merged gates, and on the teleportation of $T\lvert+\rangle$ with $X$ and $Z$ feedback that reaches a `T_INV` | `test_feedback_laws_match_the_coherent_circuit` | 3, 5, 7 |
+| The analysis and the fault table of a circuit with feedback equal those of its coherent version | `test_feedback_equals_the_coherent_circuit_in_the_sweep` | 3, 5, 7 and the three large primes |
+| The corrections of the teleportation | `test_teleport_corrections` | 3, 5, 7 |
+
+All tests are in `tests/test_magic_feedback.py`.
 
 ### References
 
