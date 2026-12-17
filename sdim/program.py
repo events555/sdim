@@ -1151,6 +1151,9 @@ class _FrameStream:
             self.next_hit = np.zeros(self.kinds.shape[0], dtype=np.int64)
             if _chain() is None:
                 _seed_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
+            else:
+                # The chain stream keeps no generator state: rng[0] holds its seed (for sdim._native's packed_run2).
+                self.rng[0] = seed
 
     @property
     def noise(self) -> tuple:

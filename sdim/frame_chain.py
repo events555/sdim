@@ -331,23 +331,27 @@ def _below(state, n):
 
 
 @_kernel
-def _subgroup_vector(d, coords, low, aux, out):
+def _vector_size(d, coords):
+    """q**r - 1 for a subgroup mechanism on the r coordinates of coords, or 0 when it is 2**62 or more."""
+    n = np.int64(1)
+    for j in range(4):
+        if (coords >> j) & 1:
+            if n >= _ONE_DRAW // d:
+                return np.int64(0)
+            n *= d
+    return n - 1
+
+
+@_kernel
+def _subgroup_vector(d, coords, n, low, aux, out):
     """
     The exponents (x1, z1, x2, z2) of a firing of a subgroup mechanism on coords into out, with
-    `low` the 11 low bits of its skip draw, or -1 for none (see the module docstring).
+    n = _vector_size(d, coords) and `low` the 11 low bits of its skip draw, or -1 for none (see the
+    module docstring).
     """
-    r = 0
     for j in range(4):
         out[j] = 0
-        r += (coords >> j) & 1
-    n = np.int64(1)
-    big = False
-    for _ in range(r):
-        if n >= _ONE_DRAW // d:
-            big = True
-            break
-        n *= d
-    if big:
+    if n == 0:
         while True:
             nonzero = False
             for j in range(4):
@@ -358,7 +362,6 @@ def _subgroup_vector(d, coords, low, aux, out):
                         nonzero = True
             if nonzero:
                 return
-    n -= 1
     if n == 1:
         v = np.int64(0)
     elif d == 2 and low >= 0:
@@ -396,6 +399,98 @@ def _table_row(kind, d, aux, toff, tsize, table_cdf, table_exponents, out):
         out[j] = e
 
 
+@_kernel(inline="always")
+def _lane_next(st, i):
+    """The next output of generator st[i] (a row of a 2-D state array), without a view of the row."""
+    s0 = st[i, 0]
+    s1 = st[i, 1]
+    s2 = st[i, 2]
+    s3 = st[i, 3]
+    m = s1 * np.uint64(5)
+    result = ((m << np.uint64(7)) | (m >> np.uint64(57))) * np.uint64(9)
+    t = s1 << np.uint64(17)
+    s2 ^= s0
+    s3 ^= s1
+    s1 ^= s2
+    s0 ^= s3
+    s2 ^= t
+    s3 = (s3 << np.uint64(45)) | (s3 >> np.uint64(19))
+    st[i, 0] = s0
+    st[i, 1] = s1
+    st[i, 2] = s2
+    st[i, 3] = s3
+    return result
+
+
+@_kernel
+def _walk_q2(gens, aux, width, npos, g0, gate, coords, nv, lk, ev_gate, ev_shot, ev_exp, n):
+    """walk_group's walk of a geometric subgroup group at q = 2 (the same draws)."""
+    cap = ev_gate.shape[0]
+    p0 = -1
+    p1 = -1
+    p2 = -1
+    p3 = -1
+    r_count = 0
+    for j in range(4):
+        if (coords >> j) & 1:
+            if r_count == 0:
+                p0 = j
+            elif r_count == 1:
+                p1 = j
+            elif r_count == 2:
+                p2 = j
+            else:
+                p3 = j
+            r_count += 1
+    rej = np.uint64(2048) % np.uint64(nv)
+    nn = np.uint64(nv)
+    shift = -1
+    if width & (width - 1) == 0:
+        shift = 0
+        while (np.int64(1) << shift) < width:
+            shift += 1
+    x = np.int64(-1)
+    lane = 0
+    while True:
+        r = _lane_next(gens, lane)
+        lane = (lane + 1) & 3
+        limit = npos - 1 - x
+        gap = _skip(_ONE_N - ((r >> np.uint64(11)) << np.uint64(1)), lk, limit)
+        if gap >= limit:
+            break
+        x += 1 + np.int64(gap)
+        if n == cap:
+            return np.int64(-1)
+        if shift >= 0:
+            j = x >> shift
+            ev_shot[n] = x & (width - 1)
+        else:
+            j = x // width
+            ev_shot[n] = x - j * width
+        ev_gate[n] = gate[g0 + j]
+        if nv == 1:
+            v = np.int64(1)
+        else:
+            mm = (r & _LOW11) * nn
+            if (mm & _LOW11) >= rej:
+                v = np.int64(mm >> np.uint64(11)) + 1
+            else:
+                v = _rng_below(aux, nv) + 1
+        ev_exp[n, 0] = 0
+        ev_exp[n, 1] = 0
+        ev_exp[n, 2] = 0
+        ev_exp[n, 3] = 0
+        ev_exp[n, p0] = v & 1
+        if p1 >= 0:
+            ev_exp[n, p1] = (v >> 1) & 1
+        if p2 >= 0:
+            ev_exp[n, p2] = (v >> 2) & 1
+        if p3 >= 0:
+            ev_exp[n, p3] = (v >> 3) & 1
+        n += 1
+    return n
+
+
 @_kernel
 def walk_group(gens, gi, d, width, start, gate, mode, typ, coords, kind, lq, toff, tsize, coff, table_cdf,
                table_exponents, cdf_data, cdf_len, ev_gate, ev_shot, ev_exp, n):
@@ -412,7 +507,10 @@ def walk_group(gens, gi, d, width, start, gate, mode, typ, coords, kind, lq, tof
     m = mode[gi]
     t = typ[gi]
     c = coords[gi]
+    nv = _vector_size(d, c)
     aux = gens[AUX]
+    if m == _NOISE_GEOMETRIC and t == SUBGROUP and d == 2:
+        return _walk_q2(gens, aux, width, npos, g0, gate, c, nv, lq[gi], ev_gate, ev_shot, ev_exp, n)
     if m == _NOISE_GEOMETRIC:
         lk = lq[gi]
         x = np.int64(-1)
@@ -431,7 +529,7 @@ def walk_group(gens, gi, d, width, start, gate, mode, typ, coords, kind, lq, tof
             ev_gate[n] = gate[g0 + j]
             ev_shot[n] = x - j * width
             if t == SUBGROUP:
-                _subgroup_vector(d, c, np.int64(r & _LOW11), aux, ev_exp[n])
+                _subgroup_vector(d, c, nv, np.int64(r & _LOW11), aux, ev_exp[n])
             else:
                 _table_row(kind[gi], d, aux, toff[gi], tsize[gi], table_cdf, table_exponents, ev_exp[n])
             n += 1
@@ -471,7 +569,7 @@ def walk_group(gens, gi, d, width, start, gate, mode, typ, coords, kind, lq, tof
             ev_gate[n] = gate[g0 + j]
             ev_shot[n] = x - j * width
             if t == SUBGROUP:
-                _subgroup_vector(d, c, np.int64(-1), aux, ev_exp[n])
+                _subgroup_vector(d, c, nv, np.int64(-1), aux, ev_exp[n])
             else:
                 _table_row(kind[gi], d, aux, toff[gi], tsize[gi], table_cdf, table_exponents, ev_exp[n])
             n += 1
@@ -704,15 +802,21 @@ def visible_groups(groups: Groups, comp_off: np.ndarray) -> np.ndarray:
     return out
 
 
+# _SPREAD[b]: the 8 bits of b as 8 bytes of 0 and 1, little-endian.
+_SPREAD = np.array([sum(((b >> i) & 1) << (8 * i) for i in range(8)) for b in range(256)], dtype=np.uint64)
+
+
 @_kernel
 def event_run(first, last, block, shots, seed, start, gate, mode, typ, coords, kind, lq, toff, tsize, coff,
-              table_cdf, table_exponents, cdf_data, cdf_len, visible, comp_off, comp_cols, consts, n_det, n_obs,
-              det_out, obs_out, packed, cap):
+              table_cdf, table_exponents, cdf_data, cdf_len, visible, comp_off, comp_cols, n_det, n_obs, det_flip,
+              obs_flip, det_out, det64, obs_out, obs64, packed, spread, cap):
     """
     The detectors and observables of the shots first .. last - 1 of `shots` at q = 2 into rows
     0 .. last - first - 1 of det_out and obs_out (bit-packed rows when packed): every event of the
-    visible groups (walk_block) toggles the columns of its odd exponents' components, the
-    EventModel's lists comp_cols[comp_off[4 k + c]:comp_off[4 k + c + 1]] of gate k's component c.
+    visible groups (walk_block) toggles, in a block's bit rows, the columns of its odd exponents'
+    components, the EventModel's lists comp_cols[comp_off[4 k + c]:comp_off[4 k + c + 1]] of gate
+    k's component c, and the rows are then written XOR the constants' bit rows det_flip and
+    obs_flip (see _write_row; det64 and obs64 are uint64 views of uint8 outputs, or have no rows).
     """
     words = np.empty(4, dtype=np.uint64)
     gens = np.empty((PER_GROUP, 4), dtype=np.uint64)
@@ -720,8 +824,10 @@ def event_run(first, last, block, shots, seed, start, gate, mode, typ, coords, k
     ev_gate = np.empty(cap, dtype=np.int64)
     ev_shot = np.empty(cap, dtype=np.int64)
     ev_exp = np.empty((cap, 4), dtype=np.int64)
-    ncols = n_det + n_obs
-    rows = np.zeros((block, ncols), dtype=np.uint8)
+    det_bits = np.zeros((block, det_flip.shape[0]), dtype=np.uint8)
+    obs_bits = np.zeros((block, obs_flip.shape[0]), dtype=np.uint8)
+    tmp64 = np.zeros(max(det_flip.shape[0], obs_flip.shape[0]), dtype=np.uint64)
+    tmp8 = tmp64.view(np.uint8)
     col0 = np.int64(first)
     while col0 < last:
         width = min(block, shots - col0)
@@ -737,32 +843,44 @@ def event_run(first, last, block, shots, seed, start, gate, mode, typ, coords, k
             ev_exp = np.empty((cap, 4), dtype=np.int64)
         for e in range(n):
             k = ev_gate[e]
-            row = rows[ev_shot[e]]
+            s = ev_shot[e]
             for c in range(4):
                 if ev_exp[e, c] & 1:
                     for t in range(comp_off[4 * k + c], comp_off[4 * k + c + 1]):
-                        row[comp_cols[t]] ^= 1
+                        col = comp_cols[t]
+                        if col < n_det:
+                            det_bits[s, col >> 3] ^= np.uint8(1 << (col & 7))
+                        else:
+                            col -= n_det
+                            obs_bits[s, col >> 3] ^= np.uint8(1 << (col & 7))
+        r0 = col0 - first
+        nbd = det_flip.shape[0]
+        nbo = obs_flip.shape[0]
         for s in range(width):
-            r = col0 - first + s
-            row = rows[s]
+            r = r0 + s
             if packed:
-                for b in range(det_out.shape[1]):
-                    det_out[r, b] = 0
-                for c in range(n_det):
-                    if row[c] ^ consts[c]:
-                        det_out[r, c >> 3] |= 1 << (c & 7)
-                for b in range(obs_out.shape[1]):
-                    obs_out[r, b] = 0
-                for c in range(n_obs):
-                    if row[n_det + c] ^ consts[n_det + c]:
-                        obs_out[r, c >> 3] |= 1 << (c & 7)
+                for b in range(nbd):
+                    det_out[r, b] = det_bits[s, b] ^ det_flip[b]
+                    det_bits[s, b] = 0
+                for b in range(nbo):
+                    obs_out[r, b] = obs_bits[s, b] ^ obs_flip[b]
+                    obs_bits[s, b] = 0
+                continue
+            if det64.shape[0]:
+                for b in range(nbd):
+                    det64[r, b] = spread[det_bits[s, b] ^ det_flip[b]]
+                    det_bits[s, b] = 0
             else:
+                for b in range(nbd):
+                    tmp64[b] = spread[det_bits[s, b] ^ det_flip[b]]
+                    det_bits[s, b] = 0
                 for c in range(n_det):
-                    det_out[r, c] = row[c] ^ consts[c]
-                for c in range(n_obs):
-                    obs_out[r, c] = row[n_det + c] ^ consts[n_det + c]
-            for c in range(ncols):
-                row[c] = 0
+                    det_out[r, c] = tmp8[c]
+            for b in range(nbo):
+                tmp64[b] = spread[obs_bits[s, b] ^ obs_flip[b]]
+                obs_bits[s, b] = 0
+            for c in range(n_obs):
+                obs_out[r, c] = tmp8[c]
         col0 += width
 
 

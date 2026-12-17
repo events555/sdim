@@ -1190,7 +1190,11 @@ class PackedFrameShots:
         chain = _chain()
         if chain is not None:
             if count:
-                chain.run_packed(self, first, last, rec_lo, rec_hi)
+                drawer = self._chain_drawer(chain) if self.dimension == 2 else None
+                run = _backend._native()
+                run = None if drawer is None or run is None else getattr(run, "packed_run2", None)
+                if run is None or run(drawer, self, first, last, rec_lo) is None:
+                    chain.run_packed(self, first, last, rec_lo, rec_hi)
             stream.position = last
             return rec_lo, rec_hi, count
         drawer = self._drawer() if count and self.dimension == 2 else None
@@ -1252,6 +1256,35 @@ class PackedFrameShots:
                 if isinstance(memo, dict):
                     memo["_packed_draw2"] = (self.draw_fill, self.draw_arg, isa, how, drawer)
             self._native_draw = drawer
+        return drawer or None
+
+    def _chain_drawer(self, chain):
+        """sdim._native's PackedDraw2 for this layout drawing the chain stream (set_chain), kept in the
+        stream's noise memo, or None without the extension."""
+        drawer = self.__dict__.get("_native_chain_draw")
+        if drawer is not None:
+            return drawer or None
+        module = _backend._native()
+        drawer = False
+        memo = getattr(self.stream, "memo", None)
+        isa = _backend.native_isa() if module is not None else None
+        kept = memo.get("_packed_draw2_chain") if isinstance(memo, dict) else None
+        if kept is not None and kept[0] is self.draw_fill and kept[1] is self.draw_arg and kept[2] == isa:
+            drawer = kept[3]
+        elif module is not None and hasattr(module, "PackedDraw2") and hasattr(module.PackedDraw2, "set_chain"):
+            s = self.stream
+            i64, f64 = _I64, _F64
+            table_exponents = np.ascontiguousarray(np.asarray(s.table_exponents, dtype=np.int64).reshape(-1, 4))
+            drawer = module.PackedDraw2(
+                np.ascontiguousarray(self.draw_fill, dtype=np.bool_).view(np.uint8),
+                _contiguous(self.draw_arg, i64), _contiguous(s.kinds, i64), _contiguous(s.modes, i64),
+                _contiguous(s.log_q, f64), _contiguous(s.cdf_offset, i64), _contiguous(s.cdf_data, f64),
+                int(s.cdf_len), _contiguous(s.table_offset, i64), _contiguous(s.table_size, i64),
+                _contiguous(s.table_cdf, f64), table_exponents, *_draw_constants(), isa)
+            drawer.set_chain(*chain.groups_of(s).arrays)
+            if isinstance(memo, dict):
+                memo["_packed_draw2_chain"] = (self.draw_fill, self.draw_arg, isa, drawer)
+        self._native_chain_draw = drawer
         return drawer or None
 
     def _run_native(self, drawer, first, last, rec_lo, rec_hi):
