@@ -1,10 +1,11 @@
 name: Publish Python Package
 
 # The release chain. On a push to main: every job of tests.yml and wheels.yml on this commit,
-# then the version check, then the upload of the wheels and the sdist that wheels.yml built and
-# tested in this run. The upload needs every one of those jobs to pass. On a pull request into
-# main the same chain runs as a dry run, with the upload skipped, so the pull request shows
-# whether a merge would publish.
+# then the version check, then a comparison with what PyPI has for the version
+# (.github/scripts/pypi_release_state.py), then the upload of the wheels and the sdist that
+# wheels.yml built and tested in this run. The upload needs every one of those jobs to pass. On a
+# pull request into main the same chain runs as a dry run, with the upload skipped and the PyPI
+# comparison reported as a notice, so the pull request shows whether a merge would publish.
 on:
   push:
     branches: [main]
@@ -50,10 +51,10 @@ jobs:
       - name: Install Dependencies
         run: pip install twine==7.0.0 packaging==26.4
 
-      # pyproject.toml, CITATION.cff, CHANGELOG.md and the shepherd pin agree, and PyPI has no
-      # file of this version yet: a push at a version that is already published fails here.
+      # pyproject.toml, CITATION.cff, CHANGELOG.md and the shepherd pin agree. PyPI is asked
+      # below, once the files are built.
       - name: Check the Version
-        run: bash .github/scripts/bump_version.sh --check --pypi
+        run: bash .github/scripts/bump_version.sh --check
 
       - name: Download Distributions
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -76,8 +77,19 @@ jobs:
           test -f "dist/sdim-$version-py3-none-any.whl"
           twine check --strict dist/*
 
+      # What PyPI has for this version: nothing (upload everything), every file with this run's
+      # sha256 (nothing to upload), some of them (resume the upload) or a file with another sha256
+      # (fail: the version must be bumped). On a pull request it only reports, with a notice,
+      # what a merge would do.
+      - name: Compare with PyPI
+        id: pypi
+        env:
+          MODE: ${{ github.event_name == 'push' && 'push' || 'pr' }}
+        run: python .github/scripts/pypi_release_state.py --mode "$MODE" dist
+
+      # --skip-existing: after a partial upload, a re-run of this job uploads only the rest.
       - name: Publish to PyPI
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pypi.outputs.upload == 'true'
         env:
           TWINE_PASSWORD: ${{ secrets.OIDC_TOKEN }}
         run: |

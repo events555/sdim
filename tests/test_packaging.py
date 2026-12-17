@@ -146,13 +146,31 @@ def test_actions_images_and_tools_are_pinned():
                     assert re.fullmatch(r"[\w.-]+==[\w.]+", word), (name, command)
     with open(os.path.join(REPO, ".github", "dependabot.yml"), encoding="utf-8") as f:
         assert re.search(r'package-ecosystem: "?github-actions"?', f.read())
+    # What cibuildwheel installs to test the wheels, for every platform and override.
+    with open(os.path.join(REPO, "pyproject.toml"), "rb") as f:
+        cibw = tomllib.load(f)["tool"]["cibuildwheel"]
+    tables = [cibw] + [cibw[p] for p in ("linux", "macos", "windows") if p in cibw] + cibw.get("overrides", [])
+    requires = [r for table in tables for r in table.get("test-requires", [])]
+    assert requires and all(re.fullmatch(r"[\w.-]+==[\w.]+", r) for r in requires), requires
 
 
 def test_publish_checks_the_version_before_uploading():
-    """A push to main at a version PyPI already has fails before anything is uploaded."""
-    publish = _workflow_jobs("publish.yml")["publish"]
-    check = publish.index("bash .github/scripts/bump_version.sh --check --pypi")
-    assert check < publish.index("twine upload")
+    """The version check blocks, then the comparison with PyPI decides whether a push to main
+    uploads, and the upload resumes a partial one with --skip-existing."""
+    steps = _steps(_workflow_jobs("publish.yml")["publish"])
+    at = {key: next(i for i, s in enumerate(steps) if key in s)
+          for key in ("bash .github/scripts/bump_version.sh --check\n", "pypi_release_state.py",
+                      "actions/download-artifact@", "twine upload")}
+    order = sorted(at, key=at.get)
+    assert order.index("bash .github/scripts/bump_version.sh --check\n") < order.index("twine upload")
+    assert at["actions/download-artifact@"] < at["pypi_release_state.py"] < at["twine upload"]
+    compare = steps[at["pypi_release_state.py"]]
+    assert "id: pypi" in compare and "if:" not in compare
+    assert "--mode \"$MODE\" dist" in compare
+    assert "MODE: ${{ github.event_name == 'push' && 'push' || 'pr' }}" in compare
+    upload = steps[at["twine upload"]]
+    assert "steps.pypi.outputs.upload == 'true'" in upload and "--skip-existing" in upload
+    assert "--pypi" not in _workflow("publish.yml")
 
 
 @pytest.mark.parametrize("name", ["publish.yml", "publish_test.yml"])
@@ -181,7 +199,7 @@ def test_publish_runs_as_a_dry_run_on_pull_requests_into_main():
     steps = _steps(_workflow_jobs("publish.yml")["publish"])
     uploads = [s for s in steps if "twine upload" in s]
     assert len(uploads) == 1
-    assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in uploads[0]
+    assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && " in uploads[0]
     assert all("if:" not in s for s in steps if "twine upload" not in s)
 
 
