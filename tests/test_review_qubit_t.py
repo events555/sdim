@@ -21,6 +21,13 @@ Each of the other tests fails on a change of the code that the other q = 2 tests
    the phase x z of an axis at a preparation.
    `test_reference_value_with_a_lifted_x_of_two_at_a_record`: dropping the M record phase of a detector.
 
+5. Section 19.13. `test_record_controlled_paulis_read_at_an_x_record`: dropping the phase -z_f z_nu
+   with which the slot of a record is read at an M_X record (the M_X branch of the slot read in
+   `sdim._magic_qubit._qubit_kernel`, which tests/test_magic_qubit.py does not reach, since its
+   feedback ops all follow an M). `test_diag_ops_keep_the_law_of_phase_axis`: the op P^a Z^b with
+   z <- z + a x in place of z <- z - a x, which the circuits of `test_diag_ops_are_the_gates_they_lift`
+   do not tell apart.
+
 The statevector test of CS, CCZ, CH and TPP runs at q = 2 in tests/test_magic_gates.py.
 """
 from __future__ import annotations
@@ -28,6 +35,7 @@ from __future__ import annotations
 import itertools
 import time
 
+import numpy as np
 import pytest
 
 from sdim import magic
@@ -205,3 +213,122 @@ def test_reference_value_with_a_lifted_x_of_two_at_a_record():
     assert _dense_verdicts(circ) == [(True, 0)]
     assert mq.determinism(mq.analyze(circ), 0) == (True, 0)
 
+
+
+# ------------------------------------------------------------------------------ 5. section 19.13
+class _XRecordFeedbackSweep(magic._Sweep):
+    """
+    `sdim.magic._Sweep` in which M_X a; H a; CNOT (or CZ) a b; H a becomes M_X a, with a record slot of
+    its own, then X^m (`_FEEDBACK_X`) or Z^m (`_FEEDBACK_Z`) on b controlled by that record. The two H
+    become identities (op 0). After M_X the qubit a is the X eigenstate of value m, H turns it into
+    |m>, the CNOT (CZ) applies X^m (Z^m) to b, and H turns a back.
+    """
+
+    replaced = 0
+
+    def __init__(self, circuit):
+        super().__init__(circuit)
+        gid, qa, qb = self.gid.copy(), self.qa.copy(), self.qb.copy()
+        slot = 0
+        for i in range(len(gid) - 3):
+            if (gid[i] == 15 and gid[i + 1] == 5 and gid[i + 2] in (9, 11) and gid[i + 3] == 5
+                    and qa[i] == qa[i + 1] == qa[i + 2] == qa[i + 3]):
+                assert qb[i] < 0
+                gid[i + 1] = gid[i + 3] = 0
+                gid[i + 2] = magic._FEEDBACK_X if gid[i + 2] == 9 else magic._FEEDBACK_Z
+                qa[i + 2], qb[i + 2], qb[i] = qb[i + 2], slot, slot
+                slot += 1
+        self.gid, self.qa, self.qb = gid, qa, qb
+        _XRecordFeedbackSweep.replaced += slot
+
+
+def _x_record_feedback_circuits(seed: int, count: int, gate: str) -> list:
+    """Random circuits with M_X a; H a; `gate` a b; H a inserted, with their deterministic parities as detectors."""
+    from .test_magic_qubit_theory import _deterministic_parities, _random_ops
+    rng = np.random.default_rng(seed)
+    out = []
+    while len(out) < count:
+        n = int(rng.integers(2, 4))
+        ops = _random_ops(rng, n, int(rng.integers(5, 12)))
+        a, b = (int(v) for v in rng.choice(n, size=2, replace=False))
+        at = int(rng.integers(1, len(ops) - n + 1))
+        ops = ops[:at] + [("M_X", a), ("H", a), (gate, a, b), ("H", a)] + ops[at:]
+        records = sum(1 for op in ops if op[0] in ("M", "M_X"))
+        if records > 8:
+            continue
+        probe = Circuit(2, n, ops, [{r: 1} for r in range(records)], name="probe")
+        if mq.analyze(probe).clashes:
+            continue
+        basis = _deterministic_parities(mq.dense_law(probe), records)
+        if basis:
+            out.append(Circuit(2, n, ops, [{r: 1 for r in s} for s in basis],
+                               name=f"x_record_feedback({gate}, {seed}, {len(out)})"))
+    return out
+
+
+@pytest.mark.parametrize("gate, seed", [("CNOT", 7), ("CNOT", 9), ("CZ", 24), ("CZ", 31)])
+def test_record_controlled_paulis_read_at_an_x_record(gate, seed, monkeypatch):
+    """
+    The slot of a record read at an M_X record (section 19.13): the noiseless values and the law of
+    every unit fault and of random sets of faults against the statevector of the circuit as written.
+    A fault on qubit a between the M_X and the second H tells the two forms apart and is left out.
+    Each parameter set has a circuit whose value is wrong without the phase -z_f z_nu.
+    """
+    from .test_magic_model import fault_totals, noisy, oracle_points, points, unit_rows
+    from .test_magic_qubit import _xor
+    monkeypatch.setattr(magic, "_Sweep", _XRecordFeedbackSweep)
+    rng = np.random.default_rng(seed)
+    for circ in _x_record_feedback_circuits(seed, 6, gate):
+        window = {(i + k, op[1]) for i, op in enumerate(circ.ops[:-3]) for k in range(3)
+                  if op[0] == "M_X" and circ.ops[i + 1] == ("H", op[1]) and circ.ops[i + 3] == ("H", op[1])
+                  and circ.ops[i + 2][0] in ("CNOT", "CZ") and circ.ops[i + 2][1] == op[1]}
+        circuit, place = noisy(circ, everywhere=True)
+        before = _XRecordFeedbackSweep.replaced
+        model = magic.model(circuit, merge=False)
+        assert _XRecordFeedbackSweep.replaced > before
+        law = sv.detector_law(circuit, with_noise=False, reference="zero")
+        values = [int(np.argmax(law.sum(axis=tuple(i for i in range(law.ndim) if i != j))))
+                  for j in range(len(circ.detectors))]
+        assert model.analysis.reference.tolist() == values, circ.name
+        rows = unit_rows(model)
+        an = model.analysis
+        singles = [[(g, ((int(model.noise_qudits[g, 0]), x, z),))] for g in range(len(model.noise_code))
+                   for x, z in ((1, 0), (0, 1), (1, 1)) if (place[g], int(model.noise_qudits[g, 0])) not in window]
+        sets = singles + [[singles[i][0] for i in rng.choice(len(singles), size=k, replace=False)]
+                          for k in (2, 3) for _ in range(6)]
+        for faults in sets:
+            F, T = {}, {}
+            for g, pauli in faults:
+                f, t = fault_totals(model, rows, g, pauli)
+                F, T = _xor(F, f), _xor(T, t)
+            assert points(model, an.law(F, T)) == oracle_points(circuit, model, faults), (circ.name, faults)
+
+
+def test_diag_ops_keep_the_law_of_phase_axis(monkeypatch):
+    """
+    `test_diag_ops_are_the_gates_they_lift` on phase_axis(2), whose P and P_INV gates meet targets with
+    an odd X part, so the sign of a in z <- z - a x matters: every P, P_INV and Z written as P^a Z^b
+    keeps the noiseless values and the law of every unit fault and of random pairs.
+    """
+    from .test_magic_model import fault_totals, noisy, points, unit_rows
+    from .test_magic_qubit import _DiagSweep, _xor
+    monkeypatch.setattr(_DiagSweep, "rng", np.random.default_rng(0))
+    circuit, _ = noisy(mc.phase_axis(2), everywhere=True)
+    plain = magic.model(circuit, merge=False)
+    monkeypatch.setattr(magic, "_Sweep", _DiagSweep)
+    model = magic.model(circuit, merge=False)
+    assert model.analysis.reference.tolist() == plain.analysis.reference.tolist()
+    rows, plain_rows = unit_rows(model), unit_rows(plain)
+    singles = [[(g, ((int(model.noise_qudits[g, 0]), x, z),))] for g in range(len(model.noise_code))
+               for x, z in ((1, 0), (0, 1), (1, 1))]
+    rng = np.random.default_rng(1)
+    sets = singles + [[singles[i][0] for i in rng.choice(len(singles), size=2, replace=False)] for _ in range(20)]
+    for faults in sets:
+        laws = []
+        for m, r in ((model, rows), (plain, plain_rows)):
+            F, T = {}, {}
+            for g, pauli in faults:
+                f, t = fault_totals(m, r, g, pauli)
+                F, T = _xor(F, f), _xor(T, t)
+            laws.append(points(m, m.analysis.law(F, T)))
+        assert laws[0] == laws[1], faults
