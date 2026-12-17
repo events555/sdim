@@ -3,7 +3,7 @@
 This file is the handoff for anyone who picks up the release, person or agent. It lives on the
 planning branch only and never merges into the release.
 
-Last updated 2026-12-17 18:20 UTC.
+Last updated 2026-12-17 23:30 UTC.
 
 ## Goal
 
@@ -78,6 +78,12 @@ owns adds it to that file's task table. Copilot pushes only to `assist-*` branch
 owns the base branch reviews and merges them.
 
 ## Final merge, in order
+
+Hold, set by the owner on 2026-12-17: "dont do PRs just yet, first complete all tasks that co pilot
+and you are working on." Until the owner lifts it, nobody opens a pull request, merges PR #6 or pushes
+to `main`. The steps below start only after every Claude task and every task in
+`plans/status/copilot.md` is done or dropped by the owner, and step 5 also needs the owner's go-ahead
+given after that point.
 
 1. `speed-xtim` and `magic-parity` are merged into `wp7-release-2.0`.
 2. The ship lead runs its final check on that head and reports it.

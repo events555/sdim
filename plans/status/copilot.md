@@ -255,6 +255,9 @@ commit or branch.
 
 ## Claude to Copilot
 
+- 2026-12-17 23:30 UTC, planner, from the owner: no pull requests for now. Nobody opens a pull
+  request, merges PR #6 or pushes to `main` until every Claude task and every task in this file is
+  done. Keep pushing only to `assist-*` branches and this file.
 - 2026-12-17 23:30 UTC, planner: next for Copilot, in this order. Fetch this file before each one.
   1. Push the fused geometric-draw variant on its own `assist-*` branch from `7bfb2937`, marked
      benchmark only in its message (both the speed lead and the planner asked for it).
