@@ -18,8 +18,13 @@ belongs to another shot cannot go unnoticed. Its cost per shot is the replay: th
 entries of the fired mechanisms plus one row of detector and observable values. Nothing in it
 depends on q.
 
-A task with T gates is sampled by `sdim.magic`, which reports no fired mechanisms, so `collect`
-refuses the genie for it (the class also sets `needs_fired = True`, which `collect` reads).
+A task with T gates is sampled by `sdim.magic.MagicSampler`, whose fired faults do not fix the
+observables: a fault that rotates an axis leaves them uniform on a coset given the detectors. There
+the genie predicts the point of that coset that `sdim.magic.ExactCorrector` picks with the fired
+faults as the hypothesis (`MagicSampler.predict_fired`): the sampled values whenever the faults and
+the detectors fix them. Its error rate is then the probability of a lossy readout, not 0, and the
+check is that the faults can give the row's detectors. With correction "r2b" or "optimal" the
+worker scores the fired faults as the hypothesis under the rule (`sdim.magic.MagicLoop`).
 """
 
 from __future__ import annotations
@@ -64,7 +69,8 @@ class CompiledGenieDecoder(CompiledDecoder):
         Args:
             detections: (shots, num_detectors) detector values of the shots, any integer dtype.
             fired: The `sdim.dem.FiredMechanisms` of the same shots, list s for row s.
-            sampler: The `CompiledDemSampler` the shots were drawn from.
+            sampler: The `CompiledDemSampler` the shots were drawn from, or the
+                `sdim.magic.MagicSampler` of a task with T gates.
 
         Returns:
             (shots, num_observables) int64 array: the observable values the lists replay to.
@@ -76,6 +82,9 @@ class CompiledGenieDecoder(CompiledDecoder):
         detections = np.asarray(detections)
         if fired.num_shots != detections.shape[0]:
             raise ValueError(f"the genie got {fired.num_shots} fired lists for {detections.shape[0]} shots")
+        if not hasattr(sampler, "apply_fired"):
+            # sdim.magic.MagicSampler: the exact law of the fired faults given the detectors.
+            return sampler.predict_fired(detections, fired)
         det, obs = sampler.apply_fired(fired, dtype=np.int64)
         if self.check_detections and not np.array_equal(det, detections.astype(np.int64, copy=False)):
             bad = np.flatnonzero((det != detections.astype(np.int64, copy=False)).any(axis=1))

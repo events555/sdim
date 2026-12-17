@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from sdim.attempts import compile_attempts
@@ -48,3 +49,15 @@ def test_dem_program_and_port_reports():
     assert set(engine_report()) == {"engine", "native", "numba_threads", "version"}
     with pytest.raises(TypeError):
         report(object())
+
+
+def test_model_bytes_count_each_array_once():
+    from sdim import Circuit
+    c = Circuit(1, 3)
+    c.add_gate("T", 0)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    m = model(c)
+    from sdim.reports import _nbytes
+    own = sum(int(getattr(m, f).nbytes) for f in m.__dataclass_fields__ if isinstance(getattr(m, f), np.ndarray))
+    assert report(m)["memory"]["model_bytes"] == own + _nbytes(m.analysis)

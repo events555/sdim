@@ -18,9 +18,12 @@ The checks:
     all for "none" or for settings that read no model,
   * a Study whose experiment has T gates runs through the same tasks,
   * a circuit outside the class of `sdim.magic` and a bad postselection are refused by name,
-  * fault-count sampling, the "genie" and any decoder that `needs_fired` are refused for a task
-    with T gates, whose exact sampler draws neither shots of a fixed fault count nor fired lists,
-    before anything is sampled; a Clifford task keeps both, with its DEM as its decoder model.
+  * fault-count sampling is refused for a task with T gates, whose exact sampler draws no shots of
+    a fixed fault count, before anything is sampled; the "genie" and any decoder that `needs_fired`
+    get the fired faults of the magic sampler and predict from their exact law; a Clifford task
+    keeps both, with its DEM as its decoder model,
+  * a task with SPP, a Clifford gate that only `sdim.magic` runs, builds the magic model too, and
+    samples the law of the same circuit written with the P gate.
 """
 
 from __future__ import annotations
@@ -136,6 +139,57 @@ def test_worker_batch_counts_the_rows_of_the_magic_sampler(q, decoder, monkeypat
     assert stats.errors == int(np.any((predictions - obs[keep]) % q != 0, axis=1).sum())
 
 
+def phase_verification(q: int, rounds: int, product: bool) -> Circuit:
+    """The noisy verification circuit with P in place of T, written as SPP about Z0 when `product` is True."""
+    c = Circuit(2, q)
+
+    def phase(inverse: bool) -> None:
+        if product:
+            c.add_gate("SPP_INV" if inverse else "SPP", "Z0")
+        else:
+            c.add_gate("P_INV" if inverse else "P", 0)
+
+    c.add_gate("H", 0)
+    phase(False)
+    c.add_gate("TICK")
+    for r in range(rounds):
+        c.add_gate("H", 1)
+        phase(True)
+        c.add_gate("TICK")
+        c.add_gate("CNOT", 1, 0)
+        c.add_gate("TICK")
+        phase(False)
+        c.add_gate("M_X", 1)
+        c.add_gate("RESET", 1)
+        c.add_gate("TICK")
+        c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]" if r else "rec[-1]")
+    phase(True)
+    c.add_gate("M_X", 0)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return noise(q, 0.01).apply(c)
+
+
+@pytest.mark.parametrize("q", [3, 1000003])
+def test_a_task_with_spp_runs_on_the_magic_model(q):
+    spp, plain = phase_verification(q, 3, True), phase_verification(q, 3, False)
+    assert has_t_gates(spp) and not has_t_gates(plain)
+    # The noise model reads the qudit of SPP from its Pauli product: both circuits get the same noise.
+    assert ([(o.name, o.qudit_index, o.params) for o in spp.operations if o.name == "N1"]
+            == [(o.name, o.qudit_index, o.params) for o in plain.operations if o.name == "N1"])
+    tasks = [Task(c, "none", {"q": q, "spp": product}, postselection=range(3))
+             for c, product in ((spp, True), (plain, False))]
+    assert isinstance(tasks[0].dem(), magic.MagicDetectorErrorModel)
+    assert type(tasks[1].dem()) is DetectorErrorModel
+    results = {s.json_metadata["spp"]: s for s in collect(tasks=tasks, num_workers=0, max_shots=40_000)}
+    a, b = results[True], results[False]
+    assert a.shots == b.shots == 40_000
+    # SPP about Z0 is the P gate, so the two tasks sample one law: the same discard and error rates.
+    for x, y, n, m in ((a.discards, b.discards, a.shots, b.shots),
+                       (a.errors, b.errors, a.shots - a.discards, b.shots - b.discards)):
+        pooled = (x + y) / (n + m)
+        assert abs(x / n - y / m) < 5 * np.sqrt(pooled * (1 - pooled) * (1 / n + 1 / m)) + 1e-4
+
+
 @pytest.mark.parametrize("q", [3, 5, 65537, 1000003])
 def test_collect_runs_post_selected_magic_tasks(q):
     tasks = [Task(verification(q, 3, p=0.01), "none", {"q": q}, postselection=range(3)),
@@ -248,12 +302,24 @@ def test_fault_count_sampling_is_refused_for_t_gates_before_anything_runs(sampli
     assert not path.exists() and builds == []
 
 
-def test_the_genie_is_refused_for_t_gates_before_anything_runs(tmp_path, builds):
-    path = tmp_path / "rows.jsonl"
-    with pytest.raises(ValueError, match="decoder 'genie' reads the fired mechanisms"):
-        collect(tasks=[Task(verification(3, 2), "genie")], num_workers=0, max_shots=1000,
-                save_resume_filepath=path)
-    assert not path.exists() and builds == []
+def test_the_genie_runs_for_t_gates(tmp_path):
+    """The genie predicts from the exact law of the fired faults: it fails only where they leave the readout open."""
+    tasks = [Task(verification(3, 2, p=0.02), decoder, postselection=(0,)) for decoder in ("genie", "union_find")]
+    genie, union_find = collect(tasks=tasks, num_workers=0, max_shots=4000)
+    assert genie.shots == union_find.shots == 4000
+    assert genie.errors <= union_find.errors
+    model = tasks[0].dem()
+    sampler = magic.compile_sampler(model, seed=3)
+    det, obs, fired = sampler.sample(2000, return_fired=True)
+    predictions = sampler.predict_fired(det, fired)
+    exact = magic.compile_corrector(model).correct(det, worker_fired_hypothesis(model, fired))
+    lossy = exact.lossy
+    assert ((predictions != obs).any(axis=1) <= lossy).all()
+
+
+def worker_fired_hypothesis(model, fired):
+    from sdim._magic_sample import fired_hypothesis
+    return fired_hypothesis(model, fired)
 
 
 class _FiredWhenCompiled:
@@ -266,10 +332,10 @@ class _FiredWhenCompiled:
 def test_the_worker_refuses_what_the_magic_sampler_cannot_give(tmp_path):
     path = tmp_path / "rows.jsonl"
     task = Task(verification(3, 2), "fired_when_compiled")
-    with pytest.raises(ValueError, match="'fired_when_compiled' reads the fired mechanisms"):
-        collect(tasks=[task], custom_decoders={"fired_when_compiled": _FiredWhenCompiled()}, num_workers=0,
-                max_shots=1000, save_resume_filepath=path)
-    assert read_stats_file(path) == {}
+    # A decoder that reads fired lists gets those of the magic sampler.
+    stats = collect(tasks=[task], custom_decoders={"fired_when_compiled": _FiredWhenCompiled()}, num_workers=0,
+                    max_shots=1000, save_resume_filepath=path)
+    assert stats[0].shots == 1000
     i = task.strong_id()
     worker.init_worker({i: worker.WorkerTask(i, 3, task.dem(), "none", ())}, {})
     with pytest.raises(ValueError, match="sampling='fault_count' is not supported"):
