@@ -222,7 +222,7 @@ from ._sampling import _bit_packed_rows
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
-           "MagicDetectorErrorModel", "MagicModel", "MagicOperatorModel", "MagicSampler", "analyze",
+           "MagicDetectorErrorModel", "MagicLaw", "MagicModel", "MagicOperatorModel", "MagicSampler", "analyze",
            "compile_corrector", "compile_sampler", "exact_correction", "model", "operator_model", "to_dem"]
 
 _T, _T_INV = 23, 24
@@ -2151,24 +2151,39 @@ class _FaultTable:
             _add_row(chain, part, 1, d)
         return F, chain
 
-    def law(self, faults) -> CosetLaw:
+    def law(self, faults, *, postselect=None):
         """
         The exact law of the detectors and observables when exactly these faults fire.
 
         For one fault this is the single-fault law in closed form, equation (6.3) of `MAGIC.md`.
 
+        With `postselect` (a bool mask over the detectors or detector indices, as for
+        `MagicSampler.sample`, an empty one included) the result also holds the fields of xtim's
+        `XdemLaw`: the probability that every masked detector is 0, and given that, the
+        probability that each observable is not 0 and that all of them are 0. Each is exact: a
+        power of 1/q, or 0 or 1 - 1/q for a marginal.
+
         Args:
             faults: Pairs (mechanism, coefficients) as `fault` takes them.
+            postselect (optional): The detectors that must be 0. Defaults to None.
 
         Returns:
-            CosetLaw: The offset and the coin space, see `MagicAnalysis.law`.
+            CosetLaw: The offset and the coin space, see `MagicAnalysis.law`. With `postselect`,
+                a `sdim.magic.MagicLaw` with the same two fields first.
 
         Raises:
             IndexError: If a mechanism is not in [0, num_mechanisms).
             TypeError: If a coefficient is not an integer.
-            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
+            ValueError: If a mechanism gets a number of coefficients other than its number of rows,
+                or `postselect` is not a valid mask.
         """
-        return _law_chain(self._axes, *self._totals_chain(faults))
+        law = _law_chain(self._axes, *self._totals_chain(faults))
+        if postselect is None:
+            return law
+        from ._magic_law import postselected
+        an = self._axes
+        mask = _postselect_indices(postselect, int(an.num_detectors))
+        return postselected(law, int(an.dimension), int(an.num_detectors), int(an.num_observables), mask)
 
     def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                         dtype=np.int64) -> "MagicSampler":
@@ -4003,6 +4018,32 @@ class MagicSampler:
         """The qudit dimension q."""
         return self._dimension
 
+    @property
+    def num_axes(self) -> int:
+        """Number of axes (T and T_INV gates) of the model."""
+        return int(self._model._axes.num_axes)
+
+    @property
+    def num_lines(self) -> int:
+        """Number of mechanisms of the model, xtim's error lines."""
+        return int(self._model.num_mechanisms)
+
+    @property
+    def num_rotating(self) -> int:
+        """Number of mechanisms with a row that rotates an axis with a non-empty row img."""
+        found = self.__dict__.get("_num_rotating")
+        if found is None:
+            rotates = _chain_rows(self._model)[3]
+            mech_of_row = np.repeat(np.arange(self.num_lines, dtype=np.int64), np.diff(self._model.generator_ptr))
+            found = int(len(np.unique(mech_of_row[rotates]))) if rotates.any() else 0
+            self.__dict__["_num_rotating"] = found
+        return found
+
+    @property
+    def num_gauge(self) -> int:
+        """Number of gauge columns of the model (section 5.5 of `MAGIC.md`)."""
+        return int(self._model._axes.num_gauge_columns)
+
     def sample(self, shots: int, *, postselect=None, return_fired: bool = False, counts: bool = False,
                threads=None, bit_packed: bool = False):
         """
@@ -5133,4 +5174,5 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
 
 
 # The operator model of section 5.4 of `MAGIC.md` lives in its own module.
+from ._magic_law import MagicLaw  # noqa: E402
 from ._magic_operator import MagicOperatorModel, operator_model  # noqa: E402

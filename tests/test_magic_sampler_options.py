@@ -126,3 +126,58 @@ def test_counters():
     s.sample(30, postselect=[0], counts=True)
     c = s.counters()
     assert c["shots"] == 50 and c["fired_shots"] == 20 and c["postselected"] == 30
+
+
+def enumerate_law(law, d, n):
+    span = [{}]
+    for row in law.basis:
+        span = [{t: (x.get(t, 0) + a * row.get(t, 0)) % d for t in set(x) | set(row)} for x in span for a in range(d)]
+    return [tuple((law.offset.get(j, 0) + x.get(j, 0)) % d for j in range(n)) for x in span]
+
+
+@pytest.mark.parametrize("d", (3, 5))
+def test_postselected_law_matches_enumeration(d):
+    model = magic.model(noisy_protocol(d))
+    an = model.analysis
+    nd, no = an.num_detectors, an.num_observables
+    rng = np.random.default_rng(d)
+    s = magic.compile_sampler(model, seed=2)
+    _, _, fired = s.sample(400, return_fired=True)
+    for shot in range(400):
+        faults = fired_rows(model, fired, shot)
+        for mask in ([], [0], list(range(nd)), [int(rng.integers(nd))]):
+            law = model.law(faults, postselect=mask)
+            plain = model.law(faults)
+            assert (law.offset, law.basis) == (plain.offset, plain.basis)
+            points = enumerate_law(plain, d, nd + no)
+            kept = [x for x in points if all(x[j] == 0 for j in mask)]
+            assert law.acceptance == pytest.approx(len(kept) / len(points))
+            if not kept:
+                assert np.isnan(law.p_observables_all_zero) and law.accepted_rank == -1
+                continue
+            for k in range(no):
+                assert law.observable_marginals[k] == pytest.approx(sum(x[nd + k] != 0 for x in kept) / len(kept))
+            assert law.p_observables_all_zero == pytest.approx(
+                sum(all(x[nd + k] == 0 for k in range(no)) for x in kept) / len(kept))
+
+
+def test_postselected_law_at_a_large_prime():
+    d = 2147483629
+    model = magic.model(noisy_protocol(d))
+    nd = model.analysis.num_detectors
+    _, _, fired = magic.compile_sampler(model, seed=3).sample(300, return_fired=True)
+    for shot in range(300):
+        law = model.law(fired_rows(model, fired, shot), postselect=np.ones(nd, dtype=bool))
+        if law.accepted_rank >= 0:
+            assert law.acceptance == float(d) ** -law.accepted_rank
+            assert set(law.observable_marginals.tolist()) <= {0.0, 1.0, 1.0 - 1.0 / d}
+        else:
+            assert law.acceptance == 0.0
+
+
+def test_sampler_properties():
+    model = magic.model(noisy_protocol(5))
+    s = magic.compile_sampler(model, seed=1)
+    assert s.num_axes == model.analysis.num_axes and s.num_lines == model.num_mechanisms
+    assert s.num_gauge == model.analysis.num_gauge_columns
+    assert 0 < s.num_rotating <= s.num_lines
