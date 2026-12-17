@@ -510,3 +510,82 @@ def test_record_controlled_paulis_have_the_statevector_law(patterns, seed, count
             shifted += expect != {tuple(values)}
         checked += 1
     assert checked == count and shifted >= 10 * count
+
+
+def _flips_by_one_elimination(rows) -> list:
+    """
+    The flips of `sdim.dem._odd_term_flips` by one elimination on all terms, with Python integers as
+    bit sets: the reduced basis of the radical of L = {s : sum_(i in s) rows_i = 0}, pivots at the
+    lowest term, and the pivot of each basis vector s with |s| / 2 odd.
+    """
+    def reduce(vectors):
+        pivots, kept, zero = {}, [], []
+        for v, c in vectors:
+            while v:
+                low = (v & -v).bit_length() - 1
+                if low not in pivots:
+                    pivots[low] = (v, c)
+                    break
+                v ^= pivots[low][0]
+                c ^= pivots[low][1]
+            else:
+                zero.append(c)
+        return zero
+
+    null = reduce([(sum(1 << col for col in r), 1 << i) for i, r in enumerate(rows)])
+    k = len(null)
+    gram = [sum((bin(null[a] & null[b]).count("1") & 1) << b for b in range(k)) for a in range(k)]
+    rad = []
+    for c in reduce([(gram[a], 1 << a) for a in range(k)]):
+        rad.append(0)
+        for b in range(k):
+            if c >> b & 1:
+                rad[-1] ^= null[b]
+    basis = {}
+    for v in rad:
+        for p, b in list(basis.items()):
+            if v >> p & 1:
+                v ^= b
+        if v:
+            low = (v & -v).bit_length() - 1
+            for p in list(basis):
+                if basis[p] >> low & 1:
+                    basis[p] ^= v
+            basis[low] = v
+    flips = [False] * len(rows)
+    for p, v in basis.items():
+        flips[p] = bool((bin(v).count("1") >> 1) & 1)
+    return flips
+
+
+def test_odd_term_flips_by_components_are_those_of_one_elimination():
+    """
+    `sdim.dem._odd_term_flips` solves each component of terms that share columns alone, small ones
+    in single words. The reduced basis of the radical is unique, so the flips must be those of one
+    elimination on all terms: random terms in several components, mixed in order, with repeated
+    rows, and components of more than 64 terms or more than 64 columns.
+    """
+    from sdim.dem import _odd_term_flips
+    rng = np.random.default_rng(11)
+    with_flips = 0
+    for trial in range(600):
+        rows, col0 = [], 0
+        for _ in range(int(rng.integers(1, 6))):
+            big = rng.random() < 0.08
+            size = int(rng.integers(65, 90)) if big and rng.random() < 0.5 else int(rng.integers(1, 9 if not big else 40))
+            ncols = int(rng.integers(66, 90)) if big else int(rng.integers(1, 6))
+            for _ in range(size):
+                r = {col0 + int(c) for c in rng.integers(0, ncols, size=int(rng.integers(1, 4 if not big else 8)))}
+                rows.append(sorted(r))
+            col0 += ncols
+        rows = [rows[i] for i in rng.permutation(len(rows))]
+        if rng.random() < 0.3:
+            rows += [list(r) for r in rows[:int(rng.integers(1, len(rows) + 1))]]
+        kap_ptr = np.zeros(len(rows) + 1, dtype=np.int64)
+        kap_ptr[1:] = np.cumsum([len(r) for r in rows])
+        kap_col = np.array([c for r in rows for c in r], dtype=np.int64)
+        got = _odd_term_flips(np.arange(len(rows), dtype=np.int64), len(rows), kap_ptr, kap_col).tolist()
+        want = _flips_by_one_elimination(rows)
+        assert got == want, trial
+        with_flips += any(want)
+    assert with_flips > 300

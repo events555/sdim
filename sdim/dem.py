@@ -8155,99 +8155,123 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
     return n_terms
 
 
-@_kernel()
-def _odd_term_flips(runs, n_odd, kap_ptr, kap_col):
-    """
-    The odd terms of a q = 2 shot whose row img the offset holds once more: the vector y of
-    Theorem 19.1 of `sdim/tableau/MAGIC.md`, for the terms runs[:n_odd] with gauge rows kappa'.
+@njit(inline="always")
+def _reset_columns(keep, n_alive, term_ptr, local, col_new):
+    """Sets col_new back to -1 on the columns of the terms keep[:n_alive]."""
+    for a in range(n_alive):
+        i = keep[a]
+        for j in range(term_ptr[i], term_ptr[i + 1]):
+            col_new[local[j]] = -1
 
-    y is any vector with y . s = |s| / 2 mod 2 on the radical of L = {s : kappa'_s = 0}. First a
-    term with a column that no other remaining term has is removed, again and again: it is in no
-    vector of L. When fewer than two terms remain, L is 0 and y is 0, which decides most shots with
-    no elimination. Otherwise three eliminations on bit rows: a basis of L from the rows kappa' of
-    the remaining terms (tracking the combinations), the radical of the Gram matrix of that basis,
-    and a reduced basis of the radical, each of whose vectors with |s| / 2 odd puts its pivot in y.
-    The cost is the entries of the rows, plus the eliminations on the terms that remain.
 
-    Returns:
-        np.ndarray: One bool per term, True for the terms of y.
+@njit(inline="always")
+def _small_component_flips(keep, n, m2, term_ptr, local, col_new, flip, word):
     """
-    flip = np.zeros(n_odd, dtype=np.bool_)
-    n_ent = 0
-    for i in range(n_odd):
-        n_ent += kap_ptr[runs[i] + 1] - kap_ptr[runs[i]]
-    ent_col = np.empty(n_ent, dtype=np.int64)
-    ent_term = np.empty(n_ent, dtype=np.int64)
-    e = 0
-    for i in range(n_odd):
-        r = runs[i]
-        for k in range(kap_ptr[r], kap_ptr[r + 1]):
-            ent_col[e] = kap_col[k]
-            ent_term[e] = i
-            e += 1
-    order = np.argsort(ent_col, kind="mergesort")
-    # Local column ids, the terms of each column (CSR) and the columns of each term.
-    local = np.empty(n_ent, dtype=np.int64)
-    m = 0
-    for j in range(n_ent):
-        if j > 0 and ent_col[order[j]] != ent_col[order[j - 1]]:
-            m += 1
-        local[order[j]] = m
-    m = m + 1 if n_ent else 0
-    col_ptr = np.zeros(m + 1, dtype=np.int64)
-    for j in range(n_ent):
-        col_ptr[local[j] + 1] += 1
-    for c in range(m):
-        col_ptr[c + 1] += col_ptr[c]
-    col_term = np.empty(n_ent, dtype=np.int64)
-    fill = col_ptr[:m].copy()
-    for j in range(n_ent):
-        c = local[j]
-        col_term[fill[c]] = ent_term[j]
-        fill[c] += 1
-    term_ptr = np.zeros(n_odd + 1, dtype=np.int64)
-    for i in range(n_odd):
-        term_ptr[i + 1] = term_ptr[i] + kap_ptr[runs[i] + 1] - kap_ptr[runs[i]]
-    count = col_ptr[1:] - col_ptr[:m]
-    alive = np.ones(n_odd, dtype=np.bool_)
-    queue = np.empty(n_ent + 1, dtype=np.int64)
-    nq = 0
-    for c in range(m):
-        if count[c] == 1:
-            queue[nq] = c
-            nq += 1
-    n_alive = n_odd
-    head = 0
-    while head < nq:
-        c = queue[head]
-        head += 1
-        if count[c] != 1:
-            continue
-        owner = -1
-        for j in range(col_ptr[c], col_ptr[c + 1]):
-            if alive[col_term[j]]:
-                owner = col_term[j]
+    `_component_flips` for at most 64 terms with at most 64 columns, numbered by col_new: every bit
+    row is one word, and word (9 rows of 64 words) holds the rows, so nothing is allocated.
+    """
+    one = np.uint64(1)
+    rows, combo, null, gram, gcombo, rad = word[0], word[1], word[2], word[3], word[4], word[5]
+    pivot_row, gpivot, rpiv = word[6], word[7], word[8]
+    for a in range(n):
+        i = keep[a]
+        v = np.uint64(0)
+        for j in range(term_ptr[i], term_ptr[i + 1]):
+            v ^= one << np.uint64(col_new[local[j]])
+        rows[a] = v
+        combo[a] = one << np.uint64(a)
+    for c in range(m2):
+        pivot_row[c] = np.uint64(64)
+    # 1. A basis of L: the combinations of rows that vanish.
+    n_null = 0
+    for a in range(n):
+        while True:
+            v = rows[a]
+            if v == 0:
+                null[n_null] = combo[a]
+                n_null += 1
                 break
-        if owner < 0:
+            low = 0
+            while (v >> np.uint64(low)) & one == 0:
+                low += 1
+            pr = pivot_row[low]
+            if pr == 64:
+                pivot_row[low] = np.uint64(a)
+                break
+            rows[a] ^= rows[pr]
+            combo[a] ^= combo[pr]
+    if n_null == 0:
+        return
+    # 2. The radical of L: the combinations of the basis whose Gram rows vanish.
+    for a in range(n_null):
+        g = np.uint64(0)
+        for b2 in range(n_null):
+            v = null[a] & null[b2]
+            par = 0
+            while v != 0:
+                v &= v - one
+                par ^= 1
+            if par:
+                g |= one << np.uint64(b2)
+        gram[a] = g
+        gcombo[a] = one << np.uint64(a)
+        gpivot[a] = np.uint64(64)
+    n_rad = 0
+    for a in range(n_null):
+        while True:
+            v = gram[a]
+            if v == 0:
+                s = np.uint64(0)
+                for b2 in range(n_null):
+                    if (gcombo[a] >> np.uint64(b2)) & one:
+                        s ^= null[b2]
+                rad[n_rad] = s
+                n_rad += 1
+                break
+            low = 0
+            while (v >> np.uint64(low)) & one == 0:
+                low += 1
+            pr = gpivot[low]
+            if pr == 64:
+                gpivot[low] = np.uint64(a)
+                break
+            gram[a] ^= gram[pr]
+            gcombo[a] ^= gcombo[pr]
+    # 3. The reduced basis of the radical, as in `_component_flips`.
+    n_basis = 0
+    for a in range(n_rad):
+        v = rad[a]
+        for bb in range(n_basis):
+            if (v >> rpiv[bb]) & one:
+                v ^= rad[bb]
+        if v == 0:
             continue
-        alive[owner] = False
-        n_alive -= 1
-        for j in range(term_ptr[owner], term_ptr[owner + 1]):
-            c2 = local[j]
-            count[c2] -= 1
-            if count[c2] == 1:
-                queue[nq] = c2
-                nq += 1
-    if n_alive < 2:
-        return flip
-    # The remaining terms and their columns, renumbered.
-    keep = np.empty(n_alive, dtype=np.int64)
-    p = 0
-    for i in range(n_odd):
-        if alive[i]:
-            keep[p] = i
-            p += 1
-    col_new = np.full(m, -1, dtype=np.int64)
+        low = 0
+        while (v >> np.uint64(low)) & one == 0:
+            low += 1
+        for bb in range(n_basis):
+            if (rad[bb] >> np.uint64(low)) & one:
+                rad[bb] ^= v
+        rad[n_basis] = v
+        rpiv[n_basis] = np.uint64(low)
+        n_basis += 1
+    for bb in range(n_basis):
+        v = rad[bb]
+        weight = 0
+        while v != 0:
+            v &= v - one
+            weight += 1
+        if (weight >> 1) & 1:
+            flip[keep[rpiv[bb]]] = True
+
+
+@njit(inline="always")
+def _component_flips(keep, n_alive, term_ptr, local, col_new, flip, word):
+    """
+    The flips of `_odd_term_flips` for the terms keep[:n_alive], in increasing order, which share
+    no column with any other remaining term. col_new is -1 on every column, and is again on return.
+    A component of at most 64 terms with at most 64 columns runs in the words of `word`.
+    """
     m2 = 0
     for a in range(n_alive):
         i = keep[a]
@@ -8255,6 +8279,10 @@ def _odd_term_flips(runs, n_odd, kap_ptr, kap_col):
             if col_new[local[j]] < 0:
                 col_new[local[j]] = m2
                 m2 += 1
+    if n_alive <= 64 and m2 <= 64:
+        _small_component_flips(keep, n_alive, m2, term_ptr, local, col_new, flip, word)
+        _reset_columns(keep, n_alive, term_ptr, local, col_new)
+        return
     wc = (m2 + 63) // 64
     wt = (n_alive + 63) // 64
     one = np.uint64(1)
@@ -8295,7 +8323,8 @@ def _odd_term_flips(runs, n_odd, kap_ptr, kap_col):
             for w in range(wt):
                 combo[a, w] ^= combo[pr, w]
     if n_null == 0:
-        return flip
+        _reset_columns(keep, n_alive, term_ptr, local, col_new)
+        return
     # 2. The radical of L: the combinations of the basis whose Gram rows vanish.
     wn = (n_null + 63) // 64
     gram = np.zeros((n_null, wn), dtype=np.uint64)
@@ -8378,6 +8407,161 @@ def _odd_term_flips(runs, n_odd, kap_ptr, kap_col):
                 weight += 1
         if (weight >> 1) & 1:
             flip[keep[rpiv[bb]]] = True
+    _reset_columns(keep, n_alive, term_ptr, local, col_new)
+
+
+
+
+@_kernel()
+def _odd_term_flips(runs, n_odd, kap_ptr, kap_col):
+    """
+    The odd terms of a q = 2 shot whose row img the offset holds once more: the vector y of
+    Theorem 19.1 of `sdim/tableau/MAGIC.md`, for the terms runs[:n_odd] with gauge rows kappa'.
+
+    y is any vector with y . s = |s| / 2 mod 2 on the radical of L = {s : kappa'_s = 0}. First a
+    term with a column that no other remaining term has is removed, again and again: it is in no
+    vector of L. When fewer than two terms remain, L is 0 and y is 0, which decides most shots with
+    no elimination. Otherwise the remaining terms are split into components, two terms being in one
+    component when they share a column, and each component of two or more terms gets three
+    eliminations on bit rows: a basis of L from the rows kappa' of its terms (tracking the
+    combinations), the radical of the Gram matrix of that basis, and the reduced basis of the
+    radical, each of whose vectors with |s| / 2 odd puts its pivot in y. The reduced basis of the
+    radical of all terms is the union of those of the components, so y is that of one elimination
+    on all terms. The cost is the entries of the rows, plus the eliminations within components.
+
+    Returns:
+        np.ndarray: One bool per term, True for the terms of y.
+    """
+    flip = np.zeros(n_odd, dtype=np.bool_)
+    n_ent = 0
+    for i in range(n_odd):
+        n_ent += kap_ptr[runs[i] + 1] - kap_ptr[runs[i]]
+    ent_col = np.empty(n_ent, dtype=np.int64)
+    ent_term = np.empty(n_ent, dtype=np.int64)
+    e = 0
+    for i in range(n_odd):
+        r = runs[i]
+        for k in range(kap_ptr[r], kap_ptr[r + 1]):
+            ent_col[e] = kap_col[k]
+            ent_term[e] = i
+            e += 1
+    # Local column ids in the order of first appearance, from a hash table of the columns (the
+    # flips do not depend on the numbering), the terms of each column (CSR) and the columns of
+    # each term.
+    size = 16
+    while size < 2 * n_ent:
+        size *= 2
+    mask = size - 1
+    table_col = np.full(size, -1, dtype=np.int64)
+    table_id = np.empty(size, dtype=np.int64)
+    local = np.empty(n_ent, dtype=np.int64)
+    m = 0
+    for j in range(n_ent):
+        col = ent_col[j]
+        h = (col * 2654435761) & mask
+        while table_col[h] != -1 and table_col[h] != col:
+            h = (h + 1) & mask
+        if table_col[h] == -1:
+            table_col[h] = col
+            table_id[h] = m
+            m += 1
+        local[j] = table_id[h]
+    col_ptr = np.zeros(m + 1, dtype=np.int64)
+    for j in range(n_ent):
+        col_ptr[local[j] + 1] += 1
+    for c in range(m):
+        col_ptr[c + 1] += col_ptr[c]
+    col_term = np.empty(n_ent, dtype=np.int64)
+    fill = col_ptr[:m].copy()
+    for j in range(n_ent):
+        c = local[j]
+        col_term[fill[c]] = ent_term[j]
+        fill[c] += 1
+    term_ptr = np.zeros(n_odd + 1, dtype=np.int64)
+    for i in range(n_odd):
+        term_ptr[i + 1] = term_ptr[i] + kap_ptr[runs[i] + 1] - kap_ptr[runs[i]]
+    count = col_ptr[1:] - col_ptr[:m]
+    alive = np.ones(n_odd, dtype=np.bool_)
+    queue = np.empty(n_ent + 1, dtype=np.int64)
+    nq = 0
+    for c in range(m):
+        if count[c] == 1:
+            queue[nq] = c
+            nq += 1
+    n_alive = n_odd
+    head = 0
+    while head < nq:
+        c = queue[head]
+        head += 1
+        if count[c] != 1:
+            continue
+        owner = -1
+        for j in range(col_ptr[c], col_ptr[c + 1]):
+            if alive[col_term[j]]:
+                owner = col_term[j]
+                break
+        if owner < 0:
+            continue
+        alive[owner] = False
+        n_alive -= 1
+        for j in range(term_ptr[owner], term_ptr[owner + 1]):
+            c2 = local[j]
+            count[c2] -= 1
+            if count[c2] == 1:
+                queue[nq] = c2
+                nq += 1
+    if n_alive < 2:
+        return flip
+    # Two remaining terms that share a column are in one component. Terms of different components
+    # have rows with disjoint columns, so L, its radical and the reduced basis of the radical are
+    # the direct sums of those of the components, and each component is solved alone. The flips
+    # are the same as those of one elimination on all terms, at a cost linear in the components.
+    root = np.arange(n_odd)
+    col_first = np.full(m, -1, dtype=np.int64)
+    for i in range(n_odd):
+        if not alive[i]:
+            continue
+        for j in range(term_ptr[i], term_ptr[i + 1]):
+            c = local[j]
+            f = col_first[c]
+            if f < 0:
+                col_first[c] = i
+                continue
+            ra = i
+            while root[ra] != ra:
+                root[ra] = root[root[ra]]
+                ra = root[ra]
+            rb = f
+            while root[rb] != rb:
+                root[rb] = root[root[rb]]
+                rb = root[rb]
+            if ra < rb:
+                root[rb] = ra
+            elif rb < ra:
+                root[ra] = rb
+    comp_size = np.zeros(n_odd, dtype=np.int64)
+    for i in range(n_odd):
+        if alive[i]:
+            r = i
+            while root[r] != r:
+                r = root[r]
+            root[i] = r
+            comp_size[r] += 1
+    comp_ptr = np.zeros(n_odd + 1, dtype=np.int64)
+    for i in range(n_odd):
+        comp_ptr[i + 1] = comp_ptr[i] + comp_size[i]
+    members = np.empty(n_alive, dtype=np.int64)
+    fill = comp_ptr[:n_odd].copy()
+    for i in range(n_odd):
+        if alive[i]:
+            members[fill[root[i]]] = i
+            fill[root[i]] += 1
+    col_new = np.full(m, -1, dtype=np.int64)
+    word = np.empty((9, 64), dtype=np.uint64)
+    for r in range(n_odd):
+        size = comp_size[r]
+        if size >= 2:
+            _component_flips(members[comp_ptr[r]:comp_ptr[r + 1]], size, term_ptr, local, col_new, flip, word)
     return flip
 
 
