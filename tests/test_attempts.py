@@ -9,11 +9,10 @@ test, and chi-square tests at significance 1e-6.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
-import os
 import pickle
-import subprocess
 from fractions import Fraction
 from itertools import product
 from pathlib import Path
@@ -56,9 +55,18 @@ def _small(d: int, clifford: bool, p: float = 0.08) -> Circuit:
     first_t = names.index("P" if clifford else "T")
     first_cnot = names.index("CNOT")
     second_mx = [i for i, n in enumerate(names) if n == "M_X"][1]
-    return _with_noise(base, [(first_t, "N1", (0,), {"prob": p}),
+    # At q = 7 a flip channel on the state keeps the oracle's branches few (q in place of q**2).
+    first = {"prob": p, "noise_channel": "f"} if d >= 7 else {"prob": p}
+    return _with_noise(base, [(first_t, "N1", (0,), first),
                               (first_cnot, "N1", (1,), {"prob": p / 2, "noise_channel": "f"}),
                               (second_mx - 1, "N1", (1,), {"prob": p, "noise_channel": "p"})])
+
+
+@functools.lru_cache(maxsize=None)
+def _small_law(d: int, clifford: bool) -> tuple:
+    """(circuit, its exact law) of `_small` at p = 0.15, computed once per session."""
+    c = _small(d, clifford, p=0.15)
+    return c, _exact_law(c)
 
 
 def _exact_law(circuit: Circuit) -> np.ndarray:
@@ -201,8 +209,7 @@ def test_harmless_probability_matches_enumeration(d):
 @pytest.mark.parametrize("d", [2, 3, 5, 7])
 def test_bound_is_below_the_exact_acceptance(d):
     for clifford in ((True,) if d == 2 else (True, False)):
-        c = _small(d, clifford)
-        law = _exact_law(c)
+        c, law = _small_law(d, clifford)
         stage = [0, 1]
         prog = compile_attempts(c, stage)
         a, _ = _stage_law(law, stage, 2)
@@ -247,9 +254,9 @@ def test_forced_subgroup_is_accepted(d):
 def test_attempts_follow_the_exact_law(d):
     rows = 20_000
     for clifford in ((True,) if d == 2 else (True, False)):
-        c = _small(d, clifford, p=0.15)
+        c, law = _small_law(d, clifford)
         stage = [0, 1]
-        a, ab = _stage_law(_exact_law(c), stage, 2)
+        a, ab = _stage_law(law, stage, 2)
         prog = compile_attempts(c, stage)
         res = sample_until_accept(prog, rows, seed=1000 + d, min_round="auto")
         assert np.array_equal(res.attempts, res.aborts.sum(axis=1) + 1)
@@ -405,12 +412,21 @@ def test_agrees_with_xtim_statistics(case):
     _compare(case, case["xtim"])
 
 
-@pytest.mark.skipif(not os.environ.get("SDIM_XTIM_PYTHON"), reason="SDIM_XTIM_PYTHON is not set")
-def test_agrees_with_xtim_live():
-    """The same comparison with a fresh run of xtim, through SDIM_XTIM_PYTHON."""
-    script = TESTDATA / "make_attempts.py"
-    out = subprocess.run([os.environ["SDIM_XTIM_PYTHON"], str(script), "--xtim-only", "--seed-offset", "1"],
-                         capture_output=True, text=True, check=True, cwd=TESTDATA)
-    fresh = json.loads(out.stdout)
-    for case in _xtim_cases():
-        _compare(case, fresh[case["example"]])
+_XTIM_RUN = """
+import xtim.attempts as A
+res = A.sample_until_accept(A.compile(_args['text'], _args['stages']), _args['rows'], seed=_args['seed'],
+                            min_round='auto')
+a = res.attempts.astype(np.float64)
+ab = res.aborts.astype(np.float64)
+_out({'rows': len(a), 'attempts_sum': float(a.sum()), 'attempts_sq': float((a * a).sum()),
+      'aborts_sum': ab.sum(axis=0).tolist(), 'aborts_sq': (ab * ab).sum(axis=0).tolist(), 'drawn': int(res.drawn)})
+"""
+
+
+@pytest.mark.parametrize("case", _xtim_cases(), ids=lambda c: c["example"])
+def test_agrees_with_xtim_live(case):
+    """The same comparison with a fresh run of xtim at another seed (tests/_xtim.py, SDIM_XTIM_PYTHON)."""
+    from ._xtim import run_xtim
+    text = (TESTDATA / f"attempts_{case['example']}.stim").read_text()
+    fresh = run_xtim(_XTIM_RUN, text=text, stages=case["stages"], rows=case["rows"], seed=case["seed"] + 1)
+    _compare(case, fresh)
