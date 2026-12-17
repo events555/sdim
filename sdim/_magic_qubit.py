@@ -41,7 +41,8 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
         MUL            nothing (a = 1 at q = 2)
         DIAG a b       X <- X + a Z,  phase <- phase + 2 b Z   (P^a Z^b: P = S changes no phase)
         FEEDBACK_X     S <- S + c X(qa)      FEEDBACK_Z   S <- S + c Z(qa)
-        M, M_X         with qb >= 0, the reads S of slot qb are added as the record's reads R are
+        M, M_X         with qb >= 0, the reads S of slot qb are added as the record's reads R are,
+                       then S <- 0
 
     and the start of every qubit acts as a RESET after the last op. A record (a measurement, or
     the virtual record of a T gate) multiplies its readers on the right by Z (or X) of its qubit,
@@ -52,7 +53,9 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     lifted rules change no phase. Going backward they add c times the qubit's X map (or Z map) to
     the slot's map, which holds the Z part of every target on that fresh qubit, and the M or M_X
     op of the record reads the slot as more readers of the record: the phase -c' x for a total read
-    c' is linear in c', so the record's own reads and the slot's add up.
+    c' is linear in c', so the record's own reads and the slot's add up. The fresh qubit is
+    prepared just before that record, so the op then clears the slot, and a slot can be used
+    again by an earlier record.
 
     A probe reads its map just before the sweep goes back over op probe_op, as in `_magic_kernel`,
     and its response is the set of targets with an odd value (the values mod 2). With
@@ -171,6 +174,7 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
             break
         g = gid[op]
         n_act = 0
+        clear = -1
         if g >= 9 and g <= 13:
             if qb[op] >= 0:
                 xa = 2 * qa[op]
@@ -263,6 +267,7 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
                     act[1, 0] = act[0, 0]
                     act[1, 1] = slot
                     act[1, 2] = 1
+                    clear = slot
             if neg >= 0:
                 for i in range(mstart[neg], mstart[neg] + mlen[neg]):
                     pool_v[i] = 4 - pool_v[i]
@@ -328,6 +333,8 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
             mstart[dst] = used
             mlen[dst] = k - used
             used = k
+        if clear >= 0:  # the fresh qubit of the record is prepared here: its slot is dropped
+            mlen[clear] = 0
         op -= 1
     # The start of every qubit prepares |0>: the phase x z of every component that is left.
     for u in range(n_qudits):
