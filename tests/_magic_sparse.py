@@ -131,7 +131,7 @@ class SparseAnalysis:
     d: int
     n_det: int
     axis_pos: list = field(default_factory=list)     # op index of gate g, in circuit order
-    axis_sign: list = field(default_factory=list)    # +1 for T, -1 for T_INV
+    axis_sign: list = field(default_factory=list)    # +1 for T, -1 for T_INV, w for a weighted ("T", q, w)
     img: list = field(default_factory=list)          # img[g] = {detector: [o_j, v_g]}
     kappa: list = field(default_factory=list)        # kappa[g] = {init event: gauge entry}
     b: list = field(default_factory=list)            # b[g]: Weyl phase of the back-propagated axis
@@ -210,7 +210,8 @@ def analyze(d: int, n: int, ops: list, detectors: list, compress: bool = True) -
                     an.clashes.append((g, h))
             rev_img.append({j: (-o.get(q)[0]) % d for j, o in enumerate(dets) if o.get(q)[0]})
             rev_pos.append(i)
-            rev_sign.append(1 if name == "T" else -1)
+            # ("T", q, w) is the weighted rotation T^w of a decomposed gate (section 16 of the note).
+            rev_sign.append(op[2] if name == "T" and len(op) > 2 else 1 if name == "T" else -1)
             rev_kappa.append({})
             rev_b.append(0)
             axes[g] = SparsePauli(d, 0, {q: (0, 1)})

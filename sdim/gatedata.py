@@ -17,6 +17,11 @@ NON_CLIFFORD_GATE_IDS = (23, 24, 25, 26, 27, 28, 29, 30)
 # simulators and sdim.dem refuse them like the non-Clifford gates.
 MAGIC_ONLY_CLIFFORD_GATES = ("SPP", "SPP_INV", "FEEDBACK")
 MAGIC_ONLY_CLIFFORD_GATE_IDS = (31, 32, 33)
+# Annotations that every simulator skips, like DETECTOR and TICK: OUTPUT_QUBITS names a register of
+# qudits (params "name" and "qudits") and DECISION marks one record as decision bit k (params "index"
+# and "rec").  The tools that read them give them their meaning.
+SKIPPED_ANNOTATIONS = ("OUTPUT_QUBITS", "DECISION")
+SKIPPED_ANNOTATION_IDS = (34, 35)
 # Every gate that the stabilizer simulators and sdim.dem refuse, by id.
 _MAGIC_ONLY_GATE_IDS = NON_CLIFFORD_GATE_IDS + MAGIC_ONLY_CLIFFORD_GATE_IDS
 # The gates that take a Pauli product (TPP, TPP_INV, SPP, SPP_INV) and the three-qudit gate.
@@ -472,8 +477,10 @@ class GateData:
         self.add_gate_multiplication(dimension)
         # T and T_INV come next, so every gate above keeps its id (MUL stays 22).
         self.add_gate_magic(dimension)
-        # The other gates that only sdim.magic runs come last (ids 25 to 33).
+        # The other gates that only sdim.magic runs come next (ids 25 to 33), then the annotations
+        # OUTPUT_QUBITS and DECISION (34 and 35).
         self.add_gate_magic_more(dimension)
+        self.add_gate_annotations_more(dimension)
 
     def __str__(self):
         return "\n".join(str(gate) for gate in self.gateMap.values())
@@ -590,6 +597,16 @@ class GateData:
         self.add_gate("SPP_INV", 0)
         self.add_gate_alias("SPP_INV", ["SPP_DAG"])
         self.add_gate("FEEDBACK", 0)
+
+    def add_gate_annotations_more(self, d):
+        """
+        Registers OUTPUT_QUBITS (34) and DECISION (35), annotations without qudits that every
+        simulator skips, like DETECTOR and TICK.  OUTPUT_QUBITS names a register of qudits
+        (params "name" and "qudits"), DECISION marks one measurement record as decision bit k
+        (params "index" and "rec").
+        """
+        self.add_gate("OUTPUT_QUBITS", 0)
+        self.add_gate("DECISION", 0)
 
     def get_gate_id(self, gate_name):
         if gate_name in self.gateMap:

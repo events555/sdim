@@ -251,11 +251,14 @@ class MagicCircuitError(ValueError):
       their two instruction indices.
     - `NONDETERMINISTIC_DETECTOR`: a detector or observable is random without noise. `targets`
       holds the names (D0, L1, ...) of all of them.
+    - `UNSUPPORTED_GATE`: a gate that sdim.magic has no decomposition for (a Pauli controlled by
+      a measurement record, `FEEDBACK`). `gates` holds its instruction index.
 
     Args:
         code (str): The name of the refusal.
         message (str): The rest of the message.
-        gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES`.
+        gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES`, or of the
+            gate, for `UNSUPPORTED_GATE`.
         targets (tuple): Names of the random detectors and observables, for
             `NONDETERMINISTIC_DETECTOR`.
     """
@@ -274,7 +277,8 @@ class MagicAnalysis:
 
     Targets are the detectors, in circuit order, followed by the observables: target j is
     detector j for j < `num_detectors` and observable j - `num_detectors` otherwise. Axis g
-    belongs to the g-th `T` or `T_INV` gate in circuit order. All sparse rows are stored as CSR
+    belongs to the g-th rotation in circuit order: a `T` or `T_INV` gate, or a weighted T gate of
+    a gate that `sdim._magic_gates` decomposes (`CS`, `CCZ`, ...), whose instruction it names. All sparse rows are stored as CSR
     arrays of int64 with entries in increasing column order and values in [1, q).
 
     Attributes:
@@ -535,7 +539,7 @@ class _Sweep:
                 continue
             if g == _FEEDBACK or (g in _DECOMPOSED and instr.name not in DECOMPOSITIONS):
                 raise MagicCircuitError("UNSUPPORTED_GATE", f"{instr.name} (instruction {index}) is not supported by "
-                                        "sdim.magic yet.")
+                                        "sdim.magic yet.", gates=(index,))
             ir_index += 1
             if g == _N1 or g == _N2:
                 # Noise gates take no part in the analysis. Their place is kept for the fault table.

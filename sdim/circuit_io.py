@@ -317,6 +317,18 @@ def read_circuit(filename):
     for line in gate_lines:
         tokens = _split_gate_line(line)
         gate_name = tokens[0][0].upper()
+        if gate_name in ("OUTPUT_QUBITS", "DECISION"):
+            # OUTPUT_QUBITS <name> <qudit> ... and DECISION <index> rec[k]: annotations whose words are parameters.
+            words = [word for word, value, _ in tokens[1:] if value is None]
+            if gate_name == "OUTPUT_QUBITS" and words:
+                params = {"name": words[0], "qudits": [int(w) for w in words[1:]]}
+            elif gate_name == "DECISION" and len(words) == 2 and words[0].isdigit():
+                params = {"index": int(words[0]), "rec": words[1]}
+            else:
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: expected OUTPUT_QUBITS <name> <qudit> ... or "
+                                 "DECISION <index> rec[k]")
+            gates.append((gate_name, [], params, line.strip()))
+            continue
         if gate_name in _PAULI_PRODUCT_NAMES:
             # The words before the parameters: one or more Pauli products, with spaces allowed around '*'.
             words = " ".join(word for word, value, _ in tokens[1:] if value is None)
@@ -375,9 +387,10 @@ def read_circuit(filename):
 
 def _magic_gate_words(gate):
     """
-    The line of a CCZ, TPP, TPP_INV, SPP, SPP_INV or FEEDBACK instruction, whose qudits are in its
-    parameters: CCZ a b c, TPP X0*Y1*Z2, and CNOT rec[-1] 3 for a FEEDBACK of X (CNOT_INV, CZ,
-    CZ_INV or CY for the other Paulis).  None for every other gate.
+    The line of a CCZ, TPP, TPP_INV, SPP, SPP_INV, FEEDBACK, OUTPUT_QUBITS or DECISION instruction,
+    whose qudits are in its parameters: CCZ a b c, TPP X0*Y1*Z2, CNOT rec[-1] 3 for a FEEDBACK of
+    X (CNOT_INV, CZ, CZ_INV or CY for the other Paulis), OUTPUT_QUBITS out 0 1 and DECISION 0 rec[-1].
+    None for every other gate.
     """
     params = gate.params
     if type(params) is not dict:
@@ -389,6 +402,10 @@ def _magic_gate_words(gate):
         return f"{gate.gate_name} {params['pauli']}"
     if name == "FEEDBACK" and "rec" in params and params.get("pauli") in FEEDBACK_GATE_OF_PAULI:
         return f"{FEEDBACK_GATE_OF_PAULI[params['pauli']]} rec[{params['rec']}] {gate.qudit_index}"
+    if name == "OUTPUT_QUBITS" and "name" in params and "qudits" in params:
+        return f"{gate.gate_name} {params['name']} " + " ".join(str(q) for q in params["qudits"])
+    if name == "DECISION" and "index" in params and "rec" in params:
+        return f"{gate.gate_name} {params['index']} rec[{params['rec']}]"
     return None
 
 
@@ -527,7 +544,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
 
     # Apply each gate in the circuit.
     for op in circuit.operations:
-        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE"):
+        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION"):
             continue
         if op.name in ("N1", "N2"):
             if ignore_noise:
