@@ -60,11 +60,13 @@ def test_signed_responses_wrap_and_cancel_at_large_dimension():
 
 
 def test_depolarizing_excludes_identity_and_covers_every_other_pauli():
-    # Two Bell pairs convert each X and Z component into a separate readout.
+    # Two Bell pairs convert each X and Z component into a separate readout. At the fully
+    # mixing value 80/81 (prob=1 is refused, as by sdim.dem) every one of the 81 Paulis has
+    # probability 1/81. A draw that did not exclude the identity would give it 2/81.
     c = Circuit(4, 3)
     c.add_gate("H", [0, 1])
     c.add_gate("CNOT", [0, 1], [2, 3])
-    c.add_gate("N2", 0, 1, prob=1)
+    c.add_gate("N2", 0, 1, prob=80 / 81)
     c.add_gate("CNOT_INV", [0, 1], [2, 3])
     c.add_gate("H_INV", [0, 1])
     c.add_gate("M", [0, 1, 2, 3])
@@ -72,7 +74,7 @@ def test_depolarizing_excludes_identity_and_covers_every_other_pauli():
         c.add_gate("DETECTOR", expr=f"rec[{i}]")
     d, _ = wide.compile_sampler(c, dimension=3, seed=3).sample(16000)
     counts = Counter(map(tuple, d))
-    assert (0, 0, 0, 0) not in counts and len(counts) == 80
+    assert len(counts) == 81
     assert all(120 < n < 280 for n in counts.values())
 
 
@@ -332,3 +334,25 @@ def test_compiles_check_a_shared_table_once_and_leave_the_registry_alone(monkeyp
     assert pauli_channel._VALIDATED.get(id(table)) == registered
     assert all((a == b).all() for a, b in zip(*rows))
     assert (rows[0][0] == 0).sum() < 300
+
+
+@pytest.mark.parametrize("q,prob", [(2, 0.99), (3, 1.0)])
+def test_n2_above_full_mixing_is_refused_with_the_dem_message(q, prob):
+    c = Circuit(3, q)
+    c.add_gate("TICK")
+    c.add_gate("N2", -1, 0, prob=prob)
+    c.add_gate("N1", 1, noise_channel="f", prob=0.9)    # also above full mixing, but later
+    c.add_gate("M", [0, 1, 2])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    with pytest.raises(ValueError) as expected:
+        DetectorErrorModel.from_circuit(c)
+    with pytest.raises(ValueError) as error:
+        wide.compile_sampler(c, dimension=q)
+    assert str(error.value) == str(expected.value)
+    assert str(error.value).startswith(f"N2@1:q2,q0: prob={prob} is above the fully mixing value")
+    c = Circuit(2, q)
+    c.add_gate("N2", 0, 1, pauli_probs={"X,X": 1.0})
+    c.add_gate("N2", 0, 1, prob=0.5)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    wide.compile_sampler(c, dimension=q)

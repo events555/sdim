@@ -191,7 +191,7 @@ and of `sdim.magic`'s sampler change (see "Seeded outputs change"), the last bit
 probabilities and of some rank >= 2 line probabilities changes (see "Merging independent
 mechanisms"), and seeded results on Windows change once (see "Draw random Pauli exponents").
 
-- `sdim.wide.compile_sampler` samples Clifford detector shifts from signed circuit templates at arbitrary integer dimensions with Python integers. The fixed-width circuit and DEM APIs keep their existing dimension checks. As with `sdim.dem`'s compiled sampler, calls from several threads take turns, a sampler cannot be copied or pickled, and N1 probabilities above full mixing are refused.
+- `sdim.wide.compile_sampler` samples Clifford detector shifts from signed circuit templates at arbitrary integer dimensions with Python integers. The fixed-width circuit and DEM APIs keep their existing dimension checks. As with `sdim.dem`'s compiled sampler, calls from several threads take turns, a sampler cannot be copied or pickled, and N1 and N2 probabilities above full mixing are refused.
 - `CompiledDemSampler.sample_into(detectors, observables)` reuses dense output buffers across batches without changing the seeded stream.
 - Documentation notation: q is now the qudit dimension and d the code distance
   (previously d and L). Parameter names, CLI options, error messages, benchmark and

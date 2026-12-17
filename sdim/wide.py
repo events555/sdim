@@ -182,12 +182,20 @@ def _blocks(ops, reverse=False):
 
 def _record_incidence(ops, n, q, minus_one):
     records, annotations = [], [[], []]
-    # The bounds of sdim.dem for N1 'f' and 'p' (rank 1) and 'd' (rank 2), which are 1.0 in
-    # floating point beyond 64 bits.
-    full = {k: 1.0 - 1 / q ** k if q.bit_length() <= 64 else 1.0 for k in (1, 2)}
+    # The bounds of sdim.dem for N1 'f' and 'p' (rank 1), N1 'd' (rank 2) and N2 (rank 4), which
+    # are 1.0 in floating point beyond 64 bits.
+    full = {k: 1.0 - 1 / q ** k if q.bit_length() <= 64 else 1.0 for k in (1, 2, 4)}
     ir_index = 0
-    for name, params, controls, _ in _blocks(ops):
+    for name, params, controls, targets in _blocks(ops):
         first, ir_index = ir_index, ir_index + (0 if name == "I" else len(controls))
+        if name == "N2" and "pauli_probs" not in params and params.get("prob_dist") is None and controls:
+            p = float(params.get("prob", 0.0))
+            if p / full[4] > 1.0 + 1e-12:
+                q0, q1 = controls[0], targets[0]
+                q0 = q0 + n if -n <= q0 < 0 else q0
+                q1 = q1 + n if -n <= q1 < 0 else q1
+                raise ValueError(f"N2@{first}:q{q0},q{q1}: prob={p} is above the fully mixing value {full[4]}. "
+                                 "The compact DEM can only represent noise up to full mixing.")
         if name == "N1" and "pauli_probs" not in params:
             # Checked in circuit order and named as sdim.dem names the first bad gate.
             channel = params.get("noise_channel", params.get("channel", "d"))
