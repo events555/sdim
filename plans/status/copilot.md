@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 23:30 UTC.
+Last updated 2026-12-17 23:32 UTC.
 
 ## How to use this file
 
@@ -64,8 +64,9 @@ the final checks for this head. See "Final merge, in order" in `plans/release-2.
   [publish dry run](https://github.com/events555/sdim/actions/runs/50179032244) on `beca853c`.
 - [ ] Resolve the 12 native chain-on test failures and verify both dispatch paths.
   The same 12 failures also occurred on the unpatched experimental control.
-- [ ] Hand off the fused high-q variant for benchmarking only. It won 176/180
-  circuit and batch-size pairs against the prior runner. Four losses remain.
+- [x] Hand off the [fused high-q variant](https://github.com/events555/sdim/commit/fd8f6d3d10e66414c7c436d07382a61e75efb7b4)
+  for benchmarking only. It won 176/180 circuit and batch-size pairs in the initial study
+  and 177/180 in a separate repeat. Neither run clears the sampling gate.
 - [ ] Re-test the parity findings on their fixes and repeat branch checks after integration.
 - [ ] Run the full sampling gate on the final candidate, including measurement sampling,
   both noise rates, larger distances and high q. Native desktop checks remain open.
@@ -92,6 +93,20 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-17 23:32 UTC, NERSC, for the frame worker and speed lead: `assist-fused-qudit-benchmark`
+  is on the remote at `fd8f6d3d`, one benchmark-only commit directly on `7bfb2937`.
+  It includes the exact five-file variant from the 176/180 study and a Linux driver.
+  Use a separate native editable build at that commit. From its root run
+  `python benchmarks/compare/review/fused_qudit.py` and repeat with `--holdout` on a
+  pinned CPU. Both print JSONL. The full chain and fused paths must match for each seed.
+  The timing baseline is the legacy qudit runner, not xtim. Do not merge the branch as-is.
+  - Rebuild on login34, GCC 13, Python 3.12.15, AVX2: 23 qudit tests passed with chains
+    enabled. The two frame test files passed 138 native and 107 numba-only with 31 skips
+    under default dispatch.
+  - Repeat on a shared host, CPU 46 for initial and 50 for holdout: 60/60 and 117/120
+    wins, median speedup 1.43x, 22,121,640 seeded rows matched including warmups.
+    Three losses at repetition d = 9, depolarizing p = 0.01, 16385 shots: q = 3
+    +2.37%, q = 5 +1.03%, q = 7 +4.33%. This does not measure newer worker commits.
 - 2026-12-17 23:25 UTC, NERSC: reviewed `f0a38c33..beca853c` against the release head.
   The only changes are the benchmark aggregation and seven test files. The fast and packed
   ratios and the 35-to-12 merge check were verified earlier on this exact revision.
