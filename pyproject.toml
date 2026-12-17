@@ -102,7 +102,7 @@ test-environment = { SDIM_REQUIRE_NATIVE = "1" }
 # -P keeps the working directory off sys.path and --import-mode=append puts the checkout after
 # site-packages, so the tests import the installed wheel. They run from the checkout, since some
 # of them read files next to the tests (README.md, the package's notes and sources).
-test-requires = ["pytest"]
+test-requires = ["pytest==9.2.0"]
 test-command = [
     'python -P -c "import sdim._backend as b; print(b.report())"',
     "python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=5 {project}/tests/test_native.py {project}/tests/test_frame_sampler.py {project}/tests/test_program.py {project}/tests/test_circuit.py {project}/tests/test_dem_compact.py",
@@ -119,7 +119,7 @@ test-command = [
 # so the wheel under test stays) and pymatching (built from source where it has no wheel, as on
 # Linux aarch64).
 select = "cp313-*"
-test-requires = ["pytest", "pymatching"]
+test-requires = ["pytest==9.2.0", "pymatching==2.4.0"]
 test-command = [
     'python -P -c "import sdim._backend as b; print(b.report())"',
     "python -m pip install --no-deps {project}/shepherd",

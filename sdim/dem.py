@@ -1853,8 +1853,9 @@ class DetectorErrorModel:
                 shots, an int.
 
         Raises:
-            ValueError: If the model is `approximate` (sample the model it
-                approximates instead), dtype is not "auto" or an integer
+            ValueError: If shots is negative, the model is `approximate`
+                (sample the model it approximates instead), dtype is not
+                "auto" or an integer
                 dtype in native byte order, or cannot hold q - 1, the
                 dimension is not between 1 and 2**31 - 1, a mechanism probability is
                 NaN, a target or coefficient is not an integer, or a
@@ -1865,6 +1866,9 @@ class DetectorErrorModel:
         """
         self._refuse_sampling("sample")
         dtype = _sample_dtype(dtype, self.dimension)
+        shots = operator.index(shots)
+        if shots < 0:
+            raise ValueError(f"cannot draw {shots} shots")
         if bit_packed:
             _check_bit_packed(self.dimension)
             if postselect is not None:

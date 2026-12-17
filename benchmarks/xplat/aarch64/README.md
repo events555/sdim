@@ -73,7 +73,10 @@ XENV=NUMBA_NUM_THREADS=4 $T/run_fp.sh /tmp/sdim-arm64/v313n $PWD /tmp/fp 18 neon
 ```
 
 proot exits with the status of the last process to end, not of the command it started (a child that outlives a
-failed main process makes it exit 0), so `run_fp.sh` and `run_tests.sh` also require the result line.
+failed main process makes it exit 0). So the runners take a run's status from what it printed (`results.sh`):
+pytest's summary line, where failed tests, errors and "no tests ran" are failures (except for a single file that
+holds no tests, such as tests/test_dem_sampler.py, which passes), and the "check against" line of
+`fingerprints.py`, where changed, missing or new keys are. A run without that line is a failure too.
 
 `$HOME` must be passed by the path that proot binds (no `readlink -f` when it is a symlink, as on Perlmutter).
 

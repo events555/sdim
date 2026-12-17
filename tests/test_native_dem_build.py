@@ -138,23 +138,44 @@ def test_random_noise_kinds(d, kinds, monkeypatch):
         _assert_same(lambda: _noisy_memory(d, seed, kinds), monkeypatch)
 
 
-def test_merges_many_equal_lines(monkeypatch):
-    def make():
-        c = Circuit(3, 5)
-        for q in range(3):
-            c.add_gate("RESET", q)
-        for p in (0.1, 0.2, 0.3, 1e-300, 1.0, 0.0):
-            c.add_gate("N1", [0, 1, 2, 0], noise_channel="p", prob=p)
-            c.add_gate("N1", [0, 1], noise_channel="d", prob=p * 0.8)
-            c.add_gate("N2", 0, 2, prob=p * 0.9)
-            c.add_gate("CNOT", 0, 1)
-        c.add_gate("M", [0, 1, 2])
-        for k in (1, 2, 3):
-            c.add_gate("DETECTOR", expr=f"rec[-{k}]")
-        c.add_gate("DETECTOR", expr="2*rec[-1] + rec[-3]")
-        c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-2]")
-        return c
+def _many_equal_lines(probabilities):
+    c = Circuit(3, 5)
+    for q in range(3):
+        c.add_gate("RESET", q)
+    for p in probabilities:
+        c.add_gate("N1", [0, 1, 2, 0], noise_channel="f", prob=p)
+        c.add_gate("N1", [0, 1], noise_channel="d", prob=p * 0.8)
+        c.add_gate("N2", 0, 2, prob=p * 0.9)
+        c.add_gate("CNOT", 0, 1)
+    c.add_gate("M", [0, 1, 2])
+    for k in (1, 2, 3):
+        c.add_gate("DETECTOR", expr=f"rec[-{k}]")
+    c.add_gate("DETECTOR", expr="2*rec[-1] + rec[-3]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-2]")
+    return c
 
+
+def test_merges_many_equal_lines(monkeypatch):
+    # 0.8 is the fully mixing value of the "f" channel at q = 5, the largest probability it accepts.
+    # The X flips reach the Z measurements, so every round adds lines, and equal lines of the rounds merge.
+    probabilities = (0.1, 0.2, 0.3, 1e-300, 0.8, 0.0)
+    make = lambda: _many_equal_lines(probabilities)  # noqa: E731
+    # Both builds succeed and merge 35 lines into 12, in groups of up to 10 (the comparison below is of
+    # merged models, not of two equal errors).
+    for native in (True, False):
+        merged = _outcome(make(), True, monkeypatch, native)
+        unmerged = _outcome(make(), False, monkeypatch, native)
+        assert not isinstance(merged[0], type), merged
+        assert (len(unmerged[3]), len(merged[3])) == (35, 12)
+        assert max(source.count("+") for _, _, source, _ in merged[3]) == 9
+    _assert_same(make, monkeypatch)
+
+
+def test_noise_above_full_mixing_raises_the_same_error(monkeypatch):
+    make = lambda: _many_equal_lines((0.1, 1.0))  # noqa: E731
+    for merge in (True, False):
+        outcome = _outcome(make(), merge, monkeypatch, False)
+        assert outcome[0] is ValueError and "above the fully mixing value 0.8" in outcome[1], outcome
     _assert_same(make, monkeypatch)
 
 

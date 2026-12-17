@@ -8,6 +8,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -317,10 +318,9 @@ nb::object flat_generators(nb::handle mechanisms) {
         return nb::none();
     // Only list and dict reads below, which run no Python code. A generators property of a later
     // mechanism could still have changed an earlier list or dict, so every write is bounds-checked.
-    auto* counts = new int64_t[n_mechs + 1];
-    auto* sizes = new int64_t[n_gens + 1];
-    auto* tgt = new int64_t[n_entries + 1];
-    auto* val = new int64_t[n_entries + 1];
+    // Owned here until the capsules below own them, so that a failed allocation frees those before it.
+    std::unique_ptr<int64_t[]> counts(new int64_t[n_mechs + 1]), sizes(new int64_t[n_gens + 1]),
+        tgt(new int64_t[n_entries + 1]), val(new int64_t[n_entries + 1]);
     std::size_t gi = 0, ei = 0;
     for (std::size_t i = 0; ok && i < n_mechs; ++i) {
         PyObject* gens = lists[i].ptr();
@@ -348,12 +348,19 @@ nb::object flat_generators(nb::handle mechanisms) {
         }
     }
     auto release = [](void* p) noexcept { delete[] static_cast<int64_t*>(p); };
-    nb::capsule own_counts(counts, release), own_sizes(sizes, release), own_tgt(tgt, release), own_val(val, release);
     if (!ok || gi != n_gens || ei != n_entries) return nb::none();
-    return nb::make_tuple(sdim_native::numpy_wrap<int64_t>(counts, n_mechs, 0, own_counts),
-                          sdim_native::numpy_wrap<int64_t>(sizes, n_gens, 0, own_sizes),
-                          sdim_native::numpy_wrap<int64_t>(tgt, n_entries, 0, own_tgt),
-                          sdim_native::numpy_wrap<int64_t>(val, n_entries, 0, own_val));
+    nb::capsule own_counts(counts.get(), release);
+    int64_t* counts_data = counts.release();
+    nb::capsule own_sizes(sizes.get(), release);
+    int64_t* sizes_data = sizes.release();
+    nb::capsule own_tgt(tgt.get(), release);
+    int64_t* tgt_data = tgt.release();
+    nb::capsule own_val(val.get(), release);
+    int64_t* val_data = val.release();
+    return nb::make_tuple(sdim_native::numpy_wrap<int64_t>(counts_data, n_mechs, 0, own_counts),
+                          sdim_native::numpy_wrap<int64_t>(sizes_data, n_gens, 0, own_sizes),
+                          sdim_native::numpy_wrap<int64_t>(tgt_data, n_entries, 0, own_tgt),
+                          sdim_native::numpy_wrap<int64_t>(val_data, n_entries, 0, own_val));
 }
 
 }  // namespace
@@ -400,6 +407,16 @@ NB_MODULE(_native, m) {
         }
         return out;
     }, "Every instruction set this build and this CPU support, scalar first.");
+
+    m.def("x86_isas_from_cpuid", [](uint32_t max_leaf, uint32_t leaf1_ecx, uint32_t leaf1_edx, uint32_t leaf7_ebx,
+                                    uint32_t max_ext_leaf, uint32_t ext1_ecx, uint64_t xcr0, bool os_zmm) {
+        const sdim_native::X86Words w{max_leaf, leaf1_ecx, leaf1_edx, leaf7_ebx, max_ext_leaf, ext1_ecx, xcr0, os_zmm};
+        std::vector<std::string> out;
+        for (auto isa : sdim_native::x86_isas(w)) out.emplace_back(sdim_native::isa_name(isa));
+        return out;
+    }, "max_leaf"_a, "leaf1_ecx"_a, "leaf1_edx"_a, "leaf7_ebx"_a, "max_ext_leaf"_a, "ext1_ecx"_a, "xcr0"_a, "os_zmm"_a,
+       "The x86-64 instruction sets that supported_isas() would list (after scalar) for a CPU with these CPUID "
+       "words and XCR0, on any machine. For tests.");
 
     m.def("axpy_mod", [](Int64Vector y, ConstInt64Vector x, int64_t c, int64_t q, const std::string& isa) {
         if (q < 2 || q >= (int64_t{1} << 31)) {

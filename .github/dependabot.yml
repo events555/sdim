@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # The actions in .github/workflows, pinned to commit SHAs with the tag in a comment. Dependabot
+  # moves the SHA and the comment together.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # A release is proposed only once it is a week old, so a bad or hijacked tag has time to be
+    # noticed and pulled first.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

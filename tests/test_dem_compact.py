@@ -686,7 +686,7 @@ def test_is_prime_lives_in_a_private_module_that_sdim_dem_reexports():
             "from sdim.dem import _is_prime\n"
             "assert _is_prime is p._is_prime and sdim.dem._is_prime(2 ** 89 - 1)\n")
     env = {**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(sdim.__file__))}
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, env=env)
+    result = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, timeout=300, env=env)
     assert result.returncode == 0, result.stderr
 
 
@@ -737,7 +737,7 @@ def test_large_prime_dimensions_are_checked_quickly(tmp_path):
     composite.write_text(f"DIMENSION {(2 ** 89 - 1) * (2 ** 61 - 1)}\nDETECTORS 1\nOBSERVABLES 0\nERROR(0.1) D0=1\n")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)), env.get("PYTHONPATH", "")])
-    proc = subprocess.run([sys.executable, "-c", _LARGE_DIMENSION_SCRIPT, str(prime), str(composite)], env=env,
+    proc = subprocess.run([sys.executable, "-P", "-c", _LARGE_DIMENSION_SCRIPT, str(prime), str(composite)], env=env,
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.splitlines() == [str(2 ** 89 - 1), "refused True", "[([{0: 1, 1: 5}], 'a+b')]",
