@@ -1,6 +1,6 @@
 # Parity lead status
 
-Last updated 2026-12-17 07:45 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
+Last updated 2026-12-17 08:05 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
 
 Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inventory is
 `docs/xtim-features.md` on branch `magic-parity`. Rows that gate the release are listed below.
@@ -17,7 +17,8 @@ Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inv
 | f92e10a | `tests/_xtim.py`: runs xtim in its venv (SDIM_XTIM_PYTHON, SDIM_XTIM_PATH) for live q = 2 comparisons |
 | 7ce294c | Merge of parity-gates' front end (851bf56): gate ids CS 25, CS_INV 26, CCZ 27, CH 28, TPP 29, TPP_INV 30, SPP 31, SPP_INV 32, FEEDBACK 33; T at q = 2; .chp, unitary.py, Cirq, statevector oracle. Fingerprints at q = 2, 3, 5 unchanged |
 | 8728c45 | stim_io: CCZ as one gate, xtim gates and feedback written back to Stim text |
-| 2240ba2 | Merge of the release branch at de217c5 |
+| 2240ba2 | Merge of the release branch at de217c5 (full suite: 6600 passed, 37 skipped) |
+| b015e64 | Merge of parity-gates 3e95d74 (weighted rotations: axis_sign holds a signed weight residue, qxdem v3 `T^<w>`, CS, CS_INV, CCZ decompositions) and 2d4dc13 (CH, TPP, TPP_INV, SPP, SPP_INV decompositions, now owned by parity-ch-tpp). Magic suites 861 passed, fingerprints q = 2, 3, 5 unchanged |
 
 xtim reference build: `/root/venv-xtim` (4.4.0, commit 112136d), stim and pymatching in `/root/xtim-extra`
 (`PYTHONPATH=/root/xtim-extra`). Build steps: `benchmarks/compare/README.md`, section "xtim".
@@ -40,8 +41,18 @@ three from the release branch) and pushes after every working change.
 | parity-attempts | session_012n4FDv1WmZ1MD4mYtFUk1R | sample_until_accept, port interface, examples, reports: 3.7, 3.8, 3.10, 8.3 | no |
 | (lead) | session_012n4FDvC7zZKyCKeXHk2Fdr | Stim text (done), analysis tools (done), CLI 9.1 to 9.3, integration, docs, fingerprints, speed, final merge | 9.x no |
 
-Reviewers: one independent session per new gate theory (CS/CCZ, CH/TPP, q = 2 T, Clifford
-corrections) before its branch merges. Not started yet: they start when each MAGIC.md section is pushed.
+Reviewers: one independent session per new gate theory before its branch merges.
+
+| Review | Session | Branch, section | State |
+|---|---|---|---|
+| q = 2 T | session_012n4FDydjh8CugJ5u66k7QP | parity-qubit-t, MAGIC.md 19 | running |
+| decoder line forms | session_012n4FDyDbPUYRdqJ7jYBhRh | parity-decoder-model, MAGIC.md 21 | running |
+| CS/CCZ, weights | (when 16.1 to 16.3 are pushed) | parity-gates | waiting |
+| CH/TPP/SPP | (when 16.4 to 16.6 are pushed) | parity-ch-tpp | waiting |
+| Clifford corrections | (when 20 is pushed) | parity-corrections | waiting |
+| merging, feedback | (when 17, 18 are pushed) | parity-accepted-class | waiting |
+| output fidelity | (when 22 is pushed) | parity-output-state | waiting |
+| sampling until accept | lead | parity-attempts, MAGIC.md 25 | read by the lead: no findings |
 
 ## Gating rows
 
