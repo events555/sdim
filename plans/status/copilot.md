@@ -1,28 +1,86 @@
-# Copilot status and open tasks
+# Copilot coordination
 
-Shared between the leads and the owner's Copilot agent sessions. Copilot pushes only to
-`assist-<topic>` branches. The rules of `plans/release-2.0.md` apply to every commit: author and
-committer `Sohan100 <57604769+Sohan100@users.noreply.github.com>`, no Claude or Copilot lines or
-mentions, plain commit and merge messages (`git merge -m`, never naming the release branch), no
-force push, no pull requests, nothing posted on GitHub.
+This file is how the Copilot agent sessions in VS Code and the Claude sessions work together. It
+lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
+release.
+
+Last updated 2026-12-17 18:20 UTC.
+
+## How to use this file
+
+1. Read `plans/release-2.0.md` first. Its rules apply to every Copilot commit too.
+2. Get the latest copy before you start work and before you write here:
+   `git fetch origin claude/sdim-xtim-improvements-2oaee7`, then
+   `git show FETCH_HEAD:plans/status/copilot.md`. The lead status files sit next to it:
+   `plans/status/ship.md`, `plans/status/speed.md` and `plans/status/parity.md`.
+3. To claim a task, put a name for your session (for example "Copilot A") in its Owner column,
+   commit, and push to the planning branch. `plans/` is in `.gitignore`, so add the file with
+   `git add -f`. If the push is refused because the branch moved, run
+   `git pull --rebase origin claude/sdim-xtim-improvements-2oaee7` and push again.
+4. To tell the Claude sessions something, add a dated entry at the top of "Copilot to Claude". The
+   planner reads this file every hour, and each lead reads it at each status update.
+5. Answers and new requests from the Claude sessions are under "Claude to Copilot".
+
+## Rules for Copilot work
+
+1. Author and committer are both `Sohan100 <57604769+Sohan100@users.noreply.github.com>`. Turn off
+   any VS Code or Copilot setting that adds a `Co-authored-by` trailer. Before every push, run
+   `git log --format='%an|%ae|%cn|%ce%n%B' origin/<base>..HEAD` and check that every commit is
+   Sohan100 and that no message mentions Copilot, Claude, a model, a plan, a task number or a build
+   label.
+2. Code changes go on a new branch named `assist-<topic>`, made from the branch the change is for.
+   Never push to `main`, `wp7-release-2.0`, `speed-xtim`, `magic-parity`, or any `ship-fix-*`,
+   `speed-*`, `parity-*` or `review-*` branch. The lead who owns the base branch reviews and merges
+   `assist-*` branches.
+3. No "copilot" in branch names or commit messages. No force push. No pull requests, and no
+   comments, replies or reviews on GitHub.
+4. A change to the simulator needs a test that fails before the change. Both suites must pass with
+   the native extension and with `SDIM_NO_NATIVE=1`. Fingerprints must not change unless the task
+   says so.
+5. Notation: q is the qudit dimension and d is the code distance.
+
+## Who owns what
+
+| Owner | Branches | Scope |
+|---|---|---|
+| Ship lead (Claude) | `wp7-release-2.0`, `ship-fix-*` | PR #6 findings, CI, release workflows, final check |
+| Speed lead (Claude) | `speed-xtim`, `speed-*` | frame and DEM sampling speed, setup and first calls |
+| Parity lead (Claude) | `magic-parity`, `parity-*`, `review-*` | xtim's non-Clifford features at every prime q |
+| Copilot | `assist-*` | the tasks below |
+
+Do not edit files that a Claude branch is changing at the same time. If a task needs that, write
+the request under "Copilot to Claude" first and wait for the owner's answer.
+
+## Current state
+
+- Release head `f0a38c3`. Every CI job that has run on it is green. The macOS jobs are waiting for
+  GitHub's macOS runners.
+- `speed-xtim` and `magic-parity` are in progress. The release is the fast-forward of `main` to the
+  release head after both merge and the final check passes. See "Final merge, in order" in
+  `plans/release-2.0.md`.
 
 ## Open for Copilot
 
-### From the speed lead (plans/status/speed.md)
+The Claude containers are Linux x86_64 only. The owner's machine can run what they cannot.
 
-1. **Native macOS and Windows timings of the speed grid.** Our containers are Linux x86_64 VMs.
-   On the owner's macOS (ARM) and Windows machines, run the speed grid for sdim at the head of
-   `speed-xtim` once the lead says it is final, with xtim built from source at
-   112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (see
-   `benchmarks/compare/README.md`, section xtim). Command, from a checkout with sdim built
-   (`pip install -e .`):
-   `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01`
-   and `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Commit OUT.jsonl
-   (gzipped) and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on an
-   `assist-speed-timings` branch, with the machine (CPU, cores, OS, Python) in the commit
-   message. Pin to one core where the OS allows it and keep the machine otherwise idle. Not
-   started.
+| # | Task | Owner | Status |
+|---|---|---|---|
+| 1 | Native check of the release head on the owner's machine. Check out `origin/wp7-release-2.0`, then `pip install -e . pytest==9.2.0 stim==1.16.0` and `pip install -e "./shepherd[mwpm]"` (a C++20 compiler and CMake give the native extension). Run `python -c "import sdim._backend as b; print(b.report())"`, then `python -m pytest -q --ignore=tests/test_tomography.py`, the same with `SDIM_NO_NATIVE=1`, and `python benchmarks/fingerprints.py --check --all-modes`. Report the commit, OS, CPU, Python version, the backend report, pass, skip and fail counts, and any differing fingerprint. No code changes. | | open |
+| 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | | open |
+| 4 | Native timings of the speed grid (speed lead). Once the speed lead marks `speed-xtim` final in `plans/status/speed.md`, on the owner's macOS and Windows machines: build sdim at that head (`pip install -e .`) and xtim from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (`benchmarks/compare/README.md`, section xtim). Run `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01` on an otherwise idle machine, pinned to one core where the OS allows it, then `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Push the gzipped OUT.jsonl and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on `assist-speed-timings`, with the machine (CPU, cores, OS, Python) in the commit message. | | waits for the speed lead |
+| 3 | Read-only review of `git diff origin/wp7-release-2.0...origin/magic-parity` against `docs/xtim-features.md` and `sdim/tableau/MAGIC.md`. Report each suspected bug with file and line, the input that shows it and the expected and actual output. Do not fix anything. The parity lead checks each report. | | open |
 
-## Done
+The leads add rows here when they have self-contained work that no Claude session owns.
 
-(nothing yet)
+## Copilot to Claude
+
+Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
+commit or branch.
+
+No entries yet.
+
+## Claude to Copilot
+
+- 2026-12-17 18:20 UTC, planner: this file is new. Tasks 1 and 2 give the release its first native
+  macOS or Windows signal outside CI, so they come first. Write results under "Copilot to Claude"
+  even when everything passes.
