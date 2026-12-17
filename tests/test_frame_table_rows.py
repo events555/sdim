@@ -16,6 +16,48 @@ from sdim._backend import native_available
 
 pytestmark = pytest.mark.skipif(not native_available(), reason="the native store build needs sdim._native")
 
+_FIELDS = ("kind", "mode", "log_q", "cdf_offset", "cdf_data", "table_offset", "table_size", "table_cdf",
+           "table_exponents")
+
+
+def _circuit(q, tables, n2):
+    c = Circuit(2, q)
+    for r in range(3):
+        for table in tables:
+            c.add_gates("N1", [0, 1], prob=0.01)
+            c.add_gates("N1", [0, 1], pauli_probs=dict(table))
+        c.add_gates("N2", [0], [1], pauli_probs={"X,X": 0.01, "Z,I": 0.02} if r and n2 else {})
+        c.add_gates("M", [0, 1])
+    return c
+
+
+def _models(make):
+    native = P._store_build_ir(make(), 2, make().dimension, True, 1)
+    assert native is not None
+    listed = make()
+    listed.operations           # its instructions made: the Python build reads them
+    python = P._program_ir._build_ir([listed], 1, sample_noise=False)
+    return native[3], python[3]
+
+
+@pytest.mark.parametrize("n2", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("tables", [
+    [{}],
+    [{"X": 0.0}],
+    [{}, {"Z": 0.0, "X": 0.0}],
+    [{"X*": 0.01, "X*Z*": 0.001, "Z*": 0.1}],
+    [{"X": 0.01, "Z": 0.02}, {}, {"X*": 0.03}],
+])
+def test_native_and_python_builds_make_the_same_noise_model(q, tables, n2):
+    # Without n2 the tables of the first three cases are all empty: their gates still point at
+    # table offset 0, as in the Python build.
+    native, python = _models(lambda: _circuit(q, tables, n2))
+    for name in _FIELDS:
+        a, b = np.asarray(getattr(native, name)), np.asarray(getattr(python, name))
+        assert a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b), name
+
+
 def test_a_table_changed_in_place_to_a_key_of_bools_is_refused_after_a_cached_build():
     c = Circuit(1, 2)
     table = {(1, 0): 0.1}
