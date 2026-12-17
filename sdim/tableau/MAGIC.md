@@ -868,6 +868,139 @@ This section is kept for the decompositions of `CH`, `TPP`, `TPP_INV`, `SPP` and
 | Proposition 16.1 on the decomposed gates against the sparse reference with weighted rotations: rows, gauge rows, phases, verdicts, noiseless values and laws | `test_diagonal_gates_match_the_sparse_reference` | 3, 5, 7 and the three large primes |
 | The refusals of the stabilizer simulators and `sdim.dem` | `test_stabilizer_simulators_and_dems_refuse_the_new_gates` | 2, 3, 2147483629 |
 
+### 22. The output register and exact output fidelity
+
+This section defines the output register of a circuit and the exact fidelity of its state with the noiseless output, shot by shot. It is the qudit version of xtim's `OUTPUT_QUBITS`, `RecordFidelity` and output-state helpers (`docs/usage.md`, sections "Post-selection and output fidelity", "Output state" and "Decoded fidelity", of [2]). The main result is that a noisy shot of an accepted circuit leaves an output whose fidelity with the noiseless output is $q^{-\rho}$ or 0, and that the extended model of a slightly larger circuit computes $\rho$ and the case by Proposition 14.1. No dense register enters, and no sum over residues.
+
+We treat odd $q$ first. Section 22.9 gives $q = 2$.
+
+#### 22.1 The output register
+
+The output register is a list $O$ of distinct qudits, declared with `OUTPUT_QUBITS` (an annotation that every simulator skips) or passed by hand. We write $n_O$ for its size and $R$ for every other qudit of the normal form of section 1.4, the fresh qudits of the records and resets included. An output qudit is never measured. It may be reset, and then the output holds the last fresh qudit of its index. Let
+
+$$\lvert\Psi\rangle = U\lvert 0\cdots 0\rangle$$
+
+be the noiseless state at the end of the normal form, before the deferred measurements. The records are Paulis on $R$.
+
+**Definition 22.1.** The noiseless output is pure and fixed when $\lvert\Psi\rangle = \lvert\varphi\rangle_O\otimes\lvert\chi\rangle_R$. Then the output is $\lvert\varphi\rangle$ for every record outcome of non-zero probability, because the records act on $R$.
+
+**Definition 22.2.** A shot is a set of fired faults together with the values $x_D$ of the detectors and observables that it gave. Let $\rho_O$ be the state of the output given the faults and $x_D$, and let $P_c = \prod_{\nu\in O}X_\nu^{x_\nu}Z_\nu^{z_\nu}$ be a Pauli correction on the output, applied after the circuit. The fidelity of the shot is
+
+$$F = \langle\varphi\rvert\,P_c\,\rho_O\,P_c^{\dagger}\,\lvert\varphi\rangle .$$
+
+At $q = 2$ this is xtim's register fidelity, with one difference. xtim conditions on every measurement record, and we condition on the faults, the detectors and the observables. Section 22.6 gives the version that conditions on every record, and shows that the two have the same mean under any post-selection on the detectors and observables.
+
+#### 22.2 The Pauli stabilizers of the output
+
+An output Pauli is $\widehat W(\mu)$ with a label $\mu$ supported on $O$ at the end. The backward sweep of section 5.1 reads it as a target: its shift $s_g(\mu) = [v_g, \mu]$ of each axis, its gauge row $\zeta_\mu$ and its phase $c_\mu$. All three are linear in $\mu$, so the sweep needs the $2n_O$ targets $Z_\nu$ and $X_\nu^{-1}$, $\nu\in O$, only. We read them as the records of an `M` and of an `M_X` of each output qudit appended after the last instruction, in two copies of the circuit. The columns of the two sweeps are matched by their gauge events.
+
+**Proposition 22.1.** The labels $\mu$ on $O$ such that $\widehat W(\mu)$ has $\lvert\Psi\rangle$ as an eigenvector form the kernel of the linear map
+
+$$\mu \mapsto \Big(\sum_g w_g\,s_g(\mu)\,\kappa_g\kappa_g^{\mathsf T},\ \ \zeta_\mu - \lambda\sum_g w_g\,s_g(\mu)\,b_g\,\kappa_g\Big). \tag{22.1}$$
+
+On this kernel the eigenvalue of $\widehat W(\mu)$ is $\omega^{r(\mu)}$ with $r$ linear, and for $q \ge 5$ it is $r(\mu) = c_\mu - \sum_g w_g\,s_g(\mu)\,b_g^2/2$.
+
+*Proof.* By section 7 with the weights of section 16, $\widehat W(\mu)$ has $\lvert\Psi\rangle$ as an eigenvector exactly when (D1) and (D2) hold. (D1) is the first component of (22.1). (D2) reads $\zeta_\mu = \lambda\sum_gw_gs_g(b_g + s_g/2)\kappa_g$, which is the second component plus the quadratic term $\frac{\lambda}{2}\sum_gw_gs_g^2\kappa_g$. Suppose (D1) holds and either form of (D2) holds. Then $\zeta_\mu$ is a combination of the rows $\kappa_g$, so $\widehat W(\mu)$ times a product of axes commutes with every stabilizer of $\lvert S\rangle$ and is a stabilizer up to a phase. Write that stabilizer as a product of the gauge generators of section 5.2 with exponents $\delta$. The axes commute with each other, so $s_g(\mu) = \kappa_g\cdot\delta$, and the quadratic term is $\frac{\lambda}{2}\big(\sum_gw_gs_g\kappa_g\kappa_g^{\mathsf T}\big)\delta$, which vanishes by (D1). So under (D1) the two forms of (D2) are equivalent, and the set is the kernel of (22.1). For two labels of the kernel the Paulis commute, since both have $\lvert\Psi\rangle$ as an eigenvector, so their Weyl operators multiply without a phase (section 1.3) and the eigenvalue exponents add. The value is the one of section 7, and its cubic term is $\sum_gw_gs_g^3/12 = \delta^{\mathsf T}\big(\sum_gw_gs_g\kappa_g\kappa_g^{\mathsf T}\big)\delta/12 = 0$. $\square$
+
+The kernel is the Pauli stabilizer group of the output when the output is pure and fixed, since then $\widehat W(\mu)\otimes 1$ has $\lvert\varphi\rangle\otimes\lvert\chi\rangle$ as an eigenvector exactly when $\widehat W(\mu)$ has $\lvert\varphi\rangle$ as one. We write $s_O$ for its dimension. When $s_O = n_O$ the output is a stabilizer state.
+
+#### 22.3 Undoing the rotations of the output
+
+**Definition 22.3.** An undo is a list of output labels $v'_k$ with weights $w'_k$ such that every $\widehat W(v'_k)$ commutes with every axis and with every other $\widehat W(v'_l)$. The extended circuit appends, after the last instruction, the rotations $T_{\widehat W(v'_k)}^{-w'_k}$. They commute, so their order does not matter.
+
+The extended circuit is in the commuting class whenever the circuit is. Its new axes are at the end, so the sweep reads them from the output targets of section 22.2: the axis of $\widehat W(v'_k)$ has the gauge row $\zeta_{v'_k}$, the phase $b = c_{v'_k}$, the row $\mathrm{img}$ given by $[o_j, v'_k]$ on each target $j$, and a fault $p$ shifts it by $[v'_k, p]$, which is the response of the target $\widehat W(v'_k)$ to the fault. A detector or an observable is an operator on $R$, so it does not see a new axis, and its determinism test and its value do not change.
+
+**Proposition 22.2.** If the extended circuit has $n_O$ independent output labels $\mu_1, \dots, \mu_{n_O}$ in the kernel (22.1), with the axes of the circuit and of the undo, then the noiseless output is pure and fixed, and
+
+$$\lvert\varphi\rangle = \prod_k T_{\widehat W(v'_k)}^{\,w'_k}\,\lvert S_O\rangle,$$
+
+where $\lvert S_O\rangle$ is the stabilizer state on $O$ of the Paulis $V_k = \widehat W(\mu_k)$ with their noiseless values $r_k$.
+
+*Proof.* Let $R_O = \prod_kT_{\widehat W(v'_k)}^{w'_k}$, an operator on $O$. The extended circuit ends in $\lvert\Psi'\rangle = R_O^{-1}\lvert\Psi\rangle$. Its rotations commute, so Proposition 22.1 applies to it, and every $V_k$ has $\lvert\Psi'\rangle$ as an eigenvector with eigenvalue $\omega^{r_k}$. The projector on that joint eigenspace is $\lvert S_O\rangle\langle S_O\rvert\otimes 1_R$, since $n_O$ independent commuting Paulis on $n_O$ qudits fix one state. So $\lvert\Psi'\rangle = \lvert S_O\rangle\otimes\lvert\chi\rangle$ for some $\lvert\chi\rangle$, and $\lvert\Psi\rangle = R_O\lvert S_O\rangle\otimes\lvert\chi\rangle$. $\square$
+
+The proposition holds for any undo, however it was found. `sdim.magic` builds one as follows, and checks the hypothesis of the proposition afterwards.
+
+1. If the circuit alone has $s_O = n_O$, the undo is empty.
+2. Otherwise we take the rotations through their action on $\lvert S\rangle$. By section 5.2 they multiply the component of $\lvert S\rangle$ with gauge values $u$ by $\prod_gt(b_g + \kappa_g\cdot u)^{w_g}$, whose cubic part is $C(u) = \frac{\lambda}{6}\sum_gw_g(\kappa_g\cdot u)^3$. $C$ does not change under the translations $n$ with $\sum_gw_g(\kappa_g\cdot n)\kappa_g\kappa_g^{\mathsf T} = 0$, and we call their space $N_C$. A deterministic record that reads the axes puts its own gauge column into $N_C$ by its (D1). We project every row $\kappa_g$ along $N_C$, with pivots first on the columns that no output target reads, group the axes by their projected rows and add up their weights within each group.
+3. A group whose weight $w$ has $\lambda w \equiv 0 \pmod q$ adds no cubic phase and needs no undo. For each other group we look for an output label that commutes with every axis and whose projected gauge row is the projected row of the group. It becomes an undo axis with the weight of the group. A group without such a label is left alone: its rotation may act on the rest only.
+4. We check that the undo axes commute with each other and that the extended circuit has $s_O = n_O$.
+
+The projection of item 2 is where an undo can differ from the rotations as the circuit writes them. In a cultivation circuit the `T_INV` layer before a check and the `T` layer after it have different axes in the normal form, because the axes of the first layer anticommute with the record of the check. The check is deterministic, so its record column lies in $N_C$, the two layers project to the same rows with opposite weights, and the undo keeps only the rotation that the injection left on the output. This is the T-count reduction that xtim performs before it localizes its axes.
+
+#### 22.4 The strict contract
+
+A circuit and an output register are accepted for fidelity when the following hold:
+
+1. no `M` and no `M_X` acts on an output qudit (refused as `RF_RECORD_ON_OUTPUT`),
+2. the circuit is accepted by `sdim.magic` (section 8),
+3. the construction of section 22.3 finds an undo for which the extended circuit has $s_O = n_O$ (refused as `RF_OUTPUT_NOT_STRICT`, with the directions on the output that stay open).
+
+By Proposition 22.2 the noiseless output of an accepted circuit is pure and fixed. A circuit without an output register is refused as `RF_NO_OUTPUT`. The contract asks nothing of the rest. Magic on the rest is allowed, because the fidelity of section 22.5 conditions on detectors and observables, which are deterministic. xtim's strict contract asks that one side be a stabilizer state ($s_O = n_O$ or $s_R = n_R$ in its Theorem 1), and its fidelity conditions on every record (section 22.6).
+
+#### 22.5 The exact fidelity of a shot
+
+**Theorem 22.3.** Take an accepted circuit with its undo and the Paulis $V_k$ of Proposition 22.2. In the extended circuit, let the detectors of section 14 be the detectors and observables of the circuit, and let its observables be the $V_k$, read as shifts from their noiseless values $r_k$. Let a shot have the fault set $\mathcal F$, the values $x_D$ and the correction $P_c$. Let $\mathcal F_c$ be $\mathcal F$ together with the fault $P_c$ after the last instruction of the circuit, before the undo. By Proposition 14.1, given $\mathcal F_c$ and $x_D$ the shifts of the $V_k$ are uniform on a coset $\ell + \pi_LK^0$ of dimension $\rho$. Then
+
+$$F = q^{-\rho}\ \ \text{if } 0 \in \ell + \pi_LK^0, \qquad F = 0 \ \ \text{otherwise}.$$
+
+*Proof.* The correction is a Pauli on the output applied after the circuit, so the state $P_c\rho_OP_c^{\dagger}$ is the output of the circuit with the fault $P_c$ after its last instruction, given the same $x_D$: that fault commutes with the records, which act on $R$, and changes no detector or observable. The undo rotations come after every fault, and they act on $O$ alone. So the output of the extended circuit with the faults $\mathcal F_c$, given $x_D$, is $R_O^{-1}P_c\rho_OP_c^{\dagger}R_O$, and by Proposition 22.2
+
+$$F = \langle S_O\rvert R_O^{-1}P_c\rho_OP_c^{\dagger}R_O\lvert S_O\rangle = \mathrm{Tr}\Big(\prod_k\Pi^{V_k}_{r_k}\;R_O^{-1}P_c\rho_OP_c^{\dagger}R_O\Big),$$
+
+the probability that every $V_k$ reads its noiseless value. The extended circuit is accepted: its axes commute, its detectors and observables are deterministic as in the circuit, and the $V_k$ are deterministic by construction. So the theorem of section 8 gives the joint law of the detectors, the observables and the $V_k$ under $\mathcal F_c$, and Proposition 14.1 its conditional law given $x_D$: every point of $\ell + \pi_LK^0$ has probability $q^{-\rho}$ and every other point probability 0. The shift 0 is the event that every $V_k$ reads $r_k$. $\square$
+
+The fidelity is therefore $q^{-\rho}$ or 0, as for a stabilizer state, even when the output carries magic: after the undo the noisy output is a Clifford error on a stabilizer state. The hypothesis of Proposition 14.1 is the fault set itself, not a decoder's guess, and the correction enters as one more fault. `sdim.magic` evaluates the theorem with `ExactCorrector` on the extended model, with the reference prediction $p_0 = 0$: the prediction is $p_0$ exactly when $0$ lies in the support, and its rank is $\rho$.
+
+The rows of the extended model are rows of the sweep of section 22.2. The axis of an undo rotation has the rows of the target $\widehat W(v'_k)$, and its entries $\tau$ are the responses of that target to the unit faults. The fault $P_c$ is a combination of the unit faults $X_\nu$ and $Z_\nu$ after the last instruction, whose rows are the responses of the output targets: $[o_j, p]$ for the $V_k$ and $[v'_k, p]$ for the undo axes, and nothing else.
+
+#### 22.6 Conditioning on every record
+
+xtim's `RecordFidelity` conditions on the outcome of every record, not only on the detectors and observables. The records that are not combinations of detectors and observables are random without noise. Their law needs the following extension of section 6.
+
+**Proposition 22.4.** Let some targets be commuting Paulis at the end, deterministic or not, and suppose that (D1) holds for every combination $J$ of them whose gauge row $\zeta_J$ is a combination of the rows $\kappa_g$. Then for every fault set with totals $(F, T)$ their joint law is the image of the uniform law of the gauge values $u$ under
+
+$$x_j(u) = x^0_j + \zeta'_j\cdot u + \lambda\sum_gw_gT_g\,\mathrm{img}_{gj}\,(\kappa_g\cdot u), \qquad \zeta'_j = \zeta_j + \lambda\sum_gw_g\,b_g\,\mathrm{img}_{gj}\,\kappa_g, \tag{22.2}$$
+
+with $x^0_j = r_j + F_j + \lambda\sum_gw_gT_g(T_g/2 + b_g)\,\mathrm{img}_{gj}$ and constants $r_j$ that do not depend on the faults. For a deterministic target $\zeta'_j = 0$ and (22.2) is (6.4).
+
+*Proof.* We follow section 6.5. The characteristic function at $J$ is $\omega^{[o_J,P] - \sum_g\eta_gs_g^2/2}\langle\Psi\rvert O^JQ^{-e}\lvert\Psi\rangle$ with $s_g = [v_g, o_J]$ and $e_g = \eta_gs_g$. If $o_J$ is not a stabilizer of $\lvert S\rangle$ times axes, which is $\zeta_J \notin \mathrm{span}\{\kappa_g\}$, the expectation is 0, and so is the average of $\omega^{J\cdot x(u)}$, whose coefficient of $u$ is $\zeta_J$ plus a combination of the $\kappa_g$. Otherwise the proof of section 7 writes the expectation as an average over $u$ of $\omega^{\Phi_J(u)}$ with $\Phi_J$ of degree at most two. Its quadratic part is the matrix of (D1) for $J$, which vanishes. Its coefficient of $u$ is $\zeta_J - \lambda\sum_gw_gs_g(T_g + b_g + s_g/2)\kappa_g$, where $\sum_gw_gs_g^2\kappa_g$ vanishes by (D1) as in the proof of Proposition 22.1. With $s_g = -\sum_jJ_j\mathrm{img}_{gj}$ this is $\sum_jJ_j$ times the coefficient of $u$ in (22.2). A law whose characteristic function is $\omega^{\text{linear}}$ times the average of $\omega^{\text{linear}(u)}$ is the image of the uniform law under an affine map, and its constant is fixed on the support. For the deterministic targets it is the offset (6.1). $\square$
+
+Given the faults and the values of all records, the $V_k$ are then uniform on an affine space, whose dimension and point follow from (22.2) by linear algebra in the gauge values of the rotated axes, and the fidelity is again $q^{-\rho}$ or 0. This needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it, and conditioning on such a record would need sums of cubic phases.
+
+The two fidelities have the same mean under any post-selection that reads only detectors and observables. If $A$ is such an event, $\mathbb{E}[F_{\text{records}}\mid A] = \mathbb{E}\big[\mathbb{E}[F_{\text{records}}\mid\mathcal F, x_D]\mid A\big] = \mathbb{E}[F\mid A]$, because $F$ of Theorem 22.3 is the conditional expectation of the record fidelity given the faults and $x_D$. They differ shot by shot when a random record carries information about the gauge value of a rotated axis that the output sees. The reference code `tests/_magic_output_reference.py` evaluates the version of this section and checks it against the statevector per record outcome.
+
+#### 22.7 The output state
+
+The helpers describe the noiseless output on qudits that the caller names, as xtim's do.
+
+1. `output_candidates(circuit)` lists the qudits that some gate acts on and that no `M`, `M_X` or `RESET` acts on after their last gate, in increasing order.
+2. `output_state(circuit, qudits)` returns `rotations`, the undo of section 22.3 as pairs (Pauli product, weight) with $\lvert\varphi\rangle = \prod_kT_{\widehat W(v'_k)}^{w'_k}\lvert S_O\rangle$, `pauli_stabilizers`, a basis of the kernel (22.1) of the circuit, which is the Pauli stabilizer group of $\lvert\varphi\rangle$, and `clifford_paulis`, output Paulis that complete it to the stabilizer group of $\lvert S_O\rangle$. Every Pauli comes with the exponent $r$ of its eigenvalue $\omega^r$. The stabilizers are in reduced row echelon form on the matrix of their labels, X parts before Z parts and qudits in increasing order.
+3. `output_is_deterministic(circuit, qudits)` answers True when the construction of section 22.3 succeeds. It answers False when an output Pauli is fixed by the records but not by the state alone: its value then depends on the record outcomes, so the output is not fixed. Otherwise it refuses with `RF_OUTPUT_UNDECIDED`.
+
+The split of $\lvert\varphi\rangle$ into rotations and a stabilizer state is not unique, as in xtim: $T^{-1}\lvert+\rangle$ is also a rotation about another axis of another stabilizer state.
+
+#### 22.8 Frames
+
+The frame of a Pauli $\widehat W(\mu)$ at the end is a combination $\sum_i\alpha_im_i$ of records such that $\widehat W(\mu)$ times the product of the records with exponents $-\alpha_i$ is deterministic. Its value is then a known function of the records. `extract_frame(circuit, operator)` returns $\alpha$. The frame exists exactly when the linear map (22.1), extended by the record targets with unknown coefficients $\alpha$, has a solution with coefficient 1 on $\widehat W(\mu)$, and it is unique up to deterministic record combinations. We return the solution reduced by these, so that it reads the earliest records. An output Pauli with a frame and without a deterministic value is the certificate of item 3 of section 22.7. Adding the Pauli feedback $X^{-\alpha}$ or $Z^{-\alpha}$ that undoes it closes the frame, as in xtim.
+
+#### 22.9 The qubit case
+
+At $q = 2$ the definitions are xtim's. Definition 22.2 is the register fidelity of `RecordFidelity` with the conditioning of section 22.6 replaced by the faults, detectors and observables. The rotations $T_P$ of `output_state` are xtim's $\exp(-i\pi/8\,P)$ up to a global phase, with the eigenspace $-1$ of the Hermitian Weyl operator $P$ receiving $e^{i\pi/4}$ (section 16.2). Propositions 22.2 and Theorem 22.3 use only that the extended circuit is accepted, that its law is uniform on a coset and Proposition 14.1, so they hold at $q = 2$ with the determinism test and the law of section 19 in place of sections 7 and 6. The kernel (22.1) is replaced by the qubit determinism test of Theorem 19.2, which is linear in the target in the same way.
+
+#### 22.10 Cost
+
+1. Rows. Two sweeps of section 5.1 with the $2n_O$ output targets added. An output target lives from the end back to the preparations it reaches, so it costs the pairs it meets, as a detector does.
+2. Stabilizers and undo. The kernel (22.1) is an elimination on $2n_O$ columns over the gauge columns of the axes that the output sees, with (D1) written on pairs of columns as in section 11. $N_C$ is a null space over the gauge columns of the runs with a net weight. Nothing depends on $q$.
+3. Per shot. The cost of section 14.5 for the extended model, with the faults of the shot as the hypothesis and at most $2n_O$ more entries for the correction.
+
+Every number is a residue below $q < 2^{31}$, and every inverse is a modular inverse.
+
+#### 22.11 Tests
+
+| Formula | Test | Dimensions |
+|---|---|---|
+| Proposition 22.4 and the fidelity given every record, by the reference code, per record outcome against the statevector | `test_reference_matches_the_statevector_on_random_strict_circuits` | 3, 5, 7 |
+
 ### References
 
 1. I. H. Kim, "Extended detector error model", arXiv 2612.09313.
