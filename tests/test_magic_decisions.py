@@ -399,3 +399,27 @@ def test_noiseless_prefix_contract(d):
     for r in rows[1:]:
         assert np.array_equal(r, rows[0])
     assert len({tuple(r[:, 0]) for r in rows}) == 1 and len(set(rows[0][:, 0].tolist())) > 1
+
+
+def test_decision_instructions_with_index_and_rec():
+    """DECISION instructions as parity-gates registers them: params index and rec, ordered by index."""
+    c = _circuit(5, 2, [("H", 0), ("M", 0), ("H", 1), ("M", 1)])
+    ops = list(c.operations)
+    proto = ops[0]
+
+    def decision(index, rec):
+        op = type(proto).__new__(type(proto))
+        for f in proto.__dataclass_fields__:
+            setattr(op, f, getattr(proto, f))
+        op.name, op.params, op.qudit_index, op.target_index = "DECISION", {"index": index, "rec": rec}, None, None
+        return op
+    c.operations.insert(2, decision(1, -1))
+    c.operations.append(decision(0, -1))
+    plain, exprs = _decision_expressions(c, [])
+    assert exprs == ["rec[1]", "rec[0]"] and len(plain.operations) == 4
+    c.operations.append(decision(0, -2))
+    with pytest.raises(ValueError, match="twice"):
+        _decision_expressions(c, [])
+    c.operations[-1] = decision(2, -3)
+    with pytest.raises(ValueError, match="rec"):
+        _decision_expressions(c, [])

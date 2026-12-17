@@ -44,7 +44,7 @@ import numpy as np
 from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .dem import (DetectorErrorModel, ErrorMechanism, _gc_paused, _hypothesis_terms, _sample_dtype)
-from .magic import (CosetLaw, MagicCircuitError, _add_row, _analyze, _build_model, _chain_lists, _chain_rows,
+from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyze, _build_model, _chain_lists, _chain_rows,
                     _chains_of, _determinism, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
                     _terms, _true_kappa)
 
@@ -74,8 +74,10 @@ def _decision_expressions(circuit: Circuit, decisions) -> tuple:
 
     `decisions` is a sequence of record indices (negative ones count back from the end of the
     circuit) or of expressions such as "rec[3]" or "rec[-1] + 2*rec[-2]" (rec[-k] counting back
-    from the end). `DECISION` instructions in the circuit come first, in circuit order, with
-    their rec[-k] counted back from their own place.
+    from the end). `DECISION` instructions in the circuit come first, ordered by their index k
+    (params "index" and "rec", as `add_gate("DECISION", index=k, rec=-1)` gives them), with a
+    negative rec counted back from their own place. A record that does not exist before the
+    instruction and an index declared twice are refused with a ValueError.
     """
     total = _num_records(circuit)
     exprs = []
@@ -83,17 +85,26 @@ def _decision_expressions(circuit: Circuit, decisions) -> tuple:
     if any(op.name == "DECISION" for op in circuit.operations):
         plain = Circuit(circuit.num_qudits, circuit.dimension)
         seen = 0
+        indexed = {}
         for op in circuit.operations:
             if op.name == "DECISION":
                 params = op.params or {}
-                expr = params.get("expr")
-                if expr is None:
-                    raise ValueError("a DECISION instruction needs expr=, the record expression it reads")
-                exprs.append(_absolute(str(expr), seen, f"DECISION {len(exprs)}"))
+                k = params.get("index", len(indexed))
+                if "rec" in params:
+                    rec = params["rec"]
+                    expr = rec if isinstance(rec, str) else f"rec[{int(rec)}]"
+                elif "expr" in params:
+                    expr = params["expr"]
+                else:
+                    raise ValueError(f"DECISION {k} names no record: give rec= (or expr=)")
+                if k in indexed:
+                    raise ValueError(f"DECISION index {k} is declared twice")
+                indexed[k] = _absolute(str(expr), seen, f"DECISION {k}")
                 continue
             if op.name in ("M", "M_X"):
                 seen += 1
             plain.operations.append(op)
+        exprs.extend(indexed[k] for k in sorted(indexed))
     for i, item in enumerate(decisions or ()):
         if isinstance(item, str):
             exprs.append(_absolute(item, total, f"decision {len(exprs)}"))
@@ -632,22 +643,26 @@ def _coin(key, shot, column, d):
 
 
 @_kernel(nogil=True)
-def _add_rotations(out, first_shot, key, d, lam, inv2, n_real, term_ptr, term_run, term_w, term_a, run_phase,
+def _add_rotations(det, obs, first_shot, key, d, lam, inv2, n_obs, term_ptr, term_run, term_w, term_a, run_phase,
                    img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, dec_cols, dec_ptr, dec_tgt, dec_val,
-                   n_cols, col_key):
+                   n_cols, col_key, reference):
     """
-    Adds the terms of (15.3) and the coins of the decisions to every shot of `out`.
+    Adds the terms of (15.3), the coins of the decisions and their references to every shot.
 
-    out has the detectors, observables and decisions of each shot as columns, holding F. The
-    coin u_k of gauge column k is `_coin(key, shot, col_key[k])`, col_key[k] naming the gauge
-    event of the column (its instruction, qudit and kind), so a column that a term and a decision
-    both read has one value in the shot, and a column has the same coin in two circuits that
-    share the event. The decisions add
-    sum over dec_cols k of u_k times the row dec_ptr[k]:dec_ptr[k + 1] (targets n_real + i).
+    det and obs hold F: the detectors, then the observables followed by the decisions (and
+    possibly more columns, which are left alone). Target t is det[:, t] below det.shape[1] and
+    obs[:, t - det.shape[1]] above. The coin u_k of gauge column k is
+    `_coin(key, shot, col_key[k])`, col_key[k] naming the gauge event of the column (its
+    instruction, qudit and kind), so a column that a term and a decision both read has one value
+    in the shot, and a column has the same coin in two circuits that share the event. Decision i
+    adds sum over dec_cols k of u_k times its entry in the row dec_ptr[k]:dec_ptr[k + 1], and its
+    reference.
     """
-    shots = out.shape[0]
+    shots = det.shape[0]
+    nd = det.shape[1]
     uval = np.zeros(max(n_cols, 1), dtype=np.int64)
     ustamp = np.full(max(n_cols, 1), -1, dtype=np.int64)
+    n_dec = reference.shape[0]
     for s in range(shots):
         shot = first_shot + s
         for i in range(term_ptr[s], term_ptr[s + 1]):
@@ -665,7 +680,11 @@ def _add_rotations(out, first_shot, key, d, lam, inv2, n_real, term_ptr, term_ru
                 continue
             for e in range(img_ptr[r], img_ptr[r + 1]):
                 t = img_tgt[e]
-                out[s, t] = (out[s, t] + (c * img_val[e]) % d) % d
+                inc = (c * img_val[e]) % d
+                if t < nd:
+                    det[s, t] = (np.int64(det[s, t]) + inc) % d
+                else:
+                    obs[s, t - nd] = (np.int64(obs[s, t - nd]) + inc) % d
         for x in range(dec_cols.shape[0]):
             k = dec_cols[x]
             if ustamp[k] != shot:
@@ -675,8 +694,31 @@ def _add_rotations(out, first_shot, key, d, lam, inv2, n_real, term_ptr, term_ru
             if u == 0:
                 continue
             for e in range(dec_ptr[x], dec_ptr[x + 1]):
-                t = n_real + dec_tgt[e]
-                out[s, t] = (out[s, t] + (u * dec_val[e]) % d) % d
+                t = n_obs + dec_tgt[e]
+                obs[s, t] = (np.int64(obs[s, t]) + (u * dec_val[e]) % d) % d
+        for i in range(n_dec):
+            if reference[i]:
+                obs[s, n_obs + i] = (np.int64(obs[s, n_obs + i]) + reference[i]) % d
+
+
+@_kernel(nogil=True)
+def _add_frame_shifts(det, obs, frame, dense, d):
+    """Adds sum_i frame[s, i] f_i to the targets of every shot, f_i the rows f of the port faults (dense)."""
+    nd = det.shape[1]
+    for s in range(det.shape[0]):
+        for i in range(frame.shape[1]):
+            a = frame[s, i]
+            if a == 0:
+                continue
+            for t in range(dense.shape[1]):
+                v = dense[i, t]
+                if v == 0:
+                    continue
+                inc = (a * v) % d
+                if t < nd:
+                    det[s, t] = (np.int64(det[s, t]) + inc) % d
+                else:
+                    obs[s, t - nd] = (np.int64(obs[s, t - nd]) + inc) % d
 
 
 class DecisionSampler:
@@ -699,6 +741,11 @@ class DecisionSampler:
     A seed gives the same rows however the shots are split between calls and whatever the
     number of threads. The streams are not those of `MagicSampler`: the laws are the same.
 
+    When no gauge column that a decision reads is in the row kappa' of a run that can be a term,
+    the decisions' coins are independent of the terms' coins. The sampler then draws the
+    detectors, observables and the terms of the decisions with `MagicSampler` (and its native
+    walk) and adds the decisions' coins and references after, which is the same law.
+
     Cost per shot: the walk of `sdim.dem`, the entries of the fired rows, the terms with their
     rows kappa' and img, and the entries of the decisions' coin rows. Nothing depends on q.
     """
@@ -715,8 +762,7 @@ class DecisionSampler:
         self._n_real = model.num_detectors + model.num_observables
         self._n_all = model.num_targets
         self._has_mechanisms = mm.num_mechanisms > 0
-        if self._has_mechanisms:
-            self._walk = _mirror_dem(mm).compile_sampler(seed=walk_seed)
+        self._walk_seed = walk_seed
         tables = mm.tables
         self._gen_ptr = np.ascontiguousarray(mm.generator_ptr, dtype=np.int64)
         self._table_of = np.ascontiguousarray(mm.table_index, dtype=np.int64)
@@ -772,6 +818,17 @@ class DecisionSampler:
             self._col_key = np.zeros(1, dtype=np.uint64)
         self._lam = int(an.lam)
         self._shot = 0
+        self._reference = np.ascontiguousarray(model.reference % self._dimension, dtype=np.int64)
+        # The split path: when no column that a decision reads is a column of a live run's row
+        # kappa', the coins of the decisions are independent of those of the terms, and the
+        # detectors, observables and the img terms of the decisions come from `MagicSampler`
+        # (with its native walk), the decisions' coins being added after.
+        live_cols = set(ch.kap_col.tolist())
+        self._split = not self._n_ports and not live_cols.intersection(cols)
+        if self._split:
+            self._magic = MagicSampler(mm, seed=walk_seed, dtype=self._dtype)
+        elif self._has_mechanisms:
+            self._walk = _mirror_dem(mm).compile_sampler(seed=walk_seed, dtype=self._dtype)
 
     def __reduce_ex__(self, protocol):
         raise TypeError("a DecisionSampler cannot be copied or pickled, since the copy would return the same rows as "
@@ -810,8 +867,9 @@ class DecisionSampler:
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
         d = self._dimension
-        n_real, n_all = self._n_real, self._n_all
-        out = np.zeros((shots, n_all), dtype=np.int64)
+        n_all = self._n_all
+        n_det, n_obs = self._model.num_detectors, self._model.num_observables
+        n_dec = self._model.num_decisions
         frame = None
         if input_frame is not None:
             frame = np.asarray(input_frame)
@@ -821,24 +879,26 @@ class DecisionSampler:
             frame = np.ascontiguousarray(frame % d, dtype=np.int64)
             if not frame.any():
                 frame = None
-        if (self._has_mechanisms or frame is not None) and shots:
+        empty = np.zeros(0, dtype=np.int64)
+        term_ptr = np.zeros(shots + 1, dtype=np.int64)
+        term_run = term_w = term_a = empty
+        if self._split:
+            det, obs = self._magic.sample(shots)
+        elif (self._has_mechanisms or frame is not None) and shots:
             if self._has_mechanisms:
                 det, obs, fired = self._walk.sample(shots, return_fired=True)
-                out[:, :det.shape[1]] = det
-                out[:, det.shape[1]:n_all] = obs[:, :n_all - det.shape[1]]
                 hyp_ptr, hyp_row, hyp_coef = _expand_fired(
                     np.asarray(fired.offsets, dtype=np.int64), np.asarray(fired.mechanism_index, dtype=np.int64),
                     np.asarray(fired.coefficient_offsets, dtype=np.int64),
                     np.asarray(fired.coefficients, dtype=np.int64), self._gen_ptr, self._table_of, self._tab_ptr,
                     self._tab_coef, self._tab_cols)
             else:
+                det = np.zeros((shots, n_det), dtype=self._dtype)
+                obs = np.zeros((shots, n_all - n_det + 1), dtype=self._dtype)
                 hyp_ptr = np.zeros(shots + 1, dtype=np.int64)
-                hyp_row = hyp_coef = np.zeros(0, dtype=np.int64)
+                hyp_row = hyp_coef = empty
             if frame is not None:
-                for i in range(self._n_ports):
-                    col = frame[:, i:i + 1]
-                    if col.any():
-                        out = (out + col * self._port_f[i][None, :] % d) % d
+                _add_frame_shifts(det, obs, frame, self._port_f, d)
                 hyp_ptr, hyp_row, hyp_coef = _merge_frames(hyp_ptr, hyp_row, hyp_coef, frame, self._port_base)
             row_ptr, row_tgt, row_val = self._rows
             ch = self._chain
@@ -846,19 +906,15 @@ class DecisionSampler:
                 hyp_ptr, hyp_row, hyp_coef, row_ptr, row_tgt, row_val, n_all, d, ch.ch_end, ch.run_of, ch.run_start,
                 ch.run_end, ch.sign_prefix, ch.net_runs, ch.run_live)
         else:
-            term_ptr = np.zeros(shots + 1, dtype=np.int64)
-            term_run = term_w = term_a = np.zeros(0, dtype=np.int64)
-        if self._model.num_decisions:
-            out[:, n_real:] = (out[:, n_real:] + self._model.reference[None, :]) % d
+            det = np.zeros((shots, n_det), dtype=self._dtype)
+            obs = np.zeros((shots, n_all - n_det), dtype=self._dtype)
         ch = self._chain
         cols, ptr, tgt, val = self._dec
-        _add_rotations(out, self._shot, self._key, d, self._lam, (d + 1) // 2, n_real, term_ptr, term_run, term_w,
+        _add_rotations(det, obs, self._shot, self._key, d, self._lam, (d + 1) // 2, n_obs, term_ptr, term_run, term_w,
                        term_a, ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val,
-                       cols, ptr, tgt, val, self._n_cols, self._col_key)
+                       cols, ptr, tgt, val, self._n_cols, self._col_key, self._reference)
         self._shot += shots
-        n_det, n_obs = self._model.num_detectors, self._model.num_observables
-        out = out.astype(self._dtype, copy=False)
-        return out[:, :n_det], out[:, n_det:n_real], out[:, n_real:]
+        return det, obs[:, :n_obs], obs[:, n_obs:n_obs + n_dec]
 
 
 def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Sequence[int] | np.random.SeedSequence
