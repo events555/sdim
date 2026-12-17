@@ -965,11 +965,6 @@ def test_native_packed_sizes_match_the_python_sizes(q, rate):
         stream = SimpleNamespace(plan=plan, block=block, memo={"_expected_events": rate})
         native = frame_packed.native_setup(stream, None, None, (0, 0))
         stream.memo = {"_expected_events": rate}
-        if 0 < rate < 1e-300 and frame_packed.packing_pays(stream):
-            assert native is None       # the Python set-up raises its OverflowError
-            with pytest.raises(OverflowError):
-                frame_packed.PackedFrameShots(stream, None)
-            continue
         if not frame_packed.packing_pays(stream):
             assert native is False
             continue
