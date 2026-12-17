@@ -1,0 +1,36 @@
+# Sourced by the aarch64 runners. proot exits with the status of the last process to end, not of the
+# command it started: a child that outlives a failed main process makes it exit 0. So a run's status
+# comes from what the command itself printed, and a nonzero status from proot is kept as it is.
+
+# The summary line pytest prints last, e.g. "1 failed, 3 passed in 2.01s" or "== no tests ran in 0.01s ==".
+PYTEST_SUMMARY='^(=+ )?(no tests ran|[0-9]+ (passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?|rerun)(, [0-9]+ (passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?|rerun))*) in [0-9.]+s'
+
+#   pytest_status <log> <status of the command> [number of pytest runs in the log, default 1]
+# Prints the run's status: the command's status when it is nonzero, else 1 when a summary line reports
+# failed tests or errors, 5 when one reports that no tests ran (pytest's own codes), 99 when the log has
+# fewer summary lines than runs (pytest did not finish), 0 otherwise.
+pytest_status() {
+  local log=$1 rc=$2 runs=${3:-1} lines
+  if [ "$rc" -ne 0 ]; then echo "$rc"; return; fi
+  lines=$(grep -E "$PYTEST_SUMMARY" "$log" 2>/dev/null)
+  if [ "$(printf '%s' "$lines" | grep -c .)" -lt "$runs" ]; then echo 99
+  elif grep -qE '[0-9]+ (failed|errors?)( |,)' <<< "$lines"; then echo 1
+  elif grep -q 'no tests ran' <<< "$lines"; then echo 5
+  else echo 0
+  fi
+}
+
+#   fingerprint_status <log> <status of the command>
+# For benchmarks/fingerprints.py --check: the command's status when it is nonzero, else 99 without the
+# "check against" line, 1 when that line counts changed, missing or new keys (unless --no-fail was given),
+# 0 otherwise.
+fingerprint_status() {
+  local log=$1 rc=$2 line
+  if [ "$rc" -ne 0 ]; then echo "$rc"; return; fi
+  line=$(grep '^check against' "$log" 2>/dev/null | tail -n 1)
+  if [ -z "$line" ]; then echo 99
+  elif grep -q '^--no-fail:' "$log"; then echo 0
+  elif grep -qE ': [0-9]+ equal, 0 changed, 0 missing, 0 new$' <<< "$line"; then echo 0
+  else echo 1
+  fi
+}

@@ -15,6 +15,7 @@
 set -u
 Q=$1; N=$2; SRC=${3:-/tmp/sdim-arm64/work/b11}; VN=${4:-/tmp/sdim-arm64/v11n}; VP=${5:-/tmp/sdim-arm64/v11p}
 T=$(cd "$(dirname "$0")" && pwd)   # logical path: the rootfs binds $HOME by its own path
+. $T/results.sh
 mkdir -p $Q/claims $Q/results $Q/logs
 host=$(hostname)
 # The WP7 sweep's cache-publication stress script (not in the repository).
@@ -44,8 +45,13 @@ run_job() {
     *) echo "unknown job $job" > $log; rc=2 ;;
   esac
   local last=$(grep -E 'passed|failed|error|skipped|no tests ran|check against|stress |Error' $log | tail -1)
-  # proot exits with the status of the last process to end: no result line at all is a failure.
-  [ -z "$last" ] && [ $rc = 0 ] && rc=99
+  # proot exits with the status of the last process to end: pytest jobs take their status from pytest's
+  # summary lines (results.sh, five runs for race), other jobs need a result line at all.
+  case $kind in
+    t) rc=$(pytest_status $log $rc) ;;
+    race) rc=$(pytest_status $log $rc 5) ;;
+    *) [ -z "$last" ] && [ $rc = 0 ] && rc=99 ;;
+  esac
   echo "rc=$rc host=$host$tag secs=$(( $(date +%s) - s )) job=$job :: $last" > $Q/results/$name
 }
 worker() {  # [max jobs]
