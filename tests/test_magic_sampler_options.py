@@ -9,6 +9,8 @@ shot's values exactly.
 """
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -17,6 +19,7 @@ from sdim._magic_sample import fired_hypothesis, fired_rows
 
 from . import _magic_circuits as circuits
 from .test_magic_model import LARGE, SMALL, noisy
+from .test_magic_operator import with_observable
 
 
 def noisy_protocol(d, seed=3):
@@ -150,6 +153,23 @@ def test_bit_packed_needs_q_2():
     model = magic.model(noisy_protocol(3))
     with pytest.raises(ValueError, match="q = 2"):
         magic.compile_sampler(model, seed=1).sample(8, bit_packed=True)
+
+
+def test_bit_packed_rows_at_q_2():
+    """At q = 2 the packed rows are stim's packing of the rows of the plain call, with every other option."""
+    model = magic.model(with_observable(dataclasses.replace(circuits.magic_protocol(5), d=2)))
+    nd, no = model.analysis.num_detectors, model.analysis.num_observables
+    det, obs = magic.compile_sampler(model, seed=6).sample(1000)
+    assert det.any() and obs.any()
+    packed = magic.compile_sampler(model, seed=6).sample(1000, bit_packed=True, return_fired=True)
+    assert packed[0].dtype == np.uint8 and packed[0].shape == (1000, (nd + 7) // 8)
+    assert np.array_equal(packed[0], np.packbits(det.astype(np.uint8), axis=1, bitorder="little"))
+    assert np.array_equal(packed[1], np.packbits(obs.astype(np.uint8), axis=1, bitorder="little"))
+    assert packed[2].num_shots == 1000
+    kept_det, kept_obs, discarded = magic.compile_sampler(model, seed=6).sample(1000, postselect=[0], bit_packed=True)
+    keep = det[:, 0] == 0
+    assert discarded == int((~keep).sum())
+    assert np.array_equal(kept_det, np.packbits(det[keep].astype(np.uint8), axis=1, bitorder="little"))
 
 
 def test_counters():
