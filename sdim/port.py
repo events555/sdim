@@ -16,8 +16,8 @@ result.group_id            # int64[shots]: the group of each shot  (groups)
 result.num_groups
 result.group_keys          # tuple of bytes, one key per group
 result.group_first_shot    # int64[num_groups]
-result.group_law(g)        # the CosetLaw of group g
-result.group_totals(g)     # (F, T) of group g, per detector and per axis
+result.group_law(0)        # the CosetLaw of group 0
+result.group_totals(0)     # (F, T) of group 0, per detector and per axis
 result.counters            # shots, fired faults, rotating shots, terms, groups, coins
 ```
 

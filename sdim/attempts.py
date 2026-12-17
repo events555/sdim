@@ -13,7 +13,7 @@ from sdim.attempts import compile_attempts, sample_until_accept
 from sdim.examples import load_example
 
 circuit = load_example("magic_state_verification", dimension=5)
-program = compile_attempts(circuit, [0, 1, 2, -1])     # one stage per check round, the last detector unchecked
+program = compile_attempts(circuit, [0, 1, -1])        # stages of the first two checks, the third not checked
 result = sample_until_accept(program, rows=4096, seed=7, min_round="auto")
 result.attempts        # int64[rows]: the attempts of each row, aborts + 1
 result.aborts          # int64[rows, num_stages]: the aborts of each row by stage

@@ -74,10 +74,10 @@ the parts of Stim's language that xtim inherits.
 | 3.4 | `threads=` with byte-identical output | yes | partial | | blocks of 256 shots, seeding of `CompiledDemSampler` | Output does not depend on threads or splits. No `threads=` argument on `MagicSampler.sample` |
 | 3.5 | `sample_barrier` (each shot keeps its exact output state), `buf.dets()`, `buf.decisions()` | yes | missing | | | Needs 1.8 and section 4 |
 | 3.6 | Noiseless prefix consistency contract (`NOISELESS_PREFIX_CONTRACT`) | no | missing | | | Stated for xtim's record engine and `DECISION`s |
-| 3.7 | `xtim.attempts.compile`, `sample_until_accept` (repeat an attempt circuit until accept, aborts by stage) | no | missing | | | |
-| 3.8 | `xtim.port` (`Consume`, `compile_segment`, `Segment`, `Result`) | no | missing | | | A segment interface for one downstream project (adaptq) |
+| 3.7 | `xtim.attempts.compile`, `sample_until_accept` (repeat an attempt circuit until accept, aborts by stage) | no | missing | has | `sdim.attempts.compile_attempts` (alias `compile`), `sample_until_accept`, `UntilAccept`, `AttemptRefusal` | A stage rejects when one of its detectors is non-zero mod q (a fired detector at q = 2). The proof of P(accept) > 0 counts harmless faults, a bound at least xtim's (MAGIC.md 25.2). xtim's round rule and constants, one stream per call, no thread dependence. A Clifford circuit runs through `sdim.dem` at q = 2. Unchecked random detectors are refused, where xtim accepts them |
+| 3.8 | `xtim.port` (`Consume`, `compile_segment`, `Segment`, `Result`) | no | missing | has | `sdim.port.Consume`, `compile_segment`, `Segment`, `Result` | Declared outputs only: detectors, observables, groups, model. The group key is the canonical bytes of the shot's fault totals (F, T), and each group has its exact coset law. xtim's plan contents and digests, layout-3 keys, `group_prefix` (P_rec), `group_outcomes`, `signs`, `born_dec`, `plan_structure`, `record_layout` and `output_wires` describe its engine's output state and have no sdim counterpart on this route (MAGIC.md 25.5). No `DECISION` columns yet (row 1.9) |
 | 3.9 | `compile_twirl_sampler_from_ideal_state`, `bare_state_of`, `input_state_of`, `PartitionedTwirlSampler` | no | missing | | | Carried producer states and `IF`-partitioned circuits |
-| 3.10 | `record_report()`, `engine_report()`, `live_state_bytes`, `state_budget_bytes` | no | partial | | `MagicAnalysis` sizes | Introspection of xtim's engine. sdim reports the sizes of its sparse model |
+| 3.10 | `record_report()`, `engine_report()`, `live_state_bytes`, `state_budget_bytes` | no | partial | has | `sdim.reports.report`, `engine_report` | Sizes of the sparse model (axes, chains, runs, gauge columns, rows, entries, bytes) and counters of the port's record route (fired faults, rotating shots, terms, coins). sdim keeps no state vector, so the memory is the model's arrays |
 
 ## 4. Exact output state and fidelity
 
@@ -136,7 +136,7 @@ the parts of Stim's language that xtim inherits.
 |---|---|---|---|---|---|---|
 | 8.1 | `postselected_logical_error_rate(circuit, p, shots, seed, p0)` (`PostselectedLER`: value, sem, upper_bound, acceptance, kept, warnings) | no | missing | | | Discards every shot in which a deterministic detector fired |
 | 8.2 | `scale_noise(text, p, p0)`, `p_factor=` | no | missing | | | Rescales every noise probability |
-| 8.3 | `load_example`, `list_examples`, `example_path` | no | partial | | `examples/` notebooks, `circuits/` | No loader of bundled circuits |
+| 8.3 | `load_example`, `list_examples`, `example_path` | no | partial | has | `sdim.examples.load_example`, `list_examples`, `example_path`, `example_stages` | sdim's own circuits (magic state verification, an encoded magic state, a surface memory with a T layer) and their Clifford twins, at any prime q. Not copies of xtim's |
 | 8.4 | Merging: rotations that commute only after folding, and same-axis pairs that multiply to a Clifford (`T; H; T; T` accepted) | yes | missing | | | sdim tests commutation pairwise on the gates as written and refuses `T; H; T; T_INV` (MAGIC.md 8, 15.3) |
 | 8.5 | The simulable class: one commuting layer of pi/8 rotations after folding, χ = 2^rank | yes | partial | | `sdim.magic.analyze` | Odd q, T gates only |
 | 8.6 | Named refusals: `OUTSIDE_T_DEPTH_1`, `NONCOMMUTING_MAGIC`, `LAW_LIMITATION_*`, `XtimDemError`, `XtimXdemError`, ... | yes | partial | | `MagicCircuitError` (`UNSUPPORTED_DIMENSION`, `NONCOMMUTING_T_GATES`, `NONDETERMINISTIC_DETECTOR`) | |
