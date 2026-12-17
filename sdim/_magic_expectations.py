@@ -477,9 +477,9 @@ class ExpectationModel:
         if cls == "rotated":
             raise MagicCircuitError(
                 "QUBIT_ROTATED_EXPECTATION",
-                f"Pauli expectation {k} is random without noise and reads a T axis at q = 2: its value is a sum of "
-                "eighth roots of unity over a phase polynomial of degree 3, which has no closed form (section 24.9 "
-                "of MAGIC.md).", targets=(f"E{k}",))
+                f"Pauli expectation {k} is random without noise and reads a T axis at q = 2. Its value is a Z_4 Gauss "
+                "sum, which sdim does not evaluate at q = 2 yet (section 24.9 of MAGIC.md); deterministic declarations "
+                "and those that read no T axis are supported.", targets=(f"E{k}",))
         if cls == "gauge":
             return ExpectationValue(True, 0, 0, 1, 0, 0, 2)
         law = _law_chain(grp.analysis, F, chain)

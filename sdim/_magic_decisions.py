@@ -622,26 +622,30 @@ def _random_targets(an) -> np.ndarray:
 
 def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows) -> DecisionModel:
     """
-    Decisions at q = 2 that see no T axis (section 24.9 of `MAGIC.md`).
+    Decisions at q = 2 (section 24.9 of `MAGIC.md`).
 
-    Such a decision is a Clifford record: no rotation term reaches it, so its raw value is
-    r_k + zeta_k . u + F_k, with zeta_k its gauge row mod 2. When its gauge columns are not in
-    the row kappa' of a run that can be a term, its coins are independent of those of the terms,
-    and the joint law is the law of section 19 on the detectors and observables with the
-    decisions' coins added. The reference r is solved as at q = 3: section 19.6 gives the value of
-    each combination of decisions with no coin, read as one more observable of the sweep.
-    A decision that sees a T axis, or shares a gauge column with a term, is refused by name.
+    A decision that is deterministic without noise (the test of section 19.6, T axes included) is
+    an ordinary target of the law of section 19.5, with its noiseless value as its reference. A
+    random decision that sees no T axis is a Clifford record: no rotation term reaches it, so its
+    raw value is r_k + zeta_k . u + F_k, with zeta_k its gauge row mod 2. When its gauge columns
+    are not in the row kappa' of a run that can be a term, its coins are independent of those of
+    the terms, and the joint law is the law of section 19.5 with the decisions' coins added. The
+    references of the random decisions are solved as at q = 3: section 19.6 gives the value of each
+    combination of them with no coin, read as one more observable of a second sweep. A random
+    decision that sees a T axis, or shares a gauge column with a term, is refused by name.
     """
     d = 2
-    rotated = sorted({int(t) - n_real for t in an.img_target.tolist() if t >= n_real})
+    random = _random_targets(an)[n_real:n_real + n_dec]
+    seen = {int(t) - n_real for t in an.img_target.tolist() if t >= n_real}
+    rotated = [k for k in range(n_dec) if random[k] and k in seen]
     if rotated:
         names = [f"C{k}" for k in rotated]
         raise MagicCircuitError(
             "QUBIT_ROTATED_DECISION",
-            f"These decisions read a T axis at q = 2: {', '.join(names[:20])}. Their joint law with the detectors "
-            "is not yet worked out at q = 2 in sdim (section 24.9 of MAGIC.md); decisions that commute with every "
-            "T axis are supported.", targets=tuple(names))
-    coin = [{c: 1 for c, v in an.zeta(n_real + k).items() if v % 2} for k in range(n_dec)]
+            f"These decisions are random without noise and read a T axis at q = 2: {', '.join(names[:20])}. sdim "
+            "does not sample them at q = 2 (section 24.9 of MAGIC.md); deterministic decisions and random decisions "
+            "that commute with every T axis are supported.", targets=tuple(names))
+    coin = [{c: 1 for c, v in an.zeta(n_real + k).items() if v % 2} if random[k] else {} for k in range(n_dec)]
     live_cols = set(_chains_of(an).kap_col.tolist())
     shared = [k for k in range(n_dec) if live_cols.intersection(coin[k])]
     if shared:
@@ -649,14 +653,18 @@ def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec,
         raise MagicCircuitError(
             "QUBIT_ROTATED_DECISION",
             f"These decisions share a gauge column with a T axis at q = 2: {', '.join(names[:20])}. Their coins "
-            "are tied to the axis values, which section 24.9 of MAGIC.md does not yet treat at q = 2.",
+            "are tied to the axis values, which section 24.9 of MAGIC.md does not treat at q = 2.",
             targets=tuple(names))
-    # The combinations with no coin, each pivoting on its last decision, as extra observables.
+    ref = np.zeros(n_dec, dtype=np.int64)
+    for k in range(n_dec):
+        if not random[k]:
+            ref[k] = int(an.reference[n_real + k]) % 2
+    # The combinations of random decisions with no coin, each pivoting on its last decision.
+    rand = [k for k in range(n_dec) if random[k]]
     width = max([max(r) + 1 for r in coin if r] + [0])
-    rows = [{**coin[k], width + (n_dec - 1 - k): 1} for k in range(n_dec)]
+    rows = [{**coin[k], width + (n_dec - 1 - k): 1} for k in rand]
     kernel = [{n_dec - 1 - (t - width): y for t, y in row.items()} for row in _row_reduce(rows, d)
               if min(row) >= width]
-    ref = np.zeros(n_dec, dtype=np.int64)
     if kernel:
         combos = [" + ".join(f"({exprs[k]})" for k in sorted(J)) for J in kernel]
         extra = _with_targets(plain, exprs + combos)

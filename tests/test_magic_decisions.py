@@ -496,3 +496,19 @@ def test_rotation_totals_in_the_q3_offset():
         law = _statevector_law(c, d, dm.expressions, [sv.Fault(places[pi][0], places[pi][1], x, z)
                                                      for pi, x, z in fs])
         _same_law(law, dm._law(F, chain), d, dm.num_targets)
+
+
+def test_qubit_deterministic_decision_on_t_axes():
+    """q = 2: a decision that reads T axes and is deterministic is a target of the section 19 law."""
+    d = 2
+    c = _circuit(d, 2, [("H", 0), ("T", 0), ("N1", 0), ("T_INV", 0), ("N1", 0), ("H", 1), ("CNOT", 1, 0),
+                        ("T", 0), ("M_X", 1), ("T_INV", 0), ("N1", 0), ("M_X", 0)])
+    dm = decision_model(c, [0, 1, "rec[0] + rec[1]"])
+    assert dm.classes == ["deterministic", "deterministic", "deterministic"]
+    rows = _unit_rows(c, [0, 1, "rec[0] + rec[1]"])
+    places = _places(c)
+    for fs in _fault_sets(c, d, len(places), pairs=6):
+        F, chain = _totals(rows, fs, d, dm.num_targets)
+        law = _statevector_law(c, d, dm.expressions, [sv.Fault(places[pi][0], places[pi][1], x, z)
+                                                     for pi, x, z in fs])
+        _same_law(law, dm._law(F, chain), d, dm.num_targets)
