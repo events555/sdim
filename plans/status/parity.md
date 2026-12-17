@@ -27,12 +27,12 @@ three from the release branch) and pushes after every working change.
 | parity-gates | session_012n4FDurt7fJNwGYtv3GdCR | front end of every new gate (gatedata ids, add_gate, .chp, unitary.py, statevector oracle), weighted T rotations, CS, CS_INV, CCZ: 1.1 (front end), 1.2, 1.3, 1.6 (front end) | yes |
 | parity-qubit-t | session_012n4FDurou4bAksjFR6XJDP | all of sdim.magic at q = 2: 1.1, 3.1, 6.1 (model), 7.2 at q = 2 | yes |
 | parity-corrections | session_012n4FDv3mwcddhektunX4vs | operator model MAGIC.md 5.4, corrections "optimal" and "r2b", decoder loop, sampler options: 3.2 to 3.4, 6.6 to 6.10, 7.3 to 7.8 | yes |
-| parity-ch-tpp | (starting) | CH, TPP, TPP_INV, SPP, SPP_INV: 1.4, 1.5, 1.6, 5.8 | yes |
-| parity-accepted-class | (starting) | merging, record-controlled Paulis, refusal classes: 1.7, 5.7, 8.4 to 8.6 | yes |
-| parity-output-state | (starting) | OUTPUT_QUBITS, exact output fidelity, output-state helpers, extract_frame: 1.8, 2.6, 3.5, 4.1 to 4.4 | yes |
-| parity-decoder-model | (starting) | pattern lines with clifford_cutoff, erasure, Stim DEM text, DemWithReject, canonical form, xdem files at q = 2: 5.1, 5.3 to 5.5, 6.1 to 6.5 | yes |
-| parity-columns | (starting) | DECISION, PAULI_EXPECTATION, IF, INPUT_QUBITS, carried states: 1.9 to 1.11, 3.6, 3.9, 5.6 | no |
-| parity-attempts | (starting) | sample_until_accept, port interface, examples, reports: 3.7, 3.8, 3.10, 8.3 | no |
+| parity-ch-tpp | session_012n4FDwxevXr9o98qvxKfKZ | CH, TPP, TPP_INV, SPP, SPP_INV: 1.4, 1.5, 1.6, 5.8 | yes |
+| parity-accepted-class | session_012n4FDyeScEv9Nm3RvBBEWs | merging, record-controlled Paulis, refusal classes: 1.7, 5.7, 8.4 to 8.6 | yes |
+| parity-output-state | session_012n4FDwCCjdHrB4NqutwBJ2 | OUTPUT_QUBITS, exact output fidelity, output-state helpers, extract_frame: 1.8, 2.6, 3.5, 4.1 to 4.4 | yes |
+| parity-decoder-model | session_012n4FDxx7DvhDdc1k5EJ3Cd | pattern lines with clifford_cutoff, erasure, Stim DEM text, DemWithReject, canonical form, xdem files at q = 2: 5.1, 5.3 to 5.5, 6.1 to 6.5 | yes |
+| parity-columns | session_012n4FDy2KU6wGnisPfmwbhc | DECISION, PAULI_EXPECTATION, IF, INPUT_QUBITS, carried states: 1.9 to 1.11, 3.6, 3.9, 5.6 | no |
+| parity-attempts | session_012n4FDv1WmZ1MD4mYtFUk1R | sample_until_accept, port interface, examples, reports: 3.7, 3.8, 3.10, 8.3 | no |
 | (lead) | session_012n4FDvC7zZKyCKeXHk2Fdr | Stim text (done), analysis tools (done), CLI 9.1 to 9.3, integration, docs, fingerprints, speed, final merge | 9.x no |
 
 Reviewers: one independent session per new gate theory (CS/CCZ, CH/TPP, q = 2 T, Clifford
@@ -49,14 +49,13 @@ Row 6.11 (GPU) is out of this release. Every other row ships if it is merged in 
 
 ## Next steps, in order
 
-1. Start the six new workers (briefs pushed here).
-2. When `parity-gates` pushes the front end: tell `parity-ch-tpp`, `parity-accepted-class`,
+1. When `parity-gates` pushes the front end: tell `parity-ch-tpp`, `parity-accepted-class`,
    `parity-output-state` and `parity-columns`; update `sdim/stim_io.py` for the CCZ and feedback forms.
-3. When `parity-gates` pushes weights: merge it into `magic-parity`, tell `parity-qubit-t`.
-4. Start a reviewer for each theory section as it is pushed.
-5. Merge each reviewed branch into `magic-parity`, gating rows first. Export the tools from `sdim.magic`.
-6. Fingerprint keys for the new features, docs, CHANGELOG, speed against xtim, both suites, tomography.
-7. Merge `magic-parity` into the release branch; tell the ship lead.
+2. When `parity-gates` pushes weights: merge it into `magic-parity`, tell `parity-qubit-t`.
+3. Start a reviewer for each theory section as it is pushed.
+4. Merge each reviewed branch into `magic-parity`, gating rows first. Export the tools from `sdim.magic`.
+5. Fingerprint keys for the new features, docs, CHANGELOG, speed against xtim, both suites, tomography.
+6. Merge `magic-parity` into the release branch; tell the ship lead.
 
 ## Open questions
 
