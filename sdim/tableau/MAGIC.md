@@ -1009,6 +1009,7 @@ The pattern form and the erasure form both read every alternative of a rotating 
 | Formula | Test | Dimensions |
 |---|---|---|
 | The record laws against the statevector | `test_record_laws_are_the_statevector_laws` | 3, 5, 7 |
+| The record laws of CCZ, CS, CH and TPP circuits (weighted axes, section 16) against the statevector | `test_records_of_the_weighted_gates_are_the_statevector_laws` | 3, 5 |
 | Proposition 21.1, on random subspaces and on the records of circuits | `test_split_without_offset_is_exact`, `test_pattern_lines_of_circuits_are_exact_per_record` | 2, 3, 5, 7 |
 | Proposition 21.2 with and without the omitted lines | `test_split_with_offset_and_its_omitted_lines`, `test_pattern_lines_of_circuits_are_exact_per_record` | 2, 3, 5, 7 |
 | (21.4), (21.5) reduce to xtim's `erasure_q` | `test_offset_probability_reduces_to_xtim_at_q2` | 2 |

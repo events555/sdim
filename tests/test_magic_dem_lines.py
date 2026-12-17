@@ -312,6 +312,40 @@ def test_record_laws_are_the_statevector_laws(d):
     assert checked >= 20
 
 
+@pytest.mark.parametrize("d", (3, 5))
+def test_records_of_the_weighted_gates_are_the_statevector_laws(d):
+    """
+    The records of circuits with CCZ, CS, CH and TPP (section 16 of the note), whose axes carry
+    weights, have the statevector's law for every alternative, and both line forms write them.
+    """
+    from .test_magic_gates import _magic_cases
+    checked = 0
+    for name, circuit in _magic_cases(d):
+        model = magic.model(circuit, merge=False)
+        an = model.analysis
+        split = ml.split_records(model)
+        assert split.records, name
+        for rec in split.records:
+            want = set()
+            for coeffs in itertools.product(range(d), repeat=rec.v):
+                vec = dict(rec.offset)
+                for a, w in zip(coeffs, rec.basis):
+                    ml._add(vec, w, a, d)
+                want.add(tuple((vec.get(j, 0) + int(an.reference[j])) % d for j in range(an.num_targets)))
+            alts = {a.name: a for a in ml.alternatives(model, rec.mechanism)}
+            gate = int(model.source_gate[int(model.source_ptr[rec.mechanism])])
+            for alt in rec.alternatives:
+                pauli = _pauli_of(model, rec.mechanism, alts[alt].coefficients, d)
+                forced = [sv.Fault(int(model.noise_instruction[gate]), nu, x, z) for nu, x, z in pauli]
+                law = sv.detector_law(circuit, forced, with_noise=False, reference="zero")
+                support, flat = ref.law_support(law)
+                assert flat and support == want, (name, rec.index, alt)
+                checked += 1
+        assert ml.erasure_lines(circuit).num_clifford_faults == len(split.records)
+        assert ml.pattern_lines(circuit, clifford_cutoff=None).text()
+    assert checked >= 40
+
+
 @pytest.mark.parametrize("d", SMALL)
 def test_pattern_lines_of_circuits_are_exact_per_record(d):
     """On the records of real circuits, the exact split (no offset) and the offset split hold as above."""
