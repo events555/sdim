@@ -140,45 +140,42 @@ def test_worker_batch_counts_the_rows_of_the_magic_sampler(q, decoder, monkeypat
 
 
 def phase_verification(q: int, rounds: int, product: bool) -> Circuit:
-    """
-    The noisy verification circuit with P in place of T, with each P written as SPP about Z0 when
-    `product` is True. The noise is placed on the P circuit and copied, so both get the same noise.
-    """
+    """The noisy verification circuit with P in place of T, written as SPP about Z0 when `product` is True."""
     c = Circuit(2, q)
+
+    def phase(inverse: bool) -> None:
+        if product:
+            c.add_gate("SPP_INV" if inverse else "SPP", "Z0")
+        else:
+            c.add_gate("P_INV" if inverse else "P", 0)
+
     c.add_gate("H", 0)
-    c.add_gate("P", 0)
+    phase(False)
     c.add_gate("TICK")
     for r in range(rounds):
         c.add_gate("H", 1)
-        c.add_gate("P_INV", 0)
+        phase(True)
         c.add_gate("TICK")
         c.add_gate("CNOT", 1, 0)
         c.add_gate("TICK")
-        c.add_gate("P", 0)
+        phase(False)
         c.add_gate("M_X", 1)
         c.add_gate("RESET", 1)
         c.add_gate("TICK")
         c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]" if r else "rec[-1]")
-    c.add_gate("P_INV", 0)
+    phase(True)
     c.add_gate("M_X", 0)
     c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
-    c = noise(q, 0.01).apply(c)
-    if not product:
-        return c
-    out = Circuit(2, q)
-    for op in c.operations:
-        if op.name in ("P", "P_INV"):
-            out.add_gate("SPP" if op.name == "P" else "SPP_INV", f"Z{op.qudit_index}")
-        else:
-            qudits = [op.qudit_index] if op.target_index is None else [op.qudit_index, op.target_index]
-            out.add_gate(op.name, *qudits, **op.params)
-    return out
+    return noise(q, 0.01).apply(c)
 
 
 @pytest.mark.parametrize("q", [3, 1000003])
 def test_a_task_with_spp_runs_on_the_magic_model(q):
     spp, plain = phase_verification(q, 3, True), phase_verification(q, 3, False)
     assert has_t_gates(spp) and not has_t_gates(plain)
+    # The noise model reads the qudit of SPP from its Pauli product: both circuits get the same noise.
+    assert ([(o.name, o.qudit_index, o.params) for o in spp.operations if o.name == "N1"]
+            == [(o.name, o.qudit_index, o.params) for o in plain.operations if o.name == "N1"])
     tasks = [Task(c, "none", {"q": q, "spp": product}, postselection=range(3))
              for c, product in ((spp, True), (plain, False))]
     assert isinstance(tasks[0].dem(), magic.MagicDetectorErrorModel)
