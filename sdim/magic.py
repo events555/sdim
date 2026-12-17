@@ -248,11 +248,14 @@ class MagicCircuitError(ValueError):
       their two instruction indices.
     - `NONDETERMINISTIC_DETECTOR`: a detector or observable is random without noise. `targets`
       holds the names (D0, L1, ...) of all of them.
+    - `UNSUPPORTED_GATE`: a gate that sdim.magic has no decomposition for (a Pauli controlled by
+      a measurement record, `FEEDBACK`). `gates` holds its instruction index.
 
     Args:
         code (str): The name of the refusal.
         message (str): The rest of the message.
-        gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES`.
+        gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES`, or of the
+            gate, for `UNSUPPORTED_GATE`.
         targets (tuple): Names of the random detectors and observables, for
             `NONDETERMINISTIC_DETECTOR`.
     """
@@ -532,7 +535,7 @@ class _Sweep:
                 continue
             if g == _FEEDBACK or (g in _DECOMPOSED and instr.name not in DECOMPOSITIONS):
                 raise MagicCircuitError("UNSUPPORTED_GATE", f"{instr.name} (instruction {index}) is not supported by "
-                                        "sdim.magic yet.")
+                                        "sdim.magic yet.", gates=(index,))
             ir_index += 1
             if g == _N1 or g == _N2:
                 # Noise gates take no part in the analysis. Their place is kept for the fault table.
