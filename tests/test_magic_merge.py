@@ -13,6 +13,9 @@ merging is not merged.
 from __future__ import annotations
 
 import itertools
+import json
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -368,3 +371,56 @@ def test_refusals_name_the_rotation_of_a_decomposed_gate(d, weight):
         magic.analyze(c)
     assert str(caught.value).startswith(f"NONCOMMUTING_T_GATES: T at instruction 1 (qudit 0) and {weight} (CS, "
                                         "rotation 1/3) at instruction 3 (qudit 1) have axes that do not commute")
+
+
+# ------------------------------------------------------------------------------ xtim at q = 2
+XTIM_DATA = Path(__file__).resolve().parent / "testdata" / "xtim" / "merge_verdicts.json"
+
+
+def sdim_verdict(text):
+    """sdim's verdict on Stim text at q = 2, as xtim's class: None for a circuit sdim runs, or skip."""
+    from sdim.stim_io import from_stim
+    try:
+        magic.model(from_stim(text))
+    except magic.MagicCircuitError as error:
+        if error.code == "UNSUPPORTED_DIMENSION":
+            pytest.skip("sdim.magic does not run q = 2 yet")
+        if error.code == "NONDETERMINISTIC_DETECTOR":
+            # xtim samples such a detector as a gauge detector, sdim refuses it: not a verdict on merging.
+            return None
+        return error.twirl_class
+    return None
+
+
+def xtim_class(verdict):
+    """xtim's verdict as the class sdim maps it to: refusals by merging, None for a circuit sdim runs."""
+    return None if verdict in ("accept", "LAW_LIMITATION_PROPAGATION") else verdict
+
+
+def test_merge_verdicts_agree_with_xtim_at_q2():
+    """
+    On 200 small qubit circuits, sdim accepts what xtim's merge rule accepts, LAW_LIMITATION_PROPAGATION
+    included, and refuses the others under the matching class (section 17.7 of the note). The verdicts
+    of xtim are stored by tests/testdata/xtim/make_merge_verdicts.py.
+    """
+    data = json.loads(XTIM_DATA.read_text())
+    kinds = {xtim_class(c["verdict"]) for c in data["circuits"]}
+    assert kinds == {None, "OUTSIDE_T_DEPTH_1", "NONCOMMUTING_MAGIC"}
+    for c in data["circuits"]:
+        assert sdim_verdict(c["text"]) == xtim_class(c["verdict"]), c
+
+
+def test_merge_verdicts_agree_with_live_xtim_at_q2():
+    """The same comparison on fresh circuits, run through xtim itself (needs SDIM_XTIM_PYTHON)."""
+    from ._xtim import require_xtim
+    require_xtim()
+    sdim_verdict("H 0\nM 0\nDETECTOR rec[-1]\n")
+    sys.path.insert(0, str(XTIM_DATA.parent))
+    try:
+        import make_merge_verdicts as make
+    finally:
+        sys.path.pop(0)
+    rng = np.random.default_rng(2024)
+    texts = [make.circuit(rng, kind) for kind in ["mirror", "tail", "random"] * 10]
+    for text, verdict in zip(texts, make.verdicts(texts)):
+        assert sdim_verdict(text) == xtim_class(verdict), text
