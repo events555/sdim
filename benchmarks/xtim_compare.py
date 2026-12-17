@@ -273,6 +273,45 @@ def _medians(results: dict) -> dict:
     return medians
 
 
+# Where the time goes, from profiles of the steps where sdim is slower (cProfile on the Python side, and
+# timings that take one part away at a time). Measured on the same machine as the table.
+NOTES = """
+## Where the time goes
+
+Where sdim is slower:
+
+1. `parse` (6 to 14 times xtim). `sdim.stim_io.from_stim` is Python. It reads each Stim line and calls
+   `Circuit.add_gate` once per gate instance: 8,896 calls for the d = 7, 10-round memory, about half
+   of the 12.7 ms. xtim parses in C++. One `add_gate` call per Stim line with lists of targets
+   would remove most of the calls.
+2. `compile (cold)` (2 to 47 times). The first `sdim.magic` call in a process imports numba and
+   llvmlite and loads the cached kernels, about 150 ms. xtim's extension is compiled ahead of time.
+   The warm `compile` is 0.4 to 2.4 times xtim, and sdim is faster from d = 5 with 5 rounds up.
+3. `sample` on small circuits (1.5 to 4 times). A shot runs the walk of `sdim.dem`'s sampler and,
+   when a fired fault rotates an axis, the rotation terms of the chain form (terms per chain, binary
+   searches, coin draws). sdim writes one byte per detector, xtim one bit. Without rotations the walk
+   alone is close to xtim: on `cs_ccz x10` with its CS and CCZ gates removed, `sdim.magic` takes
+   4.4 ms, `sdim.dem` 2.5 ms and xtim 2.5 ms per 10^5 shots. With them, sdim takes 75 ms and xtim
+   5.7 ms.
+4. `sample` on `cs_ccz x10` (8 to 11 times) is the rotation path at q = 2: about 1.1 us per
+   rotating fault per shot, against about 0.08 us in xtim's twirl sampler. The q = 2 path also grows
+   faster than linear with the number of odd terms in a shot: `_rotate_qubit` in `sdim/dem.py` hands
+   all the odd terms of a shot to `_odd_term_flips`, three eliminations on one matrix. From 300 to
+   1000 copies the cost per shot goes from 37 to 382 us at q = 2, while the same circuits at q = 3 go
+   from 12.5 to 54 us. Splitting the odd terms into groups that share gauge columns before the
+   elimination, as `ExactCorrector` does, would make it linear.
+5. `dem` (1 to 7 times). Python string building in `MagicDetectorErrorModel._text` (one f-string
+   per entry), one name per mechanism (`MagicModel.source`), and `_Sweep` making `CircuitInstruction`
+   objects from the operation store. xtim writes the text in C++.
+
+Where sdim is faster: sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.22, d = 7 with
+10 rounds: 0.04 to 0.06) and `cs_ccz x100` (0.5 to 0.6). xtim's twirl sampler costs more per shot
+than linear in the size of the circuit. Per shot on the tiled CS and CCZ circuit at 10, 30, 100,
+300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us, and sdim 0.76, 2.05, 8.65, 37 and
+382 us (10^4 shots, one core).
+"""
+
+
 def write_table(rows: list, repeats: int, args) -> None:
     import sdim
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
@@ -318,7 +357,7 @@ def write_table(rows: list, repeats: int, args) -> None:
         lines.append("")
     path = pathlib.Path(args.out)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines), encoding="utf-8")
+    path.write_text("\n".join(lines) + NOTES, encoding="utf-8")
     print("wrote", path)
 
 
