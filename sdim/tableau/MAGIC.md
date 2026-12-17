@@ -830,6 +830,95 @@ the squared modulus of a cubic exponential sum. Such sums have no closed form ov
 
 A decision that fails (24.1) can still have a law that is uniform on a coset for some fault sets. The refusal is by (24.1) alone, so it does not depend on the noise, and no accepted circuit ever gets a wrong law.
 
+#### 24.5 Sampling and the noiseless prefix contract
+
+`DecisionSampler` draws a shot by (24.6). The faults come from the walk of `sdim.dem` on a model with the mechanisms of the fault table, which also returns the rows that fired. Their chain totals give the terms of section 15.3. The coin of gauge column $c$ is a pure function of the seed, the global shot index and the gauge event of the column (its instruction, its qudit and its kind), and a term and a decision that read the same column read the same coin. The decisions read their coin rows in the coordinates of section 15.4, $w_k$ with $w_k\cdot u' = \zeta'_k\cdot u$ for $u' = Lu$. The private column $k(h)$ of a restart $h$ lies in $\kappa_h$ and in the rows of the later restarts of its chain only, so $L^{\mathsf T}w = \zeta'$ is triangular and is solved from the last restart to the first. A circuit with no fault that can fire draws no term, and its decisions read $\zeta'_k$ in the columns of section 5.5 directly.
+
+xtim states a contract for noiseless circuits that share a prefix (`NOISELESS_PREFIX_CONTRACT`, its `docs/twirl_record_sampler.md`). Its decision columns take coin and Born slots in the order of all records, so the contract holds only under conditions on the classes of the earlier columns. sdim gives a contract without such conditions.
+
+Proposition 24.4. Let A and B be noiseless circuits at the same q whose instructions agree up to and including the last record that decision $k$ reads, and sample both with `compile_decision_sampler(..., compress=False)` and the same seed. Then decision $k$ has the same value at every shot index in A and B, whatever the shot counts of the calls.
+
+Proof. Without compression the gauge columns are the gauge events, each named by its instruction, qudit and kind, which are the same in A and B for the events of the common prefix. The value is $r_k + \zeta'_k\cdot u$. The backward sweep reaches decision $k$ only from its own records, so $\zeta_k$, $c_k$ and the rows $\mathrm{img}_{gk}$ come from the prefix, and so do the axes it sees, their phases $b_g$ and their rows $\kappa_g$, which the sweep starts at their own gates. So $\zeta'_k$ and $r_k$ for $q \ge 5$ are equal in A and B. At $q = 3$ the reference is solved with each deterministic combination pivoting on its last decision, so $r_k$ depends on the decisions up to $k$ only. The coins are equal because their events are. $\square$
+
+A record keeps its law and its bits when a suffix rotates a qudit that it measured, since sdim reads every record through the fresh qudit of the normal form (section 1.4). Where xtim's boundary 2 moves a slot, sdim moves nothing. The contract does not extend to noisy circuits: the walk draws the faults of a block of shots over all mechanisms, so a suffix with noise changes the stream. It does not extend to `compress=True` either, since the kept column basis of section 5.5 depends on the whole circuit. `test_noiseless_prefix_contract` checks it on suffixes that add records, a T gate on a measured qudit, detectors and decisions, at $q = 3, 5$ and $2147483629$.
+
+#### 24.6 Pauli expectation columns
+
+xtim's `PAULI_EXPECTATION(k) P rec[...]` declares a Pauli product $P$ read on the state at the end of the circuit, with the frame of the listed records. Its detector error model gets one column per declaration, the sign that each fault puts on $\langle P\rangle$, and a marker when the fault changes its magnitude.
+
+Definition. For a Pauli product with label $p = (x, z)$ and frame records $m_i$ with coefficients $a_i$, the expectation of a fault set is
+
+$$\mathcal E = \mathbb{E}\Big[\omega^{\,y + \sum_ia_im_i}\Big], \tag{24.8}$$
+
+where $\omega^y$ is the outcome of measuring the Weyl operator $\widehat W(p)$ at the end of the circuit and the average runs over all measurement outcomes. At $q = 2$ and for a declaration that is deterministic with its frame, $\mathcal E$ is xtim's $\pm 1$ and its column is the bit $y + \sum_ia_im_i$ relative to its noiseless value. At odd q a fault multiplies $\mathcal E$ by a power of $\omega$, and the column holds that power.
+
+Measurement by a gadget. `sdim._magic_expectations` appends to a copy of the circuit a fresh ancilla per declaration with `H`, controlled $Z^{z_\nu}$ on each qudit, then controlled $X^{x_\nu}$, then the diagonal gate $\lvert k\rangle \mapsto \omega^{ck^2/2}\lvert k\rangle$ with $c = x\cdot z$, and `M_X`. The controlled gates give $\sum_k\lvert k\rangle\,X^{kx}Z^{kz} = \sum_k\omega^{-ck^2/2}\lvert k\rangle\,\widehat W(p)^k$ (section 1.3), so after the phase the ancilla holds $\sum_k\lvert k\rangle\widehat W(p)^k$, and `M_X` reads $y$. A controlled power is `MUL` by the power on the ancilla, the gate, and `MUL` back. The phase is two blocks `MUL a`, `P`, `MUL 1/a` with $a^2 + b^2 = c$ and one $Z^{(a+b)/2}$ made the same way, since every residue is a sum of two squares mod an odd prime. It takes at most 9 gates at every q. The gadget has no noise and comes after every other record, so it changes the law of nothing else. Two declarations that do not commute disturb each other's measurement, so they go to separate copies.
+
+The target $y + \sum_ia_im_i$ of the copy has rows $\mathrm{img}$, $\zeta$ and $c$ like any target, and (24.7) holds for it without (D1). So the expectation of a fault set with totals $(F, T)$ is
+
+$$\mathcal E = \omega^{F_P + c_P}\,C(s)\;\mathbb{E}_u\,\omega^{\,\zeta_P\cdot u - \frac{\lambda}{2}\sum_g\sigma_gs_g(b_g + T_g + \kappa_g\cdot u)^2}, \tag{24.9}$$
+
+with $s_g = -\mathrm{img}_{gP}$, the cubic constant $C(s) = \omega^{-\frac{\lambda}{24}\sum_g\sigma_gs_g^3}$ for $q \ge 5$, and $C(s) = \xi^{-2\sum_g\sigma_gh_g^3}$ with $h_g \in \{0, 1, 2\}$, $h_g \equiv 2s_g \pmod 3$, at $q = 3$. In (24.7) the terms in $T_g$ were collected into the offset. Here they stay inside the square, which is the same sum. The average is a quadratic Gauss sum over the gauge columns that the declaration and its rotated axes touch. `ExpectationModel.value` evaluates it by a symmetric elimination over $\mathbb{F}_q$. A variable with a non-zero diagonal coefficient $a$ is completed to a square and summed by
+
+$$\frac1q\sum_{v\in\mathbb{F}_q}\omega^{av^2 + bv} = \omega^{-b^2/(4a)}\Big(\frac aq\Big)\frac{\varepsilon_q}{\sqrt q}, \qquad \varepsilon_q = 1 \ (q \equiv 1 \bmod 4), \quad \varepsilon_q = i \ (q \equiv 3 \bmod 4),$$
+
+and a form with only cross terms first gets $u_j \to u_j + u_i$, which puts the coefficient of $u_iu_j$ on the diagonal. A variable left with a linear term and no square gives 0. The Legendre symbol comes from Euler's criterion, one modular power. So the result is exact, of the form $\omega^e\,\xi^f\,(\pm 1)\,i^t\,q^{-r/2}$ or 0, at a cost of an elimination on the touched columns, with no loop over residues.
+
+Three classes follow, as `ExpectationModel.classes` names them.
+
+1. Deterministic: (D1) and (D2) hold for the target. Then $\lvert\mathcal E\rvert = 1$ without noise, and by Theorem 24.1 a fault set multiplies it by $\omega^{\text{offset}_P}$ when no coin row touches $P$ and sets it to 0 otherwise. This is a column of the extended detector error model. `ExpectationModel.to_dem` exports it as an observable after the circuit's own, and its law is section 6.
+2. Gauge: (D1) holds and (D2) fails. Then $\mathcal E = 0$ without noise, since its coin row is not zero. xtim's `drop_gauge_observables` drops such columns, and so does `to_dem` by default. With `drop_gauge=False` it refuses them (`GAUGE_EXPECTATION`), since a column whose noiseless value is a coin is not part of a coset model of detectors.
+3. Born: (D1) fails. Then $\lvert\mathcal E\rvert$ is $q^{-r/2}$ or 0 with $r$ the rank of the form, for instance $q^{-1/2}$ for $\langle X\rangle$ on $T\lvert+\rangle$. `value` gives it exactly, and `to_dem` refuses the column (`BORN_EXPECTATION`): a fault changes the magnitude or the phase in a way that is not a shift of a coset. xtim's column marks this as a magnitude change.
+
+The expectation of (24.8) averages over the outcomes of the shot. xtim's oracle gives $\langle P\rangle$ in each branch of the outcomes. The two agree on a deterministic declaration, where the value is the same in every branch, and that is the case `to_dem` exports. For a gauge or Born declaration the per-branch value given the detector outcomes is a conditional law, which this section does not treat (section 24.11).
+
+#### 24.7 IF blocks
+
+xtim's `IF b[i] { ... }` runs a block when bit $i$ of an `INPUT_BITS` port is 1. The bits are caller data per shot, never the circuit's own records. The qudit version reads digits of $\mathbb{Z}_q$. A `BranchedCircuit` is a list of segments, each an sdim `Circuit` on the same qudits, and `add_if(i, segment, value=v)` guards a segment by the condition that input digit $i$ equals $v$. At $q = 2$ and $v = 1$ this is xtim's block. Equality is the natural condition at every q: a block is a list of arbitrary gates, so it runs or it does not, and comparing a digit with a value is what `IF` does for a bit. A block of Pauli gates that should act $b$ times is a record-free form of the record-controlled Paulis of `parity-gates` and is better written as such.
+
+For a pattern of input digits the branched circuit resolves to an ordinary circuit, the unguarded segments and the taken blocks in order, and its law is Theorem 24.1. `PartitionedSampler` groups the shots of a call by the digits of the inputs that some condition reads, samples each group with the exact sampler of its resolved circuit (compiled on first use and kept), and puts the rows back in shot order. The detectors and observables are laid out over all segments (xtim's superset layout), with zeros and a false live mask where a shot did not take the block that declares them. Each group is seeded from the seed and its pattern, and as in xtim (its contract X3) a shot's row depends on the other shots of its group in the call. `sampler_for_pattern` gives the stream of one pattern. Record references inside a segment count back (`rec[-k]`), since the records before a segment depend on the blocks taken.
+
+The cost is that of one sampler per pattern that occurs, and each is the sampler of section 24.5. Nothing is enumerated over patterns that do not occur, so sdim needs no cap on the number of driving inputs. xtim caps it at 20.
+
+#### 24.8 Input ports and carried states
+
+xtim's `INPUT_QUBITS` declares qubits that start in a state carried from another circuit, its producer. `compile_twirl_sampler_from_ideal_state` puts the producer's ideal state on the port, and a per-shot `input_pauli` frame adds a Pauli there.
+
+The qudit definition is a composition. `input_state_of(producer, output_qudits)` keeps the producer without its noise (`without_noise`, the ideal state) and the output qudits in port order. `compile_sampler_from_carried_state(consumer, state, input_qudits)` builds one circuit: the producer without detectors or observables, then an `N1` of probability 0 on each port qudit, then the consumer with its input qudit $i$ renamed to output qudit $i$ and its other qudits fresh. The detectors, observables and decisions are the consumer's. The producer's measurements stay in the composite as records that no target reads, so the carried state is the mixture over their outcomes, as xtim's branches give it. The composite is an ordinary circuit, so Theorem 24.1 gives its law, relative to its noiseless values on the carried state.
+
+A frame is a Pauli at the port. The zero-probability gates give the unit rows $(f, \tau)$ of an X and a Z fault on each port qudit, read once by the sweep. A shot with frame coefficients $e$ adds $\sum e\,(f, \tau)$ to its totals. By section 4 the law depends on the totals only, so the law of a shot with a frame is (24.4) at the summed totals, and the sampler adds the frame's rows to the rows that fired. `DecisionModel.law(faults, frame=...)` gives it. A frame row of zeros is the shot without a frame. At $q = 2$ this is xtim's `input_pauli`, X part then Z part.
+
+Refused by name, as xtim does: an output qudit that is measured after its last gate (xtim's `RF_OUTPUT_MEASURED`), and an input qudit that the consumer resets before any other use. A producer and consumer whose axes do not commute in the composite are refused as section 8 refuses any circuit, with `NONCOMMUTING_T_GATES` naming the two gates. This is the qudit form of xtim's `LAW_LIMITATION_CARRIED_AXIS`. `bare_state_of` is `input_state_of` on every qudit that is not measured last.
+
+#### 24.9 What holds at q = 2
+
+The definitions of 24.1, 24.6, 24.7 and 24.8 are stated for every prime and reduce to xtim's at $q = 2$: raw decision bits, the $\pm 1$ expectation with its frame sign, `IF b[i]` as the condition digit $= 1$, and `input_pauli` as X then Z parts. The laws need the model of `sdim.magic` at $q = 2$, which the $q = 2$ sections of this note add. Two things differ there. A decision that fails (24.1) has a Born law with a closed form at $q = 2$, since its probabilities are sums of eighth roots of unity over a quadratic form mod 4. xtim samples it (its `BORN` columns), and sdim will follow once the $q = 2$ law is in place. The Gauss sum of 24.6 becomes a sum over a quadratic form with values mod 4 or mod 8, whose closed form is the Arf invariant of the form and differs from the odd case. Until then the modules of this section refuse $q = 2$ with `UNSUPPORTED_DIMENSION`, as `sdim.magic` does.
+
+#### 24.10 Tests
+
+| Formula | Test | Dimensions |
+|---|---|---|
+| Theorem 24.1 on four fixed circuits (coins tied to an axis, a check with coin decisions, rounds with restarts, a qudit measured and used again), every Pauli at every noise place and random pairs | `test_joint_law_matches_the_statevector` | 3, 5, 7 |
+| Theorem 24.1 on random circuits, and every `BORN_DECISION` refusal on them | `test_random_circuits_match_the_statevector`, `test_born_decision_is_refused_and_not_uniform` | 3, 5, 7 |
+| The coin rows in the coordinates of section 15.4 give the per-axis law | `test_chain_coordinates_give_the_per_axis_law` | 3, 5, 7 and the three large primes |
+| The detector part of the joint law is the law of `sdim.magic` | `test_detector_part_is_the_law_of_sdim_magic` | 3, 5, 7 and the three large primes |
+| Closed forms of coins and copies | `test_closed_forms_at_large_q` | the three large primes |
+| The sampler against the statevector law (chi-square, false alarm $10^{-6}$), rows independent of the split | `test_sampler_matches_the_exact_law`, `test_seeded_rows_do_not_depend_on_the_split` | 3, 5 |
+| Proposition 24.4 | `test_noiseless_prefix_contract` | 3, 5, 2147483629 |
+| (24.9) for deterministic, gauge and Born declarations with frames and Y parts | `tests/test_magic_expectations.py::test_values_match_the_statevector` | 3, 5, 7 |
+| The Gauss sum: brute force, and invariance under a change of variables | `test_gauss_average_against_brute_force`, `test_gauss_average_is_invariant_under_a_change_of_variables` | 3, 5, 7 and the three large primes |
+| The gadget's phase and its size | `test_square_phase_gadget`, `test_gadget_size_does_not_grow_with_q` | 3, 5, 7 and the three large primes |
+| Columns of the detector error model and the refusals | `test_dem_columns` | 3, 5 and the three large primes |
+| Carried states with frames, every Pauli at every noise place | `tests/test_magic_branches.py::test_carried_state_law_matches_the_statevector` | 3, 5, 7 |
+| Frames in the sampler, IF partitions and their laws | `test_frames_in_the_sampler_follow_the_law`, `test_partitioned_sampler`, `test_partitioned_law_at_large_q` | 3, 5 and the three large primes |
+
+#### 24.11 Open points
+
+1. At $q = 3$ the reference of a decision is exact without noise, and with noise it is checked on every fault set of the tests but not proved: the ninth-root part of $\rho$ on combinations that only a fault makes deterministic is not covered by Lemma 24.2, which works mod q.
+2. Born decisions are refused at odd q. A sampler of their law would need the cubic sums of 24.4 or an approximation, and sdim does not offer an approximate law.
+3. The expectation of 24.6 averages over the outcomes. The value in one branch, given the detector outcomes, is a conditional law that is not worked out for gauge and Born declarations.
+4. The $q = 2$ forms of 24.4 and 24.6 wait for the $q = 2$ model.
+
 ### References
 
 1. I. H. Kim, "Extended detector error model", arXiv 2612.09313.
