@@ -3,6 +3,7 @@ benchmarks/compare/review/run_cells.sh times single cells through bench_cells.py
 must be a circuit that the comparison's Spec accepts, and the sweep must stop when a cell is refused
 or a run fails, rather than leave the cell out of its output.
 """
+import os
 import re
 import shutil
 import subprocess
@@ -16,8 +17,8 @@ REVIEW = Path(__file__).resolve().parent.parent / "benchmarks" / "compare" / "re
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="bash scripts for Linux hosts"),
     pytest.mark.skipif(not REVIEW.is_dir(), reason="needs the benchmarks directory of a checkout"),
-    pytest.mark.skipif(shutil.which("bash") is None or shutil.which("taskset") is None,
-                       reason="needs bash and taskset"),
+    pytest.mark.skipif(shutil.which("bash") is None or shutil.which("taskset") is None
+                       or not hasattr(os, "sched_getaffinity"), reason="needs bash, taskset and os.sched_getaffinity"),
 ]
 
 
@@ -65,11 +66,13 @@ def _stub(path, fail_runs):
 def test_sweep_stops_on_a_failed_run(tmp_path, fail_runs):
     py = _stub(tmp_path / "python", fail_runs)
     out = tmp_path / "out.jsonl"
+    cpu = str(min(os.sched_getaffinity(0)))  # run_cells.sh pins core 2 by default, which may not exist here
     result = subprocess.run(["bash", str(REVIEW / "run_cells.sh"), str(out)], capture_output=True, text=True,
-                            env={"PATH": "/usr/bin:/bin", "SDIM_PY": py, "XTIM_PY": py, "STIM_PY": py})
+                            env={"PATH": "/usr/bin:/bin", "SDIM_PY": py, "XTIM_PY": py, "STIM_PY": py,
+                                 "CELLS_CPU": cpu})
     if fail_runs:
         assert result.returncode == 1
-        assert "run_cells.sh: failed:" in result.stderr
+        assert "run_cells.sh: failed: sdim frame_sample rotated 9" in result.stderr
     else:
         assert result.returncode == 0, result.stderr
         # 19 runs per repetition, two repetitions per cell.

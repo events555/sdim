@@ -236,6 +236,12 @@ def test_coordinates_output_qubits_decisions_and_repeat():
     assert info.decisions == {0: 1}
     assert info.num_measurements == 3 and info.num_detectors == 3 and info.ancilla is None
     assert circuit.num_qudits == 5
+    out = [op.params for op in circuit.operations if op.name == "OUTPUT_QUBITS"]
+    dec = [op.params for op in circuit.operations if op.name == "DECISION"]
+    assert out == [{"name": "out", "qudits": (1, 4)}] and dec == [{"index": 0, "rec": 1}]
+    written = to_stim(circuit)
+    assert "OUTPUT_QUBITS out 1 4" in written and "DECISION(0) rec[-2]" in written
+    assert to_stim(from_stim(written)) == written
 
 
 @pytest.mark.parametrize("text, words", [
@@ -268,3 +274,32 @@ def test_odd_dimension_reads_the_qudit_instructions():
     assert detector.params["expr"] == "rec[0] + 2*rec[1]"
     with pytest.raises(ValueError, match="qubit instruction"):
         from_stim("SQRT_X 0\n", dimension=5)
+
+
+def test_xtim_gates_and_feedback_round_trip():
+    text = """R 0 1 2 3
+H 0 1 2
+T 0
+T_DAG 1
+CCZ 0 1 2
+CS 0 1
+CS_DAG 1 2
+CH 0 3
+M 0
+CX rec[-1] 3
+CZ rec[-1] 2
+CY rec[-1] 1
+MX 1 2 3
+DETECTOR rec[-1]
+"""
+    circuit = from_stim(text)
+    names = [op.name for op in circuit.operations]
+    for name in ("T", "T_INV", "CCZ", "CS", "CS_INV", "CH", "FEEDBACK"):
+        assert name in names
+    ccz = [op for op in circuit.operations if op.name == "CCZ"][0]
+    assert ccz.params["qudits"] == (0, 1, 2)
+    feedback = [op.params for op in circuit.operations if op.name == "FEEDBACK"]
+    assert [f["pauli"] for f in feedback] == ["X", "Z", "Y"] and {f["rec"] for f in feedback} == {0}
+    written = to_stim(circuit)
+    assert "CX rec[-1] 3" in written and "CCZ 0 1 2" in written and "CS_DAG 1 2" in written
+    assert to_stim(from_stim(written)) == written

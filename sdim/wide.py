@@ -12,12 +12,13 @@ from contextlib import nullcontext
 from itertools import accumulate, chain, repeat
 import operator
 from random import Random
+import threading
 
 import numpy as np
 
 from .circuit import Circuit, _OperationStore, _run_lock_of, operations_of
 from .dem import _LINEAR_SOURCE, _linear_terms, _raise_random_targets
-from .pauli_channel import STAR, canonical_pauli_probs
+from .pauli_channel import STAR, _is_stored_form, canonical_pauli_probs
 
 
 _SCALE = 1 << 128
@@ -120,15 +121,23 @@ def _hits(rng, n, numerator, denominator, table):
             below ^= low
 
 
-def _channel(name, params, q):
+def _channel(name, params, q, tables):
     if params.get("prob_dist") is not None:
         raise ValueError("A dense prob_dist depends on the template dimension. Use prob or pauli_probs.")
     if "pauli_probs" in params:
-        entries = canonical_pauli_probs(params["pauli_probs"], q, 2 if name == "N2" else 1)
-        weights = [p.as_integer_ratio() for p in entries.values()]
-        denom = max((b for _, b in weights), default=1)
-        ends = tuple(accumulate(a * (denom // b) for a, b in weights))
-        return (ends[-1] if ends else 0), denom, ends, tuple(entries)
+        table = params["pauli_probs"]
+        arity = 2 if name == "N2" else 1
+        # Gates that share a table read it once per compile. A table in the stored form at q is
+        # read as it is, without listing it in the registry of pauli_channel, where it stays
+        # listed for the template's dimension.
+        law = tables.get((id(table), arity))
+        if law is None:
+            entries = table if _is_stored_form(table, q, arity) else canonical_pauli_probs(table, q, arity)
+            weights = [p.as_integer_ratio() for p in entries.values()]
+            denom = max((b for _, b in weights), default=1)
+            ends = tuple(accumulate(a * (denom // b) for a, b in weights))
+            law = tables[id(table), arity] = (ends[-1] if ends else 0), denom, ends, tuple(entries)
+        return law
     p = float(params["prob"])
     if not 0 <= p <= 1:
         raise ValueError(f"{name} needs a probability between 0 and 1")
@@ -171,9 +180,32 @@ def _blocks(ops, reverse=False):
             yield op.name, op.params, (op.qudit_index,), (op.target_index,)
 
 
-def _record_incidence(ops, q, minus_one):
+def _record_incidence(ops, n, q, minus_one):
     records, annotations = [], [[], []]
-    for name, params, controls, _ in _blocks(ops):
+    # The bounds of sdim.dem for N1 'f' and 'p' (rank 1), N1 'd' (rank 2) and N2 (rank 4), which
+    # are 1.0 in floating point beyond 64 bits.
+    full = {k: 1.0 - 1 / q ** k if q.bit_length() <= 64 else 1.0 for k in (1, 2, 4)}
+    ir_index = 0
+    for name, params, controls, targets in _blocks(ops):
+        first, ir_index = ir_index, ir_index + (0 if name == "I" else len(controls))
+        if name == "N2" and "pauli_probs" not in params and params.get("prob_dist") is None and controls:
+            p = float(params.get("prob", 0.0))
+            if p / full[4] > 1.0 + 1e-12:
+                q0, q1 = controls[0], targets[0]
+                q0 = q0 + n if -n <= q0 < 0 else q0
+                q1 = q1 + n if -n <= q1 < 0 else q1
+                raise ValueError(f"N2@{first}:q{q0},q{q1}: prob={p} is above the fully mixing value {full[4]}. "
+                                 "The compact DEM can only represent noise up to full mixing.")
+        if name == "N1" and "pauli_probs" not in params:
+            # Checked in circuit order and named as sdim.dem names the first bad gate.
+            channel = params.get("noise_channel", params.get("channel", "d"))
+            p = float(params.get("prob", 0.0))
+            bound = full[2 if channel == "d" else 1]
+            if channel in ("d", "f", "p") and p / bound > 1.0 + 1e-12 and controls:
+                q0 = controls[0]
+                q0 = q0 + n if -n <= q0 < 0 else q0
+                raise ValueError(f"N1[{channel}]@{first}:q{q0}: prob={p} is above the fully mixing value {bound}. "
+                                 "The compact DEM can only represent noise up to full mixing.")
         if name in ("M", "M_X"):
             records.extend({} for _ in controls)
         elif name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
@@ -198,17 +230,19 @@ def _record_incidence(ops, q, minus_one):
 
 
 def _backward_ops(ops, q):
+    # The circuit keeps the params, and so the tables, alive for the whole compile.
+    tables = {}
     for name, params, controls, targets in _blocks(ops, reverse=True):
         if name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE") or len(controls) == 0:
             continue
-        law = _channel(name, params, q) if name in ("N1", "N2") else None
+        law = _channel(name, params, q, tables) if name in ("N1", "N2") else None
         for a, b in zip(reversed(controls), reversed(targets) if targets is not None else repeat(None)):
             yield name, params, a, b, law
 
 
 def _compile(ops, n, q):
     minus_one = q - 1
-    records, nd, no = _record_incidence(ops, q, minus_one)
+    records, nd, no = _record_incidence(ops, n, q, minus_one)
 
     def combine(a, b, scale):
         # A noise location retains its maps. Never change a retained map in place.
@@ -261,8 +295,13 @@ def _compile(ops, n, q):
         elif g in ("P", "P_INV"):
             x[a] = combine(x[a], z[a], sign)
         elif g == "MUL":
-            k = int(params.get("a", params.get("scalar"))) % q
-            x[a], z[a] = combine({}, x[a], k), combine({}, z[a], pow(k, -1, q))
+            scalar = int(params.get("a", params.get("scalar")))
+            k = scalar % q
+            try:
+                inverse = pow(k, -1, q)
+            except ValueError:
+                raise ValueError(f"MUL scalar {scalar} is not coprime with the dimension {q}.") from None
+            x[a], z[a] = combine({}, x[a], k), combine({}, z[a], inverse)
         elif g in ("M", "M_X", "RESET"):
             keep, discard = (z, x) if g == "M_X" else (x, z)
             if discard[a]:
@@ -276,8 +315,25 @@ def _compile(ops, n, q):
     return nd, no, dict(groups)
 
 
+def _shot_count(shots) -> int:
+    shots = operator.index(shots)
+    if shots < 0:
+        raise ValueError(f"cannot draw {shots} shots")
+    return shots
+
+
 class WideSampler:
-    """Compiled shifts relative to the noiseless detector and observable values."""
+    """Compiled shifts relative to the noiseless detector and observable values.
+
+    Consecutive calls continue one stream. Calls from several threads take
+    turns: a `sample` call draws all its rows while no other call draws, and
+    an `iter_sparse` iterator draws each row while no other call draws, so
+    the rows of iterators read at the same time interleave, whole, in the
+    order they are read. A sampler cannot be copied or pickled (copy.copy,
+    copy.deepcopy and pickle raise TypeError), since a copy would return
+    the same rows as the original. To sample in several threads or
+    processes at once, compile one sampler for each, with its own seed.
+    """
 
     def __init__(self, q, nd, no, groups, seed):
         self._dimension = q
@@ -287,6 +343,12 @@ class WideSampler:
         self._draws = [(law, sites, _gap_table(len(sites), law[0], law[1]))
                        for law, sites in groups.items()]
         self._rng = Random(seed)
+        self._lock = threading.Lock()
+
+    def __reduce_ex__(self, protocol):
+        # copy.copy, copy.deepcopy and pickle all end up here, since the class has no __copy__ or __deepcopy__.
+        raise TypeError("a WideSampler cannot be copied or pickled, since the copy would return the same rows as "
+                        "the original; compile one sampler per consumer, each with its own seed")
 
     @property
     def dimension(self) -> int:
@@ -302,9 +364,20 @@ class WideSampler:
 
     def iter_sparse(self, shots: int):
         """Yield (detector dict, observable dict) per shot. Missing entries are zero."""
-        shots = operator.index(shots)
-        if shots < 0:
-            raise ValueError(f"cannot draw {shots} shots")
+        return self._locked(self._rows(_shot_count(shots)))
+
+    def _locked(self, rows):
+        """The rows of a `_rows` iterator, each drawn with the sampler's lock held, which no yield holds."""
+        lock = self._lock
+        while True:
+            with lock:
+                row = next(rows, None)
+            if row is None:
+                return
+            yield row
+
+    def _rows(self, shots: int):
+        """The rows of the next shots. The caller holds the lock while it draws them (see `_locked`)."""
         q, rng, nd = self.dimension, self._rng, self.num_detectors
         minus_one = q - 1
         bits = minus_one.bit_length()
@@ -339,14 +412,15 @@ class WideSampler:
 
     def sample(self, shots: int) -> tuple[np.ndarray, np.ndarray]:
         """Return dense (detectors, observables) as object arrays of Python ints."""
-        shots = operator.index(shots)
+        shots = _shot_count(shots)
         det = np.zeros((shots, self.num_detectors), dtype=object)
         obs = np.zeros((shots, self.num_observables), dtype=object)
-        for i, (d, o) in enumerate(self.iter_sparse(shots)):
-            for t, v in d.items():
-                det[i, t] = v
-            for t, v in o.items():
-                obs[i, t] = v
+        with self._lock:
+            for i, (d, o) in enumerate(self._rows(shots)):
+                for t, v in d.items():
+                    det[i, t] = v
+                for t, v in o.items():
+                    obs[i, t] = v
         return det, obs
 
 
