@@ -1262,6 +1262,7 @@ Building the operator model costs the sweep of `model`, one sweep over the rever
 | shepherd's tasks with `"r2b"` and `"optimal"`: the drawn failures follow the exact pass (z-test) | `shepherd/tests/test_magic_loop_tasks.py` | 3, 5 |
 | The fired faults and the coins of a shot give its values | `test_fired_faults_and_coins_give_each_shot`, `test_the_status_gives_each_shot_from_its_faults_and_coins` | 3, 5, 7, 2147483629 |
 | Late gates that undo each other do not count for `"r2b"` | `test_late_gates_that_undo_each_other_do_not_count_for_r2b` | 3, 5 |
+| Proposition 20.3: the law at $q = 2$ without a correction is the law of section 19, and with a correction $K$ the law of a dense simulation of the reduced model | `tests/test_magic_corrections_q2.py` | 2 |
 | Section 20.6: the zero decoder (with and without post-selection) and the genie under each rule against xtim's `XdemSampler`, within 5 standard errors, and the availability of `"r2b"` | `tests/test_magic_corrections_xtim.py` with `tests/testdata/xtim/corrections.json` | 2 |
 
 ### References
