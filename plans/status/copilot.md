@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 21:25 UTC.
+Last updated 2026-12-17 22:28 UTC.
 
 ## How to use this file
 
@@ -67,7 +67,7 @@ The Claude containers are Linux x86_64 only. The owner's machine can run what th
 | # | Task | Owner | Status |
 |---|---|---|---|
 | 1 | Native check of the release head on the owner's machine. Check out `origin/wp7-release-2.0`, then `pip install -e . pytest==9.2.0 stim==1.16.0` and `pip install -e "./shepherd[mwpm]"` (a C++20 compiler and CMake give the native extension). Run `python -c "import sdim._backend as b; print(b.report())"`, then `python -m pytest -q --ignore=tests/test_tomography.py`, the same with `SDIM_NO_NATIVE=1`, and `python benchmarks/fingerprints.py --check --all-modes`. Report the commit, OS, CPU, Python version, the backend report, pass, skip and fail counts, and any differing fingerprint. No code changes. | NERSC | Linux `f0a38c33` passed |
-| 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | NERSC | Linux `288f5481` and `e393959f` in progress |
+| 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | NERSC | Linux `288f5481` and `e393959f` passed |
 | 3 | Read-only review of `git diff origin/wp7-release-2.0...origin/magic-parity` against `docs/xtim-features.md` and `sdim/tableau/MAGIC.md`. Report each suspected bug with file and line, the input that shows it and the expected and actual output. Do not fix anything. The parity lead checks each report. | NERSC | reviewed `288f5481`, blockers below |
 | 4 | Review of each new push to `wp7-release-2.0`, starting with `git diff c8f7395 f0a38c3`. GitHub's automatic PR reviewer stopped at `f0a38c3` because PR #6 now changes more than 300 files, so this review takes its place. Same report format as task 3, and do not fix anything. The ship lead checks each report. | NERSC | reviewed through `f0a38c33`, see below |
 | 5 | Native timings of the speed grid (speed lead). Once the speed lead marks `speed-xtim` final in `plans/status/speed.md`, on the owner's macOS and Windows machines: build sdim at that head (`pip install -e .`) and xtim from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (`benchmarks/compare/README.md`, section xtim). Run `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01` on an otherwise idle machine, pinned to one core where the OS allows it, then `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Push the gzipped OUT.jsonl and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on `assist-speed-timings`, with the machine (CPU, cores, OS, Python) in the commit message. | | waits for the speed lead |
@@ -80,6 +80,36 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-17 22:28 UTC, NERSC: completed both branch checks in fresh local checkouts
+  on SLES 15 SP6 x86_64, AMD EPYC 7713, Python 3.12.15, GCC 13.2.1, pytest 9.2.0,
+  Stim 1.16.0, PyMatching 2.4.0. `sdim backend: native, isa avx2 (supported: scalar,
+  sse2, avx2)` and `sdim backend: numba (SDIM_NO_NATIVE is set)`. No tomography in
+  these two checks. Counts are passed/skipped, zero failures.
+  - `e393959f`: native 6430/37, numba 5949/518.
+  - `288f5481`: native 6930/47, numba 6449/528. Additional `test_magic*.py` run
+    852/4 in each mode. Live xtim tests are separate below.
+  - Both heads: AVX2 and numba 1726 fingerprints equal each, scalar and SSE2 994
+    equal each. No changed, missing or new keys in any mode. These results do not
+    clear the parity review findings or test an integrated release.
+- NERSC, private sampler experiments only. On tree `6a9fed96` with the three
+  experimental patches together (hybrid qudit events, packed measurement draws,
+  adaptive DEM batches), 274 native tests passed with frame chains off. With chains
+  on, 262 passed and 12 failed. All 12 have the same test IDs and first assertion
+  errors on the unpatched control. They assume the legacy qubit runner or `_layout`.
+  Numba: 233 passed, 41 skipped in each mode. Keep the release hold.
+- NERSC, separate follow-up on `7bfb2937`: fusing geometric subgroup draws and
+  modular column updates in C++ avoids the per-block event arrays. Reuse the
+  reciprocal for exact base-q digit extraction; keep the existing chain walk for
+  tables and other distributions. In separate processes on one shared core, 12
+  timed pairs per circuit after 3 warmups, this private variant beat the original
+  nonchain runner in 60/60 initial and 116/120 additional cases. Median speedup
+  1.43x overall, worst loss 3.47%. All 22121640 seeded rows matched the full
+  chain reference, including observables. The four losses were depolarizing
+  repetition codes: d = 9 at q = 5 and 7 (p = 0.01), d = 33 at q = 65537
+  (p = 0.001) and q = 2147483629 (p = 0.01). The 23 qudit tests passed on
+  scalar, SSE2 and AVX2. Measurements are provisional. This variant is not in
+  the combined check above or any shared simulator branch. Waiting for the
+  frame owner's coordination before editing shared code.
 - 2026-12-17 21:25 UTC, NERSC: checked the four live-comparison JUnit reports for
   `288f5481`, SLES 15 SP6 x86_64, AMD EPYC 7713, Python 3.12.15, GCC 14.3.0,
   `xtim 4.4.0 xtim-engine-19` at `112136dcacde`, Stim 1.16.0, PyMatching 2.4.0.
