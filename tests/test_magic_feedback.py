@@ -289,3 +289,16 @@ def test_feedback_equals_the_coherent_circuit_in_the_sweep(d, build):
     assert ma.num_rows == mb.num_rows
     for r in range(ma.num_rows):
         assert ma.f(r) == mb.f(r) and ma.tau(r) == mb.tau(r)
+
+
+def test_feedback_at_q2_is_refused_by_name_for_now():
+    """The qubit sweep has no feedback ops yet: sdim.magic refuses FEEDBACK at q = 2 by name, not silently."""
+    c = sdim.Circuit(2, 2)
+    c.add_gate("H", 0)
+    c.add_gate("M", 0)
+    c.add_gate("CNOT", "rec[-1]", 1)
+    c.add_gate("M", 1)
+    c.add_gate("DETECTOR", expr="rec[0] + rec[1]")
+    with pytest.raises(magic.MagicCircuitError) as caught:
+        magic.analyze(c)
+    assert caught.value.code == "UNSUPPORTED_GATE" and caught.value.gates == (2,)

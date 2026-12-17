@@ -4,7 +4,7 @@ Tests of the merging of T gates about one axis, section 17 of sdim/tableau/MAGIC
 `sdim.magic` merges a run of gates about one axis whose net weight is Clifford, when no gate and no
 fault between them fails to commute with that axis, and only for a circuit whose gates as written
 fail the commutation test. The tests check the laws of merged circuits against the dense statevector
-tests/_statevector.py at q = 3, 5, 7 for every Pauli at every noise place and for random sets of
+tests/_statevector.py at q = 2, 3, 5, 7 for every Pauli at every noise place and for random sets of
 several, the refusals that stay (a fault between merged gates, axes that do not commute after
 merging) with the statevector showing why, the closed form of the Clifford a run leaves, at q = 2,
 3, 5, 7 against dense matrices and at the three large primes, and that a circuit accepted without
@@ -30,7 +30,7 @@ from . import _magic_sparse as sparse
 from . import _statevector as sv
 from .test_magic_model import fault_totals, oracle_points, points, unit_rows
 
-SMALL = (3, 5, 7)
+SMALL = (2, 3, 5, 7)
 LARGE = (65537, 1000003, 2147483629)
 INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "X": "X_INV", "X_INV": "X", "Z": "Z_INV",
            "Z_INV": "Z", "T": "T_INV", "T_INV": "T", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT", "CZ": "CZ_INV",
@@ -176,7 +176,7 @@ def verdicts(circuit):
 
 
 # ------------------------------------------------------------------------------ the fold of a run
-@pytest.mark.parametrize("d", (2,) + SMALL)
+@pytest.mark.parametrize("d", SMALL)
 def test_fold_is_the_product_of_the_gates(d):
     """
     The diagonal of a run, prod_m t(k + c_m)^(w_m), is P^a Z^b up to a global phase exactly when
@@ -342,8 +342,11 @@ def test_equal_axes_on_different_qudits_merge(d):
 # ------------------------------------------------------------------------------ what stays refused
 @pytest.mark.parametrize("d", SMALL + LARGE)
 def test_noncommuting_after_merging_is_refused_by_name(d):
-    """T; H; T on one qudit has nothing to merge, and T; H; T; T is refused at q >= 5 (T^2 is not Clifford)."""
-    for tail in (["T"], ["T", "T"]):
+    """
+    T; H; T on one qudit has nothing to merge, and T; H; T; T is refused at q >= 3, where T^2 is not a
+    Clifford gate. At q = 2, T T = P and the circuit merges, as xtim's T; H; T; T does.
+    """
+    for tail in (["T"], ["T", "T"]) if d > 2 else (["T"],):
         ops = [("T", 0), ("H", 0)] + [(name, 0) for name in tail] + [("M", 0)]
         with pytest.raises(magic.MagicCircuitError) as caught:
             magic.analyze(build(d, 1, ops, [{0: 1}]))

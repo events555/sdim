@@ -163,6 +163,7 @@ class _Round(NamedTuple):
     last_noise_op: np.ndarray
     last_noise_gate: np.ndarray
     any_anti: bool
+    sweep: tuple
 
 
 def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, site_gate, site_qudit, site_kind):
@@ -206,9 +207,16 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, site_ga
     probe_kind = np.concatenate([p[2] for p in parts]).astype(np.int64)
     bounds = np.cumsum([0] + [len(p[0]) for p in parts])
     visit = np.argsort(-probe_op, kind="stable")
-    ptr, tgt, val, phase, _ = _magic_kernel(
-        gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
-        np.zeros(len(probe_op), dtype=np.int64), d, n_qudits, n_axes)
+    dedupe = np.zeros(len(probe_op), dtype=np.int64)
+    if d == 2:
+        # The qubit sweep (section 19 of the note): labels mod 2, which is all the rows need. The
+        # signs between axes come from `_run_signs`.
+        from ._magic_qubit import _qubit_kernel
+        ptr, tgt, val, phase, _ = _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
+                                                probe_qudit, probe_kind, dedupe, n_qudits, n_axes)
+    else:
+        ptr, tgt, val, phase, _ = _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
+                                                probe_op, probe_qudit, probe_kind, dedupe, d, n_qudits, n_axes)
     probe_of = np.repeat(np.arange(len(probe_op), dtype=np.int64), np.diff(ptr))
 
     # Anticommuting pairs: probe g holds the later axes h with an X component on the qudit of g.
@@ -235,7 +243,42 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, site_ga
         hit = op_of == last_noise_op[tgt[sites]]
         last_noise_gate[tgt[sites][hit]] = site_gate[k[hit]]
     return _Round(axis_op, group, phase, last_anti, last_noise_op, last_noise_gate,
-                  bool(anti.stop > anti.start))
+                  bool(anti.stop > anti.start), (gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, n_qudits, n_axes))
+
+
+def _run_phases(rnd: _Round, runs: list, d: int) -> list:
+    """
+    The phases c_i of the gates of each run relative to its first gate (section 17.2 of the note).
+
+    For odd q they are differences of the phases that the sweep gives at the start of the circuit,
+    since conjugation changes the Weyl phase of equal labels by equal amounts (section 1.3). At
+    q = 2 the qubit sweep keeps labels lifted to Z_4, so instead the product Q_(g_1) Q_(g_i), which
+    is +1 or -1 for two axes with the same label mod 2, is swept as one target
+    (`sdim._magic_qubit.query_phases`): its phase is 0 or 2 in units of i, and c_i is its half.
+    """
+    if d != 2:
+        return [[int(rnd.phase[g] - rnd.phase[run[0]]) % d for g in run] for run in runs]
+    from ._magic_qubit import query_phases
+
+    class _View:
+        pass
+
+    view = _View()
+    (view.gid, view.qa, view.qb, view.rec_of_op, view.rptr, view.rtgt, view.rcoef, view.num_qudits,
+     view.num_axes) = rnd.sweep
+    queries = [((run[0], g), -1) for run in runs for g in run[1:]]
+    phases = query_phases(view, queries).tolist() if queries else []
+    out, k = [], 0
+    for run in runs:
+        signs = [0]
+        for _ in run[1:]:
+            t = int(phases[k]) % 4
+            if t % 2:
+                raise RuntimeError("two axes with one label mod 2 multiply to an anti-Hermitian Pauli")
+            signs.append(t // 2)
+            k += 1
+        out.append(signs)
+    return out
 
 
 def _runs(rnd: _Round, block: bool):
@@ -301,8 +344,7 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
                              (t_source[blocked[0]], t_source[blocked[1]]))
         replace: dict = {}
         remove = set()
-        for run in runs:
-            phases = [int(rnd.phase[g] - rnd.phase[run[0]]) % d for g in run]
+        for run, phases in zip(runs, _run_phases(rnd, runs, d)):
             weights = [int(t_sign[g]) % modulus for g in run]
             clifford = fold(d, weights, phases)
             if clifford is None:

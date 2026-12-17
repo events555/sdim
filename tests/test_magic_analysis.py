@@ -316,7 +316,8 @@ def test_cubic_value_closed_form(d):
 
 # ------------------------------------------------------------------------------ refusals
 def test_dimension_refusals():
-    for d in (2, 4, 6, 9, 15):
+    # q = 2 is accepted (section 19 of the note); composite q is refused.
+    for d in (4, 6, 9, 15):
         circuit = sdim.Circuit(1, d)
         circuit.add_gate("H", 0)
         circuit.add_gate("M", 0)
