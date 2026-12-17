@@ -443,3 +443,47 @@ def test_magic_examples_at_q2(name):
     # P(accept) >= bound, so the mean of the attempts, 1 / P(accept), is at most 1 / bound up to noise.
     a = prog.accept_lower_bound
     assert res.attempts.mean() < 1 / a + Z * math.sqrt((1 - a) / a ** 2 / rows)
+
+
+# ------------------------------------------------------------------------------------------------ review fixes
+def test_classify_reduces_every_integer_dtype_mod_q():
+    """Unsigned values are reduced mod q too, and a narrow signed dtype does not overflow."""
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+    prog = compile_attempts(DetectorErrorModel(3, 1, 0, [ErrorMechanism(0.1, [{0: 1}])]), [0])
+    for dtype in (np.uint8, np.uint16, np.uint32, np.uint64, np.int8, np.int64):
+        assert prog.classify(np.array([[3], [4]], dtype=dtype)).tolist() == [ACCEPT, 0], dtype
+    prog = compile_attempts(DetectorErrorModel(257, 1, 0, [ErrorMechanism(0.1, [{0: 1}])]), [0])
+    assert prog.classify(np.array([[0], [-1]], dtype=np.int8)).tolist() == [ACCEPT, 0]
+    assert prog.classify(np.array([[257], [2 ** 64 - 2]], dtype=np.uint64)).tolist() == [ACCEPT, 0]   # -1 mod 257
+    assert prog.classify(np.array([[False], [True]])).tolist() == [ACCEPT, 0]
+
+
+def test_unsigned_stage_above_254_is_refused():
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+    dem = DetectorErrorModel(3, 1, 0, [ErrorMechanism(0.1, [{0: 1}])])
+    for stage in (np.array([2 ** 64 - 1], dtype=np.uint64), np.array([255], dtype=np.uint8)):
+        with pytest.raises(AttemptRefusal, match="ATTEMPT_STAGE_MAP"):
+            compile_attempts(dem, stage)
+
+
+def test_bound_never_exceeds_one_or_the_exact_acceptance():
+    """A table whose float total rounds below the sum of its rows: h stays <= 1 and the float bound rounds down."""
+    from sdim.stim_io import from_stim
+    c = from_stim("PAULI_CHANNEL_1(0.1,0.6,0) 1\n" * 4 + "M 0 1\nDETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    prog = compile_attempts(c, [0])
+    assert all(h <= 1 for h in prog.harmless)
+    assert prog.accept_lower_bound <= 1.0 and Fraction(prog.accept_lower_bound) <= math.prod(prog.harmless)
+    for d in (3, 5):
+        c, law = _small_law(d, False)
+        prog = compile_attempts(c, [0, 1])
+        assert Fraction(prog.accept_lower_bound) <= math.prod(prog.harmless)
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_magic_only_clifford_gates_go_to_sdim_magic(d):
+    """SPP is a Clifford gate that sdim.dem refuses: the program samples it with sdim.magic."""
+    from sdim.stim_io import from_stim
+    c = from_stim("SPP Z0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n", dimension=d)
+    prog = compile_attempts(c, [0])
+    assert prog.backend == "magic"
+    assert sample_until_accept(prog, 10, seed=1).attempts.tolist() == [1] * 10

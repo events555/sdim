@@ -259,8 +259,12 @@ class AttemptProgram:
             raise ValueError(f"classify takes an array of shape (shots, {self.num_detectors}), not {det.shape}")
         if det.dtype.kind not in "iub":
             raise ValueError(f"classify takes an integer array, not dtype {det.dtype}")
-        if det.dtype.kind == "i" or det.dtype.itemsize > 4:
-            det = np.mod(det, self.dimension) if det.dtype.kind == "i" else det % self.dimension
+        # Every value is reduced mod q in a dtype that holds it: int64 for signed values, uint64 for
+        # unsigned ones. A bool is 0 or 1, which is its residue at every q.
+        if det.dtype.kind == "i":
+            det = det.astype(np.int64) % np.int64(self.dimension)
+        elif det.dtype.kind == "u":
+            det = det.astype(np.uint64) % np.uint64(self.dimension)
         return _classify(det, self._order, self._order_stage)
 
     def report(self) -> dict:
