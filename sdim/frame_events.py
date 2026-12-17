@@ -49,7 +49,9 @@ Lemire's bounded integer on q, which can reject and draw again, so it cannot be 
 rejections included, in the frame kernels' order, and only discards the values.  The noise draws,
 the geometric skips and their order are those of the frame kernels, so the bytes are theirs under
 the same seeds (the tests check this at q = 3, 5, 7, 65537 and 2147483629).  Without the extension,
-or for bit-packed outputs, the frame kernels run as before.
+or for bit-packed outputs, the frame kernels run as before. On the experimental chain stream,
+fills have independent generators: walk only visible groups with the frame kernel's walk_block
+and apply their exponents to the same native modular lists without advancing the legacy RNG.
 """
 
 from __future__ import annotations
@@ -1506,10 +1508,10 @@ class EventFrameShotsQ:
     """
     The detector and observable rows of the frame shots after the reference shot at q > 2, from
     EventRunnerQ: a shot source of `_ArraySampler` like EventFrameShots.  It takes over the stream's
-    generator and next hits.
+    generator and next hits only on the legacy stream.
     """
 
-    def __init__(self, stream, model: EventModelQ, runner):
+    def __init__(self, stream, model: EventModelQ, runner, chain=None):
         self.stream = stream
         self.model = model
         self.runner = runner
@@ -1518,6 +1520,18 @@ class EventFrameShotsQ:
         self.alignment = stream.block
         self.piece = stream.block * _PIECE_BLOCKS
         self.num_gates = int(stream.plan.noise_ops.shape[0])
+        self.chain = chain
+        if chain is not None:
+            self.groups = chain.groups_of(stream)
+            cached = getattr(model, "_chain_visibility", None)
+            if cached is None or cached[0] is not self.groups:
+                g = self.groups
+                visible = chain.visible_groups(g, model.comp_off)
+                direct = (np.all(g.mode == _NOISE_GEOMETRIC) and np.all(g.typ == chain.SUBGROUP)
+                          and np.isin(g.coords, (1, 2, 3, 15)).all())
+                cached = g, visible, visible.astype(np.int64) if direct else None
+                model._chain_visibility = cached
+            self.visible, self.direct = cached[1:]
 
     @property
     def position(self) -> int:
@@ -1531,8 +1545,39 @@ class EventFrameShotsQ:
         if last == first:
             return
         stream = self.stream
+        if self.chain is not None:
+            self._compute_chain(first, last, outs)
+            return
         next_hit = stream.next_hit[:self.num_gates]
         self.runner.run(first, last, self.shots, stream.rng, next_hit, outs[0], outs[1])
+
+    def _compute_chain(self, first, last, outs):
+        st, chain, groups = self.stream, self.chain, self.groups
+        if self.direct is not None:
+            self.runner.run_chain(first, last, self.shots, int(st.seed), groups.start, groups.gate, groups.coords,
+                                  groups.lq, self.direct, *outs)
+            return
+        words = np.empty(4, dtype=np.uint64)
+        gens = np.empty((chain.PER_GROUP, 4), dtype=np.uint64)
+        cap = int(groups.expected_events(min(st.block, self.shots)) * 1.25) + 64
+        gates = shots = exps = None
+        for col0 in range(first, last, st.block):
+            width = min(st.block, self.shots - col0)
+            chain.block_words(np.uint64(st.seed), col0 // st.block, words)
+            while True:
+                if gates is None:
+                    gates = np.empty(cap, dtype=np.int64)
+                    shots = np.empty(cap, dtype=np.int64)
+                    exps = np.empty((cap, 4), dtype=np.int64)
+                n = chain.walk_block(words, self.dimension, width, *groups.arrays, st.table_cdf,
+                                     st.table_exponents, st.cdf_data, st.cdf_len, self.visible,
+                                     gens, gates, shots, exps)
+                if n >= 0:
+                    break
+                cap *= 2
+                gates = None
+            base = col0 - first
+            self.runner.apply_chain(width, gates[:n], shots[:n], exps[:n], outs[0][base:], outs[1][base:])
 
 
 # Below this many shots per 64 columns a first call at q > 2 keeps the frame kernels (the analysis
@@ -1579,8 +1624,7 @@ def _event_frame_q(stream, program, widths, bit_packed: bool):
     if bit_packed or not plan.shots:
         return None
     from .program import _chain
-    if _chain() is not None:
-        return None
+    chain = _chain()
     from ._backend import _native
     module = _native()
     if module is None or not hasattr(module, "EventRunnerQ"):
@@ -1599,5 +1643,7 @@ def _event_frame_q(stream, program, widths, bit_packed: bool):
     runner = model.runner(stream, g, module)
     if runner is None:
         return None
-    source = EventFrameShotsQ(stream, model, runner)
+    if chain is not None and (not hasattr(runner, "apply_chain") or stream.kinds.shape[0] != g):
+        return None
+    source = EventFrameShotsQ(stream, model, runner, chain)
     return source, source.compute

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -636,6 +637,160 @@ public:
         give(std::move(sc));
     }
 
+    void run_chain(int64_t first, int64_t last, int64_t shots, uint64_t seed,
+                   I64 starts, I64 gates, I64 coords, F64 logs, I64 visible,
+                   nb::ndarray<> det_out, nb::ndarray<> obs_out) const {
+        const size_t ng = coords.shape(0);
+        if (first < 0 || first % block_ || last < first || last > shots ||
+            (last != shots && last % block_) || starts.shape(0) != ng + 1 || logs.shape(0) != ng ||
+            visible.shape(0) != ng || starts.data()[0] != 0 ||
+            static_cast<size_t>(starts.data()[ng]) != gates.shape(0)) {
+            throw nb::value_error("EventRunnerQ.run_chain: inconsistent arguments");
+        }
+        Out det = out_of(det_out, n_det_, last - first);
+        Out obs = out_of(obs_out, n_obs_, last - first);
+        if (n_det_ && n_obs_ && det.itemsize != obs.itemsize) {
+            throw nb::value_error("EventRunnerQ.run_chain: inconsistent item sizes");
+        }
+        struct Group {
+            int64_t start, count, mask;
+            double lk, inv;
+            uint64_t gen, bound, limit;
+        };
+        std::vector<Group> groups;
+        for (size_t i = 0; i < ng; ++i) {
+            const auto start = starts.data()[i], end = starts.data()[i + 1], mask = coords.data()[i];
+            const double lk = logs.data()[i];
+            if (start < 0 || end < start || static_cast<size_t>(end) > gates.shape(0) ||
+                end - start > INT64_MAX / block_ || !(lk < 0 && std::isfinite(lk)) ||
+                (mask != 1 && mask != 2 && mask != 3 && mask != 15)) {
+                throw nb::value_error("EventRunnerQ.run_chain: invalid group");
+            }
+            if (!visible.data()[i]) continue;
+            // Use exactly the same one-draw cutoff as frame_chain._subgroup_vector.
+            uint64_t bound = 1;
+            for (int j = 0; j < std::popcount(static_cast<unsigned>(mask)); ++j) {
+                if (bound >= (uint64_t{1} << 62) / q_) {
+                    bound = 0;
+                    break;
+                }
+                bound *= q_;
+            }
+            if (bound) --bound;
+            const uint64_t limit = bound > UINT32_MAX ? (INT64_MAX / bound) * bound : 0;
+            groups.push_back({start, end - start, mask, lk, 1.0 / lk, 5 * i + 1, bound, limit});
+        }
+        for (size_t i = 0; i < gates.shape(0); ++i) {
+            if (gates.data()[i] < 0 || gates.data()[i] >= num_gates_) {
+                throw nb::value_error("EventRunnerQ.run_chain: invalid noise gate");
+            }
+        }
+        auto write = [&]<class T>() {
+            const std::vector<T> dt(consts_.begin(), consts_.begin() + n_det_);
+            const std::vector<T> ot(consts_.begin() + n_det_, consts_.end());
+            Rows<T> rows{det, obs, n_det_, q_};
+            for (int64_t b = first; b < last;) {
+                const int64_t width = std::min(block_, last - b);
+                rows.d0 = det.data + (b - first) * det.s0;
+                rows.o0 = obs.data + (b - first) * obs.s0;
+                fill_rows(det, rows.d0, width, dt);
+                fill_rows(obs, rows.o0, width, ot);
+                uint64_t words[4];
+                const uint64_t base = seed + 4 * static_cast<uint64_t>(b / block_) * kChainGolden;
+                for (int j = 0; j < 4; ++j) words[j] = chain_mix(base + (j + 1) * kChainGolden);
+                const int shift = std::countr_zero(static_cast<uint64_t>(width));
+                const bool power = (width & (width - 1)) == 0;
+                for (const auto& group : groups) {
+                    Rng lanes[4];
+                    for (int i = 0; i < 4; ++i) lanes[i] = chain_generator(words, group.gen + i);
+                    Rng aux = chain_generator(words, group.gen + 4);
+                    const int64_t end = group.count * width;
+                    int64_t pos = 0;
+                    unsigned lane = 0;
+                    while (pos < end) {
+                        const auto u = skip_n(lanes[lane++ & 3].next());
+                        const double gap = skip(T_, u, ln_fast(T_, u), &group.lk, group.inv, end - pos);
+                        if (gap >= static_cast<double>(end - pos)) break;
+                        pos += static_cast<int64_t>(gap);
+                        const int64_t j = power ? pos >> shift : pos / width;
+                        const int64_t s = pos - j * width;
+                        ++pos;
+                        uint64_t e[4]{};
+                        if (!group.bound) {
+                            do {
+                                for (auto& v : e) v = aux.below(q_);
+                            } while (!(e[0] | e[1] | e[2] | e[3]));
+                        } else {
+                            uint64_t value;
+                            if (group.limit) {
+                                do value = aux.next() >> 1; while (value >= group.limit);
+                                value %= group.bound;
+                            } else {
+                                value = aux.below(group.bound);
+                            }
+                            ++value;
+                            if (group.mask <= 2) {
+                                e[group.mask - 1] = value;
+                            } else {
+                                const int last_coord = group.mask == 3 ? 1 : 3;
+                                for (int c = 0; c < last_coord; ++c) {
+                                    e[c] = extract_digit(value);
+                                }
+                                e[last_coord] = value;
+                            }
+                        }
+                        apply(rows, s, recs_[gates.data()[group.start + j]], e);
+                    }
+                }
+                b += width;
+            }
+        };
+        nb::gil_scoped_release release;
+        switch (n_det_ ? det.itemsize : obs.itemsize) {
+            case 1: write.template operator()<uint8_t>(); break;
+            case 2: write.template operator()<uint16_t>(); break;
+            case 4: write.template operator()<uint32_t>(); break;
+            default: write.template operator()<uint64_t>(); break;
+        }
+    }
+
+    void apply_chain(int64_t width, I64 gates, I64 shots, I64M exps, nb::ndarray<> det_out,
+                     nb::ndarray<> obs_out) const {
+        if (width <= 0 || width > block_ || gates.shape(0) != shots.shape(0) ||
+            gates.shape(0) != exps.shape(0) || exps.shape(1) != 4) {
+            throw nb::value_error("EventRunnerQ.apply_chain: inconsistent block");
+        }
+        Out det = out_of(det_out, n_det_, width);
+        Out obs = out_of(obs_out, n_obs_, width);
+        if (n_det_ && n_obs_ && det.itemsize != obs.itemsize) {
+            throw nb::value_error("EventRunnerQ.apply_chain: inconsistent item sizes");
+        }
+        nb::gil_scoped_release release;
+        auto write = [&]<class T>() {
+            Rows<T> rows{det, obs, n_det_, q_, det.data, obs.data};
+            fill_rows(det, det.data, width, std::vector<T>(consts_.begin(), consts_.begin() + n_det_));
+            fill_rows(obs, obs.data, width, std::vector<T>(consts_.begin() + n_det_, consts_.end()));
+            for (size_t i = 0; i < gates.shape(0); ++i) {
+                const int64_t k = gates.data()[i], s = shots.data()[i];
+                if (k < 0 || k >= num_gates_ || s < 0 || s >= width) {
+                    throw nb::value_error("EventRunnerQ.apply_chain: event outside block");
+                }
+                uint64_t e[4];
+                for (int c = 0; c < 4; ++c) {
+                    e[c] = static_cast<uint64_t>(exps.data()[4 * i + c]);
+                    if (e[c] >= q_) throw nb::value_error("EventRunnerQ.apply_chain: invalid exponent");
+                }
+                apply(rows, s, recs_[k], e);
+            }
+        };
+        switch (n_det_ ? det.itemsize : obs.itemsize) {
+            case 1: write.template operator()<uint8_t>(); break;
+            case 2: write.template operator()<uint16_t>(); break;
+            case 4: write.template operator()<uint32_t>(); break;
+            default: write.template operator()<uint64_t>(); break;
+        }
+    }
+
     bool dense() const { return dense_; }
     void set_dense(bool v) { dense_ = v; }
 
@@ -699,17 +854,24 @@ private:
         }
     }
 
-    // e * c mod q, for e, c < q < 2**31.
-    SDIM_FE_INLINE uint64_t mulmod(uint64_t e, uint64_t c) const {
-        const uint64_t x = e * c;
+    // x < 2**62. The reciprocal estimate is at most one below floor(x / q).
+    SDIM_FE_INLINE uint64_t extract_digit(uint64_t& x) const {
 #if defined(__SIZEOF_INT128__)
-        const uint64_t quo = static_cast<uint64_t>((static_cast<unsigned __int128>(x) * inv_q_) >> 64);
+        uint64_t quo = static_cast<uint64_t>((static_cast<unsigned __int128>(x) * inv_q_) >> 64);
         uint64_t r = x - quo * q_;
-        if (r >= q_) r -= q_;
-        return r;
+        const bool adjust = r >= q_;
+        x = quo + adjust;
+        return adjust ? r - q_ : r;
 #else
-        return x % q_;
+        const uint64_t r = x % q_;
+        x /= q_;
+        return r;
 #endif
+    }
+
+    SDIM_FE_INLINE uint64_t mulmod(uint64_t e, uint64_t c) const {
+        uint64_t x = e * c;
+        return extract_digit(x);
     }
 
     // The values of a component draw, as _apply_sampled_pauli draws them: e = (x1, z1, x2, z2).
@@ -1266,6 +1428,11 @@ void bind_frame_events_q(nb::module_& m) {
             "dense", [](const EventRunnerQ& r) { return r.dense(); }, [](EventRunnerQ& r, bool v) { r.set_dense(v); },
             "Whether the blocks take every gate in turn (else only those the schedule says fire); either way "
             "the same draws")
+        .def("run_chain", &EventRunnerQ::run_chain, "first"_a, "last"_a, "shots"_a, "seed"_a,
+             "starts"_a.noconvert(), "gates"_a.noconvert(), "coords"_a.noconvert(), "logs"_a.noconvert(),
+             "visible"_a.noconvert(), "det_out"_a.noconvert(), "obs_out"_a.noconvert())
+        .def("apply_chain", &EventRunnerQ::apply_chain, "width"_a, "gates"_a.noconvert(), "shots"_a.noconvert(),
+             "exponents"_a.noconvert(), "det_out"_a.noconvert(), "obs_out"_a.noconvert())
         .def("run", &EventRunnerQ::run, "first"_a, "last"_a, "shots"_a, "rng"_a.noconvert(),
              "next_hit"_a.noconvert(), "det_out"_a.noconvert(), "obs_out"_a.noconvert(),
              "Draws the shots first .. last - 1 into rows 0 .. last - first - 1 of det_out and obs_out, "

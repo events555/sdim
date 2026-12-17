@@ -117,6 +117,22 @@ struct Rng {
     }
 };
 
+constexpr uint64_t kChainGolden = 0x9E3779B97F4A7C15ull;
+
+SDIM_FE_INLINE uint64_t chain_mix(uint64_t z) {
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+SDIM_FE_INLINE Rng chain_generator(const uint64_t* words, uint64_t i) {
+    const uint64_t step = i * kChainGolden;
+    Rng r{chain_mix(words[0] + step), chain_mix(words[1] + step), chain_mix(words[2] + step),
+          chain_mix(words[3] + step)};
+    if (!(r.s0 | r.s1 | r.s2 | r.s3)) r.s0 = 1;
+    return r;
+}
+
 // --------------------------------------------------------------------------
 // The geometric skip of sdim._geometric: the same steps, in the same order.
 

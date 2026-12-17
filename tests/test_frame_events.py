@@ -397,6 +397,72 @@ def test_qudit_values_equal_frame_kernels(q, monkeypatch):
 
 
 @pytest.mark.skipif(not _native_runner_q(), reason="needs the C++ extension")
+@pytest.mark.parametrize("q", [3, 5, 7, 65537, 1000003, 2147483629])
+def test_qudit_chain_columns(q, monkeypatch):
+    from sdim import frame_chain
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    monkeypatch.setattr(program_module, "_PACKED_FRAME", False)
+    built = _spy(monkeypatch)
+    circuit = _memory_q(q, 3, 4, seed=q % 11)
+    for n, chunk, dtype in [(1, 1, "auto"), (17, 5, np.int64), (8261, 701, "auto"),
+                            (8261, 4097, np.int64), (4097, 4096, np.uint32)]:
+        for py_seed, np_seed in [(19, 41), (83, 13)]:
+            built.clear()
+            results = []
+            for enabled in (False, True):
+                monkeypatch.setattr(program_module, "_EVENT_FRAME", enabled)
+                random.seed(py_seed)
+                np.random.seed(np_seed)
+                it = Program(circuit).iter_detectors(n, chunk_size=chunk, dtype=dtype)
+                results.append(list(it))
+            assert len(built) == 1 and built[0][0].chain is frame_chain
+            for expected, got in zip(*results, strict=True):
+                _same(expected, got)
+
+
+@pytest.mark.skipif(not _native_runner_q(), reason="needs the C++ extension")
+@pytest.mark.parametrize("q", [3, 257, 32749, 65537, 1000003, 2147483629])
+def test_qudit_chain_draws_in_runner(q, monkeypatch):
+    from sdim import frame_chain
+
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD_Q", 0)
+    monkeypatch.setattr(program_module, "_PACKED_FRAME", False)
+    c = Circuit(2, q)
+    c.add_gate("N1", 0, noise_channel="f", prob=0.12)
+    c.add_gate("N1", 1, noise_channel="p", prob=0.11)
+    c.add_gate("N2", [0, 1], [1, 0], prob=0.3)
+    c.add_gate("N1", 0, noise_channel="d", prob=0.23)
+    c.add_gate("CNOT_INV", 0, 1)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="2*rec[-2] - rec[-1] + 1")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    rows = []
+    for enabled in (False, True):
+        monkeypatch.setattr(program_module, "_EVENT_FRAME", enabled)
+        if enabled:
+            monkeypatch.setattr(frame_chain, "walk_block", lambda *a: pytest.fail("materialized events"))
+        random.seed(71)
+        np.random.seed(37)
+        rows.append(list(Program(c).iter_detectors(8199, chunk_size=1011, dtype="auto")))
+    for expected, actual in zip(*rows, strict=True):
+        _same(expected, actual)
+
+
+@pytest.mark.skipif(not _native_runner_q(), reason="needs the C++ extension")
+def test_qudit_chain_invalid_event(monkeypatch):
+    from sdim import frame_chain
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    source = _event_source(_memory_q(5, 3, 4, seed=5), 17, monkeypatch)
+    det = np.empty((1, source.model.n_det), dtype=np.uint8)
+    obs = np.empty((1, source.model.n_obs), dtype=np.uint8)
+    for gate, shot, value in [(source.num_gates, 0, 0), (0, -1, 0), (0, 0, 5)]:
+        with pytest.raises(ValueError, match="apply_chain"):
+            source.runner.apply_chain(1, np.array([gate], dtype=np.int64), np.array([shot], dtype=np.int64),
+                                      np.full((1, 4), value, dtype=np.int64), det, obs)
+
+
+@pytest.mark.skipif(not _native_runner_q(), reason="needs the C++ extension")
 @pytest.mark.parametrize("dense", [True, False])
 def test_qudit_runner_isas_and_schedules(dense, monkeypatch):
     """The fill windows of every instruction set, with the gates scanned or scheduled, and cached calls."""
