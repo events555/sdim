@@ -25,6 +25,33 @@ export COMPARE_PYTHON_QUICKQUDITS=/root/venv-qq/bin/python
 A tool with no Python given, or whose Python is missing, gets `unavailable` cells, and the
 reason says how to set it.
 
+### Sampling release check
+
+Run [sampling_gate.py](review/sampling_gate.py) before integrating a sampler change.
+Use clean checkouts on the same idle machine, one thread, and fresh output files.
+Run [speed_grid.py](review/speed_grid.py) at both default noise rates with the
+`--xtim` builds named `clang`, `gcc`, `lto`, in that order. Run once at the
+default sizes and once with `--families rotated repetition --sizes 'rotated=21,23,25;repetition=121,161'`.
+On both the candidate and the previous release head, also run it with
+`--no-packed --steps frame_sample dem_sample measure_sample --q 2 3 5 7 65537 1000003 2147483629`
+and `--sizes 'rotated=5,9;unrotated=5;repetition=9,27'`, without `--xtim`.
+This last comparison includes raw measurement sampling, which xtim does not expose.
+Use the candidate's full `run.py --quiet-machine` summaries for all four suites.
+
+```bash
+python benchmarks/compare/review/sampling_gate.py "$(git rev-parse HEAD)" \
+    grid.jsonl large.jsonl qudits.jsonl "$BASELINE_SHA" baseline-qudits.jsonl results-dir
+```
+
+Exit 2 means invalid evidence or a failed correctness check. Exit 1 lists warm
+ties, losses or qudit regressions above 5%. Exit 0 requires faster default
+and packed frame and DEM sampling than the fastest xtim build per cell, and
+faster sampling on the comparable Stim and QuickQudits cells. The default
+xtim comparison is byte output against packed output. QuickQudits pre-checks
+that refuse large dense tables are exclusions, never wins. Repeat close
+results to check timing noise. Check first calls with `speed_grid_report.py --first`,
+and run the full native, Numba and cross-platform fingerprint checks separately.
+
 ### Fresh-process first calls
 
 `python benchmarks/compare/first_process.py > first.jsonl` replays the comparable
