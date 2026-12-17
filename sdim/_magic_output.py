@@ -151,6 +151,26 @@ def _solve(columns: list, rhs: dict, d: int):
     return {a: (-v) % d for a, v in c.items()}
 
 
+def _reduced_rows(ech: _Echelon) -> dict:
+    """The rows of an echelon basis fully reduced: each row is zero at every other pivot."""
+    d = ech.d
+    out = {p: dict(r) for p, r in ech.rows.items()}
+    pivots = sorted(out, key=ech.order)
+    for p in reversed(pivots):
+        for p2 in pivots:
+            if p2 != p and p in out[p2]:
+                _add(out[p2], out[p], -out[p2][p], d)
+    return out
+
+
+def _null_space(equations: list, variables: list, d: int) -> list:
+    """A basis of {n : sum_k e[k] n_k = 0 for every equation e}, as dicts over the variables."""
+    columns = []
+    for k in variables:
+        columns.append({i: e[k] for i, e in enumerate(equations) if e.get(k, 0) % d})
+    return [{variables[i]: v for i, v in vec.items()} for vec in _kernel(columns, d)]
+
+
 def _symplectic(u: dict, v: dict, d: int) -> int:
     """[u, v] = z_u . x_v - x_u . z_v for labels {qudit: (x, z)}."""
     s = 0
@@ -450,11 +470,79 @@ def _columns(rows: _Rows, axes: list, idents: list) -> list:
     return columns
 
 
+def _qubit_d2(rows: _Rows, axes: list, combination: dict) -> dict:
+    """
+    (D2) of Theorem 19.2 for a combination of targets at q = 2, as the vector zeta_J plus its right
+    side over the gauge columns: zero exactly when (D2) holds.
+    """
+    out: dict = {}
+    for a, v in combination.items():
+        if v % 2:
+            _add(out, {k: 1 for k, x in _target_zeta(rows, a).items() if x % 2}, 1, 2)
+    half: dict = {}
+    for ax in axes:
+        if not sum(ax.s.get(a, 0) for a, v in combination.items() if v % 2) % 2:
+            continue
+        w = ax.weight % 8
+        kap = [k for k, x in ax.kappa.items() if x % 2]
+        if w % 4 == 2:
+            _add(out, {k: 1 for k in kap}, 1, 2)
+        elif w % 2:
+            if ax.phase % 2:
+                _add(out, {k: 1 for k in kap}, 1, 2)
+            step = 1 if w % 4 == 1 else -1
+            for k in kap:
+                half[k] = half.get(k, 0) + step
+    for k, v in half.items():
+        if v % 2:
+            raise RuntimeError("(D2) was read on a combination that fails (D1)")
+        if (v // 2) % 2:
+            _add(out, {k: 1}, 1, 2)
+    return out
+
+
+def _qubit_kernel(rows: _Rows, axes: list, idents: list) -> list:
+    """
+    Proposition 22.6: a basis of the combinations of the targets `idents` (output generators and
+    record targets) whose Pauli has the state as an eigenvector at q = 2, as dicts over positions.
+    (D1) and the condition that zeta_J is a combination of the rows kappa_g are linear, and (D2) is
+    linear on their common kernel K'.
+    """
+    span = _Echelon(2)
+    for g in range(rows.n_axes):
+        span.insert({k: 1 for k, v in rows.kappa(g).items() if v % 2})
+    odd = [ax for ax in axes if ax.weight % 2]
+    columns = []
+    for a in idents:
+        col: dict = {}
+        for ax in odd:
+            if ax.s.get(a, 0) % 2:
+                keys = sorted(k for k, v in ax.kappa.items() if v % 2)
+                for i, k1 in enumerate(keys):
+                    for k2 in keys[i:]:
+                        _add(col, {("D1", k1, k2): 1}, 1, 2)
+        rest, _ = span.reduce({k: 1 for k, v in _target_zeta(rows, a).items() if v % 2})
+        _add(col, {("Z", k): v for k, v in rest.items()}, 1, 2)
+        columns.append(col)
+    base = _kernel(columns, 2)
+    d2 = [_qubit_d2(rows, axes, {idents[i]: v for i, v in vec.items()}) for vec in base]
+    out = []
+    for vec in _kernel(d2, 2):
+        total: dict = {}
+        for i, v in vec.items():
+            _add(total, base[i], v, 2)
+        if total:
+            out.append(total)
+    return out
+
+
 def _deterministic_outputs(rows: _Rows, axes: list) -> list:
     """
-    A basis of the kernel (22.1): the output labels whose Weyl operator has the state as an
-    eigenvector, as generator coefficient vectors (dicts {a: c_a}).
+    A basis of the kernel (22.1) (Proposition 22.6 at q = 2): the output labels whose Weyl operator
+    has the state as an eigenvector, as generator coefficient vectors (dicts {a: c_a}).
     """
+    if rows.d == 2:
+        return _qubit_kernel(rows, axes, list(range(2 * rows.n_o)))
     return _kernel(_columns(rows, axes, list(range(2 * rows.n_o))), rows.d)
 
 
@@ -464,7 +552,10 @@ def _frame_kernel(rows: _Rows, axes: list) -> list:
     over the generators a and the records ("r", j): the frames of section 22.8.
     """
     idents = list(range(2 * rows.n_o)) + [("r", j) for j in range(rows.n_rec_t)]
-    basis = _kernel(_columns(rows, axes, idents), rows.d)
+    if rows.d == 2:
+        basis = _qubit_kernel(rows, axes, idents)
+    else:
+        basis = _kernel(_columns(rows, axes, idents), rows.d)
     return [{idents[i]: v for i, v in vec.items()} for vec in basis]
 
 
@@ -541,49 +632,44 @@ def _rref_labels(rows: _Rows, vectors: list) -> list:
 # ------------------------------------------------------------------------------------- the undo
 def _find_undo(rows: _Rows, axes: list) -> list:
     """
-    An undo (section 22.3): output labels commuting with every axis, with the weights of the
-    groups of projected axes that they reproduce. Returns a list of (label, weight).
+    An undo (section 22.3, and section 22.9 at q = 2): output labels commuting with every axis,
+    with the weights of the groups of projected axes that they reproduce. Returns a list of
+    (label, weight).
     """
     d, lam = rows.d, rows.lam
-    modulus = 9 if d == 3 else d
+    qubit = d == 2
+    modulus = 8 if qubit else 9 if d == 3 else d
+
+    def clifford(w):
+        return w % 2 == 0 if qubit else (lam * w) % d == 0
+
     # The net axes of the cubic form: the merged axes with a non-Clifford weight. Axes that do not
     # act on the output are left out: their rotations act on the rest, and the undo does not touch them.
-    net = [ax for ax in axes if (lam * ax.weight) % d and ax.kappa]
+    net = [ax for ax in axes if not clifford(ax.weight) and ax.kappa]
     if not net:
         return []
     cols = sorted({k for ax in net for k in ax.kappa})
-    # N_C: n with sum_g w_g (kappa_g . n) kappa_g kappa_g^T = 0.
+    # N_C: the translations n of the gauge values that change the phases of the rotations by a Pauli
+    # phase only, sum_g w_g (kappa_g . n) kappa_g kappa_g^T = 0, with the weights read mod 2 at q = 2.
     eqs: dict = {}
     for ax in net:
-        w = ax.weight % d
         items = sorted(ax.kappa.items())
+        w = ax.weight % d
         for i, (k1, v1) in enumerate(items):
             for k2, v2 in items[i:]:
-                row = eqs.setdefault((k1, k2), {})
-                f = w * v1 % d * v2 % d
-                _add(row, ax.kappa, f, d)
+                _add(eqs.setdefault((k1, k2), {}), ax.kappa, w * v1 % d * v2 % d, d)
+    null = _null_space([e for e in eqs.values() if e], cols, d)
     seen = set()
     for z in rows.gen_zeta:
         seen.update(z)
-    ech = _Echelon(d)
-    for row in eqs.values():
-        ech.insert(row)
-    null = []
-    for f in cols:
-        if f in ech.rows:
-            continue
-        vec = {f: 1}
-        for p, br in ech.rows.items():
-            if f in br:
-                vec[p] = (-br[f]) % d
-        null.append(vec)
-    # A basis of N_C in echelon form, pivots first on the columns that no output target reads.
+    # A basis of N_C in reduced echelon form, pivots first on the columns that no output target reads.
     nb = _Echelon(d, order=lambda k: (k in seen, k))
     for v in null:
         nb.insert(v)
-    pivot_rows = list(nb.rows.items())
+    pivot_rows = list(_reduced_rows(nb).items())
 
     def project(row):
+        # The row with the same entries off the pivots that vanishes on N_C.
         out = dict(row)
         for p, vec in pivot_rows:
             dot = sum(row.get(k, 0) * v for k, v in vec.items()) % d
@@ -610,7 +696,7 @@ def _find_undo(rows: _Rows, axes: list) -> list:
     undo = []
     for key, w in groups.items():
         w %= modulus
-        if (lam * w) % d == 0:
+        if clifford(w):
             continue
         target = dict(key)
         # Unknowns c_a: sum_a c_a projected zeta_a = target, sum_a c_a img_{g,a} = 0 for every axis g.
@@ -632,6 +718,85 @@ def _find_undo(rows: _Rows, axes: list) -> list:
     return undo
 
 
+# --------------------------------------------------------------- circuits for the qubit case
+def _rebuild(circuit: Circuit, extra: int = 0, noise: bool = True, annotations: str = "keep") -> tuple:
+    """
+    A copy of the circuit on num_qudits + extra qudits, instruction by instruction. `noise=False`
+    leaves out the noise gates. `annotations` is "keep", "drop" (no detectors and no observables)
+    or "detect" (the observables become detectors in place). Returns (circuit, sources) with
+    sources[k] = ("D", j) or ("L", j): the detector or observable of the circuit that the k-th
+    detector of the copy is.
+    """
+    new = Circuit(circuit.num_qudits + extra, circuit.dimension)
+    sources = []
+    n_det = n_obs = 0
+    for op in circuit.operations:
+        name = op.name
+        params = dict(op.params or {})
+        if name in ("N1", "N2") and not noise:
+            continue
+        if name == "DETECTOR":
+            n_det += 1
+            if annotations == "drop":
+                continue
+            sources.append(("D", n_det - 1))
+        elif name == "LOGICAL_OBSERVABLE":
+            n_obs += 1
+            if annotations == "drop":
+                continue
+            if annotations == "detect":
+                sources.append(("L", n_obs - 1))
+                new.add_gate("DETECTOR", **params)
+                continue
+        new.add_gate(op.gate_name, op.qudit_index, op.target_index, **params)
+    return new, sources
+
+
+def _add_undo(circuit: Circuit, texts_and_weights: list) -> None:
+    """Appends the qubit rotations T**w about the Pauli products (w odd, mod 8) as TPP and SPP gates."""
+    for text, w in texts_and_weights:
+        w %= 8
+        gates = {1: ["TPP"], 3: ["TPP", "SPP"], 5: ["TPP_INV", "SPP_INV"], 7: ["TPP_INV"]}[w]
+        for gate in gates:
+            circuit.add_gate(gate, text)
+
+
+def _add_pauli_measurement(circuit: Circuit, output: list, label: dict, ancilla: int) -> None:
+    """
+    Measures the Hermitian qubit Pauli W(label) on the output with a fresh ancilla (H, the
+    controlled Paulis, H, M): the record is 0 exactly on the eigenvalue +1. A factor Y = W(1, 1) is
+    controlled as P CNOT P_INV.
+    """
+    circuit.add_gate("H", ancilla)
+    for i, (x, z) in sorted(label.items()):
+        q = output[i]
+        if x % 2 and z % 2:
+            circuit.add_gate("P_INV", q)
+            circuit.add_gate("CNOT", ancilla, q)
+            circuit.add_gate("P", q)
+        elif x % 2:
+            circuit.add_gate("CNOT", ancilla, q)
+        elif z % 2:
+            circuit.add_gate("CZ", ancilla, q)
+    circuit.add_gate("H", ancilla)
+    circuit.add_gate("M", ancilla)
+
+
+def _qubit_values(circuit: Circuit, output: list, labels: list) -> list:
+    """
+    The noiseless values r (eigenvalue (-1)**r) of deterministic Paulis on the output at q = 2, read
+    as the reference values of detectors that measure them at the end of the noiseless circuit.
+    """
+    if not labels:
+        return []
+    m = _magic()
+    c, _ = _rebuild(circuit, extra=len(labels), noise=False, annotations="drop")
+    for k, label in enumerate(labels):
+        _add_pauli_measurement(c, output, label, circuit.num_qudits + k)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+    return [int(v) % 2 for v in m.analyze(c).reference]
+
+
 # ----------------------------------------------------------------------------- the output analysis
 class _Output:
     """
@@ -642,6 +807,7 @@ class _Output:
     """
 
     def __init__(self, circuit: Circuit, output: list):
+        self.circuit = circuit
         self.rows = rows = _Rows(circuit, output)
         d = rows.d
         self.dimension = d
@@ -649,8 +815,10 @@ class _Output:
         self.circuit_axes = axes
         base = _deterministic_outputs(rows, axes)
         self.stabilizers = _rref_labels(rows, [[v.get(a, 0) for a in range(2 * rows.n_o)] for v in base])
-        self.stabilizer_values = [_value(rows, axes, c) for c in self.stabilizers]
         self.undo = []
+        # At q = 2 the undo is appended to a copy of the circuit as TPP gates, and the sweep reads
+        # the signs of its axes (section 19.4) with the circuit's.
+        self.undone = circuit
         self.verdict = "open"
         if len(base) == rows.n_o:
             self.generators = self.stabilizers
@@ -659,17 +827,33 @@ class _Output:
             undo = _find_undo(rows, axes)
             commuting = all(_symplectic(u1, u2, d) == 0 for i, (u1, _) in enumerate(undo) for u2, _ in undo[i + 1:])
             if undo and commuting:
-                ext = axes + _undo_axes(rows, undo)
-                found = _deterministic_outputs(rows, ext)
+                found = []
+                if d == 2:
+                    undone = copy.deepcopy(circuit)
+                    _add_undo(undone, [(self.text(rows.coefficients(label)), -w) for label, w in undo])
+                    try:
+                        rows2 = _Rows(undone, output)
+                        found = _deterministic_outputs(rows2, _circuit_axes(rows2))
+                    except _magic().MagicCircuitError:
+                        found = []
+                else:
+                    ext = axes + _undo_axes(rows, undo)
+                    found = _deterministic_outputs(rows, ext)
                 if len(found) == rows.n_o:
                     self.undo = undo
-                    self.extended_axes = ext
+                    if d == 2:
+                        self.undone = undone
                     self.generators = _rref_labels(rows, [[v.get(a, 0) for a in range(2 * rows.n_o)] for v in found])
                     self.verdict = "strict"
             if self.verdict != "strict":
                 self.generators = self.stabilizers
-        ext_axes = axes + _undo_axes(rows, self.undo)
-        self.generator_values = [_value(rows, ext_axes, c) for c in self.generators]
+        if d == 2:
+            self.stabilizer_values = _qubit_values(circuit, rows.output, [rows.label(c) for c in self.stabilizers])
+            self.generator_values = _qubit_values(self.undone, rows.output, [rows.label(c) for c in self.generators])
+        else:
+            self.stabilizer_values = [_value(rows, axes, c) for c in self.stabilizers]
+            ext_axes = axes + _undo_axes(rows, self.undo)
+            self.generator_values = [_value(rows, ext_axes, c) for c in self.generators]
 
     def text(self, coefficients) -> str:
         """The Pauli product text of an output label, in the circuit's qudit indices."""
@@ -870,6 +1054,57 @@ def _extended_model(out: _Output, merge: bool = True):
 
 
 # ------------------------------------------------------------------------------------ the fidelity
+def _with_probability(dem, probability):
+    """The model with other mechanism probabilities."""
+    m = _magic()
+    return m.MagicDetectorErrorModel(
+        dem.dimension, dem.num_detectors, dem.num_observables, dem.num_gauge_columns, dem.axis_sign, dem.axis_phase,
+        dem.img_ptr, dem.img_target, dem.img_value, dem.kappa_ptr, dem.kappa_column, dem.kappa_value,
+        np.asarray(probability, dtype=np.float64), dem.generator_ptr, dem.table_index, dem.tables,
+        dem.f_ptr, dem.f_target, dem.f_value, dem.tau_ptr, dem.tau_axis, dem.tau_value,
+        sources=list(dem.sources), detector_labels=list(dem.detector_labels),
+        observable_labels=list(dem.observable_labels), axis_parent=dem.axis_parent)
+
+
+def _qubit_extended_model(out: _Output, merge: bool = True):
+    """
+    The model of the extended circuit at q = 2 (sections 22.5 and 22.9), built from a circuit: the
+    circuit with its observables read as detectors in place, an N1 channel on each output qubit
+    for the correction, the undo as TPP gates, and a measurement of each V_k with a fresh ancilla,
+    read as an observable. The correction channels get probability 0 in the returned model.
+    Returns (model, number of fault rows before the correction, MagicModel, correction rows of
+    shape (n_O, 2) for X and Z, detector sources).
+    """
+    m = _magic()
+    rows = out.rows
+    circuit = out.circuit
+    n_o = rows.n_o
+    ext, sources = _rebuild(circuit, extra=len(out.generators), annotations="detect")
+    first = len(ext.operations)
+    for q in rows.output:
+        ext.add_gate("N1", q, prob=0.5)
+    _add_undo(ext, [(out.text(rows.coefficients(label)), -w) for label, w in out.undo])
+    for k, c in enumerate(out.generators):
+        _add_pauli_measurement(ext, rows.output, rows.label(c), circuit.num_qudits + k)
+        ext.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    model = m.model(ext, merge=merge)
+    dem = model.to_dem()
+    corr = np.full((n_o, 2), -1, dtype=np.int64)
+    position = {q: i for i, q in enumerate(rows.output)}
+    for r in range(int(model.num_rows)):
+        if int(model.noise_instruction[int(model.fault_gate[r])]) >= first:
+            corr[position[int(model.fault_qudit[r])], int(model.fault_kind[r])] = r
+    # A correction fault that commutes with every V_k and every undo axis changes nothing, and the
+    # model keeps no row for it (-1).
+    gptr = np.asarray(dem.generator_ptr)
+    found = [r for r in corr.ravel().tolist() if r >= 0]
+    mechanisms = sorted({int(np.searchsorted(gptr, r, side="right")) - 1 for r in found})
+    probability = np.array(dem.probability, dtype=np.float64)
+    probability[mechanisms] = 0.0
+    first_row = min(found) if found else int(model.num_rows)
+    return _with_probability(dem, probability), first_row, model, corr, sources
+
+
 class OutputShots(NamedTuple):
     """
     Shots drawn by `OutputFidelity.sample`, with what `evaluate` needs.
@@ -927,7 +1162,18 @@ class OutputFidelity:
         self.output = qudits
         self.num_detectors = out.rows.n_det
         self.num_observables = out.rows.n_obs
-        self.model, self._num_fault_rows, self._magic_model = _extended_model(out, merge)
+        n_o = len(qudits)
+        if self.dimension == 2:
+            self.model, self._num_fault_rows, self._magic_model, self._correction_rows, sources = \
+                _qubit_extended_model(out, merge)
+            index = {("D", j): j for j in range(self.num_detectors)}
+            index.update({("L", j): self.num_detectors + j for j in range(self.num_observables)})
+            # The k-th detector of the model is the column order[k] of (detectors, observables).
+            self._order = np.array([index[s] for s in sources], dtype=np.int64)
+        else:
+            self.model, self._num_fault_rows, self._magic_model = _extended_model(out, merge)
+            self._correction_rows = self._num_fault_rows + np.arange(2 * n_o, dtype=np.int64).reshape(n_o, 2)
+            self._order = np.arange(self.num_detectors + self.num_observables, dtype=np.int64)
         self._corrector = None
 
     @property
@@ -963,39 +1209,49 @@ class OutputFidelity:
         rng = np.random.default_rng(seed)
         dem = self.model
         d = self.dimension
-        n_mech = dem.num_mechanisms - 1       # the last one is the correction, of probability 0
+        n_mech = dem.num_mechanisms           # the correction mechanisms have probability 0
         sampler = self._sampler(int(rng.integers(2 ** 62)))
         n_cols = dem.num_gauge_columns
         ptr = [0]
         rows_out, coefs_out = [], []
         det = np.zeros((shots, dem.num_detectors), dtype=np.int64)
         prob = np.asarray(dem.probability[:n_mech], dtype=np.float64)
-        fire = rng.random((shots, n_mech)) < prob if n_mech else np.zeros((shots, 0), dtype=bool)
-        for s in range(shots):
-            faults = []
-            for mech in np.flatnonzero(fire[s]).tolist():
-                a, b = int(dem.generator_ptr[mech]), int(dem.generator_ptr[mech + 1])
-                t = int(dem.table_index[mech])
-                if t < 0:
-                    coef = rng.integers(0, d, size=b - a).tolist()
-                else:
-                    table = dem.tables[t]
-                    p = np.asarray(table.probabilities, dtype=np.float64)
-                    k = int(np.searchsorted(np.cumsum(p), rng.random() * p.sum(), side="right"))
-                    coef = np.asarray(table.coefficients[min(k, len(p) - 1)]).tolist()
-                faults.append((mech, coef))
-                for r, c in zip(range(a, b), coef):
-                    if c % d:
-                        rows_out.append(r)
-                        coefs_out.append(int(c) % d)
-            ptr.append(len(rows_out))
-            coins = {k: int(v) for k, v in enumerate(rng.integers(0, d, size=n_cols).tolist())} if n_cols else None
-            x, _ = sampler._shot(faults, coins)
-            det[s] = x[:dem.num_detectors]
+        # Shots in chunks of at most about 2**21 draws. A shot without a fired fault reads the
+        # noiseless values, 0, and needs no walk.
+        chunk = max(1, (1 << 21) // max(n_mech, 1))
+        for first in range(0, shots, chunk):
+            size = min(chunk, shots - first)
+            fire = rng.random((size, n_mech)) < prob if n_mech else np.zeros((size, 0), dtype=bool)
+            for k in range(size):
+                s = first + k
+                faults = []
+                for mech in np.flatnonzero(fire[k]).tolist():
+                    a, b = int(dem.generator_ptr[mech]), int(dem.generator_ptr[mech + 1])
+                    t = int(dem.table_index[mech])
+                    if t < 0:
+                        coef = rng.integers(0, d, size=b - a).tolist()
+                    else:
+                        table = dem.tables[t]
+                        p = np.asarray(table.probabilities, dtype=np.float64)
+                        j = int(np.searchsorted(np.cumsum(p), rng.random() * p.sum(), side="right"))
+                        coef = np.asarray(table.coefficients[min(j, len(p) - 1)]).tolist()
+                    faults.append((mech, coef))
+                    for r, c in zip(range(a, b), coef):
+                        if c % d:
+                            rows_out.append(r)
+                            coefs_out.append(int(c) % d)
+                ptr.append(len(rows_out))
+                if faults:
+                    coins = ({k2: int(v) for k2, v in enumerate(rng.integers(0, d, size=n_cols).tolist())}
+                             if n_cols else None)
+                    x, _ = sampler._shot(faults, coins)
+                    det[s] = x[:dem.num_detectors]
         hyp = m.Hypothesis(np.array(ptr, dtype=np.int64), np.array(rows_out, dtype=np.int64),
                            np.array(coefs_out, dtype=np.int64))
         n_det = self.num_detectors
-        return OutputShots(det[:, :n_det], det[:, n_det:], hyp)
+        values = np.empty_like(det)
+        values[:, self._order] = det
+        return OutputShots(values[:, :n_det], values[:, n_det:], hyp)
 
     def evaluate(self, shots: OutputShots, shot_index=None, *, correction=None):
         """
@@ -1022,6 +1278,7 @@ class OutputFidelity:
         n_o = len(self.output)
         det = np.concatenate((np.asarray(shots.detectors, dtype=np.int64),
                               np.asarray(shots.observables, dtype=np.int64)), axis=1) % d
+        det = det[:, self._order]
         ptr, row, coef = (np.asarray(a, dtype=np.int64) for a in shots.faults)
         total = det.shape[0]
         if correction is not None:
@@ -1034,7 +1291,7 @@ class OutputFidelity:
         index = np.arange(total) if shot_index is None else np.atleast_1d(np.asarray(shot_index, dtype=np.int64))
         new_ptr = [0]
         new_row, new_coef = [], []
-        base = self._num_fault_rows
+        corr_rows = self._correction_rows
         for s in index.tolist():
             a, b = int(ptr[s]), int(ptr[s + 1])
             new_row += row[a:b].tolist()
@@ -1043,8 +1300,8 @@ class OutputFidelity:
                 for i in range(n_o):
                     for kind in range(2):
                         c = int(corr[s, kind, i])
-                        if c:
-                            new_row.append(base + 2 * i + kind)
+                        if c and corr_rows[i, kind] >= 0:
+                            new_row.append(int(corr_rows[i, kind]))
                             new_coef.append(c)
             new_ptr.append(len(new_row))
         if self._corrector is None:
@@ -1218,8 +1475,12 @@ def _decide(circuit: Circuit, qudits: list) -> tuple:
     rows = out.rows
     d = rows.d
     # Certificate 1: an output Pauli whose value the records fix but the state does not.
-    rec_rows = _Rows(circuit, qudits, records=True)
-    axes = _circuit_axes(rec_rows, records=True) + _undo_axes(rec_rows, out.undo)
+    if d == 2:
+        rec_rows = _Rows(out.undone, qudits, records=True)
+        axes = _circuit_axes(rec_rows, records=True)
+    else:
+        rec_rows = _Rows(circuit, qudits, records=True)
+        axes = _circuit_axes(rec_rows, records=True) + _undo_axes(rec_rows, out.undo)
     frames = _frame_kernel(rec_rows, axes)
     det = _Echelon(d)
     for c in out.generators:
@@ -1381,6 +1642,8 @@ def extract_frame(circuit: Circuit, operator_, *, minimal: bool = True) -> list:
     label = {i: (x, z) for i, (_, x, z) in enumerate(factors)}
     target = rows.coefficients(label)
     axes = _circuit_axes(rows, records=True)
+    if d == 2:
+        return _qubit_frame(rows, axes, target, product.text, minimal)
     idents = list(range(2 * rows.n_o)) + [("r", j) for j in range(rows.n_rec_t)]
     cols = _columns(rows, axes, idents)
     gen_part = _combine(cols[:2 * rows.n_o], target, d)
@@ -1397,6 +1660,30 @@ def extract_frame(circuit: Circuit, operator_, *, minimal: bool = True) -> list:
         alpha, _ = ech.reduce(alpha)
     n_rec = rows.n_rec_t
     return [(n_rec - j, int(v)) for j, v in sorted(alpha.items())]
+
+
+def _qubit_frame(rows: _Rows, axes: list, target: list, text: str, minimal: bool) -> list:
+    """extract_frame at q = 2, from the deterministic combinations of Proposition 22.6."""
+    frames = _frame_kernel(rows, axes)
+    gen_parts = [{a: v for a, v in f.items() if not isinstance(a, tuple)} for f in frames]
+    sol = _solve(gen_parts, {a: 1 for a, v in enumerate(target) if v % 2}, 2)
+    if sol is None:
+        raise _error("RF_NO_FRAME", f"no combination of measurement records fixes the value of {text}: it has a "
+                     "direction that the state leaves random and no measurement reads")
+    alpha: dict = {}
+    for i, v in sol.items():
+        _add(alpha, {a[1]: x for a, x in frames[i].items() if isinstance(a, tuple)}, v, 2)
+    if minimal and alpha:
+        # The deterministic combinations of records alone, to read the earliest records.
+        ech = _Echelon(2, order=lambda j: -j)
+        for vec in _kernel(gen_parts, 2):
+            row: dict = {}
+            for i, v in vec.items():
+                _add(row, {a[1]: x for a, x in frames[i].items() if isinstance(a, tuple)}, v, 2)
+            ech.insert(row)
+        alpha, _ = ech.reduce(alpha)
+    n_rec = rows.n_rec_t
+    return [(n_rec - j, 1) for j in sorted(alpha)]
 
 
 def correction_from_observables(fidelity: OutputFidelity, predictions, duals) -> np.ndarray:

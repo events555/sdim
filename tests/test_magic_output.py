@@ -146,7 +146,8 @@ def _check_fidelity_against_statevector(c, out, rng, pairs):
     fid = compile_fidelity(noisy, output=out, merge=False)
     model = fid._magic_model
     phi = ref.noiseless_output(noisy, out)
-    gates = list(range(len(model.noise_instruction)))
+    # The noise gates of the circuit (at q = 2 the model also has the correction channels after it).
+    gates = [g for g in range(len(model.noise_instruction)) if model.noise_instruction[g] < len(noisy.operations)]
     singles = [((g, x, z),) for g in gates for x in range(d) for z in range(d) if x or z]
     sets = singles
     if pairs:

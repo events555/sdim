@@ -1271,7 +1271,15 @@ by (D1) for $\mu$. The other terms of (D2) are linear in $\mu$. Every label with
 
 So we compute a basis of $K'$ by elimination, evaluate (D2) on each basis vector and take the kernel of the resulting matrix. The values (19.14) are not linear in the label, since $c'_\mu$ is a residue mod 4 and products of commuting qubit Paulis carry signs (19.1). We read the value of each generator as the noiseless value of an observable that measures it at the end of the extended circuit.
 
-The undo of section 22.3 uses the cubic part of the phases of the axes. At $q = 2$ the weight $w_g$ enters the phase $\zeta^{w_g[b_g\oplus\kappa_g\cdot u]}$, and the expansion $[a_1\oplus\cdots\oplus a_m] = \sum_ia_i - 2\sum_{i<i'}a_ia_{i'} + 4\sum_{i<i'<i''}a_ia_{i'}a_{i''} - \cdots$ shows that the cubic part is $4\sum_{g\ \text{odd}}e_3(\kappa_g\circ u)$ mod 8, with $e_3$ the third elementary symmetric polynomial of the entries. Only the parity of each weight enters it, through the cubic form $\sum_{g\ \text{odd}}e_3(\kappa_g\circ u)$ over $\mathbb{F}_2$. Its derivative in the direction $n$ has the coefficient $\sum_{g\ \text{odd}}\kappa_{gi}\kappa_{gl}\sum_{k\notin\{i, l\}}\kappa_{gk}n_k$ on $u_iu_l$, since $u_k^2 = u_k$ for bits. We take $N_C$ to be the space of $n$ for which every such coefficient with $i < l$ vanishes, so that the derivative of the cubic form is affine, as at odd $q$. The groups add their weights mod 8, and a group of even weight is a Clifford rotation and needs no undo. The check of item 4 decides as before.
+The undo of section 22.3 groups the axes by their rows modulo $N_C$, the translations of the gauge values that change the phases of the rotations by the phase of a Pauli only. At odd $q$ this is the condition of item 2, since the derivative of the quadratic part of the phases is affine. At $q = 2$ the rotations multiply the component of $\lvert S\rangle$ with gauge values $u$ by $\zeta^{f(u)}$ with $f(u) = \sum_gw_g[b_g\oplus\kappa_g\cdot u] \bmod 8$, and every degree of $f$ can be non-Clifford ($T\lvert+\rangle$ has $f(u) = u$). Translating by $n$ gives
+
+$$f(u\oplus n) - f(u) = \sum_{g:\ \kappa_g\cdot n = 1}w_g\big(1 - 2[b_g\oplus\kappa_g\cdot u]\big).$$
+
+With $[a_1\oplus\cdots\oplus a_m] = \sum_ia_i - 2\sum_{i<i'}a_ia_{i'} + 4\sum_{i<i'<i''}a_ia_{i'}a_{i''} \bmod 8$ for bits, its coefficient of $u_k$ is $-2\sum w_g(1 - 2b_g)\kappa_{gk}$, its coefficient of $u_ku_l$ is $4\sum w_g(1 - 2b_g)\kappa_{gk}\kappa_{gl}$, both over the axes with $\kappa_g\cdot n = 1$, and its cubic terms vanish mod 8. It is a constant plus $4$ times a linear form, the phase of a Pauli, exactly when the first coefficients are multiples of 4 and the second multiples of 8, that is when
+
+$$\sum_{g:\ w_g\ \text{odd}}(\kappa_g\cdot n)\,\kappa_g\kappa_g^{\mathsf T} = 0 \quad\text{over } \mathbb{F}_2,$$
+
+diagonal included. This is the condition of item 2 with the weights read mod 2. The groups add their weights mod 8, and a group of even weight is a Clifford rotation and needs no undo. The check of item 4 decides as before.
 
 #### 22.10 Cost
 
