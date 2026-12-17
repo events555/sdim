@@ -22,17 +22,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-# The gates come from the gate front end (sdim._magic_gates and the gate table). Until it is merged
-# into this branch the module has nothing to test.
-pytest.importorskip("sdim._magic_gates", reason="CH, TPP and SPP need the gate front end")
-
-from sdim import Circuit, magic  # noqa: E402
-from sdim.magic import MagicCircuitError  # noqa: E402
-from sdim.unitary import generate_ch_matrix, generate_pauli_rotation_matrix  # noqa: E402
-from tests import _magic_sparse as sparse  # noqa: E402
-from tests import _statevector as sv  # noqa: E402
-from tests._statevector import gate_matrix, p_phases, rotation_matrix, t_phases  # noqa: E402
-from tests.test_magic_model import fault_totals, oracle_points, points, unit_rows  # noqa: E402
+from sdim import Circuit, magic
+from sdim.magic import MagicCircuitError
+from sdim.unitary import generate_ch_matrix, generate_pauli_rotation_matrix
+from tests import _magic_sparse as sparse
+from tests import _statevector as sv
+from tests._statevector import gate_matrix, p_phases, rotation_matrix, t_phases
+from tests.test_magic_model import fault_totals, oracle_points, points, unit_rows
 
 SMALL = (2, 3, 5, 7)
 ODD = (3, 5, 7)
