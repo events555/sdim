@@ -182,15 +182,20 @@ def _projector(P, d, a):
 def test_optimal_correction_is_the_measurement_of_the_corrected_observable():
     """
     In the normal form, the correction K reads the observable O_L prod_g Q_g^(-e_g) instead of O_L, and
-    the joint law of the detectors and that Pauli is the model's law of [E, K] up to one shift of the
-    observable per hypothesis (the phase convention of the Pauli). Faults after a measurement are left
-    out: the dense oracle defers measurements to the end.
+    the joint law of the detectors and that Pauli is the model's law of [E, K] with the observable
+    shifted by the exported phase: the Pauli gives w^a where the model reads a + c_k - r_L. Faults after
+    a measurement are left out: the dense oracle defers measurements to the end. With Z Z before the
+    readout of the observable its noiseless value r_L is not 0.
     """
     d = 3
     rng = np.random.default_rng(7)
     checked = 0
+    shifted = circuits.magic_protocol(d)
+    last = max(i for i, o in enumerate(shifted.ops) if o[0] == "M_X")
+    shifted = dataclasses.replace(shifted, ops=shifted.ops[:last] + [("Z", shifted.ops[last][1])] * 2
+                                  + shifted.ops[last:])
     for circ in [circuits.magic_protocol(d), circuits.hidden(d), circuits.worked_example(d),
-                 circuits.compute_uncompute(d, 0)]:
+                 circuits.compute_uncompute(d, 0), shifted]:
         an = reference.analyze(circ)
         ref = reference.reference_outcome(an)
         circuit = with_observable(circ)
@@ -221,7 +226,7 @@ def test_optimal_correction_is_the_measurement_of_the_corrected_observable():
             for g, y in corr.axes[0].items():
                 Op = Op @ np.linalg.matrix_power(an.axes[g].dense(), (-y) % d)
             K = mc.Correction(corr.K.gamma, {})
-            shift = None
+            shift = (corr.phase[0] - ref[-1]) % d
             for E in [hyp_rows] + [{i: int(rng.integers(0, d)) for g in rng.choice(gates, size=2, replace=False)
                                     .tolist() for i in rows_of[g]} for _ in range(3)]:
                 faults = [(strip[place(i)], int(model.fault_qudit[i]), c * (1 - int(model.fault_kind[i])),
@@ -243,8 +248,6 @@ def test_optimal_correction_is_the_measurement_of_the_corrected_observable():
                 for x in points:
                     key = tuple(x[:nd]) + (x[nd],)
                     model_joint[key] = model_joint.get(key, 0) + 1 / len(points)
-                if shift is None:
-                    shift = next(k for k in range(d) if {s[:-1] + ((s[-1] + k) % d,) for s in phys} == set(model_joint))
                 moved = {s[:-1] + ((s[-1] + shift) % d,): p for s, p in phys.items()}
                 assert moved.keys() == model_joint.keys(), circ.name
                 assert all(abs(moved[k] - model_joint[k]) < 1e-6 for k in moved)

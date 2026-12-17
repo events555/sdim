@@ -369,6 +369,9 @@ class Optimal(NamedTuple):
         weights (list): Per observable, P_k as {detector: coefficient}, or None when lossy.
         axes (list): Per observable, the exponents {axis: e} of the axes in the corrected readout
             X_L prod_g Zhat_g^(-e_g) ... (see `MAGIC.md` section 20), or None when lossy.
+        phase (list): Per observable at odd q, the phase c_k of the corrected readout
+            w^(c_k) X_L^-1 prod_g Zhat_g^(-e_g) that K reads, c_k = sum_g b'_g e_g - Gamma_kk / 2
+            (section 20.4), or None when lossy. None at q = 2.
     """
 
     K: Correction
@@ -376,6 +379,7 @@ class Optimal(NamedTuple):
     pivots: list
     weights: list
     axes: list
+    phase: list = None
 
 
 class _Columns:
@@ -500,7 +504,13 @@ def optimal(data: _Data, hyp: Composite, syndrome) -> Optimal:
             for k in lossy_obs:
                 if point[k]:
                     frame[nd + k] = -point[k] % d
-    return Optimal(Correction(gamma, frame), lossy, list(piv.pivots), weights, axes)
+    phase = [None] * no
+    if d != 2:
+        for k in range(no):
+            if axes[k] is not None:
+                diag = gamma.get(nd + k, {}).get(nd + k, 0)
+                phase[k] = (sum(data.phase[g] * e for g, e in axes[k].items()) - diag * data.inv2) % d
+    return Optimal(Correction(gamma, frame), lossy, list(piv.pivots), weights, axes, phase)
 
 
 class R2b(NamedTuple):

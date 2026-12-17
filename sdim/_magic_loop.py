@@ -99,7 +99,10 @@ class CliffordCorrection(NamedTuple):
             the symmetric matrix of K over the model qudits as {a: {b: value}}, "frame": {readout:
             exponent of Z}, "pivots": the pivot detectors, "weights": per observable P_k as
             {detector: coefficient} or None when lossy, "axes": per observable the exponents
-            {axis: e} of the corrected readout, see section 20 of `MAGIC.md`}.
+            {axis: e} of the corrected readout, "phase": per observable at odd q the phase c_k of
+            the corrected readout (None when lossy, and at q = 2), see section 20.4 of `MAGIC.md`}.
+            At odd q, measuring the Pauli O_L prod_g Q_g^(-e_g) of the circuit gives w^a with
+            a = r_L - c_k - frame_k predicted, r_L the noiseless value of the observable.
     """
 
     rule: str
@@ -203,7 +206,7 @@ class CliffordCorrector:
                 lossy[shot] = corr.lossy
                 applied[shot] = bool(corr.K.gamma)
                 details[shot] = {"gamma": corr.K.gamma, "frame": corr.K.frame, "pivots": corr.pivots,
-                                 "weights": corr.weights, "axes": corr.axes}
+                                 "weights": corr.weights, "axes": corr.axes, "phase": corr.phase}
             else:
                 corr = r2b(data, hyp, s, self._late)
                 predictions[shot] = corr.prediction

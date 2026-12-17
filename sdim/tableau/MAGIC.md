@@ -1218,7 +1218,15 @@ What the correction does physically. By the formula $D_\Gamma^{\dagger}X_tD_\Gam
 
 $$O_{L_k}\prod_gQ_g^{-e_{kg}}, \qquad e_{kg} = \hat\eta_g\,w_{kg}, \tag{20.3}$$
 
-in place of $O_{L_k}$. These commute with the detectors by part 1. `CliffordCorrection` exports $e_{kg}$ (the field `axes`), $P_k$, the pivots, $\Gamma$ and the frame. The test `test_optimal_correction_is_the_measurement_of_the_corrected_observable` measures (20.3) on the statevector of circuits in normal form at $q = 3$ and finds the law of Proposition 20.1 up to one constant shift of the observable per hypothesis, which is the phase of the Pauli. A product $\prod_gQ_g^{-e_{kg}}$ that does not commute with a record that no detector reads is not a measurement of the circuit as it runs, only of its normal form. The score is defined on the model, as xtim defines it.
+in place of $O_{L_k}$. These commute with the detectors by part 1. The phase is as follows. Inverting the formula above gives $D_\Gamma^{\dagger}X^{-1}_tD_\Gamma = \omega^{-\Gamma_{tt}/2}X^{-1}_tZ[\Gamma_t]$, since $Z_t^aX^{-1}_t = \omega^{-a}X^{-1}_tZ_t^a$. With $Z[\phi_g] = \omega^{-b'_g}\widehat Z_g$ the readout that $K = D_\Gamma$ reads is
+
+$$\omega^{c_k}\,X^{-1}_{L_k}\prod_g\widehat Z_g^{-e_{kg}}, \qquad c_k = \sum_gb'_g\,e_{kg} - \Gamma_{L_kL_k}/2,$$
+
+and the frame $Z[\nu]$ adds $\nu_{L_k}$ to its value. In the circuit the readout $X^{-1}_{L_k}$ is $\omega^{-r_{L_k}}O_{L_k}$, with $r_{L_k}$ the noiseless value of the observable (`MagicAnalysis.reference`), and $\widehat Z_g$ is the axis $Q_g$. The prediction 0 then says that measuring the Pauli $O_{L_k}\prod_gQ_g^{-e_{kg}}$ gives $\omega^a$ with
+
+$$a = r_{L_k} - c_k - \nu_{L_k}. \tag{20.4}$$
+
+`CliffordCorrection` exports $e_{kg}$ (the field `axes`), $c_k$ (the field `phase`, at odd $q$), $P_k$, the pivots, $\Gamma$ and the frame. The test `test_optimal_correction_is_the_measurement_of_the_corrected_observable` measures (20.3) on the statevector of circuits in normal form at $q = 3$, one of them with a non-zero $r_{L}$, and finds the law of Proposition 20.1 with the observable moved by $c_k - r_{L_k}$. At $q = 2$ the phase is a power of $i$, and sdim does not export it yet. A product $\prod_gQ_g^{-e_{kg}}$ that does not commute with a record that no detector reads is not a measurement of the circuit as it runs, only of its normal form. The score is defined on the model, as xtim defines it.
 
 Why this definition. The hypothesis rotates the readout $X^{-1}_{L_k}$ into $X^{-1}_{L_k}\prod_g\widehat Z_g^{\hat\eta_g\,\mathrm{img}_g(L_k)}$, and the gauge and hidden parts of that Z string make it random. Multiplying by detector readouts $J_k$ moves the string to $\sum_g\hat\eta_gw_{kg}\phi_g$, and $\Omega P_k = -\beta_k$ asks exactly that this string has no detector part, so that a diagonal Clifford that does not touch the detectors can remove it. The greedy pivots make $P_k$ unique and give xtim's choice at $q = 2$.
 
