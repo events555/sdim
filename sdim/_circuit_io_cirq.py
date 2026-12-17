@@ -1,5 +1,6 @@
 """
-The Cirq gates that `sdim.circuit_io` defines (SWAP, T and T_INV), apart from it so that
+The Cirq gates that `sdim.circuit_io` defines (SWAP, T, T_INV and the other gates that only
+`sdim.magic` runs), apart from it so that
 `import sdim` does not import Cirq.  `sdim.circuit_io` loads this module the first time one of
 these names is used; the classes keep `sdim.circuit_io` as their module, so their names and pickles
 are unchanged.
@@ -43,10 +44,10 @@ class GeneralizedSwapGate(cirq.Gate):
 
 class GeneralizedTGate(cirq.Gate):
     """
-    The qudit T gate (see sdim.gatedata.t_phase_exponent), for an odd prime dimension q.
+    The qudit T gate (see sdim.gatedata.t_phase_exponent), for a prime dimension q.
 
     It lives here rather than in sdim.unitary, whose gates exist at every dimension: the
-    constructor refuses q = 2 and composite q with a ValueError.  Its matrix is
+    constructor refuses composite q with a ValueError.  Its matrix is
     sdim.unitary.generate_t_matrix.
     """
 
@@ -80,7 +81,7 @@ class GeneralizedTGate(cirq.Gate):
 
 
 class GeneralizedTGateInverse(cirq.Gate):
-    """T_INV, the inverse of the qudit T gate, for an odd prime dimension q."""
+    """T_INV, the inverse of the qudit T gate, for a prime dimension q."""
 
     __module__ = "sdim.circuit_io"
 
@@ -109,3 +110,38 @@ class GeneralizedTGateInverse(cirq.Gate):
 
     def _circuit_diagram_info_(self, args):
         return f"T_{self.d}†"
+
+
+class GeneralizedMagicGate(cirq.Gate):
+    """
+    A gate that only sdim.magic runs (CS, CS_INV, CCZ, CH, TPP, TPP_INV, SPP, SPP_INV), for Cirq,
+    with its dense matrix from sdim.unitary.  The constructor refuses composite q.
+
+    Args:
+        d: The dimension, a prime.
+        name: The canonical gate name.
+        num_qudits: The qudits the gate acts on.
+        matrix: Its q^n x q^n matrix.
+    """
+
+    __module__ = "sdim.circuit_io"
+
+    def __init__(self, d, name, num_qudits, matrix):
+        super(GeneralizedMagicGate, self).__init__()
+        _check_t_dimension(d, name)
+        self.d = d
+        self.name = name
+        self.num_qudits = num_qudits
+        self.matrix = np.asarray(matrix, dtype=np.complex128)
+
+    def _qid_shape_(self):
+        return (self.d,) * self.num_qudits
+
+    def _has_unitary_(self):
+        return True
+
+    def _unitary_(self):
+        return self.matrix
+
+    def _circuit_diagram_info_(self, args):
+        return tuple(f"{self.name}_{self.d}" for _ in range(self.num_qudits))

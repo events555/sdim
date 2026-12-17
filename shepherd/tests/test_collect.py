@@ -94,8 +94,23 @@ def test_strong_id_is_stable_and_sensitive():
 
 
 def test_composite_dimension_is_rejected():
-    with pytest.raises(ValueError, match="prime"):
+    with pytest.raises(ValueError, match=r"prime .*; got q = 4$"):
         Task(Circuit(2, 4), "none")
+
+
+@pytest.mark.parametrize("postselection", [[1.7], (0, 2.0), "12", ["1"], [True], np.array([False, True]),
+                                           [np.float64(1.0)], [None]])
+def test_postselection_entries_that_are_not_integers_are_rejected(postselection):
+    with pytest.raises(TypeError, match="postselection"):
+        task(postselection=postselection)
+
+
+def test_postselection_takes_python_and_numpy_integers():
+    expected = task(postselection=(0, 3)).postselection
+    assert expected == (0, 3)
+    for post in ([3, 0, 3], np.array([3, 0], dtype=np.int64), (np.uint8(3), np.int32(0)), range(0, 4, 3)):
+        made = task(postselection=post)
+        assert made.postselection == expected and all(type(i) is int for i in made.postselection)
 
 
 def test_unknown_decoder_fails_before_sampling():

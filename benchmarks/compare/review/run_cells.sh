@@ -1,5 +1,5 @@
 #!/bin/bash
-# Review driver: runs bench_cells.py cells one fresh process each, taskset core 2, under the bench flock.
+# Review driver: runs bench_cells.py cells one fresh process each, taskset core 2 (CELLS_CPU), under the bench flock.
 # Usage (inside srun on the timing node): flock /tmp/sdim-bench.lock bash run_cells.sh <outfile>
 R=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT=$1
@@ -13,7 +13,7 @@ for cell in "${CELLS[@]}"; do
 done
 run() { # python tool step code L [opts]
   local py=$1; shift
-  PYTHONPATH=$R/benchmarks/compare:$R/shepherd/src taskset -c 2 $py -P $R/benchmarks/compare/review/bench_cells.py "$@" >> $OUT \
+  PYTHONPATH=$R/benchmarks/compare:$R/shepherd/src taskset -c ${CELLS_CPU:-2} $py -P $R/benchmarks/compare/review/bench_cells.py "$@" >> $OUT \
     || { echo "run_cells.sh: failed: $*" >&2; exit 1; }
 }
 for cell in "${CELLS[@]}"; do
