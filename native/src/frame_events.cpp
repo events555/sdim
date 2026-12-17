@@ -27,9 +27,17 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <cmath>
+#include <map>
 #include <vector>
 
 #include "frame_events_shared.hpp"
+
+#if defined(__GNUC__) || defined(__clang__)
+#define SDIM_FE_NOINLINE __attribute__((noinline))
+#else
+#define SDIM_FE_NOINLINE __declspec(noinline)
+#endif
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -38,21 +46,23 @@ namespace sdim_native {
 
 namespace {
 
-// The generator's outputs, made kBuf at a time with ln_fast of their skip_n: every gate's draws
-// wait on the skips before them, and this takes the logarithms out of that chain.  `gen` is the
-// state after the buffered outputs, `snap[i]` the state before output 16 i.  A jump drops the
-// outputs not taken, so the buffer starts at kMin outputs after a jump and doubles up to kBuf.
+// The generator's outputs, made in batches with ln_fast of their skip_n: every gate's draws wait
+// on the skips before them, and this takes the logarithms out of that chain.  The buffer holds
+// the outputs of stream positions [start, start + len) at raw[0 .. len), `gen` is the state
+// after them and `snap[i]` the state before output 16 i.  A jump drops the outputs not taken,
+// so the batches start at kMin outputs after a jump and double up to kBuf.
 struct StreamBuf {
-    static constexpr int kBuf = 256, kMin = 16, kSnap = 16;
+    static constexpr int kBuf = 256, kMin = 16, kSnap = 16, kCap = kBuf + 2 * kSnap;
     Rng gen;
-    Rng snap[kBuf / kSnap];
+    Rng snap[kCap / kSnap];
     const LogTables* T;
     int want = kMin;
     int vec = 0;  // the batches: 0 scalar, 1 AVX2, 2 AVX-512 (as the runner's instruction set allows)
-    alignas(64) uint64_t raw[kBuf];
-    alignas(64) double ln[kBuf];
+    alignas(64) uint64_t raw[kCap];
+    alignas(64) double ln[kCap];
 
-    void refill(int n);
+    // Appends n outputs (a multiple of kSnap) at raw[at] (at a multiple of kSnap).
+    void generate(int at, int n);
 };
 
 // A read position in a StreamBuf.  (Kept apart from the buffer, whose address escapes, so that
@@ -61,21 +71,35 @@ struct Stream {
     StreamBuf* b;
     int pos = 0, len = 0;
 
-    SDIM_FE_INLINE void fill() {
+    // Makes at least k outputs readable from pos (k <= kSnap): keeps the outputs from the
+    // snapshot before pos and appends a batch after them.
+    SDIM_FE_NOINLINE void more() {
+        const int base = pos & ~(StreamBuf::kSnap - 1);
+        const int keep = len - base;
+        if (base) {
+            std::memmove(b->raw, b->raw + base, static_cast<size_t>(keep) * 8);
+            std::memmove(b->ln, b->ln + base, static_cast<size_t>(keep) * 8);
+            for (int i = 0; i < keep / StreamBuf::kSnap; ++i) b->snap[i] = b->snap[base / StreamBuf::kSnap + i];
+            pos -= base;
+            len = keep;
+        }
         const int n = b->want;
-        b->refill(n);
+        b->generate(len, n);
+        len += n;
         b->want = n < StreamBuf::kBuf ? 2 * n : n;
-        pos = 0;
-        len = n;
+    }
+
+    SDIM_FE_INLINE void ensure(int k) {
+        if (SDIM_FE_UNLIKELY(len - pos < k)) more();
     }
 
     SDIM_FE_INLINE uint64_t next() {
-        if (SDIM_FE_UNLIKELY(pos == len)) fill();
+        ensure(1);
         return b->raw[pos++];
     }
 
     SDIM_FE_INLINE uint64_t next_ln(double& l) {
-        if (SDIM_FE_UNLIKELY(pos == len)) fill();
+        ensure(1);
         l = b->ln[pos];
         return b->raw[pos++];
     }
@@ -109,6 +133,14 @@ struct Stream {
         b->want = StreamBuf::kMin;
         b->gen.jump(poly);
     }
+
+    // The same, with the jump as a product with the jump's matrix (see JumpTable).
+    template <class J>
+    void jump_by(const J& table) {
+        b->gen = table.apply(state());
+        pos = len = 0;
+        b->want = StreamBuf::kMin;
+    }
 };
 
 void ln_batch_scalar(const LogTables& T, const uint64_t* raw, double* ln, int n) {
@@ -128,32 +160,54 @@ bool has_avx512_ln() {
 
 // ln_fast eight at a time: the same operations, each correctly rounded, in the same order.
 SDIM_FE_TARGET("avx512f,avx512dq,avx512cd")
-void ln_batch_avx512(const LogTables& T, const uint64_t* raw, double* ln, int n) {
+SDIM_FE_INLINE __m512d ln8_avx512(const LogTables& T, __m512i r) {
     const __m512i one_n = _mm512_set1_epi64(static_cast<long long>(kOneN));
     const __m512i base = _mm512_set1_epi64(static_cast<long long>(0x8000000000000000ull + 0x40000000000000ull));
     const __m512i k255 = _mm512_set1_epi64(255);
     const __m512i nine = _mm512_set1_epi64(9);
     const __m512d half = _mm512_set1_pd(-0.5), third = _mm512_set1_pd(0.3333333333333333),
                   quarter = _mm512_set1_pd(-0.25), fifth = _mm512_set1_pd(0.2), ln2 = _mm512_set1_pd(T.ln2);
-    int i = 0;
-    for (; i + 8 <= n; i += 8) {
-        __m512i r = _mm512_loadu_si512(reinterpret_cast<const void*>(raw + i));
-        __m512i nn = _mm512_sub_epi64(one_n, _mm512_slli_epi64(_mm512_srli_epi64(r, 11), 1));
-        __m512i lz = _mm512_lzcnt_epi64(nn);
-        __m512i x = _mm512_sllv_epi64(nn, lz);
-        __m512i idx = _mm512_and_si512(_mm512_srli_epi64(x, 55), k255);
-        __m512i centre = _mm512_add_epi64(base, _mm512_slli_epi64(idx, 55));
-        __m512d inv_c = _mm512_i64gather_pd(idx, T.inv_c, 8);
-        __m512d ln_c = _mm512_i64gather_pd(idx, T.ln_c, 8);
-        __m512d t = _mm512_mul_pd(_mm512_cvtepi64_pd(_mm512_sub_epi64(x, centre)), inv_c);
-        __m512d t2 = _mm512_mul_pd(t, t);
-        __m512d lo = _mm512_add_pd(t, _mm512_mul_pd(t2, half));
-        __m512d hi = _mm512_add_pd(_mm512_add_pd(third, _mm512_mul_pd(t, quarter)), _mm512_mul_pd(t2, fifth));
-        __m512d p = _mm512_add_pd(lo, _mm512_mul_pd(_mm512_mul_pd(t2, t), hi));
-        __m512d e = _mm512_cvtepi64_pd(_mm512_sub_epi64(nine, lz));
-        _mm512_storeu_pd(ln + i, _mm512_add_pd(_mm512_mul_pd(e, ln2), _mm512_add_pd(ln_c, p)));
+    __m512i nn = _mm512_sub_epi64(one_n, _mm512_slli_epi64(_mm512_srli_epi64(r, 11), 1));
+    __m512i lz = _mm512_lzcnt_epi64(nn);
+    __m512i x = _mm512_sllv_epi64(nn, lz);
+    __m512i idx = _mm512_and_si512(_mm512_srli_epi64(x, 55), k255);
+    __m512i centre = _mm512_add_epi64(base, _mm512_slli_epi64(idx, 55));
+    __m512d inv_c = _mm512_i64gather_pd(idx, T.inv_c, 8);
+    __m512d ln_c = _mm512_i64gather_pd(idx, T.ln_c, 8);
+    __m512d t = _mm512_mul_pd(_mm512_cvtepi64_pd(_mm512_sub_epi64(x, centre)), inv_c);
+    __m512d t2 = _mm512_mul_pd(t, t);
+    __m512d lo = _mm512_add_pd(t, _mm512_mul_pd(t2, half));
+    __m512d hi = _mm512_add_pd(_mm512_add_pd(third, _mm512_mul_pd(t, quarter)), _mm512_mul_pd(t2, fifth));
+    __m512d p = _mm512_add_pd(lo, _mm512_mul_pd(_mm512_mul_pd(t2, t), hi));
+    __m512d e = _mm512_cvtepi64_pd(_mm512_sub_epi64(nine, lz));
+    return _mm512_add_pd(_mm512_mul_pd(e, ln2), _mm512_add_pd(ln_c, p));
+}
+
+// The next n outputs (a multiple of 16) of g into out and ln_fast of their skip_n into ln, with
+// the state before output 16 i in snap[i]: the scalar steps of each 16 outputs overlap the
+// vector scrambling and logarithms of the 16 before.
+// Scrambles 16 steps' outputs in place (rotl(r * 5, 7) * 9) and writes their logarithms.
+SDIM_FE_TARGET("avx512f,avx512dq,avx512cd")
+SDIM_FE_INLINE void finish16_avx512(const LogTables& T, uint64_t* out, double* ln) {
+    const __m512i five = _mm512_set1_epi64(5), nine = _mm512_set1_epi64(9);
+    for (int i = 0; i < 16; i += 8) {
+        __m512i v = _mm512_loadu_si512(out + i);
+        v = _mm512_mullo_epi64(_mm512_rol_epi64(_mm512_mullo_epi64(v, five), 7), nine);
+        _mm512_storeu_si512(out + i, v);
+        _mm512_storeu_pd(ln + i, ln8_avx512(T, v));
     }
-    ln_batch_scalar(T, raw + i, ln + i, n - i);
+}
+
+SDIM_FE_TARGET("avx512f,avx512dq,avx512cd")
+void generate_avx512(const LogTables& T, Rng& gen, Rng* snap, uint64_t* out, double* ln, int n) {
+    Rng g = gen;
+    for (int c = 0; c < n; c += 16) {
+        snap[c / 16] = g;
+        for (int i = c; i < c + 16; ++i) out[i] = g.step();
+        if (c) finish16_avx512(T, out + c - 16, ln + c - 16);
+    }
+    if (n) finish16_avx512(T, out + n - 16, ln + n - 16);
+    gen = g;
 }
 
 // ln_fast four at a time with AVX2, which has neither lzcnt nor conversions of 64-bit integers:
@@ -206,44 +260,83 @@ void ln_batch_avx2(const LogTables& T, const uint64_t* raw, double* ln, int n) {
 }
 #endif
 
-#if SDIM_FE_X86
-// raw[i] = rotl(raw[i] * 5, 7) * 9, eight at a time (n a multiple of 8).
-SDIM_FE_TARGET("avx512f,avx512dq")
-void scramble_avx512(uint64_t* raw, int n) {
-    const __m512i five = _mm512_set1_epi64(5), nine = _mm512_set1_epi64(9);
-    for (int i = 0; i < n; i += 8) {
-        __m512i v = _mm512_loadu_si512(raw + i);
-        v = _mm512_mullo_epi64(_mm512_rol_epi64(_mm512_mullo_epi64(v, five), 7), nine);
-        _mm512_storeu_si512(raw + i, v);
-    }
-}
-#endif
-
-// n is a multiple of kSnap.
-void StreamBuf::refill(int n) {
+void StreamBuf::generate(int at, int n) {
+    uint64_t* out = raw + at;
+    double* lo = ln + at;
 #if SDIM_FE_X86
     if (vec == 2) {
-        for (int c = 0; c < n; c += kSnap) {
-            snap[c / kSnap] = gen;
-            for (int i = c; i < c + kSnap; ++i) raw[i] = gen.step();
-        }
-        scramble_avx512(raw, n);
-        ln_batch_avx512(*T, raw, ln, n);
+        generate_avx512(*T, gen, snap + at / kSnap, out, lo, n);
         return;
     }
 #endif
+    Rng g = gen;  // (a local: the stores to out could alias the member)
     for (int c = 0; c < n; c += kSnap) {
-        snap[c / kSnap] = gen;
-        for (int i = c; i < c + kSnap; ++i) raw[i] = gen.next();
+        snap[(at + c) / kSnap] = g;
+        for (int i = c; i < c + kSnap; ++i) out[i] = g.next();
     }
+    gen = g;
 #if SDIM_FE_X86
     if (vec == 1) {
-        ln_batch_avx2(*T, raw, ln, n);
+        ln_batch_avx2(*T, out, lo, n);
         return;
     }
 #endif
-    ln_batch_scalar(*T, raw, ln, n);
+    ln_batch_scalar(*T, out, lo, n);
 }
+
+// --------------------------------------------------------------------------
+// Jumps as products with a matrix
+
+// The jump of a poly as a 256 x 256 matrix over GF(2), in 64 tables of 16 states: table i, entry v
+// is the jump of the state whose bits 4 i .. 4 i + 3 are those of v and whose other bits are 0.
+// The jump c(T) s is linear in s, so XORing the entries of a state's 64 nibbles gives the state
+// Rng::jump gives, in about a tenth of its steps.
+struct JumpTable {
+    std::vector<uint64_t> t;  // 64 * 16 states of 4 words
+
+    void build(const uint64_t* poly) {
+        uint64_t col[256][4];
+        for (int j = 0; j < 256; ++j) {
+            uint64_t w[4] = {0, 0, 0, 0};
+            w[j >> 6] = uint64_t{1} << (j & 63);
+            Rng e{w[0], w[1], w[2], w[3]};
+            e.jump(poly);
+            col[j][0] = e.s0;
+            col[j][1] = e.s1;
+            col[j][2] = e.s2;
+            col[j][3] = e.s3;
+        }
+        t.assign(64 * 16 * 4, 0);
+        for (int i = 0; i < 64; ++i) {
+            for (int v = 1; v < 16; ++v) {
+                uint64_t* e = t.data() + 4 * (16 * i + v);
+                for (int b = 0; b < 4; ++b) {
+                    if ((v >> b) & 1) {
+                        for (int x = 0; x < 4; ++x) e[x] ^= col[4 * i + b][x];
+                    }
+                }
+            }
+        }
+    }
+
+    Rng apply(const Rng& s) const {
+        const uint64_t w[4] = {s.s0, s.s1, s.s2, s.s3};
+        uint64_t a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+        const uint64_t* base = t.data();
+        for (int q = 0; q < 4; ++q) {
+            uint64_t word = w[q];
+            for (int i = 0; i < 16; ++i) {
+                const uint64_t* e = base + 4 * (16 * (16 * q + i) + static_cast<int>(word & 15));
+                a0 ^= e[0];
+                a1 ^= e[1];
+                a2 ^= e[2];
+                a3 ^= e[3];
+                word >>= 4;
+            }
+        }
+        return Rng{a0, a1, a2, a3};
+    }
+};
 
 // --------------------------------------------------------------------------
 // Bits to values
@@ -257,37 +350,6 @@ bool has_avx512bw() {
     return false;
 #endif
 }
-
-SDIM_FE_TARGET("avx512f,avx512bw")
-void spread_u8_avx512(const uint64_t* bits, uint8_t* out, int64_t n) {
-    const __m512i one = _mm512_set1_epi8(1);
-    int64_t c = 0;
-    for (; c + 64 <= n; c += 64) {
-        _mm512_storeu_si512(reinterpret_cast<void*>(out + c), _mm512_maskz_mov_epi8(bits[c >> 6], one));
-    }
-    if (c < n) {
-        __mmask64 keep = (~uint64_t{0}) >> (64 - (n - c));
-        _mm512_mask_storeu_epi8(out + c, keep, _mm512_maskz_mov_epi8(bits[c >> 6], one));
-    }
-}
-
-SDIM_FE_TARGET("avx2")
-void spread_u8_avx2(const uint64_t* bits, uint8_t* out, int64_t n) {
-    const __m256i pick = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3,
-                                          3, 3, 3, 3, 3, 3, 3);
-    const __m256i mask = _mm256_set1_epi64x(static_cast<int64_t>(0x8040201008040201ull));
-    const __m256i one = _mm256_set1_epi8(1);
-    int64_t c = 0;
-    for (; c + 32 <= n; c += 32) {
-        uint32_t word = static_cast<uint32_t>(bits[c >> 6] >> (c & 63));
-        __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(word)), pick);
-        v = _mm256_cmpeq_epi8(_mm256_and_si256(v, mask), mask);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + c), _mm256_and_si256(v, one));
-    }
-    for (; c < n; ++c) {
-        out[c] = static_cast<uint8_t>((bits[c >> 6] >> (c & 63)) & 1);
-    }
-}
 #endif
 
 SDIM_FE_INLINE void xor64(void* p, uint64_t m) {
@@ -296,6 +358,56 @@ SDIM_FE_INLINE void xor64(void* p, uint64_t m) {
     v ^= m;
     std::memcpy(p, &v, 8);
 }
+
+// The 64 bits of a byte row from bit c on (little-endian loads: x86 only).
+SDIM_FE_INLINE uint64_t bits_at(const uint8_t* bits, int64_t c) {
+    uint64_t lo;
+    std::memcpy(&lo, bits + (c >> 3), 8);
+    const unsigned sh = static_cast<unsigned>(c & 7);
+    if (sh) lo = (lo >> sh) | (static_cast<uint64_t>(bits[(c >> 3) + 8]) << (64 - sh));
+    return lo;
+}
+
+#if SDIM_FE_X86
+// One byte per bit (bit c of the byte row to out[c]), with 64-byte stores aligned to out.
+SDIM_FE_TARGET("avx512f,avx512bw")
+void spread_u8_avx512(const uint8_t* bits, uint8_t* out, int64_t n) {
+    const __m512i one = _mm512_set1_epi8(1);
+    int64_t head = static_cast<int64_t>((0 - reinterpret_cast<uintptr_t>(out)) & 63);
+    if (head > n) head = n;
+    if (head) {
+        const __mmask64 keep = (~uint64_t{0}) >> (64 - head);
+        _mm512_mask_storeu_epi8(out, keep, _mm512_maskz_mov_epi8(bits_at(bits, 0) & keep, one));
+    }
+    int64_t c = head;
+    for (; c + 64 <= n; c += 64) {
+        _mm512_store_si512(reinterpret_cast<void*>(out + c), _mm512_maskz_mov_epi8(bits_at(bits, c), one));
+    }
+    if (c < n) {
+        const __mmask64 keep = (~uint64_t{0}) >> (64 - (n - c));
+        _mm512_mask_storeu_epi8(out + c, keep, _mm512_maskz_mov_epi8(bits_at(bits, c), one));
+    }
+}
+
+SDIM_FE_TARGET("avx2")
+void spread_u8_avx2(const uint8_t* bits, uint8_t* out, int64_t n) {
+    const __m256i pick = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3,
+                                          3, 3, 3, 3, 3, 3, 3);
+    const __m256i mask = _mm256_set1_epi64x(static_cast<int64_t>(0x8040201008040201ull));
+    const __m256i one = _mm256_set1_epi8(1);
+    int64_t c = 0;
+    for (; c + 32 <= n; c += 32) {
+        uint32_t word;
+        std::memcpy(&word, bits + (c >> 3), 4);
+        __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(word)), pick);
+        v = _mm256_cmpeq_epi8(_mm256_and_si256(v, mask), mask);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + c), _mm256_and_si256(v, one));
+    }
+    for (; c < n; ++c) {
+        out[c] = static_cast<uint8_t>((bits[c >> 3] >> (c & 7)) & 1);
+    }
+}
+#endif
 
 struct ByteTable {
     uint64_t v[256];
@@ -310,24 +422,24 @@ struct ByteTable {
     }
 };
 
-void spread_u8_scalar(const uint64_t* bits, uint8_t* out, int64_t n) {
+void spread_u8_scalar(const uint8_t* bits, uint8_t* out, int64_t n) {
     static const ByteTable table;
     int64_t c = 0;
     if constexpr (std::endian::native == std::endian::little) {
         for (; c + 8 <= n; c += 8) {
-            uint64_t v = table.v[(bits[c >> 6] >> (c & 63)) & 255];
+            uint64_t v = table.v[bits[c >> 3]];
             std::memcpy(out + c, &v, 8);
         }
     }
     for (; c < n; ++c) {
-        out[c] = static_cast<uint8_t>((bits[c >> 6] >> (c & 63)) & 1);
+        out[c] = static_cast<uint8_t>((bits[c >> 3] >> (c & 7)) & 1);
     }
 }
 
 template <typename T>
-void spread_generic(const uint64_t* bits, char* out, int64_t n, int64_t stride_bytes) {
+void spread_generic(const uint8_t* bits, char* out, int64_t n, int64_t stride_bytes) {
     for (int64_t c = 0; c < n; ++c) {
-        T v = static_cast<T>((bits[c >> 6] >> (c & 63)) & 1);
+        T v = static_cast<T>((bits[c >> 3] >> (c & 7)) & 1);
         std::memcpy(out + c * stride_bytes, &v, sizeof(T));
     }
 }
@@ -335,37 +447,86 @@ void spread_generic(const uint64_t* bits, char* out, int64_t n, int64_t stride_b
 // --------------------------------------------------------------------------
 // The sampler
 
-// A noise gate, one cache line: what an event of it reads.
-struct alignas(64) GateRec {
-    int64_t next;      // the next hit (in a run's copy of the records)
-    double inv;        // 1 / log(1 - p)
-    uint8_t kind;
-    uint8_t mode;
-    uint8_t n_inline;  // columns in cols (2, 4 or 8), kWindow, kWindow2 or kList
-    uint8_t pad;
-    uint32_t runs;     // fill runs before the gate in a block
-    uint32_t codes;    // inline: the component of column t in bits 3 t .. 3 t + 2
-    // Inline: up to 8 column positions.  kWindow: the masks of the four components (words 2 c
-    // .. 2 c + 1) over the 64 detector bits from byte `codes` of a row.  kWindow2: word 0 the
-    // index of the gate's eight masks in the runner's `wmask_` (see to_window).  Else: words
-    // 0 .. 1 the start of the columns in `list`, words 2 .. 3 the ends of the four components
-    // (16 bits each, relative to the start).
-    uint32_t cols[8];
+// How the gates of one noise draw an event's Pauli (shared by every gate with the same noise),
+// without a branch on the outcome.  The draws of sdim.frame_events._draw_table and _draw2 at q =
+// 2 are functions of the next outputs: the outcome index of the first output r is the number of
+// thresholds at most r >> 11, and the outcome gives the bits (x1 | z1 << 1 | x2 << 2 | z2 << 3)
+// and the outputs it takes after r (`ext`).
+//   * A table's search finds the first cdf[i] > u for u = (r >> 11) 2**-53, so the outcome is
+//     the number of cdf[i] <= u among the first size - 1, and cdf[i] <= u exactly when
+//     ceil(cdf[i] 2**53) <= r >> 11 (u and cdf[i] 2**53 are exact).  A pauli_probs class
+//     draws below(1), one output that is always 0, for each nonzero exponent.
+//   * N1 "d" draws 1 + below(3) with the high word h = r >> 32: below(3) is 1 from h =
+//     ceil(2**32 / 3) on and 2 from ceil(2**33 / 3) on, and rejects only h = 0 (then
+//     draw_rare draws again as below does).  N1 "f" and "p" draw below(1).
+//   * Two-qudit uniform noise (`pair`) draws below(2), the top bit, four times, and again while
+//     all four are 0.
+struct DrawCls {
+    int64_t thr[15];
+    uint8_t pat[16];
+    uint8_t ext[16];
+    double inv, lk;          // 1 / log(1 - p) and log(1 - p)
+    int64_t rare_below;      // N1 "d": r >> 11 below this rejects
+    int64_t toff, tsize;     // a table the thresholds cannot hold: draw_table's search
+    int64_t coff;            // PER_SHOT: the gate's distribution in cdf_data
+    int32_t nthr;
+    uint8_t kind, mode, pair, slow;
+    uint8_t ext0;            // the most likely ext
+    uint8_t pad[7];
 };
-static_assert(sizeof(GateRec) == 64);
-constexpr uint8_t kList = 255, kWindow = 254, kWindow2 = 253;
 
-// A run's scratch.  The gates wait for the block of their next hit in `slots` (block b in slot
-// b % slots.size()) while it is fewer than slots.size() blocks ahead, else in `far`, which moves
-// into the slots every slots.size() / 2 blocks.  A block's gates are put in gate order through
-// the bitset `cur` (zero between blocks).
+// A noise gate, one cache line: its DrawCls, its mode, and how an event flips its columns in a
+// detector row, by its format `fmt`:
+//   kOut: components 0 and 1 only, within 2 windows of 8 bytes of the row (from bytes base[w];
+//     a single window repeats with zero masks): the 64-bit XOR mask of each for bits = 1, 2, 3.
+//   kSel1: one window, with a 64-bit mask per component, XORed in when it is drawn.
+//   kEnt: n byte entries (see `entry`), padded to an even count with entries that XOR 0.
+//   kList, kListObs: ent[0], ent[1] the start and count (a multiple of 4) of its entries in
+//     `list_`; kListObs gates have observables' columns, entries of the observable rows from
+//     offset kObsBit on.
+//   kNone: no columns.
+// Windows read and write 8 bytes from their base, which may pass the row's end into the next
+// row or the padding after the last, with zeros there.
+struct alignas(64) GRec {
+    uint32_t cls;
+    uint8_t fmt;
+    uint8_t mode;
+    uint8_t n;
+    uint8_t pad;
+    union {
+        struct {
+            uint32_t base[2];
+            uint64_t m[2][3];
+        } out;
+        struct {
+            uint32_t base[2];
+            uint64_t m[4];
+        } sel;
+        uint32_t ent[14];
+    };
+};
+static_assert(sizeof(GRec) == 64);
+constexpr uint8_t kNone = 0, kOut = 1, kSel1 = 3, kEnt = 4, kList = 5, kListObs = 6;
+constexpr uint32_t kInl = 14;
+constexpr uint32_t kOffBits = 22, kObsBit = uint32_t{1} << (kOffBits - 1);
+
+// A byte entry: the byte at offset `off` of a row XORs `mask` when the event's component `comp`
+// is drawn.
+constexpr uint32_t entry(uint32_t off, uint32_t comp, uint32_t mask) {
+    return off | (comp << kOffBits) | (mask << (kOffBits + 2));
+}
+
+// A run's scratch.  The gates wait for the block of their next hit (block b in slot b % slots)
+// while it is fewer than `slots` blocks ahead, else in `far`, which moves into the slots every
+// slots / 2 blocks.  A slot is a bitset over the gates in `ring` when the bitsets are few
+// (EventRunner::ring_), else a list in `lists`, put in gate order through the bitset `cur`
+// (zero between blocks).  `det` holds a block's detector rows (nbd_ bytes each, one after the
+// other) and `obs` its observable rows (nbo_ bytes each); both are zero between blocks.
 struct Scratch {
-    std::vector<GateRec> recs;
-    std::vector<std::vector<int32_t>> slots;
+    std::vector<uint64_t> ring, cur;
+    std::vector<std::vector<int32_t>> lists;
     std::vector<int32_t> far, fire;
-    std::vector<uint64_t> cur;
-    std::vector<uint64_t> buf;
-    std::vector<uint8_t> tile;  // bit-packed output: the detectors' template, block rows
+    std::vector<uint64_t> det, obs;
     std::unique_ptr<StreamBuf> stream = std::make_unique<StreamBuf>();
 };
 
@@ -401,79 +562,81 @@ public:
             throw nb::value_error("EventRunner: unsupported instruction set");
         }
         isa_ = chosen;
-        det_words_ = (n_det + 63) >> 6;
-        words_ = det_words_ + ((n_obs + 63) >> 6);
+        // A row: the detectors' bits in nbd_ bytes, the observables' in nbo_ bytes of their own
+        // rows, little-endian bit order within a byte (an entry's offset: kObsBit + byte for an
+        // observable).
+        nbd_ = (n_det + 7) >> 3;
+        nbo_ = (n_obs + 7) >> 3;
+        if (nbd_ >= static_cast<int64_t>(kObsBit) || nbo_ >= static_cast<int64_t>(kObsBit)) {
+            throw nb::value_error("EventRunner: too many columns");
+        }
         const int64_t ncols = n_det + n_obs;
-        auto pos = [&](int64_t c) -> uint32_t {
+        auto byte_bit = [&](int64_t c, uint32_t& off, uint32_t& bit) {
             if (c < 0 || c >= ncols) throw nb::value_error("EventRunner: a column is out of range");
-            return static_cast<uint32_t>(c < n_det ? c : det_words_ * 64 + (c - n_det));
+            const int64_t i = c < n_det ? c : c - n_det;
+            off = static_cast<uint32_t>((c < n_det ? 0 : kObsBit) + (i >> 3));
+            bit = static_cast<uint32_t>(i & 7);
         };
-        templ_.assign(static_cast<size_t>(std::max<int64_t>(words_, 1)), 0);
+        templ_det_.assign(static_cast<size_t>(nbd_ + 8), 0);
+        templ_obs_.assign(static_cast<size_t>(nbo_ + 8), 0);
         for (int64_t c = 0; c < ncols; ++c) {
             if (consts.data()[c] & 1) {
-                uint32_t p = pos(c);
-                templ_[p >> 6] |= uint64_t{1} << (p & 63);
+                uint32_t off, bit;
+                byte_bit(c, off, bit);
+                if (off & kObsBit) {
+                    templ_obs_[off - kObsBit] ^= static_cast<uint8_t>(1u << bit);
+                    templ_any_ = true;
+                } else {
+                    templ_det_[off] ^= static_cast<uint8_t>(1u << bit);
+                    templ_any_ = true;
+                }
             }
-        }
-        list_.resize(comp_cols.shape(0));
-        for (size_t e = 0; e < list_.size(); ++e) {
-            list_[e] = pos(comp_cols.data()[e]);
         }
         const int64_t g = static_cast<int64_t>(gate.shape(0));
         num_gates_ = g;
         if (g >= (int64_t{1} << 31)) throw nb::value_error("EventRunner: too many gates");
+        num_runs_ = static_cast<int64_t>(polys_full.shape(0));
         recs_.resize(static_cast<size_t>(g));
-        lk_.resize(static_cast<size_t>(g));
+        std::vector<uint32_t> runs(static_cast<size_t>(g));
+        std::map<std::string, uint32_t> classes;
+        const int64_t n_list = static_cast<int64_t>(comp_cols.shape(0));
         for (int64_t k = 0; k < g; ++k) {
             const int64_t* row = gate.data() + 8 * k;
-            GateRec& r = recs_[k];
-            std::memset(&r, 0, sizeof(r));
             double lk;
             std::memcpy(&lk, row + 1, 8);
-            lk_[k] = lk;
-            r.inv = 1.0 / lk;
-            int64_t meta = row[2];
-            r.kind = static_cast<uint8_t>(meta & 255);
-            r.mode = static_cast<uint8_t>((meta >> 8) & 255);
-            r.runs = static_cast<uint32_t>(meta >> 16);
-            if (static_cast<int64_t>(r.runs) > static_cast<int64_t>(polys_full.shape(0)) || r.mode > kPerShot) {
+            const int64_t meta = row[2];
+            const int kind = static_cast<int>(meta & 255);
+            const int mode = static_cast<int>((meta >> 8) & 255);
+            const int64_t nruns = meta >> 16;
+            if (nruns > num_runs_ || nruns < 0 || mode > kPerShot) {
                 throw nb::value_error("EventRunner: a gate's record is inconsistent");
             }
-            int64_t ends = row[3];
+            runs[k] = static_cast<uint32_t>(nruns);
+            // The gate's columns, component by component.
+            std::vector<std::pair<uint32_t, int64_t>> cols;  // (component, column)
+            const int64_t ends = row[3];
             if (ends < 0) {
                 const int32_t* c32 = reinterpret_cast<const int32_t*>(row + 4);
-                int n = 0;
-                uint32_t codes = 0;
                 for (int t = 0; t < 8; ++t) {
-                    int comp = static_cast<int>((ends >> (3 * t)) & 7);
-                    if (comp < 4) {
-                        r.cols[n] = pos(c32[t]);
-                        codes |= static_cast<uint32_t>(comp) << (3 * n);
-                        ++n;
-                    }
+                    const int comp = static_cast<int>((ends >> (3 * t)) & 7);
+                    if (comp < 4) cols.emplace_back(static_cast<uint32_t>(comp), c32[t]);
                 }
-                // Pad to 2, 4 or 8 columns with column 0 under component 7, which no draw sets.
-                const int padded = n <= 2 ? 2 : (n <= 4 ? 4 : 8);
-                for (; n < padded; ++n) {
-                    r.cols[n] = 0;
-                    codes |= uint32_t{7} << (3 * n);
-                }
-                r.n_inline = static_cast<uint8_t>(n);
-                r.codes = codes;
-                to_window(r, (n_det + 7) >> 3, wmask_);
             } else {
-                r.n_inline = kList;
-                uint64_t start = static_cast<uint64_t>(row[4]);
-                uint64_t e = static_cast<uint64_t>(ends);
-                // toggle walks component i from end(i - 1) to end(i) of the list at start.
+                const uint64_t start = static_cast<uint64_t>(row[4]);
+                const uint64_t e = static_cast<uint64_t>(ends);
                 const uint64_t e0 = e & 0xFFFF, e1 = (e >> 16) & 0xFFFF, e2 = (e >> 32) & 0xFFFF, e3 = e >> 48;
-                if (e0 > e1 || e1 > e2 || e2 > e3 || start > list_.size() || e3 > list_.size() - start) {
+                if (e0 > e1 || e1 > e2 || e2 > e3 || start > static_cast<uint64_t>(n_list) ||
+                    e3 > static_cast<uint64_t>(n_list) - start) {
                     throw nb::value_error("EventRunner: a gate's columns are out of range");
                 }
-                std::memcpy(&r.cols[0], &start, 8);
-                std::memcpy(&r.cols[2], &e, 8);
+                const uint64_t bounds[5] = {0, e0, e1, e2, e3};
+                for (uint32_t i = 0; i < 4; ++i) {
+                    for (uint64_t t = bounds[i]; t < bounds[i + 1]; ++t) {
+                        cols.emplace_back(i, comp_cols.data()[start + t]);
+                    }
+                }
             }
-            if ((r.kind == kPauliTable || r.kind == kPauliClass) && r.mode != kNever && r.mode != kPerShot) {
+            if ((kind == kPauliTable || kind == kPauliClass) && mode != kNever && mode != kPerShot) {
                 if (k >= static_cast<int64_t>(table_offset.shape(0)) ||
                     k >= static_cast<int64_t>(table_size.shape(0))) {
                     throw nb::value_error("EventRunner: a gate's table is out of range");
@@ -485,26 +648,79 @@ public:
                     throw nb::value_error("EventRunner: a gate's table is out of range");
                 }
             }
-            if (r.mode == kPerShot) {
+            if (mode == kPerShot) {
                 if (k >= static_cast<int64_t>(cdf_offset.shape(0)) || cdf_len < 1 || cdf_offset.data()[k] < 0 ||
                     cdf_offset.data()[k] > static_cast<int64_t>(cdf_data.shape(0)) - cdf_len) {
                     throw nb::value_error("EventRunner: a gate's distribution is out of range");
                 }
             }
+            DrawCls C = make_class(kind, mode, lk, k, table_offset, table_size, table_cdf, table_exponents,
+                                   cdf_offset);
+            // The components an event can draw; the others' columns never flip.
+            unsigned live = 0;
+            if (mode == kPerShot || C.pair) {
+                live = 15;
+            } else if (mode != kNever) {
+                if (C.slow) {
+                    for (int64_t i = 0; i < C.tsize; ++i) live |= table_bits(kind, table_exponents.data() + 4 * (C.toff + i));
+                } else {
+                    for (int i = 0; i <= C.nthr; ++i) live |= C.pat[i];
+                }
+            }
+            std::string key(reinterpret_cast<const char*>(&C), sizeof(C));
+            auto it = classes.find(key);
+            uint32_t ci;
+            if (it == classes.end()) {
+                ci = static_cast<uint32_t>(cls_.size());
+                classes.emplace(std::move(key), ci);
+                cls_.push_back(C);
+            } else {
+                ci = it->second;
+            }
+            // Byte entries: the columns of a component in the same byte XOR into one mask.
+            std::map<std::pair<uint32_t, uint32_t>, uint32_t> masks;  // (offset, component) -> mask
+            for (const auto& [comp, c] : cols) {
+                uint32_t off, bit;
+                byte_bit(c, off, bit);
+                if (!((live >> comp) & 1)) continue;
+                masks[{off, comp}] ^= 1u << bit;
+            }
+            std::vector<uint32_t> ents;
+            bool obs = false;
+            for (const auto& [key2, mask] : masks) {
+                if (mask) {
+                    ents.push_back(entry(key2.first, key2.second, mask));
+                    obs = obs || (key2.first & kObsBit);
+                }
+            }
+            GRec& r = recs_[k];
+            std::memset(&r, 0, sizeof(r));
+            r.cls = ci;
+            r.mode = static_cast<uint8_t>(mode);
+            set_format(r, ents, obs);
+        }
+        // The fill runs before each gate only grow along the gates: run r is jumped before the
+        // first gate from run_gate_[r] on that draws.
+        run_gate_.assign(static_cast<size_t>(num_runs_), static_cast<int32_t>(g));
+        for (int64_t k = 0; k < g; ++k) {
+            if (k && runs[k] < runs[k - 1]) throw nb::value_error("EventRunner: a gate's record is inconsistent");
+            for (uint32_t r = k ? runs[k - 1] : 0; r < runs[k]; ++r) run_gate_[r] = static_cast<int32_t>(k);
         }
         every_.assign(every.data(), every.data() + every.shape(0));
         for (int64_t k : every_) {
             if (k < 0 || k >= g) throw nb::value_error("EventRunner: `every` is out of range");
         }
-        cdf_offset_.assign(cdf_offset.data(), cdf_offset.data() + cdf_offset.shape(0));
         cdf_data_.assign(cdf_data.data(), cdf_data.data() + cdf_data.shape(0));
-        table_offset_.assign(table_offset.data(), table_offset.data() + table_offset.shape(0));
-        table_size_.assign(table_size.data(), table_size.data() + table_size.shape(0));
         table_cdf_.assign(table_cdf.data(), table_cdf.data() + table_cdf.shape(0));
         table_exp_.assign(table_exponents.data(), table_exponents.data() + 4 * table_exponents.shape(0));
         polys_full_.assign(polys_full.data(), polys_full.data() + 4 * polys_full.shape(0));
-        num_runs_ = static_cast<int64_t>(polys_full.shape(0));
         nwg_ = (g + 63) >> 6;
+        // The slots: bitsets within about 128 KiB (a power of 2, up to 128) if they reach 4096
+        // shots ahead, else 128 lists.
+        slots_ = 2;
+        while (slots_ < 128 && slots_ * 2 * std::max<int64_t>(nwg_, 1) * 8 <= (int64_t{1} << 17)) slots_ *= 2;
+        ring_ = slots_ * block >= 4096;
+        if (!ring_) slots_ = 128;
         // Without a schedule when the gates fire in 60% of the blocks or more, counting a gate of
         // x = block * -log(1 - p) expected events per block as x / (1 + x), a little below its
         // chance 1 - exp(-x).  Measured: the schedule wins at x near 0.5 and 1, scanning at x = 2.
@@ -512,7 +728,7 @@ public:
         for (int64_t k = 0; k < g; ++k) {
             const int mode = recs_[k].mode;
             if (mode == kGeometric) {
-                const double x = static_cast<double>(block) * -lk_[k];
+                const double x = static_cast<double>(block) * -cls_[recs_[k].cls].lk;
                 fires += x / (1.0 + x);
             } else if (mode != kNever) {
                 fires += 1.0;
@@ -544,11 +760,22 @@ public:
                 throw nb::value_error("EventRunner.run: a gate's next hit is before `first`");
             }
         }
+        // The jumps of the full blocks as matrix products, once there are enough of them to pay
+        // for the matrices (made here, under the GIL, and never changed after).
+        const int64_t full_blocks = (last - first) / block_;
+        if (!tables_made_ && num_runs_ && full_blocks * num_runs_ >= kTableJumps) make_tables(full_blocks);
+        const bool tables = tables_made_;
         const uint64_t* pl = polys_last.data();
         std::unique_ptr<Scratch> sc = take();
         {
             nb::gil_scoped_release release;
-            run_blocks(first, last, shots, state, next, pl, det, obs, packed, *sc);
+            if (dense_) {
+                run_blocks_t<true, false>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
+            } else if (ring_) {
+                run_blocks_t<false, true>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
+            } else {
+                run_blocks_t<false, false>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
+            }
         }
         give(std::move(sc));
     }
@@ -557,6 +784,178 @@ public:
     void set_dense(bool v) { dense_ = v; }
 
 private:
+    static unsigned table_bits(int kind, const int64_t* ex) {
+        if (kind == kPauliClass) {
+            return static_cast<unsigned>((ex[0] != 0) | ((ex[1] != 0) << 1) | ((ex[2] != 0) << 2) | ((ex[3] != 0) << 3));
+        }
+        return static_cast<unsigned>((ex[0] & 1) | ((ex[1] & 1) << 1) | ((ex[2] & 1) << 2) | ((ex[3] & 1) << 3));
+    }
+
+    // The format of a gate's record from its byte entries (see GRec): the cheapest to apply that
+    // its record holds.
+    void set_format(GRec& r, std::vector<uint32_t>& ents, bool obs) {
+        if (ents.empty()) {
+            r.fmt = kNone;
+            return;
+        }
+        auto off_of = [](uint32_t x) { return x & ((uint32_t{1} << kOffBits) - 1); };
+        auto comp_of = [](uint32_t x) { return (x >> kOffBits) & 3; };
+        auto mask_of = [](uint32_t x) { return x >> (kOffBits + 2); };
+        if (!obs && std::endian::native == std::endian::little) {
+            // Windows of 8 bytes, greedily from the lowest byte (entries are sorted by offset).
+            std::vector<uint32_t> bases;
+            unsigned live = 0;
+            for (uint32_t x : ents) {
+                if (bases.empty() || off_of(x) >= bases.back() + 8) bases.push_back(off_of(x));
+                live |= 1u << comp_of(x);
+            }
+            auto window_mask = [&](size_t w, unsigned comps) {
+                uint64_t m = 0;
+                for (uint32_t x : ents) {
+                    const uint32_t off = off_of(x);
+                    if (off >= bases[w] && off < bases[w] + 8 && ((comps >> comp_of(x)) & 1)) {
+                        m ^= static_cast<uint64_t>(mask_of(x)) << (8 * (off - bases[w]));
+                    }
+                }
+                return m;
+            };
+            if ((live & ~3u) == 0 && bases.size() <= 2) {
+                // (One window: the second is the first with zero masks.)
+                r.fmt = kOut;
+                for (size_t w = 0; w < 2; ++w) {
+                    r.out.base[w] = bases[std::min(w, bases.size() - 1)];
+                    for (unsigned b = 1; b <= 3; ++b) r.out.m[w][b - 1] = w < bases.size() ? window_mask(w, b) : 0;
+                }
+                return;
+            }
+            if (bases.size() == 1) {
+                r.fmt = kSel1;
+                r.sel.base[0] = bases[0];
+                for (unsigned c = 0; c < 4; ++c) r.sel.m[c] = window_mask(0, 1u << c);
+                return;
+            }
+        }
+        if (!obs && ents.size() <= kInl) {
+            ents.resize((ents.size() + 1) & ~size_t{1}, entry(0, 0, 0));
+            r.fmt = kEnt;
+            r.n = static_cast<uint8_t>(ents.size());
+            std::copy(ents.begin(), ents.end(), r.ent);
+            return;
+        }
+        ents.resize((ents.size() + 3) & ~size_t{3}, entry(0, 0, 0));
+        if (list_.size() + ents.size() >= (size_t{1} << 32)) throw nb::value_error("EventRunner: too many columns");
+        r.fmt = obs ? kListObs : kList;
+        r.ent[0] = static_cast<uint32_t>(list_.size());
+        r.ent[1] = static_cast<uint32_t>(ents.size());
+        list_.insert(list_.end(), ents.begin(), ents.end());
+    }
+
+    DrawCls make_class(int kind, int mode, double lk, int64_t k, const I64& table_offset, const I64& table_size,
+                       const F64& table_cdf, const I64M& table_exponents, const I64& cdf_offset) const {
+        DrawCls C;
+        std::memset(&C, 0, sizeof(C));
+        C.kind = static_cast<uint8_t>(kind);
+        C.mode = static_cast<uint8_t>(mode);
+        C.lk = lk;
+        C.inv = 1.0 / lk;
+        for (int i = 0; i < 15; ++i) C.thr[i] = INT64_MAX;
+        if (mode == kNever) return C;
+        if (mode == kPerShot) {
+            C.coff = cdf_offset.data()[k];
+            return C;
+        }
+        if (kind == kN1D) {
+            C.nthr = 2;
+            C.thr[0] = int64_t{1431655766} << 21;
+            C.thr[1] = int64_t{2863311531} << 21;
+            C.pat[0] = 1;
+            C.pat[1] = 2;
+            C.pat[2] = 3;
+            C.rare_below = int64_t{1} << 21;
+        } else if (kind == kN1F) {
+            C.pat[0] = 1;
+        } else if (kind == kN1P) {
+            C.pat[0] = 2;
+        } else if (kind == kPauliTable || kind == kPauliClass) {
+            const int64_t off = table_offset.data()[k], size = table_size.data()[k];
+            const double* cdf = table_cdf.data() + off;
+            bool ok = size - 1 <= 15;
+            for (int64_t i = 0; ok && i + 1 < size; ++i) {
+                ok = std::isfinite(cdf[i]) && (i == 0 || cdf[i - 1] <= cdf[i]);
+            }
+            if (!ok) {
+                C.slow = 1;
+                C.toff = off;
+                C.tsize = size;
+                return C;
+            }
+            C.nthr = static_cast<int32_t>(size - 1);
+            for (int64_t i = 0; i + 1 < size; ++i) {
+                // ceil(cdf[i] 2**53), exact: cdf[i] 2**53 is a double, below 2**53 + 1 where it counts.
+                const double x = cdf[i] * 9007199254740992.0;
+                int64_t t;
+                if (!(x > 0.0)) {
+                    t = 0;
+                } else if (x >= 18014398509481984.0) {
+                    t = INT64_MAX;
+                } else {
+                    t = static_cast<int64_t>(x);
+                    if (static_cast<double>(t) < x) ++t;
+                }
+                C.thr[i] = t;
+            }
+            double best = -1.0;
+            for (int64_t i = 0; i < size; ++i) {
+                const unsigned bits = table_bits(kind, table_exponents.data() + 4 * (off + i));
+                C.pat[i] = static_cast<uint8_t>(bits);
+                C.ext[i] = static_cast<uint8_t>(kind == kPauliClass ? std::popcount(bits) : 0);
+                const double prob = cdf[i] - (i ? cdf[i - 1] : 0.0);
+                if (prob > best) {
+                    best = prob;
+                    C.ext0 = C.ext[i];
+                }
+            }
+        } else {
+            C.pair = 1;
+        }
+        return C;
+    }
+
+    // The matrices of the jumps that this call's full blocks take often enough to pay for them
+    // (a matrix costs about kTableCost jumps), at most kMaxTables.
+    void make_tables(int64_t full_blocks) {
+        std::vector<int32_t> which(static_cast<size_t>(num_runs_), -1);
+        std::vector<int64_t> same(static_cast<size_t>(num_runs_), 0);  // runs with the first such run's poly
+        std::vector<int64_t> first_of(static_cast<size_t>(num_runs_), -1);
+        for (int64_t r = 0; r < num_runs_; ++r) {
+            const uint64_t* p = polys_full_.data() + 4 * r;
+            int64_t f = r;
+            for (int64_t s = 0; s < r; ++s) {
+                if (first_of[s] == s && std::memcmp(p, polys_full_.data() + 4 * s, 32) == 0) {
+                    f = s;
+                    break;
+                }
+            }
+            first_of[r] = f;
+            ++same[f];
+        }
+        std::vector<JumpTable> made;
+        for (int64_t r = 0; r < num_runs_; ++r) {
+            const int64_t f = first_of[r];
+            if (f == r) {
+                if (full_blocks * same[r] < kTableCost || static_cast<int64_t>(made.size()) >= kMaxTables) continue;
+                which[r] = static_cast<int32_t>(made.size());
+                made.emplace_back();
+                made.back().build(polys_full_.data() + 4 * r);
+            } else {
+                which[r] = which[f];
+            }
+        }
+        tables_ = std::move(made);
+        table_of_ = std::move(which);
+        tables_made_ = true;
+    }
+
     Out out_of(nb::ndarray<>& a, int64_t cols, bool packed, int64_t rows) {
         if (a.ndim() != 2 || a.device_type() != nb::device::cpu::value) {
             throw nb::value_error("EventRunner.run: the outputs must be 2-D arrays in memory");
@@ -593,12 +992,17 @@ private:
             }
         }
         auto s = std::make_unique<Scratch>();
-        s->recs = recs_;
-        s->slots.resize(kSlots);
+        if (ring_) {
+            s->ring.assign(static_cast<size_t>(slots_ * std::max<int64_t>(nwg_, 1)), 0);
+        } else {
+            s->lists.resize(static_cast<size_t>(slots_));
+            s->cur.assign(static_cast<size_t>(std::max<int64_t>(nwg_, 1)), 0);
+        }
         s->far.reserve(static_cast<size_t>(num_gates_));
         s->fire.assign(static_cast<size_t>(std::max<int64_t>(num_gates_, 1)), 0);
-        s->cur.assign(static_cast<size_t>(std::max<int64_t>(nwg_, 1)), 0);
-        s->buf.assign(static_cast<size_t>(block_ * std::max<int64_t>(words_, 1)), 0);
+        // (Two words of padding after the last row: the spreads read 9 bytes from a row's last bit.)
+        s->det.assign(static_cast<size_t>((block_ * nbd_ + 7) / 8 + 2), 0);
+        s->obs.assign(static_cast<size_t>((block_ * nbo_ + 7) / 8 + 2), 0);
         return s;
     }
 
@@ -608,119 +1012,80 @@ private:
     }
 
     // Gate k into the slot of block nb if the slots reach it (from block cur), else into far.
-    SDIM_FE_INLINE static void schedule(Scratch& sc, int32_t k, int64_t nb, int64_t cur) {
-        if (nb < cur + kSlots) {
-            sc.slots[nb & (kSlots - 1)].push_back(k);
+    template <bool Ring>
+    SDIM_FE_INLINE void schedule(Scratch& sc, uint64_t* ring, int32_t k, int64_t nb, int64_t cur) const {
+        if (SDIM_FE_LIKELY(nb < cur + slots_)) {
+            if (Ring) {
+                ring[(nb & (slots_ - 1)) * nwg_ + (k >> 6)] |= uint64_t{1} << (k & 63);
+            } else {
+                sc.lists[nb & (slots_ - 1)].push_back(k);
+            }
         } else {
             sc.far.push_back(k);
         }
     }
 
-    // An inline gate whose columns are detectors within 8 bytes of a row (of nbytes >= 8) as
-    // kWindow: XORing the 64 bits from byte `base` with the masks of the drawn components flips
-    // the same bits as the columns one by one.  Within two such windows (from bytes base and
-    // base2, nbytes < 2**16), as kWindow2: the masks of window w and component c in wmask[8 i +
-    // 4 w + c], the bases in codes (base | base2 << 16).  (Little-endian rows only: run_blocks's
-    // sinks.)
-    static void to_window(GateRec& r, int64_t nbytes, std::vector<uint64_t>& wmask) {
-        if (std::endian::native != std::endian::little || nbytes < 8) return;
-        uint32_t lo = UINT32_MAX, hi = 0;
-        for (int t = 0; t < r.n_inline; ++t) {
-            if (((r.codes >> (3 * t)) & 7) > 3) continue;
-            if (r.cols[t] >= static_cast<uint64_t>(nbytes) * 8) return;  // an observable
-            lo = std::min(lo, r.cols[t] >> 3);
-            hi = std::max(hi, r.cols[t] >> 3);
-        }
-        if (lo == UINT32_MAX) return;
-        const uint32_t last = static_cast<uint32_t>(nbytes - 8);
-        const uint32_t base = std::min(lo, last);
-        uint32_t base2 = base;
-        if (hi >= base + 8) {
-            if (nbytes >= (int64_t{1} << 16) || wmask.size() >= (size_t{1} << 31)) return;
-            uint32_t lo2 = UINT32_MAX;
-            for (int t = 0; t < r.n_inline; ++t) {
-                if (((r.codes >> (3 * t)) & 7) > 3 || (r.cols[t] >> 3) < base + 8) continue;
-                lo2 = std::min(lo2, r.cols[t] >> 3);
+    // XORs the entry x into the row when its component is drawn.
+    SDIM_FE_INLINE static void apply(uint8_t* row, uint32_t x, unsigned bits) {
+        const uint32_t sel = 0u - ((bits >> ((x >> kOffBits) & 3)) & 1u);
+        row[x & ((uint32_t{1} << kOffBits) - 1)] ^= static_cast<uint8_t>((x >> (kOffBits + 2)) & sel);
+    }
+
+    // The event `bits` of gate R on the detector row `row` (observable row `orow`).
+    SDIM_FE_INLINE void toggle(uint8_t* row, uint8_t* orow, const GRec& R, unsigned bits) const {
+        switch (R.fmt) {
+            case kOut: {
+                const unsigned i = (bits & 3) - 1;
+                if (SDIM_FE_UNLIKELY(i > 2)) return;
+                xor64(row + R.out.base[0], R.out.m[0][i]);
+                xor64(row + R.out.base[1], R.out.m[1][i]);
+                return;
             }
-            base2 = std::min(lo2, last);
-            if (hi >= base2 + 8) return;
-        }
-        uint64_t m[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-        for (int t = 0; t < r.n_inline; ++t) {
-            const uint32_t comp = (r.codes >> (3 * t)) & 7;
-            if (comp > 3) continue;
-            const uint32_t byte = r.cols[t] >> 3;
-            const uint32_t w = byte < base + 8 ? 0 : 1;
-            m[4 * w + comp] ^= uint64_t{1} << (r.cols[t] - 8 * (w ? base2 : base));
-        }
-        if (base2 == base) {
-            std::memcpy(r.cols, m, 32);
-            r.codes = base;
-            r.n_inline = kWindow;
-            return;
-        }
-        r.cols[0] = static_cast<uint32_t>(wmask.size() / 8);
-        wmask.insert(wmask.end(), m, m + 8);
-        r.codes = base | (base2 << 16);
-        r.n_inline = kWindow2;
-    }
-
-    SDIM_FE_INLINE static uint64_t select(const uint64_t* m, unsigned bits) {
-        return (m[0] & (0 - static_cast<uint64_t>(bits & 1))) ^ (m[1] & (0 - static_cast<uint64_t>((bits >> 1) & 1))) ^
-               (m[2] & (0 - static_cast<uint64_t>((bits >> 2) & 1))) ^
-               (m[3] & (0 - static_cast<uint64_t>((bits >> 3) & 1)));
-    }
-
-    template <class Row>
-    SDIM_FE_INLINE void toggle(Row row, const GateRec& r, unsigned bits) const {
-        if (r.n_inline == kWindow) {
-            uint64_t m[4];
-            std::memcpy(m, r.cols, sizeof(m));
-            row.flip64(r.codes, select(m, bits));
-            return;
-        }
-        if (r.n_inline == kWindow2) {
-            const uint64_t* m = wmask_.data() + 8 * static_cast<size_t>(r.cols[0]);
-            row.flip64(r.codes & 0xFFFF, select(m, bits));
-            row.flip64(r.codes >> 16, select(m + 4, bits));
-            return;
-        }
-        if (r.n_inline != kList) {
-            const uint32_t codes = r.codes;
-            auto one = [&](int t) { row.flip(r.cols[t], (bits >> ((codes >> (3 * t)) & 7)) & 1); };
-            one(0);
-            one(1);
-            if (r.n_inline > 2) {
-                one(2);
-                one(3);
-                if (r.n_inline > 4) {
-                    one(4);
-                    one(5);
-                    one(6);
-                    one(7);
+            case kSel1: {
+                const uint64_t m = (R.sel.m[0] & (0 - static_cast<uint64_t>(bits & 1))) ^
+                                   (R.sel.m[1] & (0 - static_cast<uint64_t>((bits >> 1) & 1))) ^
+                                   (R.sel.m[2] & (0 - static_cast<uint64_t>((bits >> 2) & 1))) ^
+                                   (R.sel.m[3] & (0 - static_cast<uint64_t>((bits >> 3) & 1)));
+                xor64(row + R.sel.base[0], m);
+                return;
+            }
+            case kEnt: {
+                const uint32_t* e = R.ent;
+                for (uint32_t i = 0; i < R.n; i += 2) {
+                    apply(row, e[i], bits);
+                    apply(row, e[i + 1], bits);
                 }
+                return;
+            }
+            case kNone: return;
+            default: break;
+        }
+        const uint32_t* l = list_.data() + R.ent[0];
+        const uint32_t n = R.ent[1];
+        if (SDIM_FE_LIKELY(R.fmt == kList)) {
+            for (uint32_t i = 0; i < n; i += 4) {
+                apply(row, l[i], bits);
+                apply(row, l[i + 1], bits);
+                apply(row, l[i + 2], bits);
+                apply(row, l[i + 3], bits);
             }
             return;
         }
-        uint64_t start, ends;
-        std::memcpy(&start, &r.cols[0], 8);
-        std::memcpy(&ends, &r.cols[2], 8);
-        const uint32_t* cols = list_.data() + start;
-        uint64_t a = 0;
-        for (int i = 0; i < 4; ++i) {
-            uint64_t e = (ends >> (16 * i)) & 0xFFFF;
-            if ((bits >> i) & 1) {
-                for (uint64_t t = a; t < e; ++t) row.flip(cols[t], 1);
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t x = l[i];
+            if (x & kObsBit) {
+                apply(orow, x - kObsBit, bits);
+            } else {
+                apply(row, x, bits);
             }
-            a = e;
         }
     }
 
-    // _draw_table at q = 2: the bits x1 | z1 << 1 | x2 << 2 | z2 << 3.
-    SDIM_FE_INLINE unsigned draw_table(Stream& rng, int kind, int64_t k) const {
+    // _draw_table at q = 2 by its search (tables the thresholds cannot hold).
+    unsigned draw_table(Stream& rng, const DrawCls& C) const {
         double u = rng.unit();
-        int64_t lo = table_offset_[k];
-        int64_t hi = lo + table_size_[k] - 1;
+        int64_t lo = C.toff;
+        int64_t hi = lo + C.tsize - 1;
         while (lo < hi) {
             int64_t mid = (lo + hi) >> 1;
             if (table_cdf_[mid] > u) {
@@ -731,7 +1096,7 @@ private:
         }
         const int64_t* ex = table_exp_.data() + 4 * lo;
         int64_t x1 = ex[0], z1 = ex[1], x2 = ex[2], z2 = ex[3];
-        if (kind == kPauliClass) {
+        if (C.kind == kPauliClass) {
             if (x1 != 0) x1 = 1 + rng.below(1);
             if (z1 != 0) z1 = 1 + rng.below(1);
             if (x2 != 0) x2 = 1 + rng.below(1);
@@ -740,177 +1105,93 @@ private:
         return static_cast<unsigned>((x1 & 1) | ((z1 & 1) << 1) | ((x2 & 1) << 2) | ((z2 & 1) << 3));
     }
 
-    // draw2 without a branch on the kind when the buffer holds the four outputs a draw can take
-    // and none of the rare cases occurs (else draw2 itself, from the same outputs).  The same
-    // values: below(1) is 0; below(2) is the output's top bit, since the threshold
-    // (2**32 - 2) % 2 is 0; below(3) is the high word of (r >> 32) * 3 unless its low word is 0
-    // (the threshold (2**32 - 3) % 3 is 1); the bits of 1 + below(3) are x1 | z1 << 1.
-    SDIM_FE_INLINE static unsigned draw2_fast(Stream& rng, int kind) {
-        if (SDIM_FE_LIKELY(rng.len - rng.pos >= 4)) {
-            const uint64_t* r = rng.b->raw + rng.pos;
-            const uint64_t m = (r[0] >> 32) * 3;
-            const unsigned two = static_cast<unsigned>((r[0] >> 63) | ((r[1] >> 63) << 1) | ((r[2] >> 63) << 2) |
-                                                       ((r[3] >> 63) << 3));
-            const unsigned one = kind == kN1D ? static_cast<unsigned>(1 + (m >> 32)) : (kind == kN1F ? 1u : 2u);
-            const bool pair = kind > kN1P;
-            const bool rare = pair ? two == 0 : (kind == kN1D && static_cast<uint32_t>(m) == 0);
-            if (SDIM_FE_LIKELY(!rare)) {
-                rng.pos += pair ? 4 : 1;
-                return pair ? two : one;
-            }
+    // The Pauli of an event (see DrawCls), with at least 8 outputs readable: both forms of the
+    // draw from the next outputs, and one branch for the rare cases (a pair of zeros, N1 "d"'s
+    // rejection, an outcome that takes other than the usual outputs, a searched table).
+    SDIM_FE_INLINE unsigned draw(Stream& rng, const DrawCls& C) const {
+        const uint64_t* raw = rng.b->raw + rng.pos;
+        const unsigned pb = static_cast<unsigned>((raw[0] >> 63) | ((raw[1] >> 63) << 1) | ((raw[2] >> 63) << 2) |
+                                                  ((raw[3] >> 63) << 3));
+        const int64_t v = static_cast<int64_t>(raw[0] >> 11);
+        unsigned idx = static_cast<unsigned>(v >= C.thr[0]) + static_cast<unsigned>(v >= C.thr[1]) +
+                       static_cast<unsigned>(v >= C.thr[2]);
+        if (SDIM_FE_UNLIKELY(C.nthr > 3)) {
+            for (int i = 3; i < C.nthr; ++i) idx += static_cast<unsigned>(v >= C.thr[i]);
         }
-        return draw2(rng, kind);
+        const bool pair = C.pair != 0;
+        const unsigned bits = pair ? pb : C.pat[idx];
+        const bool rare = (pair & (pb == 0)) | (v < C.rare_below) | (C.ext[idx] != C.ext0) | (C.slow != 0);
+        if (SDIM_FE_UNLIKELY(rare)) return draw_rare(rng, C, idx);
+        rng.pos += pair ? 4 : 1 + C.ext0;
+        return bits;
     }
 
-    // _draw2.
-    SDIM_FE_INLINE static unsigned draw2(Stream& rng, int kind) {
-        if (kind == kN1D) {
+    SDIM_FE_NOINLINE unsigned draw_rare(Stream& rng, const DrawCls& C, unsigned idx) const {
+        if (C.slow) {
+            const unsigned bits = draw_table(rng, C);
+            rng.ensure(1);
+            return bits;
+        }
+        if (C.pair) {
+            unsigned bits = 0;
+            while (bits == 0) {
+                rng.ensure(5);
+                const uint64_t* raw = rng.b->raw + rng.pos;
+                bits = static_cast<unsigned>((raw[0] >> 63) | ((raw[1] >> 63) << 1) | ((raw[2] >> 63) << 2) |
+                                             ((raw[3] >> 63) << 3));
+                rng.pos += 4;
+            }
+            return bits;
+        }
+        if (static_cast<int64_t>(rng.b->raw[rng.pos] >> 11) < C.rare_below) {
+            // below(3) rejected its first output: draw as below does, from it on.
             int64_t r = 1 + rng.below(3);
+            rng.ensure(1);
             return static_cast<unsigned>((r & 1) | (((r >> 1) & 1) << 1));
         }
-        if (kind == kN1F) {
-            return static_cast<unsigned>((1 + rng.below(1)) & 1);
-        }
-        if (kind == kN1P) {
-            return static_cast<unsigned>(((1 + rng.below(1)) & 1) << 1);
-        }
-        while (true) {
-            int64_t x1 = rng.below(2), z1 = rng.below(2), x2 = rng.below(2), z2 = rng.below(2);
-            if (x1 != 0 || z1 != 0 || x2 != 0 || z2 != 0) {
-                return static_cast<unsigned>((x1 & 1) | ((z1 & 1) << 1) | ((x2 & 1) << 2) | ((z2 & 1) << 3));
-            }
-        }
+        rng.pos += 1 + C.ext[idx];
+        return C.pat[idx];
     }
 
-    // A row of the scratch: the bits of column c in word c / 64.
-    struct WordRow {
-        uint64_t* row;
-        SDIM_FE_INLINE void flip(uint32_t c, uint64_t bit) const { row[c >> 6] ^= bit << (c & 63); }
-        SDIM_FE_INLINE void flip64(uint32_t byte, uint64_t m) const { xor64(reinterpret_cast<char*>(row) + byte, m); }
-    };
-
-    // The rows are the template, flipped, then written out (spread to values, or copied).
-    struct WordSink {
-        const EventRunner& er;
-        const Out& det;
-        const Out& obs;
-        bool packed;
-        uint64_t* buf;
-        int64_t W;
-        int64_t b0 = 0, width = 0;
-        void begin(int64_t r0, int64_t w) {
-            b0 = r0;
-            width = w;
-            for (int64_t r = 0; r < w; ++r) {
-                std::memcpy(buf + r * W, er.templ_.data(), static_cast<size_t>(W) * 8);
+    // _next_hit with the next output: the shot after s where the gate fires next, or limit.
+    SDIM_FE_INLINE int64_t next_hit_at(Stream& rng, const DrawCls& C, int64_t s, int64_t limit) const {
+        rng.ensure(1);
+        const uint64_t r = rng.b->raw[rng.pos];
+        const double l = rng.b->ln[rng.pos];
+        ++rng.pos;
+        const double inv = C.inv;
+        const int64_t room = limit - 1 - s;
+        // skip's fast path with the floor as an integer (x >= 0, and below 2**52 it truncates to its
+        // floor exactly), so that the next hit waits on fewer steps; the same comparisons.
+        const double x = l * inv;
+        const double delta = (x + (inv < 0 ? -inv : inv)) * kMargin;
+        if (x - delta >= static_cast<double>(room)) {
+            return limit;
+        }
+        if (SDIM_FE_LIKELY(x < 4503599627370496.0)) {
+            const int64_t gi = static_cast<int64_t>(x);
+            const double f = static_cast<double>(gi);
+            if (SDIM_FE_LIKELY(x - f > delta && (f + 1.0) - x > delta)) {
+                return gi >= room ? limit : s + 1 + gi;
             }
         }
-        SDIM_FE_INLINE WordRow row(int64_t r) const { return {buf + r * W}; }
-        void end() { er.emit(buf, width, b0, det, obs, packed); }
-    };
-
-    // A bit-packed row written in place: the detectors' bits in the output's bytes, the
-    // observables' (from bit split on) in the scratch's words.
-    struct ByteRow {
-        uint8_t* d;
-        uint64_t* o;
-        uint32_t split;
-        SDIM_FE_INLINE void flip(uint32_t c, uint64_t bit) const {
-            if (SDIM_FE_UNLIKELY(c >= split)) {
-                o[(c - split) >> 6] ^= bit << (c & 63);
-            } else {
-                d[c >> 3] ^= static_cast<uint8_t>(bit << (c & 7));
-            }
+        double gap = skip(T_, skip_n(r), l, &C.lk, inv, room);
+        if (gap >= static_cast<double>(room)) {
+            return limit;
         }
-        SDIM_FE_INLINE void flip64(uint32_t byte, uint64_t m) const { xor64(d + byte, m); }
-    };
-
-    // Bit-packed output with byte rows (stride 1 within a row): the detectors' template goes
-    // straight into the output's rows (one copy of a block of rows when they are contiguous).
-    struct ByteSink {
-        const EventRunner& er;
-        const Out& det;
-        const Out& obs;
-        uint64_t* buf;    // the observables' words
-        const uint8_t* tile;  // the detectors' template, block rows of nbytes
-        int64_t OW, nbytes;
-        int64_t b0 = 0, width = 0;
-        void begin(int64_t r0, int64_t w) {
-            b0 = r0;
-            width = w;
-            char* d = det.data + r0 * det.s0;
-            if (nbytes == 0) {
-            } else if (det.s0 == nbytes) {
-                std::memcpy(d, tile, static_cast<size_t>(w * nbytes));
-            } else {
-                for (int64_t r = 0; r < w; ++r) std::memcpy(d + r * det.s0, tile, static_cast<size_t>(nbytes));
-            }
-            const uint64_t* t = er.templ_.data() + er.det_words_;
-            for (int64_t r = 0; r < w; ++r) {
-                for (int64_t i = 0; i < OW; ++i) buf[r * OW + i] = t[i];
-            }
-        }
-        SDIM_FE_INLINE ByteRow row(int64_t r) const {
-            return {reinterpret_cast<uint8_t*>(det.data + (b0 + r) * det.s0), buf + r * OW,
-                    static_cast<uint32_t>(er.det_words_ * 64)};
-        }
-        void end() {
-            const int64_t n = obs.cols;
-            if (n == 0) return;
-            const int64_t ob = (n + 7) >> 3;
-            for (int64_t r = 0; r < width; ++r) {
-                const uint64_t* bits = buf + r * OW;
-                char* dst = obs.data + (b0 + r) * obs.s0;
-                for (int64_t b = 0; b < ob; ++b) dst[b] = static_cast<char>((bits[b >> 3] >> (8 * (b & 7))) & 255);
-            }
-        }
-    };
-
-    void run_blocks(int64_t first, int64_t last, int64_t shots, uint64_t* state, int64_t* next, const uint64_t* pl,
-                    const Out& det, const Out& obs, bool packed, Scratch& sc) const {
-        const int64_t nbytes = (n_det_ + 7) >> 3;
-        if (packed && std::endian::native == std::endian::little && (n_det_ == 0 || det.s1 == 1) &&
-            (n_obs_ == 0 || obs.s1 == 1)) {
-            if (sc.tile.empty() && nbytes) {
-                sc.tile.resize(static_cast<size_t>(block_ * nbytes));
-                for (int64_t r = 0; r < block_; ++r) std::memcpy(sc.tile.data() + r * nbytes, templ_.data(), nbytes);
-            }
-            ByteSink sink{*this, det, obs, sc.buf.data(), sc.tile.data(), words_ - det_words_, nbytes};
-            if (dense_) {
-                run_blocks_t<true>(first, last, shots, state, next, pl, sink, sc);
-            } else {
-                run_blocks_t<false>(first, last, shots, state, next, pl, sink, sc);
-            }
-        } else {
-            WordSink sink{*this, det, obs, packed, sc.buf.data(), words_};
-            if (dense_) {
-                run_blocks_t<true>(first, last, shots, state, next, pl, sink, sc);
-            } else {
-                run_blocks_t<false>(first, last, shots, state, next, pl, sink, sc);
-            }
-        }
+        return s + 1 + static_cast<int64_t>(gap);
     }
 
-    void emit(const uint64_t* buf, int64_t width, int64_t r0, const Out& det, const Out& obs, bool packed) const {
-        for (int64_t r = 0; r < width; ++r) {
-            const uint64_t* row = buf + r * words_;
-            emit_part(row, det, r0 + r, packed);
-            emit_part(row + det_words_, obs, r0 + r, packed);
-        }
-    }
-
-    void emit_part(const uint64_t* bits, const Out& o, int64_t r, bool packed) const {
+    void emit_part(const uint8_t* bits, const Out& o, int64_t r, bool packed, int64_t at) const {
         const int64_t n = o.cols;
         if (n == 0) return;
-        char* dst = o.data + r * o.s0;
+        char* dst = o.data + r * o.s0 + at;
         if (packed) {
             const int64_t nbytes = (n + 7) >> 3;
-            if (o.s1 == 1 && std::endian::native == std::endian::little) {
+            if (o.s1 == 1) {
                 std::memcpy(dst, bits, static_cast<size_t>(nbytes));
             } else {
-                for (int64_t b = 0; b < nbytes; ++b) {
-                    dst[b * o.s1] = static_cast<char>((bits[b >> 3] >> (8 * (b & 7))) & 255);
-                }
+                for (int64_t b = 0; b < nbytes; ++b) dst[b * o.s1] = static_cast<char>(bits[b]);
             }
             return;
         }
@@ -938,9 +1219,41 @@ private:
         }
     }
 
-    template <bool Dense, class Sink>
+    // Writes a block's rows (det and obs, `width` rows) XOR the template into rows r0 .. of the
+    // outputs, and zeroes them.  Contiguous outputs take the block at once where its rows are
+    // contiguous bits (bit-packed rows, or one value per detector when they fill whole bytes).
+    void emit(uint8_t* det_rows, uint8_t* obs_rows, int64_t width, int64_t r0, const Out& det, const Out& obs,
+              bool packed) const {
+        if (templ_any_) {
+            for (int64_t r = 0; r < width; ++r) {
+                for (int64_t b = 0; b < nbd_; ++b) det_rows[r * nbd_ + b] ^= templ_det_[b];
+                for (int64_t b = 0; b < nbo_; ++b) obs_rows[r * nbo_ + b] ^= templ_obs_[b];
+            }
+        }
+        if (nbd_) {
+            const bool flat = det.s1 == (packed ? 1 : det.itemsize) &&
+                              det.s0 == (packed ? nbd_ : n_det_ * det.itemsize) && (packed || det.itemsize == 1);
+            if (flat && packed) {
+                std::memcpy(det.data + r0 * det.s0, det_rows, static_cast<size_t>(width * nbd_));
+            } else if (flat && n_det_ == 8 * nbd_) {
+                Out all = det;
+                all.cols = width * n_det_;
+                emit_part(det_rows, all, 0, false, r0 * det.s0);
+            } else {
+                for (int64_t r = 0; r < width; ++r) emit_part(det_rows + r * nbd_, det, r0 + r, packed, 0);
+            }
+            std::memset(det_rows, 0, static_cast<size_t>(width * nbd_));
+        }
+        if (nbo_) {
+            for (int64_t r = 0; r < width; ++r) emit_part(obs_rows + r * nbo_, obs, r0 + r, packed, 0);
+            std::memset(obs_rows, 0, static_cast<size_t>(width * nbo_));
+        }
+    }
+
+    template <bool Dense, bool Ring>
     void run_blocks_t(int64_t first, int64_t last, int64_t shots, uint64_t* state, int64_t* next,
-                      const uint64_t* pl, Sink& sink, Scratch& sc) const {
+                      const uint64_t* pl, const Out& det, const Out& obs, bool packed, bool tables,
+                      Scratch& sc) const {
         StreamBuf& sbuf = *sc.stream;
         sbuf.gen = Rng{state[0], state[1], state[2], state[3]};
         sbuf.want = StreamBuf::kMin;
@@ -953,61 +1266,90 @@ private:
         const int64_t n_blocks = (last - first + block - 1) / block;
         int bshift = 0;
         while ((int64_t{1} << bshift) < block) ++bshift;
-        GateRec* recs = sc.recs.data();
-        uint64_t* cur = sc.cur.data();
+        uint64_t* ring = sc.ring.data();
         int32_t* fire = sc.fire.data();
-        for (auto& v : sc.slots) v.clear();
+        const GRec* recs = recs_.data();
+        const DrawCls* classes = cls_.data();
+        const int32_t* run_gate = run_gate_.data();
+        const int64_t D = nbd_, O = nbo_, nwg = nwg_, slots = slots_;
+        uint8_t* det_rows = reinterpret_cast<uint8_t*>(sc.det.data());
+        uint8_t* obs_rows = reinterpret_cast<uint8_t*>(sc.obs.data());
         sc.far.clear();
-        for (int64_t k = 0; k < num_gates_; ++k) {
-            int64_t h = next[k];
-            recs[k].next = h;
-            if (!Dense && recs[k].mode == kGeometric && h < last) {
-                schedule(sc, static_cast<int32_t>(k), (h - first) >> bshift, 0);
+        for (auto& v : sc.lists) v.clear();
+        if (!Dense) {
+            for (int64_t k = 0; k < num_gates_; ++k) {
+                const int64_t h = next[k];
+                if (recs[k].mode == kGeometric && h < last) {
+                    schedule<Ring>(sc, ring, static_cast<int32_t>(k), (h - first) >> bshift, 0);
+                }
             }
         }
         for (int64_t bk = 0; bk < n_blocks; ++bk) {
             const int64_t b0 = first + bk * block;
             const int64_t width = std::min(block, last - b0);
             const int64_t bend = b0 + width;
-            const uint64_t* polys = width == block ? polys_full_.data() : pl;
-            if (!Dense && bk && (bk & (kSlots / 2 - 1)) == 0 && !sc.far.empty()) {
+            const bool full = width == block;
+            const uint64_t* polys = full ? polys_full_.data() : pl;
+            if (!Dense && bk && (bk & (slots / 2 - 1)) == 0 && !sc.far.empty()) {
                 size_t kept = 0;
                 for (size_t j = 0; j < sc.far.size(); ++j) {
-                    int32_t k = sc.far[j];
-                    int64_t nb = (recs[k].next - first) >> bshift;
-                    if (nb < bk + kSlots) {
-                        sc.slots[nb & (kSlots - 1)].push_back(k);
+                    const int32_t k = sc.far[j];
+                    const int64_t nb = (next[k] - first) >> bshift;
+                    if (nb < bk + slots) {
+                        if (Ring) {
+                            ring[(nb & (slots - 1)) * nwg + (k >> 6)] |= uint64_t{1} << (k & 63);
+                        } else {
+                            sc.lists[nb & (slots - 1)].push_back(k);
+                        }
                     } else {
                         sc.far[kept++] = k;
                     }
                 }
                 sc.far.resize(kept);
             }
-            sink.begin(b0 - first, width);
             int64_t consumed = 0;
+            auto jump_to = [&](int64_t k) {
+                while (consumed < num_runs_ && run_gate[consumed] <= k) {
+                    const int32_t t = tables && full ? table_of_[consumed] : -1;
+                    if (t >= 0) {
+                        rng.jump_by(tables_[t]);
+                    } else {
+                        rng.jump(polys + 4 * consumed);
+                    }
+                    ++consumed;
+                }
+            };
             int64_t n_fire = 0;
             constexpr int64_t kAhead = 12;
             if (!Dense) {
                 // The block's gates, in gate order.
-                std::vector<int32_t>& list = sc.slots[bk & (kSlots - 1)];
-                for (int64_t k : every_) list.push_back(static_cast<int32_t>(k));
-                if (!list.empty()) {
-                    int64_t wlo = nwg_, whi = 0;
+                int64_t wlo = 0, whi = nwg;
+                uint64_t* slot;
+                if (Ring) {
+                    slot = ring + (bk & (slots - 1)) * nwg;
+                    for (int64_t k : every_) slot[k >> 6] |= uint64_t{1} << (k & 63);
+                } else {
+                    slot = sc.cur.data();
+                    std::vector<int32_t>& list = sc.lists[bk & (slots - 1)];
+                    for (int64_t k : every_) list.push_back(static_cast<int32_t>(k));
+                    wlo = nwg;
+                    whi = 0;
                     for (int32_t k : list) {
-                        int64_t w = k >> 6;
-                        cur[w] |= uint64_t{1} << (k & 63);
+                        const int64_t w = k >> 6;
+                        slot[w] |= uint64_t{1} << (k & 63);
                         wlo = std::min(wlo, w);
-                        whi = std::max(whi, w);
+                        whi = std::max(whi, w + 1);
                     }
                     list.clear();
-                    for (int64_t w = wlo; w <= whi; ++w) {
-                        uint64_t word = cur[w];
-                        cur[w] = 0;
-                        while (word) {
-                            fire[n_fire++] = static_cast<int32_t>(w * 64 + std::countr_zero(word));
-                            word &= word - 1;
-                        }
-                    }
+                }
+                for (int64_t w = wlo; w < whi; ++w) {
+                    uint64_t word = slot[w];
+                    if (!word) continue;
+                    slot[w] = 0;
+                    do {
+                        fire[n_fire++] = static_cast<int32_t>(w * 64 + std::countr_zero(word));
+                        word &= word - 1;
+                    } while (word);
                 }
                 for (int64_t j = 0; j < std::min(n_fire, kAhead); ++j) {
                     SDIM_FE_PREFETCH(&recs[fire[j]]);
@@ -1019,23 +1361,55 @@ private:
                 int32_t k;
                 if (Dense) {
                     k = static_cast<int32_t>(j);
-                    const GateRec& Q = recs[k];
-                    if (Q.mode == kNever || (Q.mode == kGeometric && Q.next >= bend)) continue;
+                    const GRec& Q = recs[k];
+                    if (Q.mode == kNever || (Q.mode == kGeometric && next[k] >= bend)) continue;
                 } else {
                     if (j + kAhead < n_fire) {
                         SDIM_FE_PREFETCH(&recs[fire[j + kAhead]]);
+                        SDIM_FE_PREFETCH(&next[fire[j + kAhead]]);
                     }
                     k = fire[j];
                 }
-                GateRec& R = recs[k];
-                while (consumed < static_cast<int64_t>(R.runs)) {
-                    rng.jump(polys + 4 * consumed);
-                    ++consumed;
-                }
-                const int kind = R.kind;
+                const GRec& R = recs[k];
+                jump_to(k);
+                const DrawCls& C = classes[R.cls];
                 const int mode = R.mode;
-                if (mode == kPerShot) {
-                    const double* cdf = cdf_data_.data() + cdf_offset_[k];
+                if (SDIM_FE_LIKELY(mode == kGeometric)) {
+                    int64_t h = next[k];
+                    const double inv = C.inv;
+                    const double ainv = inv < 0 ? -inv : inv;
+                    while (true) {
+                        rng.ensure(8);
+                        const unsigned bits = draw(rng, C);
+                        toggle(det_rows + (h - b0) * D, obs_rows + (h - b0) * O, R, bits);
+                        // The next hit, as next_hit_at: first whether it stays in the block, from
+                        // x alone, which is the floor's side of the block's end unless an integer
+                        // is within delta of x (then next_hit_at's own steps decide).
+                        const double x = rng.b->ln[rng.pos] * inv;
+                        if (x < static_cast<double>(bend - 1 - h)) {
+                            const int64_t gi = static_cast<int64_t>(x);
+                            const double f = static_cast<double>(gi);
+                            const double delta = (x + ainv) * kMargin;
+                            if (SDIM_FE_LIKELY(x - f > delta && (f + 1.0) - x > delta)) {
+                                ++rng.pos;
+                                h += 1 + gi;
+                                continue;
+                            }
+                        }
+                        h = next_hit_at(rng, C, h, shots);
+                        if (h >= bend) break;
+                    }
+                    next[k] = h;
+                    if (!Dense && h < last) {
+                        schedule<Ring>(sc, ring, k, (h - first) >> bshift, bk);
+                    }
+                } else if (mode == kAlways) {
+                    for (int64_t s = 0; s < width; ++s) {
+                        rng.ensure(8);
+                        toggle(det_rows + s * D, obs_rows + s * O, R, draw(rng, C));
+                    }
+                } else if (mode == kPerShot) {
+                    const double* cdf = cdf_data_.data() + C.coff;
                     const double first_cdf = cdf[0];
                     for (int64_t s = 0; s < width; ++s) {
                         double u = rng.unit();
@@ -1052,37 +1426,12 @@ private:
                         // _digits(lo, 2): x1 = lo >> 3, z1 = (lo >> 2) & 1, x2 = (lo >> 1) & 1, z2 = lo & 1.
                         unsigned bits = static_cast<unsigned>(((lo >> 3) & 1) | (((lo >> 2) & 1) << 1) |
                                                               (((lo >> 1) & 1) << 2) | ((lo & 1) << 3));
-                        if (bits) toggle(sink.row(s), R, bits);
-                    }
-                } else if (mode != kNever) {
-                    const bool geometric = mode == kGeometric;
-                    int64_t h = geometric ? R.next : b0;
-                    const bool table = kind == kPauliTable || kind == kPauliClass;
-                    while (h < bend) {
-                        unsigned bits = table ? draw_table(rng, kind, k) : draw2_fast(rng, kind);
-                        if (bits) toggle(sink.row(h - b0), R, bits);
-                        if (geometric) {
-                            h = next_hit(rng, T_, lk_.data() + k, R.inv, h, shots);
-                        } else {
-                            ++h;
-                        }
-                    }
-                    if (geometric) {
-                        R.next = h;
-                        if (!Dense && h < last) {
-                            schedule(sc, k, (h - first) >> bshift, bk);
-                        }
+                        if (bits) toggle(det_rows + s * D, obs_rows + s * O, R, bits);
                     }
                 }
             }
-            while (consumed < num_runs_) {
-                rng.jump(polys + 4 * consumed);
-                ++consumed;
-            }
-            sink.end();
-        }
-        for (int64_t k = 0; k < num_gates_; ++k) {
-            next[k] = recs[k].next;
+            jump_to(num_gates_);
+            emit(det_rows, obs_rows, width, b0 - first, det, obs, packed);
         }
         const Rng end = rng.state();
         state[0] = end.s0;
@@ -1093,21 +1442,30 @@ private:
 
     LogTables T_{};
     int64_t n_det_, n_obs_, block_, cdf_len_;
-    int64_t det_words_ = 0, words_ = 0, num_gates_ = 0, num_runs_ = 0, nwg_ = 0;
-    static constexpr int64_t kSlots = 128;
+    int64_t nbd_ = 0, nbo_ = 0, num_gates_ = 0, num_runs_ = 0, nwg_ = 0, slots_ = 2;
+    static constexpr int64_t kTableJumps = 1024;  // jumps of a call before the matrices are considered
+    static constexpr int64_t kTableCost = 1024;   // jumps of one poly that pay for its matrix
+    static constexpr int64_t kMaxTables = 16;
     bool dense_ = false;
+    bool ring_ = true;
+    bool tables_made_ = false;
     Isa isa_ = Isa::scalar;
-    std::vector<GateRec> recs_;
-    std::vector<double> lk_;
+    std::vector<GRec> recs_;
+    std::vector<DrawCls> cls_;
     std::vector<uint32_t> list_;
-    std::vector<uint64_t> templ_;
-    std::vector<uint64_t> wmask_;  // kWindow2 gates' masks
-    std::vector<int64_t> every_, cdf_offset_, table_offset_, table_size_, table_exp_;
+    std::vector<uint8_t> templ_det_, templ_obs_;
+    bool templ_any_ = false;
+    std::vector<int32_t> run_gate_;
+    std::vector<int64_t> every_;
     std::vector<double> cdf_data_, table_cdf_;
+    std::vector<int64_t> table_exp_;
     std::vector<uint64_t> polys_full_;
+    std::vector<JumpTable> tables_;
+    std::vector<int32_t> table_of_;
     std::mutex pool_mutex_;
     std::vector<std::unique_ptr<Scratch>> pool_;
 };
+
 
 // Jump polynomials and the backwards analysis are also needed before the first
 // native EventRunner call. Keep the recurrence of frame_events._poly_powers.
