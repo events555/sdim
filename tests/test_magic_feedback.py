@@ -8,7 +8,7 @@ each record that feedback reads is copied to a fresh qudit by a CNOT before it i
 feedback is the coherent CNOT^c or CZ^c from that qudit. The coherent version is the normal form of
 section 1.4. The tests check verdicts, noiseless values and the law of every
 Pauli at every noise place at q = 3, 5, 7, on Clifford circuits and on circuits whose feedback
-reaches T gates, and the sweep at the three large primes.
+reaches T gates, at q = 2, 3, 5, 7, and the sweep at the three large primes.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from . import _magic_sparse as sparse
 from . import _statevector as sv
 from .test_magic_model import fault_totals, points, unit_rows
 
-SMALL = (3, 5, 7)
+SMALL = (2, 3, 5, 7)
 LARGE = (65537, 1000003, 2147483629)
 
 
@@ -291,14 +291,74 @@ def test_feedback_equals_the_coherent_circuit_in_the_sweep(d, build):
         assert ma.f(r) == mb.f(r) and ma.tau(r) == mb.tau(r)
 
 
-def test_feedback_at_q2_is_refused_by_name_for_now():
-    """The qubit sweep has no feedback ops yet: sdim.magic refuses FEEDBACK at q = 2 by name, not silently."""
-    c = sdim.Circuit(2, 2)
-    c.add_gate("H", 0)
-    c.add_gate("M", 0)
-    c.add_gate("CNOT", "rec[-1]", 1)
-    c.add_gate("M", 1)
-    c.add_gate("DETECTOR", expr="rec[0] + rec[1]")
-    with pytest.raises(magic.MagicCircuitError) as caught:
-        magic.analyze(c)
-    assert caught.value.code == "UNSUPPORTED_GATE" and caught.value.gates == (2,)
+def noisy_law(circuit):
+    """
+    The exact law of the detectors and observables of a noisy circuit from sdim.magic: the coset law of the
+    model for every combination of the Paulis of its noise gates (N1 with channel d, f or p), weighted by
+    their probabilities. Small circuits only.
+    """
+    d = circuit.dimension
+    model = magic.model(circuit, merge=False)
+    rows = unit_rows(model)
+    an = model.analysis
+    options = []
+    for g in range(len(model.noise_instruction)):
+        params = circuit.operations[int(model.noise_instruction[g])].params
+        q = int(model.noise_qudits[g, 0])
+        p, channel = params["prob"], params.get("noise_channel", "d")
+        paulis = {"d": [(x, z) for x in range(d) for z in range(d) if x or z], "f": [(x, 0) for x in range(1, d)],
+                  "p": [(0, z) for z in range(1, d)]}[channel]
+        options.append([(1 - p, None)] + [(p / len(paulis), (g, ((q, x, z),))) for x, z in paulis])
+    law: dict = {}
+    for choice in itertools.product(*options):
+        weight = float(np.prod([w for w, _ in choice]))
+        F, T = {}, {}
+        for _, fault in choice:
+            if fault is not None:
+                f, t = fault_totals(model, rows, *fault)
+                sparse.dict_add(F, f, 1, d)
+                sparse.dict_add(T, t, 1, d)
+        support = points(model, an.law(F, T))
+        for outcome in support:
+            law[outcome] = law.get(outcome, 0.0) + weight / len(support)
+    return law
+
+
+def test_feedback_law_matches_xtim_at_q2():
+    """
+    The stored circuit with `CX rec[-1] 1` of tests/testdata/xtim/gate_laws.json (made by make_gate_laws.py):
+    the exact noisy law of sdim.magic at q = 2 equals the law that xtim computed, to 1e-12.
+    """
+    import json
+    import pathlib
+
+    from sdim.stim_io import from_stim
+    entry = json.loads((pathlib.Path(__file__).parent / "testdata" / "xtim" / "gate_laws.json")
+                       .read_text("utf-8"))["circuits"]["feedback"]
+    law = noisy_law(from_stim(entry["stim"]))
+    ours = {"".join(str(v) for v in outcome): p for outcome, p in law.items() if p > 1e-15}
+    assert set(ours) == set(entry["law"])
+    assert max(abs(ours[k] - entry["law"][k]) for k in ours) < 1e-12
+
+
+def _xtim_feedback_laws():
+    import json
+    import pathlib
+    return json.loads((pathlib.Path(__file__).parent / "testdata" / "xtim" / "feedback_laws.json")
+                      .read_text("utf-8"))["circuits"]
+
+
+@pytest.mark.parametrize("name", ["active_reset", "teleport"])
+def test_feedback_that_reaches_t_gates_matches_xtim_at_q2(name):
+    """
+    Qubit circuits whose feedback reaches T gates (tests/testdata/xtim/make_feedback_laws.py): the exact
+    noisy law of sdim.magic equals the law that xtim computed, which makes such feedback coherent, to 1e-12.
+    """
+    from sdim.stim_io import from_stim
+    entry = _xtim_feedback_laws()[name]
+    circuit = from_stim(entry["stim"])
+    assert magic.analyze(circuit).num_axes >= 1
+    law = noisy_law(circuit)
+    ours = {"".join(str(v) for v in outcome): p for outcome, p in law.items() if p > 1e-15}
+    assert set(ours) == set(entry["law"])
+    assert max(abs(ours[k] - entry["law"][k]) for k in ours) < 1e-12
