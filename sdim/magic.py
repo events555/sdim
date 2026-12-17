@@ -5138,6 +5138,15 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
     return ExactCorrector(model).correct(syndromes, hypothesis, first_order)
 
 
+# The output register and its exact fidelity (section 22 of MAGIC.md).
+from ._magic_output import (OutputFidelity, OutputShots, OutputState, RecordFidelity, compile_fidelity,  # noqa: E402
+                            correction_from_observables, extract_frame, output_candidates, output_is_deterministic,
+                            output_state)
+
+__all__ += ["OutputFidelity", "OutputShots", "OutputState", "RecordFidelity", "compile_fidelity",
+            "correction_from_observables", "extract_frame", "output_candidates", "output_is_deterministic",
+            "output_state"]
+
 # Studies of noisy circuits (sdim/_magic_tools.py), as xtim's names.
 from ._magic_tools import (PostselectedLER, postselected_logical_error_rate, scale_noise,  # noqa: E402
                            without_noise)

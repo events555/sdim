@@ -9,6 +9,7 @@ sdim samples noisy qudit Clifford+T circuits exactly at every prime q below 2**3
 3. `compile_sampler(circuit)` samples detectors and observables exactly.
 4. `to_dem(circuit)` exports the model, and its `to_generator_lines(approximate=True)` is the first-order model that decoders read.
 5. `compile_corrector(dem)` corrects a decoder's prediction with the exact law after decoding.
+6. `compile_fidelity(circuit)` gives the exact fidelity of the state that the circuit leaves on its output qudits, shot by shot.
 
 shepherd runs such circuits as tasks (see [Circuits with T gates](shepherd.md#circuits-with-t-gates)).
 
@@ -431,3 +432,53 @@ Sampling time per shot, the median of three interleaved runs of 100,000 shots, e
 | surface memory, d = 11 | 0.926 us | 1.624 us | 0.183 us |
 
 sdim is 2.7 to 6 times slower than `XdemSampler` here. Part of the gap is the output. xtim returns bit-packed rows, and `MagicSampler` writes one byte per detector, which takes most of a shot of the d = 11 memory. On the cultivation circuit about 8% of the shots need the elimination of the offsets.
+
+## Exact output fidelity
+
+A circuit that prepares a state for later use, such as a magic state, leaves some qudits unmeasured. `OUTPUT_QUBITS` names them, with `circuit.add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 1])` or the line `OUTPUT_QUBITS out 0 1` in a circuit file, and every simulator reads it as a `TICK`. `sdim.magic.compile_fidelity(noisy)` takes the register that the circuit declares (`name=` picks one of several, and `output=[...]` lists the qudits instead) and returns an `OutputFidelity`. Its `sample` draws shots with their faults, and its `evaluate` gives the fidelity of each shot,
+
+    F = <phi| P rho P^dag |phi>,
+
+with `|phi>` the output of the noiseless circuit, `rho` the state of the output given the faults of the shot and its detector and observable values, and `P` an optional Pauli correction. The theory is section 22 of [`sdim/tableau/MAGIC.md`](https://github.com/events555/sdim/blob/main/sdim/tableau/MAGIC.md). Rotations about output Paulis that commute with every T gate's axis undo the T gates that act on the output. After them a noisy shot is a Clifford error on a stabilizer state, so F is `q**-rho` or 0 for an integer rho (Theorem 22.3), and `evaluate` computes it exactly with the elimination of `ExactCorrector`. The F of each shot is exact, so the only noise in a mean 1 - F comes from sampling the faults:
+
+```python
+from sdim import Circuit
+from sdim.magic import compile_fidelity, output_state
+
+noisy = Circuit(2, 5)
+noisy.add_gate("H", 0)
+noisy.add_gate("T", 0)
+noisy.add_gate("N1", 0, prob=0.01)
+noisy.add_gate("T_INV", 0)
+noisy.add_gate("H", 1)
+noisy.add_gate("CNOT", 1, 0)
+noisy.add_gate("M_X", 1)                         # checks X on qudit 0
+noisy.add_gate("DETECTOR", expr="rec[0]")
+noisy.add_gate("N1", 0, prob=0.01)
+noisy.add_gate("T", 0)
+noisy.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+fidelity = compile_fidelity(noisy)               # the register of OUTPUT_QUBITS
+shots = fidelity.sample(20_000, seed=1)
+F = fidelity.evaluate(shots)                     # one exact value per shot, 5**-rho or 0
+kept = ~shots.detectors.any(axis=1)
+infidelity = 1 - F[kept].mean()                  # about 0.008
+state = output_state(noisy, [0])
+print(state.rotations, state.clifford_paulis)    # (('Z0', 1),) (('X0', 0),)
+```
+
+`evaluate(shots, correction=c)` applies the Pauli `X**x Z**z` to the output first, with `c[shot, 0]` the powers of X and `c[shot, 1]` the powers of Z of the output qudits in register order. `correction_from_observables(fidelity, predictions, duals)` builds `c` from a decoder's predicted observable shifts, with `duals[j]` the output Pauli that undoes a shift 1 of observable j. `evaluate` takes any detectors, observables and faults that belong together, with the faults as a `Hypothesis` on the rows of `fidelity.model`. It costs what `ExactCorrector.correct` costs for the faults of a shot, about 1 us per shot on the example above at q = 5 and at q = 2147483629, and a shot without faults costs nothing.
+
+`compile_fidelity` accepts a circuit in which the noiseless output is one pure state given the detectors and observables (section 22.4 of `MAGIC.md`). T gates on other qudits are allowed. The refusals are `MagicCircuitError`s with xtim's codes:
+
+| Code | When |
+|---|---|
+| `RF_NO_OUTPUT` | the circuit declares no register, several without `name=`, or an empty one |
+| `RF_RECORD_ON_OUTPUT` | an output qudit is measured |
+| `RF_OUTPUT_NOT_STRICT` | the construction of section 22.3 does not show the noiseless output to be one pure state, for example when it depends on a measurement outcome. The message lists the output Paulis that are fixed. A Pauli controlled by the outcomes (`CNOT rec[-1] q`) closes such a frame, and `extract_frame` names the records it must read |
+| `RF_CORRECTION_OFF_OUTPUT` | a correction is not of the shape (shots, 2, n_O) |
+
+Four helpers describe the noiseless output of a circuit on any list of qudits, with xtim's names. `output_candidates(circuit)` lists the qudits whose last event is a gate, not a measurement or a reset. `output_is_deterministic(circuit, qudits)` decides whether their state is pure and the same for every outcome, and raises `RF_OUTPUT_UNDECIDED` when it can prove neither answer, as when a rotation acts on the qudits and on the rest of the circuit together. `output_state(circuit, qudits)` returns the state as `R |S>`: the rotations R about output Paulis, the Pauli stabilizers of the state in reduced row echelon form, and the Paulis that complete them to the stabilizers of `|S>`. `extract_frame(circuit, pauli)` returns the records whose combination fixes the value of a Pauli at the end of the circuit, as pairs `(k, alpha)` for `rec[-k]`, preferring the earliest records. A qudit measured after its last gate raises `RF_OUTPUT_MEASURED`, and a Pauli that no records fix raises `RF_NO_FRAME`.
+
+xtim's `RecordFidelity` conditions on every measurement record. sdim conditions on the detectors and the observables, the values a decoder reads. Per shot the two differ, and their means over any post-selection on the detectors and observables are equal (section 22.6 of `MAGIC.md`). `RecordFidelity(fidelity).evaluate(...)` is the sdim form under xtim's name. The tests check `evaluate` against a statevector at q = 2, 3, 5 and 7, for every single fault and for pairs of faults, with and without a correction, and the closed forms of a T state at q = 65537, 1000003 and 2147483629.
+
+At q = 2 everything above runs as at odd q. On xtim's examples that `sdim.magic` accepts (`cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`), `output_state` gives xtim's Pauli stabilizers with xtim's signs and the same state, and on two of them the same rotations and Clifford Paulis. On `cultivation_d3_faithful` sdim writes the rotation as `T**3` about `Z21*Z22*Z24` where xtim writes `T` about `Z21*Z23*Z26`: the two axes agree on the state, and `T**3 = T S` moves a Clifford into `|S>`. With every noise rate raised to 0.01, a million shots of each give the mean 1 - F 0.94578 (sdim) and 0.94590 (xtim), with standard errors of 0.00023, and the same acceptance (0.02501 and 0.02504). The examples with `FEEDBACK` are refused until `sdim.magic` reads Pauli feedback.
