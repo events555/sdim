@@ -83,9 +83,10 @@ def test_refusals_of_the_section_table(d):
 
 def test_dimension_refusals_of_the_section_table():
     from sdim.magic import MagicCircuitError, analyze
+    with pytest.raises(ValueError, match="odd prime dimension"):
+        Circuit(1, 9).add_gate("T", 0)
+    Circuit(1, 2).add_gate("T", 0)          # the qubit T gate, diag(1, exp(i pi / 4))
     for d in (2, 9):
-        with pytest.raises(ValueError, match="odd prime dimension"):
-            Circuit(1, d).add_gate("T", 0)
         c = Circuit(1, d)
         c.add_gate("M", 0)
         c.add_gate("DETECTOR", expr="rec[0]")

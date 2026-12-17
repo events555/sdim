@@ -1,7 +1,7 @@
 from .circuit import Circuit
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import format_pauli_key as _format_pauli_key
-from .gatedata import _check_t_dimension
+from .gatedata import _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
 import numpy as np
 import os
 import re
@@ -217,6 +217,37 @@ def _share_pauli_probs(circuit: Circuit, gate_name: str, params: dict, stored_ta
     params["pauli_probs"] = stored
 
 
+# The names of the gates that take a Pauli product (with their aliases), and a measurement record word.
+_PAULI_PRODUCT_NAMES = frozenset(PAULI_PRODUCT_GATES) | {"TPP_DAG", "SPP_DAG"}
+_RECORD_WORD = re.compile(r"rec\[[+-]?[0-9]+\]")
+
+
+class _PauliText(str):
+    """The text of a Pauli product read from a gate line (a str, told apart from a qudit index)."""
+
+
+def _pauli_qudits(text: str) -> list:
+    """The qudits that a Pauli product names, read leniently: add_gate checks the product itself."""
+    return [int(qudit) for qudit in re.findall(r"[XYZxyz]\s*([0-9]+)", text)]
+
+
+def _line_params(tokens: list, filename, line: str, cache: dict):
+    """The key=value parameters of a gate line as a dict, or None when there are none."""
+    params_dict = None
+    for key, value, quoted in tokens[1:]:
+        if value is None:
+            continue
+        if not key:
+            raise ValueError("Extra parameter doesn't have the correct format.")
+        if params_dict is None:
+            params_dict = dict()
+        try:
+            params_dict[key] = _parse_param(key, value, quoted, cache)
+        except ValueError as error:
+            raise ValueError(f"{filename}: gate line {line.strip()!r}: {error}") from error
+    return params_dict
+
+
 def read_circuit(filename):
     """
     Reads a circuit from a file and creates a Circuit object.
@@ -279,15 +310,24 @@ def read_circuit(filename):
             gate_lines = gate_lines[1:]
 
     # Parse every gate line: qudit indices are the integer arguments (negative ones count from the end),
-    # parameters are key=value.
+    # parameters are key=value.  A Pauli product (TPP, SPP) and a measurement record rec[k] (CNOT rec[-1] 3)
+    # are words too.
     gates = []
     prob_dist_cache = {}
     for line in gate_lines:
         tokens = _split_gate_line(line)
         gate_name = tokens[0][0].upper()
-        gate_qubits = [int(word) for word, value, _ in tokens[1:]
-                       if value is None and (word.isdigit() or word[:1] == "-" and word[1:].isdigit())]
-        if len(gate_qubits) > 2:
+        if gate_name in _PAULI_PRODUCT_NAMES:
+            # The words before the parameters: one or more Pauli products, with spaces allowed around '*'.
+            words = " ".join(word for word, value, _ in tokens[1:] if value is None)
+            gates.append((gate_name, [_PauliText(text) for text in re.sub(r"\s*\*\s*", "*", words).split()],
+                          _line_params(tokens, filename, line, prob_dist_cache), line.strip()))
+            continue
+        gate_qubits = [int(word) if word[:1] != "r" else word for word, value, _ in tokens[1:]
+                       if value is None and (word.isdigit() or word[:1] == "-" and word[1:].isdigit()
+                                             or _RECORD_WORD.fullmatch(word))]
+        if len(gate_qubits) > 2 and not (gate_name == "CCZ" and len(gate_qubits) % 3 == 0
+                                         and all(type(q) is int for q in gate_qubits)):
             raise ValueError(f"Unexpected number of arguments for gate {gate_name}")
         params_dict = None
         for key, value, quoted in tokens[1:]:
@@ -304,8 +344,11 @@ def read_circuit(filename):
         gates.append((gate_name, gate_qubits, params_dict, line.strip()))
 
     # Negative indices count back from the end, so they leave a declared count as it is; without one, -k needs k qudits.
+    # The qudits of a Pauli product count too.
     num_qudits = max([declared_qudits, 1] + [q + 1 if q >= 0 else 0 if declared_qudits else -q
-                                             for _, qubits, _, _ in gates for q in qubits])
+                                             for _, qubits, _, _ in gates for q in qubits if type(q) is int]
+                     + [qudit + 1 for _, qubits, _, line in gates for q in qubits if type(q) is _PauliText
+                        for qudit in _pauli_qudits(q)])
     circuit = Circuit(num_qudits, dimension)
 
     # Append the gates to the circuit.  The gates whose pauli_probs have the same text share one
@@ -314,7 +357,12 @@ def read_circuit(filename):
     stored_tables = {}
     for gate_name, gate_qubits, params_dict, line in gates:
         try:
-            if params_dict is not None:
+            if gate_name in _PAULI_PRODUCT_NAMES:
+                for product in gate_qubits:
+                    circuit.add_gate(gate_name, pauli=str(product), **(params_dict or {}))
+            elif gate_name == "CCZ" and len(gate_qubits) > 2:
+                circuit.add_gate(gate_name, gate_qubits, **(params_dict or {}))
+            elif params_dict is not None:
                 if "pauli_probs" in params_dict:
                     _share_pauli_probs(circuit, gate_name, params_dict, stored_tables)
                 circuit.add_gate(gate_name, *gate_qubits, **params_dict)
@@ -324,6 +372,25 @@ def read_circuit(filename):
             raise ValueError(f"{filename}: gate line {line!r}: {error}") from error
 
     return circuit
+
+def _magic_gate_words(gate):
+    """
+    The line of a CCZ, TPP, TPP_INV, SPP, SPP_INV or FEEDBACK instruction, whose qudits are in its
+    parameters: CCZ a b c, TPP X0*Y1*Z2, and CNOT rec[-1] 3 for a FEEDBACK of X (CNOT_INV, CZ,
+    CZ_INV or CY for the other Paulis).  None for every other gate.
+    """
+    params = gate.params
+    if type(params) is not dict:
+        return None
+    name = gate.name
+    if name == "CCZ" and "qudits" in params:
+        return f"{gate.gate_name} " + " ".join(str(q) for q in params["qudits"])
+    if name in PAULI_PRODUCT_GATES and "pauli" in params:
+        return f"{gate.gate_name} {params['pauli']}"
+    if name == "FEEDBACK" and "rec" in params and params.get("pauli") in FEEDBACK_GATE_OF_PAULI:
+        return f"{FEEDBACK_GATE_OF_PAULI[params['pauli']]} rec[{params['rec']}] {gate.qudit_index}"
+    return None
+
 
 def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", comment: str = "", directory: str = None):
     """
@@ -365,6 +432,10 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     pauli_texts = {}
     for gate in circuit.operations:
         gate_str = gate.gate_name
+        special = _magic_gate_words(gate)
+        if special is not None:
+            chp_content += f"{special}\n"
+            continue
         if gate.target_index is not None:
             gate_str += f" {gate.qudit_index} {gate.target_index}"
         elif gate.qudit_index is not None:
@@ -481,8 +552,16 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
         if op.name in gate_map:
             gate = gate_map[op.name]
         elif op.name in ("T", "T_INV"):
-            # Built on first use: the T gates exist only for odd prime q (the constructors check).
+            # Built on first use: the T gates exist only for prime q (the constructors check).
             gate = gate_map[op.name] = (GeneralizedTGate if op.name == "T" else GeneralizedTGateInverse)(d)
+        elif op.name in _CIRQ_MAGIC_GATES:
+            cirq_circuit.append(_magic_cirq_operation(op, d, qudits))
+            continue
+        elif op.name == "FEEDBACK":
+            raise NotImplementedError(
+                "A Pauli controlled by a measurement record (FEEDBACK, such as CNOT rec[-1] q) has no unitary, and "
+                "circuit_to_cirq_circuit does not export it."
+            )
         elif op.name == "MUL":
             if op.params is None:
                 raise ValueError("Multiplication gate requires an 'a' parameter.")
@@ -508,6 +587,32 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
     if print_circuit:
         print(cirq_circuit)
     return cirq_circuit
+
+# The gates that circuit_to_cirq_circuit exports as GeneralizedMagicGate, by canonical name.
+_CIRQ_MAGIC_GATES = frozenset({"CS", "CS_INV", "CCZ", "CH", "TPP", "TPP_INV", "SPP", "SPP_INV"})
+
+
+def _magic_cirq_operation(op, d, qudits):
+    """The Cirq operation of a CS, CS_INV, CCZ, CH, TPP, TPP_INV, SPP or SPP_INV instruction."""
+    from ._circuit_io_cirq import GeneralizedMagicGate
+    from .gatedata import _pauli_product, parse_pauli_product
+    from .unitary import generate_ccz_matrix, generate_ch_matrix, generate_cs_matrix, generate_pauli_rotation_matrix
+    name = op.name
+    if name in ("CS", "CS_INV", "CH"):
+        matrix = generate_ch_matrix(d) if name == "CH" else generate_cs_matrix(d, inverse=name == "CS_INV")
+        targets = [qudits[op.qudit_index], qudits[op.target_index]]
+    elif name == "CCZ":
+        matrix = generate_ccz_matrix(d)
+        targets = [qudits[q] for q in op.params["qudits"]]
+    else:
+        product = parse_pauli_product(op.params["pauli"], d)
+        # The matrix on the qudits of the product only, numbered in their order there.
+        local = _pauli_product(tuple((position, x, z) for position, (_, x, z) in enumerate(product.factors)),
+                               product.negated, d)
+        matrix = generate_pauli_rotation_matrix(d, local, len(local.factors), name)
+        targets = [qudits[qudit] for qudit, _, _ in product.factors]
+    return GeneralizedMagicGate(d, name, len(targets), matrix).on(*targets)
+
 
 def cirq_statevector_from_circuit(circuit, print_circuit=False, ignore_noise=True):
     """
@@ -540,7 +645,7 @@ def cirq_statevector_from_circuit(circuit, print_circuit=False, ignore_noise=Tru
 # Cirq takes about a second to import, so this module imports it, sdim.unitary (whose gates are
 # Cirq gates) and its own Cirq gates only when they are used.  The names that
 # `from .unitary import *` used to bring in still resolve here, through __getattr__.
-_CIRQ_GATES = frozenset({"GeneralizedSwapGate", "GeneralizedTGate", "GeneralizedTGateInverse"})
+_CIRQ_GATES = frozenset({"GeneralizedSwapGate", "GeneralizedTGate", "GeneralizedTGateInverse", "GeneralizedMagicGate"})
 _UNITARY_NAMES = frozenset({
     "GeneralizedCNOTGate", "GeneralizedCNOTGateInverse", "GeneralizedCZGate", "GeneralizedCZGateInverse",
     "GeneralizedHadamardGate", "GeneralizedHadamardGateInverse", "GeneralizedMultiplicationGate",
