@@ -61,15 +61,23 @@ class CompiledDecoder(ABC):
         """
         Writes this compiled decoder into `directory` (which exists and is empty) for the decoder
         cache. The default pickles it. Override together with `load` for a format that loads
-        faster, or that several workers can share, e.g. large arrays written with np.save and
-        read back with np.load(..., mmap_mode="r").
+        faster, e.g. large arrays written with np.save and read back with np.load. The cache
+        records a SHA-256 of every file written here and checks it before each `load`, reading
+        every file in full, so np.load(..., mmap_mode="r") still shares the pages between
+        workers but no longer saves the first read of the file.
         """
         with open(Path(directory) / "compiled.pkl", "wb") as f:
             pickle.dump(self, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     @classmethod
     def load(cls, directory: Path) -> CompiledDecoder:
-        """Reads back what `save` wrote into `directory`."""
+        """
+        Reads back what `save` wrote into `directory`.
+
+        Must not write into `directory`: the cache hashes every file in it except meta.json,
+        so an extra or changed file no longer matches the recorded hash, and the next load
+        removes the entry as damaged.
+        """
         with open(Path(directory) / "compiled.pkl", "rb") as f:
             return pickle.load(f)
 
