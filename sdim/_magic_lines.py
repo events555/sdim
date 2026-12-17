@@ -297,6 +297,50 @@ def alternatives(model, m: int) -> list:
     return [alt for _, alt in out]
 
 
+def channel_paulis(model, m: int):
+    """
+    Every Pauli of the channel of mechanism m, with its probability and its coefficients on the rows.
+
+    Unlike `alternatives`, which merges the Paulis whose coefficients are equal, this lists each Pauli
+    of the gate's channel once, in xtim's order: the Paulis that differ only on rows the model left
+    out as gauge shifts are listed apart, and those that act only on such rows (all coefficients 0,
+    absorbed) are listed too. A subgroup mechanism of probability pi over the k coordinates its gate
+    can apply has the q**k - 1 Paulis of those coordinates, each with pi / q**k. A table mechanism
+    has its rows.
+
+    Returns:
+        list or None: [(coords, probability, coefficients)], coords the X and Z exponents on each qudit
+            of the gate, or None when m is not the mechanism of one noise gate (`_gate_layout`).
+    """
+    layout = _gate_layout(model, m)
+    if layout is None:
+        return None
+    d = model.dimension
+    qudits, coord_of_row, probes = layout
+    table = model.table(m)
+    out = []
+    if table is not None:
+        for coeffs, p in zip(table.coefficients.tolist(), table.probabilities.tolist()):
+            c = tuple(int(x) % d for x in coeffs)
+            if len(c) != 2 * len(qudits) or list(coord_of_row) != list(range(2 * len(qudits))):
+                return None
+            out.append((c, float(p), c))
+        return out
+    probes = sorted(probes)
+    p_each = float(model.probability[m]) / d ** len(probes)
+    keyed = []
+    for values in itertools.product(range(d), repeat=len(probes)):
+        if not any(values):
+            continue
+        coords = [0] * (2 * len(qudits))
+        for k, a in zip(probes, values):
+            coords[k] = a
+        key = tuple(_pauli_order_key(coords[2 * i], coords[2 * i + 1]) for i in range(len(qudits)))
+        keyed.append((key, (tuple(coords), p_each, tuple(coords[k] for k in coord_of_row))))
+    keyed.sort(key=lambda item: item[0])
+    return [item for _, item in keyed]
+
+
 def _first_pauli(c: tuple, coord_of_row: list, n_qudits: int, probes=None) -> tuple:
     """
     The first Pauli, in the order of `_pauli_order_key` with qudit 0 first, whose coefficients on the rows are c.
@@ -1348,7 +1392,7 @@ def _attach_absorbed(form: LineForm, model, circuit) -> None:
 def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = False,
                               approximate_disjoint_errors: bool = False, max_lines: int = DEFAULT_MAX_LINES,
                               detector_coordinates=None, format: str = "stim", require_canonical: bool = False,
-                              provenance: bool = False) -> str:
+                              provenance: bool = False, stim_info=None) -> str:
     """
     xtim's `detector_error_model_text` at every prime q: Stim's DEM text at q = 2, sdim's at q > 2.
 
@@ -1377,10 +1421,19 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
     set of its lines has sdim's law. With it, `require_canonical=True` refuses a circuit that is not
     in canonical single-stage form, and `provenance=True` appends xtim's `# provenance` comments.
     Neither option is taken with `format="stim"`, and `erasure` and an explicit cutoff are refused
-    on an extended file, as in xtim.
+    on an extended file, as in xtim. The source may also be Stim text, read with `from_stim`, as
+    xtim's `Circuit(text).detector_error_model_text` reads it. Its `StimInfo`, or `stim_info` for a
+    circuit that `from_stim` made, lets the provenance name the flip of a noisy measurement as xtim
+    does (`M rec<k> flip`).
 
     See `pattern_lines` and `erasure_lines` for the other arguments.
     """
+    if isinstance(source, str):
+        from .stim_io import from_stim
+
+        source, info = from_stim(source, return_info=True)
+        if stim_info is None:
+            stim_info = info
     if not isinstance(erasure, bool):
         raise ValueError(f"erasure must be a bool, not {erasure!r}")
     if format not in ("stim", "xdem"):
@@ -1394,7 +1447,7 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
         if not isinstance(source, Circuit):
             raise ValueError('format="xdem" writes the file of a circuit: pass the Circuit')
         xdem, prov = xdem_from_circuit(source, require_canonical=require_canonical, provenance=provenance,
-                                       approximate_disjoint_errors=approximate_disjoint_errors)
+                                       approximate_disjoint_errors=approximate_disjoint_errors, stim_info=stim_info)
         if xdem is not None:
             if erasure:
                 raise ValueError('erasure=True is not an option of an extended xdem file (an xdem line is a fault)')

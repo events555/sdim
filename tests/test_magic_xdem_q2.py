@@ -10,6 +10,7 @@ runs live against xtim.
 from __future__ import annotations
 
 import json
+import math
 import random
 from pathlib import Path
 
@@ -42,6 +43,14 @@ def canonical(offset, coins) -> tuple:
     """A law as (offset reduced modulo the coins, RREF basis), with lowest-bit pivots."""
     basis = mx._rref_bits([_int(c) for c in coins])
     return mx._reduce_into({c & -c: c for c in basis}, _int(offset)), basis
+
+
+def _provenance():
+    path = TESTDATA / "xdem_provenance.json"
+    return json.loads(path.read_text())["files"] if path.exists() else {}
+
+
+PROVENANCE = _provenance()
 
 
 def _reader_cases():
@@ -169,9 +178,8 @@ def test_tagged_dem_texts_read_as_stims_lines():
 
 def test_read_provenance_is_xtims():
     """On xtim's files with provenance=True, read_provenance gives xtim's dicts, and the files read as without it."""
-    path = TESTDATA / "xdem_provenance.json"
-    files = json.loads(path.read_text())["files"] if path.exists() else {}
-    assert files
+    files = {name: case for name, case in PROVENANCE.items() if "provenance" in case}
+    assert len(files) == 3
     for name, case in files.items():
         want = {k: [dict(loc, qubits=tuple(loc["qubits"])) for loc in v] for k, v in case["provenance"]}
         assert mx.read_provenance(case["text"]) == want, name
@@ -413,6 +421,74 @@ def test_writer_options_and_refusals():
     assert set(k for k in prov if k is not None) == set(range(model.num_lines))
     clifford = from_stim("R 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]\n")
     assert magic.detector_error_model_text(clifford, format="xdem") == magic.detector_error_model_text(clifford)
+
+
+def _location(loc) -> tuple:
+    """A provenance location without the names and lines of the instruction, which follow each tool's circuit."""
+    return loc["kind"], tuple(loc["qubits"]), loc["pauli"], loc["record"], round(loc["p"], 15)
+
+
+def _grouping(prov) -> tuple:
+    """(the lines as sorted tuples of locations, sorted; the none list, sorted)."""
+    lines = sorted(tuple(sorted(_location(loc) for loc in v)) for k, v in prov.items() if k is not None)
+    return lines, sorted(_location(loc) for loc in prov.get(None, []))
+
+
+@pytest.mark.parametrize("name", sorted(name for name in PROVENANCE if name != "rm15rep"))
+def test_provenance_is_xtims(name):
+    """
+    sdim's provenance of each stored circuit against xtim's, location by location: the kind, the
+    qubits, the Pauli word, the record of a readout flip and the probability (the names and lines
+    of the instructions are each tool's). Each Pauli of each channel is listed once with its own
+    probability, absorbed ones on the none list, and the flip of a noisy measurement as
+    `M rec<k> flip`. The lines group the same locations and the none lists are equal, except on two
+    circuits. On ex422_obs, from_stim writes a Y_ERROR as an X flip between P_INV and P, so its
+    location reads X. On cultivation_d3_faithful, sdim leaves out one more line with no target and
+    no rotation, whose axes no later line rotates: its 3 locations are on sdim's none list.
+    """
+    from sdim import magic
+
+    if not _writer_available():
+        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
+    case = PROVENANCE[name]
+    ours = mx.read_provenance(magic.detector_error_model_text(case["circuit"], format="xdem", provenance=True))
+    theirs = mx.read_provenance(case["text"])
+    if name == "ex422_obs":
+        for loc in theirs[2]:
+            assert loc["instruction"] == "Y_ERROR"
+            loc["pauli"] = "X"
+    lines, none = _grouping(ours)
+    want_lines, want_none = _grouping(theirs)
+    if name == "cultivation_d3_faithful":
+        assert sorted(x for line in lines for x in line) + none == sorted(x for line in want_lines for x in line) + \
+            want_none or sorted([x for line in lines for x in line] + none) == \
+            sorted([x for line in want_lines for x in line] + want_none)
+        assert len(none) == len(want_none) + 3 and set(want_none) <= set(none)
+        return
+    assert (lines, none) == (want_lines, want_none)
+
+
+@pytest.mark.parametrize("name", sorted(name for name in PROVENANCE if name != "rm15rep"))
+def test_none_list_is_the_absorbed_header(name):
+    """
+    The header's `# xdem absorbed faults=N mass=p` counts the alternatives the file leaves out, and
+    these are the none list of the provenance (no alternative of these circuits is a product of
+    several lines). On the circuit with every kind of channel, the header is xtim's.
+    """
+    from sdim import magic
+
+    if not _writer_available():
+        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
+    text = magic.detector_error_model_text(PROVENANCE[name]["circuit"], format="xdem", provenance=True)
+    model = mx.read_xdem(text)
+    if not model.extended:   # a plain file, as xtim writes it: no header and no provenance
+        assert "# provenance" not in text and not PROVENANCE[name]["text"].startswith("xdem")
+        return
+    none = mx.read_provenance(text).get(None, [])
+    assert model.absorbed[0] == len(none)
+    assert model.absorbed[1] == pytest.approx(math.fsum(loc["p"] for loc in none), rel=1e-12)
+    if name == "mixed_channels":
+        assert model.absorbed == mx.read_xdem(PROVENANCE[name]["text"]).absorbed
 
 
 def test_live_xtim_reads_sdims_files():

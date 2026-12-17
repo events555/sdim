@@ -1334,7 +1334,8 @@ on the axes of the later gates. An exponent $E_g = 2$ is folded into the targets
 $$\text{visible}(i, j) \iff \sum_{a \in S}\mathrm{img}_a \ne 0, \qquad S = \big(\tau^s_i \wedge \mathrm{odd}_j\big) \oplus \big(\tau^s_j \wedge \mathrm{odd}_i\big). \tag{23.5}$$
 
 This is xtim's rule (its `LineAccumulator::merge`).
-5. `tc` is the number of lines whose faults lie before $t_c$, and the comment `# xdem absorbed faults=N mass=p` reports section 21.10.
+5. Silent lines: a line with no target and no rotation, whose axes of the field `x` no later line rotates, is left out. Its `x` could only change the sign of a later rotation of those axes, and there is none.
+6. `tc` is the number of lines whose faults lie before $t_c$. The comment `# xdem absorbed faults=N mass=p` counts the channel alternatives that the file leaves out and sums their probabilities: each Pauli of a channel whose vector $(f, \tau^s)$ is zero, each Pauli of a noise gate that the model has no mechanism for (section 5.3), and each Pauli of a silent line.
 
 **Proposition 23.1.** For every set of fired lines, the law of the file (23.3) equals the law of section 19 for the faults of those lines.
 
@@ -1346,11 +1347,13 @@ This is xtim's rule (its `LineAccumulator::merge`).
 
 (c) Merging keeps the law, for lines that rotate only the axes they shift. The lines of this writer do: by (23.4) $E_g \ne 0$ needs $\tau_g$ odd, and for a fault before gate $g$ the strict shift agrees with $\tau_g$ (part (b)). Joining a fault to an open line moves it, in the file, before the lines that were created after that line. Moving line $j$ before line $i$ changes (23.3) only on the axes of $S$ of (23.5): there one of the two exponents changes sign, so $\eta_a$ changes by 2, which adds $\mathrm{img}_a$ to the offset of (19.12) and changes nothing else. The total change is $\sum_{a\in S}\mathrm{img}_a$, which is 0 when the swap is invisible. A line is closed before any visible swap could be needed, so every move made by a join is through invisible swaps. Two faults that fire together on one line cancel. Their product on the line is the identity, and the XOR rule is the law of two independent faults on one line.
 
+(d) Leaving out a silent line keeps the law. Its $f$ and its exponents are zero, so in (23.3) it only flips the sign $(-1)^{\tau_{<j}(a)}$ of the lines $j$ after it on the axes $a$ of its field `x`, and none of these lines has $E_{ja} \ne 0$.
+
 Together, the composite of the fired lines in file order has the totals $(F, T)$ of their faults and the same law. $\square$
 
 At $q = 2$ the file has every quantity of section 19.10. Two writers can choose different sign functions, different pivots, and different orders of the lines of one instant, and give files with the same law (section 19.10). So we compare files by their laws, not by their bytes.
 
-The writer also leaves out the channel alternatives that change no law (section 5.3), which the comment `# xdem absorbed` counts. xtim writes some of them as lines. So sdim's file of a circuit can have fewer lines than xtim's, with the same law, and the tests compare the full laws of the two files over every subset of their lines.
+The absorbed count of step 6 is that of the file, and it can differ from `absorbed_faults(circuit)` of section 21.10, which counts the alternatives with zero $(F, T)$. An alternative with $F = 0$ and $T = 0$ and a non-zero strict shift goes on a line with a field `x`, unless that line is silent. xtim's rule for silent lines reads its own axes, one per Pauli, so on a few circuits the two files place a handful of such alternatives differently. On xtim's example `cultivation_d3_faithful`, xtim writes 471 lines and 465 absorbed alternatives, and sdim writes 470 lines and 468, the 3 extra ones from one more silent line. Every other example and the circuit `mixed_channels` give the same lines and the same absorbed alternatives. The two files have the same law in every case the tests hold: over every subset of lines for the small files, and by sampling for the large one.
 
 #### 23.3 From a file to sdim's model
 
@@ -1377,7 +1380,7 @@ With `provenance=True` the writer (`detector_error_model_text(circuit, format="x
 # provenance none: <loc> | ...
 ```
 
-that name, per line, the channel alternatives whose own line key it carries, and the alternatives that no single line carries (the absorbed ones, and those whose effect is a product of several lines). A location is `<gate> <qubits> <pauli> @<instruction>#<step> p=<p>`, with the sdim instruction index in place of xtim's source line, step 0, and sdim's name of the alternative (`X0`, `X0Z1`) in place of xtim's Pauli word. Readers skip comments, so the law does not change. `read_provenance(text)` parses the block into `{line id: [location], None: [location]}` with xtim's keys: `kind`, `instruction`, `qubits`, `pauli`, `record`, `source_line`, `step` and `p`. On xtim's own files it gives xtim's dicts (`test_read_provenance_is_xtims`).
+that name, per line, the channel alternatives whose own line key it carries, and the alternatives that no single line carries (the absorbed ones of step 6 of section 23.2, and those whose effect is a product of several lines). Each Pauli of each channel is listed once with its own probability, as xtim lists them: two Paulis that differ only on a row left out as a gauge shift are listed apart. A location is `<gate> <qubits> <pauli> @<instruction>#<step> p=<p>`. The gate is sdim's op: `N1[d]`, `N1[f]` and `N1[p]` for the depolarizing, flip and phase channels on one qudit, `N1` for a Pauli table on one qudit, and `N2` for a channel on two qudits. The qubits are sdim's, the Pauli is xtim's word over the gate's qubits (`ZI`, `XZ`), the instruction is the index of the op in sdim's circuit, and the step is 0. The flip of a noisy measurement is xtim's `M rec<k> flip`, with k the record, when the writer is given Stim text or the `StimInfo` of `from_stim` (`stim_info=`). `from_stim` writes a `Y_ERROR` as an X flip between `P_INV` and `P`, so its location reads `X` where xtim's reads `Y`. Readers skip comments, so the law does not change. `read_provenance(text)` parses the block into `{line id: [location], None: [location]}` with xtim's keys: `kind`, `instruction`, `qubits`, `pauli`, `record`, `source_line`, `step` and `p`. On xtim's own files it gives xtim's dicts (`test_read_provenance_is_xtims`). The tests compare sdim's provenance with xtim's on 9 circuits, location by location (`test_provenance_is_xtims`), and the none list with the header (`test_none_list_is_the_absorbed_header`).
 
 #### 23.5 Loading a file and sampling it
 

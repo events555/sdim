@@ -14,7 +14,8 @@ detectors then the observables, written as hex integers (bit j is readout column
 
 xdem_reader.json holds xtim's verdict on the texts of READER_CASES: its refusal text, or for a text it
 reads, its numbers of detectors, observables and lines, and the law of each line and of all lines.
-xdem_provenance.json holds xtim's files of three examples with provenance=True and its read_provenance of each.
+xdem_provenance.json holds, for the circuits of PROVENANCE and MIXED_CHANNELS, xtim's file with
+provenance=True, and for three of them xtim's read_provenance of it.
 """
 import json
 import random
@@ -79,6 +80,15 @@ READER_CASES = [
 ]
 
 
+# The circuits whose provenance is stored: examples without FEEDBACK, and a circuit with every kind of channel:
+# a depolarizing channel and a DEPOLARIZE2 whose alternatives differ on a gauge row, a Pauli channel with an
+# absorbed row, and a noisy measurement (a readout flip).
+PROVENANCE = ["ccz_toy", "ccz_toy_obs", "ch_cultivation", "cultivation_d3_faithful", "cultivation_d3_rate", "ex422_obs",
+              "rm15rep", "tdag_cycle", "toy2obs"]
+MIXED_CHANNELS = ("RX 0\nR 1\nT 0\nDEPOLARIZE1(0.1) 0\nPAULI_CHANNEL_1(0.1, 0.05, 0.03) 1\nDEPOLARIZE2(0.05) 0 1\n"
+                  "T_DAG 0\nCX 0 1\nCX 0 1\nMX(0.05) 0\nM 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n")
+
+
 def _hex(bits) -> str:
     return hex(sum(1 << j for j, b in enumerate(np.asarray(bits, dtype=int).ravel().tolist()) if b))
 
@@ -127,12 +137,14 @@ def main(xtim_root):
     (Path(__file__).parent / "xdem_reader.json").write_text(json.dumps({"xtim": xtim.__version__, "cases": cases},
                                                                        indent=1) + "\n")
     prov = {}
-    for name in ["ex422_obs", "toy2obs", "rm15rep"]:
-        circuit = (Path(xtim_root) / "examples" / "xdem" / f"{name}.stim").read_text()
+    circuits = {name: (Path(xtim_root) / "examples" / "xdem" / f"{name}.stim").read_text() for name in PROVENANCE}
+    circuits["mixed_channels"] = MIXED_CHANNELS
+    for name, circuit in circuits.items():
         text = xtim.Circuit(circuit).detector_error_model_text(format="xdem", provenance=True)
         got = read_provenance(text)
-        prov[name] = {"text": text, "provenance": [[k, [dict(loc, qubits=list(loc["qubits"])) for loc in v]]
-                                                    for k, v in got.items()]}
+        prov[name] = {"circuit": circuit, "text": text}
+        if name in ("ex422_obs", "toy2obs", "rm15rep"):   # xtim's own reading, for read_provenance
+            prov[name]["provenance"] = [[k, [dict(loc, qubits=list(loc["qubits"])) for loc in v]] for k, v in got.items()]
     (Path(__file__).parent / "xdem_provenance.json").write_text(json.dumps({"xtim": xtim.__version__,
                                                                             "files": prov}) + "\n")
     print("wrote", len(names), "files,", len(cases), "reader cases and", len(prov), "provenance texts")

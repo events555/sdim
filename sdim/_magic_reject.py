@@ -101,10 +101,12 @@ def absorbed_from_faults(analysis, faults) -> tuple:
 
 def absorbed_faults(circuit: Circuit) -> tuple:
     """
-    The absorbed faults of a noisy circuit: (N, mass), xtim's `# xdem absorbed faults=N mass=p`.
+    The absorbed faults of a noisy circuit: (N, mass), the alternatives that change no law.
 
     N is the number of channel alternatives that change no law (no detector, observable or axis
-    sees them, alone or with other faults), and mass the sum of their probabilities. `sdim.magic`
+    sees them, alone or with other faults), and mass the sum of their probabilities. The header
+    `# xdem absorbed` of an xdem file counts the alternatives that the file leaves out, which can
+    differ by the few with a non-zero strict shift (section 23.2 of `MAGIC.md`). `sdim.magic`
     leaves them out of its model (section 5.3 of `MAGIC.md`), which is exact. The report says how
     much probability left with them: to first order the probability that no line of the model
     fires is the probability that no circuit fault fires times exp(mass). The mass is a sum, not

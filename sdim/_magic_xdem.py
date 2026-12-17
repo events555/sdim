@@ -12,6 +12,8 @@ a uniform law on a coset.
 
 from __future__ import annotations
 
+import itertools
+import math
 import re
 from array import array
 from dataclasses import dataclass, field
@@ -1487,7 +1489,7 @@ def _visible(tau_i: frozenset, odd_i: frozenset, tau_j: frozenset, odd_j: frozen
 
 
 def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: bool = False,
-                      approximate_disjoint_errors: bool = False) -> tuple:
+                      approximate_disjoint_errors: bool = False, stim_info=None) -> tuple:
     """
     The xdem file of a noisy circuit at q = 2 (section 23.2 of `MAGIC.md`): (XdemModel, provenance or None).
 
@@ -1503,15 +1505,19 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
         circuit (Circuit): A noisy circuit at q = 2.
         require_canonical (bool): Refuse a circuit that is not in the canonical form of
             `canonical_report`, when the output is extended.
-        provenance (bool): Also return, per line, the channel alternatives it carries.
+        provenance (bool): Also return, per line, the channel alternatives it carries: each Pauli of
+            each channel once, with its own probability, as xtim lists them.
         approximate_disjoint_errors (bool): Write a channel with no exact split as first-order lines.
+        stim_info (StimInfo or None): What `from_stim(..., return_info=True)` returned for the circuit.
+            With it, the provenance names the flip of a noisy measurement, which `from_stim` puts on
+            its ancilla, as xtim does: `M rec<k> flip` for record k.
 
     Raises:
         ValueError: At q > 2 (the qxdem text of `MagicDetectorErrorModel` is the exact file there), for
             a non-canonical circuit with `require_canonical`, and as `operator_model` raises.
     """
     from . import magic
-    from ._magic_lines import _add, _key, _rref, first_order_lines, solve_channel
+    from ._magic_lines import _add, _key, _rref, alternatives, channel_paulis, first_order_lines, solve_channel
     from .dem import line_probability
 
     if int(circuit.dimension) != 2:
@@ -1530,7 +1536,7 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
     # The lines of each mechanism on the vectors (f, strict tau): targets 0 .. n_real - 1, then axes.
     raw = []      # (time, p, f frozenset, tau frozenset, mechanism)
     approximate = False
-    alt_vectors = {}   # mechanism -> [(name, probability, vector key)] for the provenance
+    alt_vectors = {}   # mechanism -> [(Pauli word, probability, vector (f, strict tau))]
     for m in range(model.num_mechanisms):
         gate = int(model.source_gate[int(model.source_ptr[m])])
         time = int(model.noise_instruction[gate])
@@ -1542,6 +1548,22 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
                 if y % 2:
                     v[n_real + g] = 1
             vecs.append(v)
+        # every Pauli of the channel with its vector (f, strict tau): the header and the provenance
+        found = []
+        paulis = channel_paulis(model, m)
+        if paulis is not None:
+            for coords, p_pauli, coeffs in paulis:
+                v = {}
+                for row, c in zip(vecs, coeffs):
+                    _add(v, row, int(c), 2)
+                found.append((_pauli_word(coords), p_pauli, frozenset(v)))
+        else:
+            for alt in alternatives(model, m):
+                v = {}
+                for row, c in zip(vecs, alt.coefficients):
+                    _add(v, row, int(c), 2)
+                found.append((alt.name, alt.probability, frozenset(v)))
+        alt_vectors[m] = found
         table = model.table(m)
         if table is None:
             basis = _rref([v for v in vecs if v], 2)
@@ -1575,16 +1597,6 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
             f = frozenset(t for t in v if t < n_real)
             tau = frozenset(t - n_real for t in v if t >= n_real)
             raw.append((time, pl / 2, f, tau, m))
-        if provenance:
-            from ._magic_lines import alternatives as _alternatives
-
-            found = []
-            for alt in _alternatives(model, m):
-                v = {}
-                for row, c in zip(vecs, alt.coefficients):
-                    _add(v, row, int(c), 2)
-                found.append((alt.name, alt.probability, frozenset(v)))
-            alt_vectors[m] = found
     if not any(tau for _, _, _, tau, _ in raw):
         return None, None
     if require_canonical:
@@ -1625,21 +1637,56 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
             o_tau, o_odd = lines[j][2], frozenset(lines[j][3]) | frozenset(lines[j][4])
             if _visible(o_tau, o_odd, tau, odd, img_bits):
                 del open_line[other_key]
+    # A line with no target and no rotation, whose x axes no later line rotates, changes no law (its x only
+    # flips the sign of later rotations of those axes). xtim leaves its faults out as absorbed, and so do we.
+    rotated_after: set = set()
+    keep = [True] * len(lines)
+    for i in range(len(lines) - 1, -1, -1):
+        _, f, tau, rot, late, _, _ = lines[i]
+        if not f and not rot and not late and not (set(tau) & rotated_after):
+            keep[i] = False
+        rotated_after |= set(rot) | set(late)
+    silent = {member for line, k in zip(lines, keep) if not k for member in line[6]}
+    lines = [line for line, k in zip(lines, keep) if k]
     tc = sum(1 for line in lines if not line[5])
     axes = []
     for g in range(n_axes):
         axes.append(XdemAxis(int(om.phase[g]) % 2, frozenset(an.img(g)),
                              frozenset(k for k, y in om.kappa(g).items() if y % 2),
                              frozenset(k for k, y in om.hidden(g).items() if y % 2)))
-    from ._magic_reject import absorbed_faults
+    # Every alternative in time order: (instruction, mechanism or None, name, qudits, word, p, vector). The file
+    # leaves out an alternative whose vector (f, strict tau) is zero, and every alternative of a noise gate that
+    # the model has no mechanism for: these are its absorbed faults, the header's count and mass.
+    entries = []
+    for m in range(model.num_mechanisms):
+        gate = int(model.source_gate[int(model.source_ptr[m])])
+        q0, q1 = (int(x) for x in model.noise_qudits[gate])
+        name = model.source(m).split("@")[0]
+        for word, p_alt, vec in alt_vectors[m]:
+            entries.append((int(model.noise_instruction[gate]), m, name, (q0,) if q1 < 0 else (q0, q1), word, p_alt,
+                            vec))
+    with_mechanism = {int(model.source_gate[int(model.source_ptr[m])]) for m in range(model.num_mechanisms)}
+    missing = [g for g in range(len(model.noise_instruction)) if g not in with_mechanism]
+    if missing:
+        from .dem import _noise_source
 
-    try:
-        absorbed = absorbed_faults(circuit)
-    except ValueError:
-        absorbed = None
+        _, faults = magic._analyze(circuit, True, noise=True)
+        noise = faults[0]
+        row_of = {int(instr): r for r, instr in enumerate(noise.instruction)}
+        for g in missing:
+            r = row_of[int(model.noise_instruction[g])]
+            qudits, paulis = _noise_paulis(noise, r)
+            name = _noise_source(noise.codes[r], noise.channels[r], noise.ir_index[r], noise.q0[r],
+                                 noise.q1[r]).split("@")[0]
+            for coords, p_alt in paulis:
+                entries.append((int(model.noise_instruction[g]), None, name, qudits, _pauli_word(coords), p_alt,
+                                frozenset()))
+    entries = [e for e in entries if e[5] > 0.0]
+    entries.sort(key=lambda e: e[0])
+    left_out = [e[5] for e in entries if not e[6] or (e[1], e[6]) in silent]
     out = XdemModel(nd, int(an.num_observables), int(om.num_gauge), int(om.num_hidden), tc, axes,
                     [XdemLine(p, f, tau, rot, late) for p, f, tau, rot, late, _, _ in lines], extended=True,
-                    absorbed=absorbed)
+                    absorbed=(len(left_out), math.fsum(left_out)))
     out.approximate = approximate
     prov = None
     if provenance:
@@ -1648,19 +1695,82 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
         for i, (*_, members) in enumerate(lines):
             for m, operator in members:
                 where.setdefault((m, operator), i)
-        for m in range(model.num_mechanisms):
-            gate = int(model.source_gate[int(model.source_ptr[m])])
-            q0, q1 = (int(x) for x in model.noise_qudits[gate])
-            qudits = f"{q0}" if q1 < 0 else f"{q0},{q1}"
-            name = model.source(m).split("@")[0]
-            instr = int(model.noise_instruction[gate])
-            for alt, p_alt, vec in alt_vectors.get(m, []):
-                loc = f"{name} {qudits} {alt} @{instr}#0 p={_g17(p_alt)}"
-                i = where.get((m, vec)) if vec else None
-                prov.setdefault(i, []).append(loc)
+        ancilla = getattr(stim_info, "ancilla", None)
+        readout = _readout_flips(circuit, ancilla) if ancilla is not None else {}
+        for instr, m, name, qudits, word, p_alt, vec in entries:
+            if instr in readout and word == "X":
+                loc = f"M rec{readout[instr]} flip @{instr}#0 p={_g17(p_alt)}"
+            else:
+                loc = f"{name} {','.join(map(str, qudits))} {word} @{instr}#0 p={_g17(p_alt)}"
+            i = where.get((m, vec)) if vec and m is not None and (m, vec) not in silent else None
+            prov.setdefault(i, []).append(loc)
         if not prov[None]:
             del prov[None]
     return out, prov
+
+
+def _pauli_word(coords) -> str:
+    """The Pauli word of a qubit Pauli given as (x, z) per qubit: I, X, Y or Z for each, as xtim writes it."""
+    return "".join("IZXY"[2 * (coords[2 * k] & 1) + (coords[2 * k + 1] & 1)] for k in range(len(coords) // 2))
+
+
+def _noise_paulis(noise, r: int) -> tuple:
+    """
+    (qudits, [(coords, probability)]): the Paulis of noise row r of `magic._analyze(..., noise=True)` at q = 2.
+
+    A subgroup row of probability pi on P probes has the 2**P - 1 Paulis of its probes, each with
+    pi / 2**P, in xtim's order. A table row has its rows.
+    """
+    from ._magic_lines import _pauli_order_key
+
+    q0, q1 = int(noise.q0[r]), int(noise.q1[r])
+    qudits = (q0,) if q1 < 0 else (q0, q1)
+    a, b = int(noise.probe_start[r]), int(noise.probe_start[r + 1])
+    where = [2 * qudits.index(int(noise.probe_qudit[k])) + int(noise.probe_kind[k]) for k in range(a, b)]
+
+    def coords(values):
+        c = [0] * (2 * len(qudits))
+        for k, v in zip(where, values):
+            c[k] = int(v) % 2
+        return tuple(c)
+
+    table = noise.tables[r]
+    if table is not None:
+        return qudits, [(coords(c), float(p)) for c, p in zip(table.coefficients.tolist(),
+                                                             table.probabilities.tolist())]
+    p_each = float(noise.pi[r]) / 2 ** len(where)
+    keyed = []
+    for values in itertools.product(range(2), repeat=len(where)):
+        if any(values):
+            c = coords(values)
+            keyed.append((tuple(_pauli_order_key(c[2 * i], c[2 * i + 1]) for i in range(len(qudits))), c))
+    keyed.sort(key=lambda item: item[0])
+    return qudits, [(c, p_each) for _, c in keyed]
+
+
+def _readout_flips(circuit, ancilla: int) -> dict:
+    """
+    {instruction index: record} of the flips of noisy measurements in a circuit of `from_stim`.
+
+    `from_stim` measures with a flip through its ancilla: it resets the ancilla, copies the measured
+    Pauli onto it, puts the flip `N1(f, p)` on it and measures it. A flip on the ancilla whose next
+    operation on the ancilla is that measurement flips the record of the measurement only.
+    """
+    out = {}
+    records = 0
+    pending = None
+    for i, op in enumerate(circuit.operations):
+        touches = ancilla in (op.qudit_index, op.target_index)
+        if op.name == "N1" and op.qudit_index == ancilla and (op.params or {}).get("noise_channel") == "f":
+            pending = i
+            continue
+        if op.name in ("M", "M_X"):
+            if touches and op.name == "M" and pending is not None:
+                out[pending] = records
+            records += 1
+        if touches:
+            pending = None
+    return out
 
 
 def provenance_text(prov: dict) -> str:
