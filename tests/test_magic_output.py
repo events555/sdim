@@ -671,6 +671,31 @@ def test_a_frame_that_reads_a_record_after_a_t_gate():
     assert e.value.code == "RF_NO_FRAME"
 
 
+@pytest.mark.parametrize("d", [3, 5])
+def test_a_t_state_teleported_with_pauli_feedback(d):
+    # Without feedback the output depends on the outcomes. The record-controlled Paulis close the frame.
+    c = _gates(d, 3, [("H", 0), ("T", 0), ("H", 1), ("CNOT", 1, 2), ("CNOT", 0, 1), ("H", 0), ("M", 1), ("M", 0)])
+    verdict, why = output_is_deterministic(c, [2], explain=True)
+    assert not verdict and "Pauli feedback" in why
+    c.add_gate("CNOT_INV", "rec[-2]", 2)
+    c.add_gate("CZ", "rec[-1]", 2)
+    truth, phi = _truth(c, [2])
+    assert truth and output_is_deterministic(c, [2])
+    assert abs(abs(np.vdot(_state_from(output_state(c, [2]), d), phi)) - 1) < 1e-9
+    # A Z fault on the input before the teleportation reaches the output as a Z: F = 0. An X fault before
+    # the T gate leaves |+> unchanged: F = 1.
+    noisy = _gates(d, 3, [("H", 0), ("N1", 0), ("T", 0), ("N1", 0), ("H", 1), ("CNOT", 1, 2), ("CNOT", 0, 1),
+                          ("H", 0), ("M", 1), ("M", 0)])
+    noisy.add_gate("CNOT_INV", "rec[-2]", 2)
+    noisy.add_gate("CZ", "rec[-1]", 2)
+    fid = compile_fidelity(noisy, output=[2], merge=False)
+    for gate, x, z, expected in [(0, 1, 0, 1.0), (1, 0, 1, 0.0), (1, 1, 0, 1.0 / d)]:
+        rows, coefs = _rows_of(fid, gate, x, z)
+        hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows), np.array(coefs))
+        shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp)
+        assert abs(fid.evaluate(shots, 0) - expected) < 1e-12, (gate, x, z)
+
+
 # --------------------------------------------------------------------------------- xtim at q = 2
 XTIM_DATA = Path(__file__).parent / "testdata" / "xtim" / "output_states.json"
 XTIM_EXAMPLES = ["cultivation_d3_faithful", "cultivation_d3_rate", "ch_cultivation"]

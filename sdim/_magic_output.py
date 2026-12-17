@@ -1536,9 +1536,10 @@ def _decide(circuit: Circuit, qudits: list) -> tuple:
     # reduced state of a stabilizer state, and it is mixed when it has fewer than n_O stabilizers.
     lam = rows.lam
     if all((lam * ax.weight) % d == 0 for ax in out.circuit_axes):
-        msg = (f"RF_OUTPUT_NOT_DETERMINISTIC: the output on qudits {rows.output} is a stabilizer state with "
-               f"{len(out.stabilizers)} of {rows.n_o} stabilizers: it is entangled with the rest of the circuit or "
-               "depends on measurement outcomes.")
+        msg = (f"RF_OUTPUT_NOT_DETERMINISTIC: no rotation acts on the output on qudits {rows.output}, so it is the "
+               f"reduced state of a stabilizer state, and only {len(out.stabilizers)} of its {rows.n_o} directions are "
+               "fixed: it is entangled with the rest of the circuit or depends on measurement outcomes (Pauli "
+               "feedback closes such a frame, see extract_frame).")
         return False, msg, out
     # Certificate 3: every axis that acts on the output is its output part times stabilizers of the
     # T-free state, so the rotations are local, and the output is pure exactly when the T-free output is.
