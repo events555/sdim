@@ -108,3 +108,11 @@ def test_runs_as_a_module(circuit_file):
     result = subprocess.run([sys.executable, "-m", "sdim", "detect", "--in", str(circuit_file), "--shots", "3",
                              "--seed", "1"], capture_output=True, check=True)
     assert len(result.stdout.splitlines()) == 3
+
+
+def test_spp_circuits_go_to_sdim_magic(tmp_path):
+    path = tmp_path / "spp.stim"
+    path.write_text("SPP Z0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    assert main(["detect", "--in", str(path), "--shots", "5", "--seed", "1", "--out", str(tmp_path / "o")]) == 0
+    assert main(["analyze_errors", "--in", str(path), "--out", str(tmp_path / "a")]) == 0
+
