@@ -1,6 +1,6 @@
 # sdim.magic against xtim at q = 2
 
-Made by `benchmarks/xtim_compare.py` (sdim 2.0.0 at 0e8e939, native extension; xtim 4.4.0 xtim-engine-19), 5 runs of each tool, alternating, every run pinned to core 3 with `taskset`, on Intel(R) Xeon(R) Processor. Each cell is the median of the warm runs. The ratio is sdim / xtim: above 1, sdim is slower. See the docstring of the script for what each step times. `compile (cold)` is the first compile in a fresh process, numba's on-disk cache and xtim's first allocations included.
+Made by `benchmarks/xtim_compare.py` with sdim 2.0.0 (native extension) and xtim 4.4.0 xtim-engine-19. sdim ran at commit 0e8e939, and a99a63f for cs_ccz x1000, ch x10, ch x100, ch x1000, tpp x10, tpp x100, tpp x1000, spp x10, spp x100, spp x1000. There were 5 runs of each tool, alternating, every run pinned to core 3 with `taskset`, on Intel(R) Xeon(R) Processor. Each cell is the median of the warm runs. The ratio is sdim / xtim: above 1, sdim is slower. See the docstring of the script for what each step times. `compile (cold)` is the first compile in a fresh process, numba's on-disk cache and xtim's first allocations included.
 
 ## memory
 
@@ -187,37 +187,112 @@ Made by `benchmarks/xtim_compare.py` (sdim 2.0.0 at 0e8e939, native extension; x
 | cs_ccz x100 | sample_1e6 | 8.37 s | 14.58 s | 0.57 |
 | cs_ccz x100 | dem | 28.2 ms | 12.0 ms | 2.35 |
 | cs_ccz x100 | compile (cold) | 213.2 ms | 41.1 ms | 5.19 |
+| cs_ccz x1000 | parse | 60.7 ms | 4.6 ms | 13.07 |
+| cs_ccz x1000 | compile | 166.0 ms | 9.52 s | 0.02 |
+| cs_ccz x1000 | sample_1e5 | 38.15 s | 128.51 s | 0.30 |
+| cs_ccz x1000 | sample_1e6 | skipped | skipped | - |
+| cs_ccz x1000 | dem | 207.4 ms | 320.4 ms | 0.65 |
+| cs_ccz x1000 | compile (cold) | 332.4 ms | 23.06 s | 0.01 |
+| ch x10 | parse | 0.6 ms | 0.1 ms | 11.06 |
+| ch x10 | compile | 2.0 ms | 1.0 ms | 1.94 |
+| ch x10 | sample_1e5 | 28.5 ms | 7.1 ms | 4.02 |
+| ch x10 | sample_1e6 | 275.2 ms | 65.5 ms | 4.20 |
+| ch x10 | dem | 2.5 ms | 1.0 ms | 2.52 |
+| ch x10 | compile (cold) | 141.8 ms | 3.4 ms | 41.63 |
+| ch x100 | parse | 4.9 ms | 0.4 ms | 12.32 |
+| ch x100 | compile | 6.7 ms | 25.8 ms | 0.26 |
+| ch x100 | sample_1e5 | 151.4 ms | 951.5 ms | 0.16 |
+| ch x100 | sample_1e6 | 1.52 s | 97.06 s | 0.02 |
+| ch x100 | dem | 8.8 ms | 8.8 ms | 1.00 |
+| ch x100 | compile (cold) | 148.1 ms | 28.9 ms | 5.12 |
+| ch x1000 | parse | 65.2 ms | 4.3 ms | 15.31 |
+| ch x1000 | compile | 56.0 ms | 6.68 s | 0.01 |
+| ch x1000 | sample_1e5 | 1.09 s | 3.22 s | 0.34 |
+| ch x1000 | sample_1e6 | skipped | skipped | - |
+| ch x1000 | dem | 70.1 ms | 633.6 ms | 0.11 |
+| ch x1000 | compile (cold) | 206.7 ms | 6.99 s | 0.03 |
+| tpp x10 | parse | 0.6 ms | 0.1 ms | 7.39 |
+| tpp x10 | compile | 2.1 ms | 1.0 ms | 2.14 |
+| tpp x10 | sample_1e5 | 17.3 ms | 4.8 ms | 3.59 |
+| tpp x10 | sample_1e6 | 167.6 ms | 47.9 ms | 3.50 |
+| tpp x10 | dem | 2.5 ms | 0.6 ms | 4.01 |
+| tpp x10 | compile (cold) | 141.1 ms | 3.6 ms | 38.88 |
+| tpp x100 | parse | 4.7 ms | 0.7 ms | 7.16 |
+| tpp x100 | compile | 7.9 ms | 7.0 ms | 1.12 |
+| tpp x100 | sample_1e5 | 74.0 ms | 1.14 s | 0.07 |
+| tpp x100 | sample_1e6 | 740.1 ms | 112.43 s | 0.01 |
+| tpp x100 | dem | 9.0 ms | 4.3 ms | 2.10 |
+| tpp x100 | compile (cold) | 150.4 ms | 12.2 ms | 12.36 |
+| tpp x1000 | parse | 49.3 ms | 6.7 ms | 7.31 |
+| tpp x1000 | compile | 76.7 ms | 104.8 ms | 0.73 |
+| tpp x1000 | sample_1e5 | 751.8 ms | 1.44 s | 0.52 |
+| tpp x1000 | sample_1e6 | skipped | skipped | - |
+| tpp x1000 | dem | 87.8 ms | 58.5 ms | 1.50 |
+| tpp x1000 | compile (cold) | 234.6 ms | 454.6 ms | 0.52 |
+| spp x10 | parse | 0.6 ms | 0.1 ms | 11.44 |
+| spp x10 | compile | 1.4 ms | 0.5 ms | 2.99 |
+| spp x10 | sample_1e5 | 5.2 ms | 2.6 ms | 2.01 |
+| spp x10 | sample_1e6 | 44.8 ms | 24.8 ms | 1.81 |
+| spp x10 | dem | 1.7 ms | 0.4 ms | 4.68 |
+| spp x10 | compile (cold) | 140.9 ms | 2.9 ms | 48.05 |
+| spp x100 | parse | 5.7 ms | 0.5 ms | 12.09 |
+| spp x100 | compile | 4.5 ms | 1.9 ms | 2.37 |
+| spp x100 | sample_1e5 | 27.9 ms | 11.3 ms | 2.48 |
+| spp x100 | sample_1e6 | 276.5 ms | 107.7 ms | 2.57 |
+| spp x100 | dem | 5.1 ms | 2.5 ms | 2.04 |
+| spp x100 | compile (cold) | 148.7 ms | 4.9 ms | 30.42 |
+| spp x1000 | parse | 68.8 ms | 5.8 ms | 11.93 |
+| spp x1000 | compile | 35.4 ms | 16.6 ms | 2.13 |
+| spp x1000 | sample_1e5 | 274.5 ms | 101.5 ms | 2.70 |
+| spp x1000 | sample_1e6 | skipped | skipped | - |
+| spp x1000 | dem | 38.8 ms | 25.0 ms | 1.55 |
+| spp x1000 | compile (cold) | 183.6 ms | 23.6 ms | 7.79 |
 
 ## Where the time goes
 
 Where sdim is slower:
 
-1. `parse` (6 to 14 times xtim). `sdim.stim_io.from_stim` is Python. It reads each Stim line and calls
+1. `parse` (6 to 15 times xtim). `sdim.stim_io.from_stim` is Python. It reads each Stim line and calls
    `Circuit.add_gate` once per gate instance: 8,896 calls for the d = 7, 10-round memory, about half
    of the 12.7 ms. xtim parses in C++. One `add_gate` call per Stim line with lists of targets
    would remove most of the calls.
-2. `compile (cold)` (2 to 47 times). The first `sdim.magic` call in a process imports numba and
-   llvmlite and loads the cached kernels, about 150 ms. xtim's extension is compiled ahead of time.
-   The warm `compile` is 0.4 to 2.4 times xtim, and sdim is faster from d = 5 with 5 rounds up.
+2. `compile (cold)` (2 to 48 times on the small circuits). The first `sdim.magic` call in a process
+   imports numba and llvmlite and loads the cached kernels, about 150 ms. xtim's extension is
+   compiled ahead of time. The warm `compile` is 0.3 to 3 times xtim on circuits up to 100 copies,
+   and sdim is faster from d = 5 with 5 rounds up and on every circuit with 1000 copies.
 3. `sample` on small circuits (1.5 to 4 times). A shot runs the walk of `sdim.dem`'s sampler and,
    when a fired fault rotates an axis, the rotation terms of the chain form (terms per chain, binary
    searches, coin draws). sdim writes one byte per detector, xtim one bit. Without rotations the walk
    alone is close to xtim: on `cs_ccz x10` with its CS and CCZ gates removed, `sdim.magic` takes
    4.4 ms, `sdim.dem` 2.5 ms and xtim 2.5 ms per 10^5 shots. With them, sdim takes 75 ms and xtim
    5.7 ms.
-4. `sample` on `cs_ccz x10` (8 to 11 times) is the rotation path at q = 2: about 1.1 us per
-   rotating fault per shot, against about 0.08 us in xtim's twirl sampler. The q = 2 path also grows
-   faster than linear with the number of odd terms in a shot: `_rotate_qubit` in `sdim/dem.py` hands
-   all the odd terms of a shot to `_odd_term_flips`, three eliminations on one matrix. From 300 to
-   1000 copies the cost per shot goes from 37 to 382 us at q = 2, while the same circuits at q = 3 go
-   from 12.5 to 54 us. Splitting the odd terms into groups that share gauge columns before the
-   elimination, as `ExactCorrector` does, would make it linear.
-5. `dem` (1 to 7 times). Python string building in `MagicDetectorErrorModel._text` (one f-string
+4. `sample` on `cs_ccz x10`, `ch x10` and `tpp x10` (3.5 to 11 times) is the rotation path at q = 2:
+   about 1.1 us per rotating fault per shot, against about 0.08 us in xtim's twirl sampler. The q = 2
+   path also grows faster than linear with the number of odd terms in a shot: `_rotate_qubit` in
+   `sdim/dem.py` hands all the odd terms of a shot to `_odd_term_flips`, three eliminations on one
+   matrix. From 300 to 1000 copies of `cs_ccz` the cost per shot goes from 37 to 382 us at q = 2,
+   while the same circuits at q = 3 go from 12.5 to 54 us. Splitting the odd terms into groups that
+   share gauge columns before the elimination, as `ExactCorrector` does, would make it linear.
+5. `sample` on the SPP circuits (1.8 to 2.7 times), which have no rotation at all. `MagicSampler`
+   passes its axes to `sdim.dem._draw_blocks` even when no axis is live, so every shot runs the numba
+   kernel `_sample_chunks_magic` and never the native walk of `sdim.dem`. On `spp x1000` the native
+   walk takes 141 ms per 10^5 shots on the same arrays, against 287 ms for the magic kernel (xtim:
+   102 ms). It draws other rows from the same seed, so switching to it would change seeded samples.
+6. `dem` (1 to 7 times). Python string building in `MagicDetectorErrorModel._text` (one f-string
    per entry), one name per mechanism (`MagicModel.source`), and `_Sweep` making `CircuitInstruction`
    objects from the operation store. xtim writes the text in C++.
 
-Where sdim is faster: sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.22, d = 7 with
-10 rounds: 0.04 to 0.06) and `cs_ccz x100` (0.5 to 0.6). xtim's twirl sampler costs more per shot
-than linear in the size of the circuit. Per shot on the tiled CS and CCZ circuit at 10, 30, 100,
-300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us, and sdim 0.76, 2.05, 8.65, 37 and
-382 us (10^4 shots, one core).
+Where sdim is faster:
+
+1. Sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.22, d = 7 with 10 rounds: 0.04 to
+   0.06) and the circuits with 100 or 1000 copies of CS and CCZ, CH or TPP (0.07 to 0.57). xtim's
+   twirl sampler costs more per shot than linear in the size of the circuit. Per shot on the tiled CS
+   and CCZ circuit at 10, 30, 100, 300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us,
+   and sdim 0.76, 2.05, 8.65, 37 and 382 us (10^4 shots, one core).
+2. `sample_1e6` on `ch x100` and `tpp x100` (0.02 and 0.01). xtim's cost per shot grows with the
+   number of shots one sampler has drawn on these circuits: on `ch x100`, successive calls of 10^5
+   shots take 1.0, 3.4, 7.4 and 6.5 s, while the process grows by about 35 MB per call (the returned
+   arrays are 2.5 MB). A fresh sampler is back at 1.0 s. `sample(10**6)` takes 97 to 112 s, against
+   10 times the 10^5 time on the other circuits. sdim's cost per shot does not change between calls.
+3. `compile` and `dem` with 1000 copies of CS and CCZ or CH: xtim compiles `cs_ccz x1000` in 9.5 s and
+   `ch x1000` in 6.7 s, sdim in 0.17 and 0.06 s.

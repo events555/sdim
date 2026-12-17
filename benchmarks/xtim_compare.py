@@ -241,9 +241,10 @@ def main() -> None:
         raw = json.loads(pathlib.Path(args.from_json).read_text("utf-8"))
         kinds = {name: kind for kind, name, _ in cases(False)} | {name: kind for kind, name, _ in cases(True)}
         rows = [(kinds.get(name, "xtim"), name, _medians(results)) for name, results in raw.items()]
-        write_table(rows, len(next(iter(raw.values()))["sdim"]), args)
+        heads = {name: results.get("head") for name, results in raw.items()}
+        write_table(rows, len(next(iter(raw.values()))["sdim"]), args, heads)
         return
-    rows, raw = [], {}
+    rows, raw, head = [], {}, _head()
     with tempfile.TemporaryDirectory() as folder:
         for index, (kind, name, text) in enumerate(cases(args.quick)):
             if args.only is not None and name not in args.only:
@@ -255,7 +256,7 @@ def main() -> None:
                 for tool in ("sdim", "xtim"):               # A B A B ...
                     results[tool].append(run(tool, path, 1000 * index + repeat, args.core, args.timeout,
                                              SKIPPED.get(name, ())))
-            raw[name] = results
+            raw[name] = dict(results, head=head)
             medians = _medians(results)
             rows.append((kind, name, medians))
             print(name, json.dumps(medians), flush=True)
@@ -285,42 +286,70 @@ NOTES = """
 
 Where sdim is slower:
 
-1. `parse` (6 to 14 times xtim). `sdim.stim_io.from_stim` is Python. It reads each Stim line and calls
+1. `parse` (6 to 15 times xtim). `sdim.stim_io.from_stim` is Python. It reads each Stim line and calls
    `Circuit.add_gate` once per gate instance: 8,896 calls for the d = 7, 10-round memory, about half
    of the 12.7 ms. xtim parses in C++. One `add_gate` call per Stim line with lists of targets
    would remove most of the calls.
-2. `compile (cold)` (2 to 47 times). The first `sdim.magic` call in a process imports numba and
-   llvmlite and loads the cached kernels, about 150 ms. xtim's extension is compiled ahead of time.
-   The warm `compile` is 0.4 to 2.4 times xtim, and sdim is faster from d = 5 with 5 rounds up.
+2. `compile (cold)` (2 to 48 times on the small circuits). The first `sdim.magic` call in a process
+   imports numba and llvmlite and loads the cached kernels, about 150 ms. xtim's extension is
+   compiled ahead of time. The warm `compile` is 0.3 to 3 times xtim on circuits up to 100 copies,
+   and sdim is faster from d = 5 with 5 rounds up and on every circuit with 1000 copies.
 3. `sample` on small circuits (1.5 to 4 times). A shot runs the walk of `sdim.dem`'s sampler and,
    when a fired fault rotates an axis, the rotation terms of the chain form (terms per chain, binary
    searches, coin draws). sdim writes one byte per detector, xtim one bit. Without rotations the walk
    alone is close to xtim: on `cs_ccz x10` with its CS and CCZ gates removed, `sdim.magic` takes
    4.4 ms, `sdim.dem` 2.5 ms and xtim 2.5 ms per 10^5 shots. With them, sdim takes 75 ms and xtim
    5.7 ms.
-4. `sample` on `cs_ccz x10` (8 to 11 times) is the rotation path at q = 2: about 1.1 us per
-   rotating fault per shot, against about 0.08 us in xtim's twirl sampler. The q = 2 path also grows
-   faster than linear with the number of odd terms in a shot: `_rotate_qubit` in `sdim/dem.py` hands
-   all the odd terms of a shot to `_odd_term_flips`, three eliminations on one matrix. From 300 to
-   1000 copies the cost per shot goes from 37 to 382 us at q = 2, while the same circuits at q = 3 go
-   from 12.5 to 54 us. Splitting the odd terms into groups that share gauge columns before the
-   elimination, as `ExactCorrector` does, would make it linear.
-5. `dem` (1 to 7 times). Python string building in `MagicDetectorErrorModel._text` (one f-string
+4. `sample` on `cs_ccz x10`, `ch x10` and `tpp x10` (3.5 to 11 times) is the rotation path at q = 2:
+   about 1.1 us per rotating fault per shot, against about 0.08 us in xtim's twirl sampler. The q = 2
+   path also grows faster than linear with the number of odd terms in a shot: `_rotate_qubit` in
+   `sdim/dem.py` hands all the odd terms of a shot to `_odd_term_flips`, three eliminations on one
+   matrix. From 300 to 1000 copies of `cs_ccz` the cost per shot goes from 37 to 382 us at q = 2,
+   while the same circuits at q = 3 go from 12.5 to 54 us. Splitting the odd terms into groups that
+   share gauge columns before the elimination, as `ExactCorrector` does, would make it linear.
+5. `sample` on the SPP circuits (1.8 to 2.7 times), which have no rotation at all. `MagicSampler`
+   passes its axes to `sdim.dem._draw_blocks` even when no axis is live, so every shot runs the numba
+   kernel `_sample_chunks_magic` and never the native walk of `sdim.dem`. On `spp x1000` the native
+   walk takes 141 ms per 10^5 shots on the same arrays, against 287 ms for the magic kernel (xtim:
+   102 ms). It draws other rows from the same seed, so switching to it would change seeded samples.
+6. `dem` (1 to 7 times). Python string building in `MagicDetectorErrorModel._text` (one f-string
    per entry), one name per mechanism (`MagicModel.source`), and `_Sweep` making `CircuitInstruction`
    objects from the operation store. xtim writes the text in C++.
 
-Where sdim is faster: sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.22, d = 7 with
-10 rounds: 0.04 to 0.06) and `cs_ccz x100` (0.5 to 0.6). xtim's twirl sampler costs more per shot
-than linear in the size of the circuit. Per shot on the tiled CS and CCZ circuit at 10, 30, 100,
-300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us, and sdim 0.76, 2.05, 8.65, 37 and
-382 us (10^4 shots, one core).
+Where sdim is faster:
+
+1. Sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.22, d = 7 with 10 rounds: 0.04 to
+   0.06) and the circuits with 100 or 1000 copies of CS and CCZ, CH or TPP (0.07 to 0.57). xtim's
+   twirl sampler costs more per shot than linear in the size of the circuit. Per shot on the tiled CS
+   and CCZ circuit at 10, 30, 100, 300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us,
+   and sdim 0.76, 2.05, 8.65, 37 and 382 us (10^4 shots, one core).
+2. `sample_1e6` on `ch x100` and `tpp x100` (0.02 and 0.01). xtim's cost per shot grows with the
+   number of shots one sampler has drawn on these circuits: on `ch x100`, successive calls of 10^5
+   shots take 1.0, 3.4, 7.4 and 6.5 s, while the process grows by about 35 MB per call (the returned
+   arrays are 2.5 MB). A fresh sampler is back at 1.0 s. `sample(10**6)` takes 97 to 112 s, against
+   10 times the 10^5 time on the other circuits. sdim's cost per shot does not change between calls.
+3. `compile` and `dem` with 1000 copies of CS and CCZ or CH: xtim compiles `cs_ccz x1000` in 9.5 s and
+   `ch x1000` in 6.7 s, sdim in 0.17 and 0.06 s.
 """
 
 
-def write_table(rows: list, repeats: int, args) -> None:
-    import sdim
-    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
+def _head() -> str:
+    """The short hash of the commit that sdim runs from."""
+    return subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
                           text=True, check=False).stdout.strip()
+
+
+def write_table(rows: list, repeats: int, args, heads: dict | None = None) -> None:
+    import sdim
+    head = _head()
+    # The commits the cases were measured at, when the raw timings say so (a table rebuilt with --from-json
+    # can hold cases from several runs).
+    measured = {}
+    for _, name, _ in rows:
+        measured.setdefault((heads or {}).get(name) or head, []).append(name)
+    order = sorted(measured, key=lambda commit: -len(measured[commit]))
+    if order:
+        head = order[0] + "".join(f", and {commit} for {', '.join(measured[commit])}" for commit in order[1:])
     native = "numba only (SDIM_NO_NATIVE)" if os.environ.get("SDIM_NO_NATIVE") else "native extension"
     try:
         cpu = next(line.split(":", 1)[1].strip() for line in open("/proc/cpuinfo", encoding="utf-8")
@@ -331,8 +360,9 @@ def write_table(rows: list, repeats: int, args) -> None:
                                    "xtim.ENGINE_VERSION)"], capture_output=True, text=True, check=False,
                                   env=dict(os.environ, PYTHONPATH=os.environ.get("SDIM_XTIM_PATH", ""))).stdout.strip()
     lines = ["# sdim.magic against xtim at q = 2", "",
-             f"Made by `benchmarks/xtim_compare.py` (sdim {sdim.__version__} at {head}, {native}; xtim {xtim_version}), "
-             f"{repeats} runs of each tool, alternating, every run pinned to core {args.core} with `taskset`, on "
+             f"Made by `benchmarks/xtim_compare.py` with sdim {sdim.__version__} ({native}) and xtim {xtim_version}. "
+             f"sdim ran at commit {head}. There were {repeats} runs of each tool, alternating, every run pinned to "
+             f"core {args.core} with `taskset`, on "
              f"{cpu}. Each cell is the median of the warm runs. The ratio is sdim / xtim: above 1, sdim is slower. "
              "See the docstring of the script for what each step times. `compile (cold)` is the first compile in a "
              "fresh process, numba's on-disk cache and xtim's first allocations included.", ""]
