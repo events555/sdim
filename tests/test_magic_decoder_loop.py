@@ -391,3 +391,19 @@ def canonical_circuit_at(d):
     out.add_gate("DETECTOR", expr="rec[1]")
     out.add_gate("LOGICAL_OBSERVABLE", expr="rec[2] + rec[3]")
     return out
+
+
+@pytest.mark.parametrize("d", (2, 3, 5))
+def test_optimal_never_scores_below_the_frame_rule_with_the_true_hypothesis(d):
+    """Proposition 20.2, part 4, on circuits whose "optimal" correction has lossy readouts."""
+    lossy = 0
+    for maker, seed in (("measure_reuse", 35), ("measure_reuse", 29), ("compute_uncompute", 27)):
+        circ = dataclasses.replace(getattr(circuits, maker)(3, seed), d=d)
+        loop = magic.compile_loop(with_observable(circ), seed=1)
+        det, obs, status = loop.sample(3000)
+        before = loop.counters()["lines_lossy"]
+        best = loop.score(status, hypothesis=status.faults, correction="optimal")
+        lossy += loop.counters()["lines_lossy"] - before
+        frame = loop.score(status, hypothesis=status.faults, correction="frame")
+        assert (best >= frame - 1e-12).all(), (maker, seed)
+    assert lossy > 0

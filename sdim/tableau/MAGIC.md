@@ -1198,12 +1198,21 @@ A lossy observable gets no row of its own, only the entries that (20.2) gives it
 1. $\Gamma$ is symmetric and has no entry on a detector readout, so $K$ commutes with the detector readouts.
 2. Under the hypothesis' own law, $J_k\cdot x$ is fixed for every observable $k$ that is not lossy, for every syndrome.
 3. With the true hypothesis, $\widehat E = E$, every observable that is not lossy has pass 1. With no lossy observable every shot passes with probability 1.
+4. With the true hypothesis, the pass of `"optimal"` is at least the pass of the frame rule on every shot.
 
 *Proof.* 1. The entries on a detector $j$ are $-\sum_g\hat\eta_gw_{kg}\iota_g(j) = -(\beta_k + \Omega P_k)_j = 0$. The entries between two observables $k$, $k'$ that are not lossy differ by $\sum_g\hat\eta_g\big((\iota_g\cdot P_k)\,\mathrm{img}_g(L_{k'}) - (\iota_g\cdot P_{k'})\,\mathrm{img}_g(L_k)\big) = P_k^{\mathsf T}\beta_{k'} - P_{k'}^{\mathsf T}\beta_k = -P_k^{\mathsf T}\Omega P_{k'} + P_{k'}^{\mathsf T}\Omega P_k = 0$, since $\Omega$ is symmetric. An entry between an observable and a lossy one is written to both places.
 
 2. A coin column $c$ of Proposition 20.1 for the hypothesis is $A_{R,c} = \sum_g\hat\eta_g\,\mathrm{img}_g\,\bar\phi_g(c) + \Gamma_{R,c}$. Its product with $J_k$ is $\sum_g\hat\eta_gw_{kg}\bar\phi_g(c) + \Gamma_{L_k,c}$, because $\Gamma$ has no detector row. By (20.2) this is 0. So $J_k\cdot x = J_k\cdot\widehat L_R$ on the whole support.
 
-3. With $\widehat E = E$ the law is the hypothesis' law. By part 2 the observable $x_{L_k} = J_k\cdot x - P_k\cdot s$ is fixed given $s$, and with the frame its value is $J_k\cdot\widehat L_R + \nu_{L_k} - P_k\cdot s = 0$. $\square$
+3. With $\widehat E = E$ the law is the hypothesis' law. By part 2 the observable $x_{L_k} = J_k\cdot x - P_k\cdot s$ is fixed given $s$, and with the frame its value is $J_k\cdot\widehat L_R + \nu_{L_k} - P_k\cdot s = 0$.
+
+4. With $\widehat E = E$ both laws contain $s$. The frame rule predicts a point of the support, so its pass is $q^{-k_0}$, with $k_0$ the dimension of the open observables given $s$ under $E$. The prediction 0 of `"optimal"` is in the support of $[E, K]$ by part 3 on the observables that are not lossy, and by the frame of the lossy ones, which moves a point of the support to 0. So its pass is $q^{-k_1}$, and we show $k_1 \le k_0$. For a law let $U$ be the space of the parts $J_L$ of the parities $J$ of the readouts that it fixes, so that $k = \lvert L\rvert - \dim U$. Let $N$ be the set of the observables that are not lossy. By part 2, $U_K$ contains $e_{L_k}$ for every $k \in N$. Now let $J$ be fixed under $E$ with $J_{L_k} = 0$ for every $k \in N$. Its product with a coin column $c$ of $[E, K]$ is its product with the column under $E$, which is 0, plus $\sum_tJ_t\Gamma_{t,c}$. $\Gamma$ has no detector row, and a lossy observable $t$ has entries only in the columns $L_k$ with $k \in N$. There
+
+$$\sum_tJ_t\Gamma_{t,L_k} = -\sum_g\hat\eta_g\,w_{kg}\,(J\cdot\mathrm{img}_g - J_D\cdot\iota_g).$$
+
+The first part is the product of the row $J\cdot A$ under $E$ with $J_k$, since $w_{kg} = \bar\phi_g\cdot J_k$, and that row is 0. The second part is $J_D\cdot(\beta_k + \Omega P_k) = 0$. So $J$ is fixed under $[E, K]$ as well, and $U_K$ contains the space $W$ of the $J_L$ in $U_0$ that vanish on $N$. $W$ is the kernel of the projection of $U_0$ to the coordinates $N$, so $\dim U_0 \le \dim W + \lvert N\rvert \le \dim U_K$, and $k_1 \le k_0$. $\square$
+
+The proof reads only which parities a law fixes, so at $q = 2$ it holds with the matrix $M$ of Proposition 20.3 in place of $A$. With another hypothesis the two rules can order either way.
 
 What the correction does physically. By the formula $D_\Gamma^{\dagger}X_tD_\Gamma = \omega^{-\Gamma_{tt}/2}X_tZ[-\Gamma_t]$, reading $X^{-1}$ on observable $k$ after $K$ is reading $X^{-1}_{L_k}Z[\Gamma_{L_k}]$ before it, up to its phase and frame. By (20.2) this is $X^{-1}_{L_k}\prod_g\widehat Z_g^{-\hat\eta_gw_{kg}}$ up to a phase. In the circuit $X^{-1}_{L_k}$ is the observable $O_{L_k}$ and $\widehat Z_g$ the axis $Q_g$, so the correction measures
 
@@ -1255,6 +1264,8 @@ Building the operator model costs the sweep of `model`, one sweep over the rever
 | Proposition 20.1 for the correction of `"optimal"`, every syndrome, against the dense model | `test_optimal_correction_law_matches_the_dense_model` | 3, 5 |
 | (20.3): the corrected readout measured on the statevector | `test_optimal_correction_is_the_measurement_of_the_corrected_observable` | 3 |
 | Proposition 20.2, part 3, and the genie | `test_scores_agree_with_the_reference_shot_by_shot` | 3, 5, 7, 2147483629 |
+| Proposition 20.2, part 4, on circuits with lossy readouts | `test_optimal_never_scores_below_the_frame_rule_with_the_true_hypothesis` | 2, 3, 5 |
+| (20.3) with hidden qudits: the corrected readout measured on the statevector, which fails if the hidden columns of $\Gamma$ are dropped | `test_optimal_reads_the_hidden_qudits` | 3, 5 |
 | The scores of `MagicLoop` against the definitions shot by shot, every rule | `test_scores_agree_with_the_reference_shot_by_shot`, `test_r2b_scores_agree_with_the_reference` | 3, 5, 7, 2147483629 |
 | The frame rule is `ExactCorrector` | `test_frame_rule_is_the_exact_corrector` | 5 |
 | `infidelity`, its batches, post-selection and give-up flags | `test_infidelity_*`, `test_postselected_infidelity_counts_only_accepted_shots` | 3, 5 |
@@ -1262,6 +1273,8 @@ Building the operator model costs the sweep of `model`, one sweep over the rever
 | The fired faults and the coins of a shot give its values | `test_fired_faults_and_coins_give_each_shot`, `test_the_status_gives_each_shot_from_its_faults_and_coins` | 3, 5, 7, 2147483629 |
 | Late gates that undo each other do not count for `"r2b"` | `test_late_gates_that_undo_each_other_do_not_count_for_r2b` | 3, 5 |
 | Proposition 20.3: the law at $q = 2$ without a correction is the law of section 19, and with a correction $K$ the law of a dense simulation of the reduced model | `tests/test_magic_corrections_q2.py` | 2 |
+| Section 20.6, lossy readouts (xtim's errata E2 and E4): the three rules shot by shot against xtim's stored scores, for the genie and for hypotheses with a line added or dropped | `test_lossy_optimal_matches_xtim_shot_by_shot` with `tests/testdata/xtim/lossy_scores.json` | 2 |
+| Section 20.6, shot by shot against live xtim on the magic protocol, the stabilizer faults included | `test_q2_scores_match_xtim_shot_by_shot` | 2 |
 | Section 20.6: the zero decoder (with and without post-selection) and the genie under each rule against xtim's `XdemSampler`, within 5 standard errors, and the availability of `"r2b"` | `tests/test_magic_corrections_xtim.py` with `tests/testdata/xtim/corrections.json` | 2 |
 
 ### References

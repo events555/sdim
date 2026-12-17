@@ -112,3 +112,80 @@ def test_the_loop_agrees_with_live_xtim(name):
     for rule, value in theirs["genie"].items():
         assert agree(mine["genie"][rule], value)
     assert np.isclose(mine["genie"]["optimal"][0], 1.0)
+
+
+LOSSY = json.loads((pathlib.Path(__file__).parent / "testdata" / "xtim" / "lossy_scores.json").read_text())
+
+
+def rows_of_lines(text: str, op, prov: dict):
+    """
+    The map from xtim's line ids to sdim's rows {row: coefficient}, by each line's first fault.
+
+    `prov[line]` is (qubits, Pauli, Stim line of the noise channel) from xtim's provenance comments.
+    The fault is found among the N1 instructions that `from_stim` makes of that Stim line, and its X
+    and Z parts are the rows of kind 0 and 1 at that instruction and qubit.
+    """
+    from sdim import stim_io
+
+    circuit = stim_io.from_stim(text)
+    model = op.model
+    lines = text.splitlines()
+    span, prev = {}, 0
+    for n in range(1, len(lines) + 1):
+        size = len(stim_io.from_stim("\n".join(lines[:n])).operations)
+        span[n] = (prev, size)
+        prev = size
+    rows_at = {(int(model.noise_instruction[int(model.fault_gate[r])]), int(model.fault_qudit[r]),
+                int(model.fault_kind[r])): r for r in range(model.num_rows)}
+
+    def line_rows(line) -> dict:
+        qubits, pauli, source = prov[str(line)]
+        (q,) = qubits
+        a, b = span[source]
+        (i,) = [j for j in range(a, b) if circuit.operations[j].name == "N1" and circuit.operations[j].qudit_index == q]
+        out = {}
+        for kind, char in ((0, "X"), (1, "Z")):
+            if char in pauli or pauli == "Y":
+                r = rows_at.get((i, q, kind))
+                if r is not None:
+                    out[r] = out.get(r, 0) ^ 1
+        return out
+
+    def rows_of(ids) -> dict:
+        total: dict = {}
+        for line in ids:
+            for r, c in line_rows(line).items():
+                total[r] = total.get(r, 0) ^ c
+        return {r: c for r, c in total.items() if c}
+
+    return rows_of
+
+
+def test_lossy_optimal_matches_xtim_shot_by_shot():
+    """
+    The three rules on a circuit whose "optimal" correction has lossy readouts (xtim's errata E2 and E4),
+    against xtim's stored per-shot scores (tests/testdata/xtim/make_lossy_scores.py): the genie and
+    hypotheses with a line added or dropped, every shot equal, and the same number of lossy shots.
+    """
+    from sdim import _magic_correct as mc
+    from sdim import stim_io
+
+    op = magic.operator_model(stim_io.from_stim(LOSSY["text"]), merge=False)
+    assert tuple(LOSSY["r2b"]) == tuple(op.r2b_available)
+    data = mc._Data(op)
+    rows_of = rows_of_lines(LOSSY["text"], op, LOSSY["prov"])
+    late = set(op.late_axes)
+    wrong: dict = {}
+    lossy = {"genie": 0, "hyp": 0}
+    for k, s in enumerate(LOSSY["dets"]):
+        true = mc.composite(data, rows_of(LOSSY["fired"][k]))
+        for name, ids in (("genie", LOSSY["fired"][k]), ("hyp", LOSSY["hyps"][k])):
+            hyp = mc.composite(data, rows_of(ids))
+            lossy[name] += any(mc.optimal(data, hyp, s).lossy)
+            for corr, rule in (("none", "frame"), ("r2b", "r2b"), ("optimal", "optimal")):
+                key = f"{corr}/{name}"
+                if abs(mc.score(data, true, s, rule, hyp, late) - LOSSY["scores"][key][k]) > 1e-12:
+                    wrong.setdefault(key, []).append(k)
+    assert not wrong, {key: (len(v), v[:5]) for key, v in wrong.items()}
+    assert lossy == {"genie": LOSSY["lossy"]["optimal/genie"], "hyp": LOSSY["lossy"]["optimal/hyp"]}
+    assert lossy["genie"] > 20
