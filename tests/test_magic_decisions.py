@@ -67,7 +67,17 @@ def mid_reuse(d):
                            ("DETECTOR", "rec[3] - rec[0]")])
 
 
-FIXED = {"coin_reads_axis": coin_reads_axis, "protocol_with_coins": protocol_with_coins,
+def phased_coins(d):
+    """
+    Axes with phases b_g != 0 (an X^2 on qudit 1 and a Z on qudit 2 between the T gates and their
+    inverses), decisions that are coins only through the b_g terms of (24.2), and noise that turns
+    them into fixed values, plus a coin on a third qudit that reads the axis of qudit 0.
+    """
+    return _circuit(d, 3, [("H", 0), ("CNOT", 0, 1), ("X", 1), ("X", 1), ("N1", 0), ("T", 0), ("T_INV", 1),
+                           ("H", 2), ("CZ", 2, 0), ("N1", 2), ("M_X", 2), ("N1", 1), ("M_X", 0), ("M_X", 1)])
+
+
+FIXED = {"coin_reads_axis": coin_reads_axis, "phased_coins": phased_coins, "protocol_with_coins": protocol_with_coins,
          "verification": verification, "mid_reuse": mid_reuse}
 
 
@@ -80,6 +90,8 @@ def _decisions_of(name, c):
         return [1, 2, "rec[1] + rec[2]"]
     if name == "mid_reuse":
         return [0, 1, 2]
+    if name == "phased_coins":
+        return ["rec[1] + rec[2]", 0]
     return _all_records(c)
 
 
@@ -423,3 +435,20 @@ def test_decision_instructions_with_index_and_rec():
     c.operations[-1] = decision(2, -3)
     with pytest.raises(ValueError, match="rec"):
         _decision_expressions(c, [])
+
+
+@pytest.mark.parametrize("sign", ("T", "T_INV"))
+def test_ninth_root_reference_at_q3(sign):
+    """At q = 3, T^3 = Z: three T gates leave a decision deterministic whose value has a ninth-root part (24.3)."""
+    d = 3
+    c = _circuit(d, 2, [("H", 0), (sign, 0), (sign, 0), ("N1", 0), (sign, 0), ("H", 1), ("M", 1), ("M_X", 0)])
+    decisions = [1, 0, "rec[0] + rec[1]"]
+    dm = decision_model(c, decisions)
+    assert dm.classes == ["deterministic", "coin", "coin"]
+    rows = _unit_rows(c, decisions)
+    places = _places(c)
+    for fs in _fault_sets(c, d, len(places)):
+        F, chain = _totals(rows, fs, d, dm.num_targets)
+        law = _statevector_law(c, d, dm.expressions, [sv.Fault(places[pi][0], places[pi][1], x, z)
+                                                     for pi, x, z in fs])
+        _same_law(law, dm._law(F, chain), d, dm.num_targets)
