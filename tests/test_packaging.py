@@ -83,3 +83,135 @@ def test_every_uploaded_distribution_is_installed_and_tested_before_its_upload()
     assert all(0 <= i < upload for i in installs), installs
     for start, end in zip(sorted(installs), sorted(installs)[1:] + [upload]):
         assert "-m pytest" in pure[start:end]
+
+
+WORKFLOWS = os.path.join(REPO, ".github", "workflows")
+
+
+def _workflow(name):
+    with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def _workflow_names():
+    return sorted(n for n in os.listdir(WORKFLOWS) if n.endswith((".yml", ".yaml")))
+
+
+def _triggers(name):
+    """The `on:` block of a workflow, up to the next top-level key."""
+    return re.search(r"^on:\n(.*?)^\S", _workflow(name), re.M | re.S).group(1)
+
+
+def _steps(job_text):
+    """The steps of a job, each as its text, in order."""
+    return re.split(r"^      - ", job_text.split("\n    steps:\n", 1)[1], flags=re.M)[1:]
+
+
+@pytest.mark.parametrize("name", _workflow_names())
+def test_workflows_grant_least_privilege(name):
+    """Every workflow reads the repository at most, and a job asks for more only where it needs
+    it: the Pages deployment of docs.yml writes Pages with an OIDC token. The uploads to PyPI and
+    TestPyPI use an API token, so no other job gets id-token."""
+    text = _workflow(name)
+    header = text.split("\njobs:\n", 1)[0]
+    assert re.search(r"^permissions:(?: \{\}\n|\n  contents: read\n(?!  ))", header, re.M), name
+    for job, body in _workflow_jobs(name).items():
+        writes = set(re.findall(r"^\s+([\w-]+): write$", body, re.M))
+        assert writes == ({"pages", "id-token"} if (name, job) == ("docs.yml", "deploy") else set()), (name, job)
+        block = re.search(r"^    permissions:\n((?:      .*\n)+)", body, re.M)
+        if block:
+            assert set(re.findall(r"^      [\w-]+: (\w+)$", block.group(1), re.M)) <= {"read", "write"}
+    assert "id-token" not in text or name == "docs.yml"
+
+
+def test_actions_images_and_tools_are_pinned():
+    """Every action is pinned to a full commit SHA with its tag in a comment, every container
+    image to a digest, and every package a workflow installs by name to an exact version.
+    Dependabot keeps the actions current."""
+    for name in _workflow_names():
+        text = _workflow(name)
+        for ref in re.findall(r"^\s*(?:- )?uses: (.*)$", text, re.M):
+            assert (re.fullmatch(r"\./\.github/workflows/[\w-]+\.yml", ref)
+                    or re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+(\.\d+)*", ref)), (name, ref)
+        for image in re.findall(r"^\s+container: (\S+)", text, re.M):
+            assert re.search(r"@sha256:[0-9a-f]{64}$", image), (name, image)
+        # Commands, not the comments or the quoted step labels that name them.
+        code = re.sub(r"^\s*#.*$", "", text, flags=re.M)
+        for command in re.findall(r"(?<![\"`])pip install ([^\n&;|]*)", code):
+            words = iter(command.split())
+            for word in words:
+                if word in ("-r", "--requirement"):
+                    next(words)
+                elif not (word.startswith(("-", ".", '"', "'", "$")) or "/" in word):
+                    assert re.fullmatch(r"[\w.-]+==[\w.]+", word), (name, command)
+    with open(os.path.join(REPO, ".github", "dependabot.yml"), encoding="utf-8") as f:
+        assert re.search(r'package-ecosystem: "?github-actions"?', f.read())
+
+
+def test_publish_checks_the_version_before_uploading():
+    """A push to main at a version PyPI already has fails before anything is uploaded."""
+    publish = _workflow_jobs("publish.yml")["publish"]
+    check = publish.index("bash .github/scripts/bump_version.sh --check --pypi")
+    assert check < publish.index("twine upload")
+
+
+@pytest.mark.parametrize("name", ["publish.yml", "publish_test.yml"])
+def test_uploads_wait_for_every_test_and_wheel_job_of_the_same_run(name):
+    """The upload job needs the jobs that call tests.yml and wheels.yml in the same run, and
+    no job of either may fail without failing the call."""
+    jobs = _workflow_jobs(name)
+    callers = {re.search(r"^    uses: \./\.github/workflows/(\S+)$", body, re.M).group(1): job
+               for job, body in jobs.items() if re.search(r"^    uses: ", body, re.M)}
+    assert set(callers) == {"tests.yml", "wheels.yml"}, callers
+    upload = [job for job, body in jobs.items() if "twine upload" in body]
+    assert len(upload) == 1
+    needs = re.search(r"^    needs: \[(.*)\]$", jobs[upload[0]], re.M).group(1)
+    assert {n.strip() for n in needs.split(",")} >= set(callers.values())
+    assert not re.search(r"^    if:", jobs[upload[0]], re.M)
+    for called in callers:
+        assert re.search(r"^  workflow_call:", _triggers(called), re.M), called
+        assert "continue-on-error" not in _workflow(called), called
+
+
+def test_publish_runs_as_a_dry_run_on_pull_requests_into_main():
+    """Pull requests into main run the whole chain, version check included, and only a push to
+    main uploads."""
+    assert re.search(r"^  pull_request:\n    branches: \[main\]$", _triggers("publish.yml"), re.M)
+    assert re.search(r"^  push:\n    branches: \[main\]$", _triggers("publish.yml"), re.M)
+    steps = _steps(_workflow_jobs("publish.yml")["publish"])
+    uploads = [s for s in steps if "twine upload" in s]
+    assert len(uploads) == 1
+    assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in uploads[0]
+    assert all("if:" not in s for s in steps if "twine upload" not in s)
+
+
+def test_testpypi_upload_skips_existing_files():
+    upload = [s for s in _steps(_workflow_jobs("publish_test.yml")["publish"]) if "twine upload" in s]
+    assert len(upload) == 1 and "--skip-existing" in upload[0]
+
+
+@pytest.mark.parametrize("name", ["tests.yml", "wheels.yml"])
+def test_a_push_to_main_or_dev_runs_tests_and_wheels_once(name):
+    """publish.yml and publish_test.yml call tests.yml and wheels.yml on main and dev and on
+    pull requests into main, so their own triggers leave those out. Every other branch, tag and
+    pull request still runs them directly."""
+    triggers = _triggers(name)
+    assert re.search(r"^  push:\n    branches-ignore: \[main, dev\]\n    tags: \[\"\*\*\"\]$", triggers, re.M)
+    assert re.search(r"^  pull_request:\n    branches-ignore: \[main\]$", triggers, re.M)
+
+
+def test_docs_deploy_only_the_api_site_one_at_a_time():
+    docs = _workflow("docs.yml")
+    assert re.search(r"^concurrency:\n  group: pages\n  cancel-in-progress: false$", docs, re.M)
+    out = re.search(r"pdoc .*--output-dir (\S+?)/? sdim$", docs, re.M).group(1)
+    assert out.strip("./") not in ("", "docs")
+    assert re.search(r"^          path: %s/?$" % re.escape(out), docs, re.M)
+
+
+def test_tomography_runs_on_main_without_naming_another_branch():
+    tests = _workflow("tests.yml")
+    assert set(re.findall(r"refs/heads/([\w./-]+)", tests)) <= {"main"}
+    step = next(s for s in _steps(_workflow_jobs("tests.yml")["test"]) if "tests/test_tomography.py\n" in s + "\n"
+                and "--ignore" not in s)
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in step
+    assert "github.event_name == 'pull_request' && github.base_ref == 'main'" in step

@@ -1,45 +1,85 @@
 name: Publish Python Package
 
+# The release chain. On a push to main: every job of tests.yml and wheels.yml on this commit,
+# then the version check, then the upload of the wheels and the sdist that wheels.yml built and
+# tested in this run. The upload needs every one of those jobs to pass. On a pull request into
+# main the same chain runs as a dry run, with the upload skipped, so the pull request shows
+# whether a merge would publish.
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
-  id-token: write
+
+# Two pushes to main publish one after the other, never at once. A newer pull request commit
+# replaces the older dry run.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The binary wheels, the pure-Python wheel and the sdist, built and tested by wheels.yml.
-  build:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
+  # The binary wheels, the pure-Python wheel and the sdist.
+  wheels:
     uses: ./.github/workflows/wheels.yml
+    permissions:
+      contents: read
 
   publish:
-    needs: build
+    needs: [tests, wheels]
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set Up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Dependencies
+        run: pip install twine==7.0.0 packaging==26.4
+
+      # pyproject.toml, CITATION.cff, CHANGELOG.md and the shepherd pin agree, and PyPI has no
+      # file of this version yet: a push at a version that is already published fails here.
+      - name: Check the Version
+        run: bash .github/scripts/bump_version.sh --check --pypi
+
       - name: Download Distributions
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
 
-      - name: Set Up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.x'
-
-      - name: Install Dependencies
-        run: pip install twine
-
       - name: Check Distributions
-        run: twine check --strict dist/*
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          ls -l dist
+          for f in dist/*; do
+            case "$(basename "$f")" in
+              "sdim-$version.tar.gz" | "sdim-$version-"*.whl) ;;
+              *) echo "unexpected file for sdim $version: $f"; exit 1 ;;
+            esac
+          done
+          test -f "dist/sdim-$version.tar.gz"
+          test -f "dist/sdim-$version-py3-none-any.whl"
+          twine check --strict dist/*
 
-      - name: Publish to PyPI via OIDC
+      - name: Publish to PyPI
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           TWINE_PASSWORD: ${{ secrets.OIDC_TOKEN }}
         run: |
           python -m twine upload dist/* --non-interactive --skip-existing \
-          --username __token__ --password $TWINE_PASSWORD
+          --username __token__ --password "$TWINE_PASSWORD"

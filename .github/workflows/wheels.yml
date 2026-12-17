@@ -4,10 +4,17 @@ name: wheels
 # for Linux, macOS and Windows, the sdist, and a pure-Python wheel that runs on numba alone. It
 # also installs from source with and without the extension, and on a machine without a C++
 # compiler. Every job writes its install and test times to the run summary.
+#
+# On main and dev, publish.yml and publish_test.yml call this workflow, so the wheels they upload
+# are the ones built and tested in their own run, once per push. They also call it on pull
+# requests into main, so those are left out here and nothing is built twice.
 
 on:
   push:
+    branches-ignore: [main, dev]
+    tags: ["**"]
   pull_request:
+    branches-ignore: [main]
   workflow_dispatch:
   workflow_call:
 
@@ -33,29 +40,34 @@ jobs:
         # macos-15: arm64 (NEON); windows-latest: AMD64.
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - id: start
         shell: bash
         run: echo "time=$(date +%s)" >> "$GITHUB_OUTPUT"
-      - uses: pypa/cibuildwheel@v4.4.0
+      - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
         with:
           output-dir: wheelhouse
       - name: Report times
         if: always()
         shell: bash
+        env:
+          MATRIX_OS: ${{ matrix.os }}
+          START: ${{ steps.start.outputs.time }}
         run: |
           {
-            echo "### wheels ${{ matrix.os }}"
-            echo "Built, installed and tested $(ls wheelhouse 2>/dev/null | wc -l) wheels in $(( $(date +%s) - ${{ steps.start.outputs.time }} )) s:"
+            echo "### wheels $MATRIX_OS"
+            echo "Built, installed and tested $(ls wheelhouse 2>/dev/null | wc -l) wheels in $(( $(date +%s) - START )) s:"
             ls wheelhouse 2>/dev/null | sed 's/^/- /'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-${{ matrix.os }}
           path: wheelhouse/*.whl
       # The values behind the fingerprints, to compare a platform's mismatch with Linux.
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fingerprint-dump-${{ matrix.os }}
           path: fingerprint-dump/
@@ -73,15 +85,18 @@ jobs:
         os: [ubuntu-latest, macos-15, windows-latest]
     env:
       TESTS: tests/test_native.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
+      MATRIX_OS: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
       - name: Native and pure-Python installs, timed
         shell: bash
         run: |
-          python -m pip install pytest
+          python -m pip install pytest==9.2.0
           run() {  # label, command...
             local label=$1; shift
             local start=$(date +%s)
@@ -99,7 +114,7 @@ jobs:
           run "pip install . (SDIM_NO_NATIVE=1)" python -m pip install .
           python -P -c "import sdim._backend as b; print(b.report()); assert b.backend() == 'numba'"
           run "tests (numba)" python -P -m pytest -q --import-mode=append $TESTS
-          { echo "### source install ${{ matrix.os }}"; cat times.md; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### source install $MATRIX_OS"; cat times.md; } >> "$GITHUB_STEP_SUMMARY"
 
   # The sdist and the pure-Python wheel (SDIM_NO_NATIVE=1), which pip takes on a platform that
   # has no binary wheel. The wheel is built from the sdist, and both files are installed and
@@ -110,11 +125,13 @@ jobs:
     env:
       TESTS: tests/test_native.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
-      - run: python -m pip install build twine pytest
+      - run: python -m pip install build==1.6.1 twine==7.0.0 pytest==9.2.0
       # The sdist, then the wheel from it. SDIM_NO_NATIVE=1 changes only the wheel.
       - run: SDIM_NO_NATIVE=1 python -m build
       - run: twine check --strict dist/*
@@ -133,24 +150,27 @@ jobs:
           python -m pip install dist/sdim-*.tar.gz
           python -P -c "import sdim, sdim._backend as b; print(b.report()); assert 'site-packages' in sdim.__file__, sdim.__file__; assert b.backend() == 'native'"
           python -P -m pytest -q -p no:cacheprovider --import-mode=append $TESTS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-pure
           path: dist/*
 
   # A machine without a C++ compiler: the slim Python image has none. `pip install .` and
   # `pip install -e .` must still work, give sdim without the extension, and pass every test on
-  # the numba kernels.
+  # the numba kernels. The image is pinned to its digest (the multi-platform index of
+  # python:3.13-slim on 2026-12-17); move both together.
   no-compiler:
     runs-on: ubuntu-latest
-    container: python:3.13-slim
+    container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     timeout-minutes: 60
     # The image's sh has no `time`.
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: |
           for cc in cc c++ gcc g++ clang clang++; do
             if command -v $cc; then echo "found a compiler: $cc"; exit 1; fi
@@ -164,7 +184,7 @@ jobs:
             echo "| $label | $(( $(date +%s) - start )) s |" >> times.md
           }
           printf '| step | time |\n|---|---|\n' > times.md
-          pip install pytest
+          pip install pytest==9.2.0
           run "pip install . (no compiler)" pip install .
           python -P -c "import sdim._backend as b; print(b.report()); assert b.backend() == 'numba'"
           # -P and --import-mode=append import the installed sdim, not the checkout.
