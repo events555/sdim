@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import operator
 import sys
 import weakref
 from dataclasses import dataclass, field
@@ -162,6 +163,26 @@ def compile_task_sampler(model: Any, dtype: Any = np.int64) -> Any:
     return model.compile_sampler(seed=None, dtype=dtype)
 
 
+def _detector_indices(postselection) -> tuple[int, ...]:
+    """The distinct detector indices of a postselection, sorted, as Python ints.
+
+    Entries must be integers: Python ints or NumPy integers. A float such as 1.7, a string
+    or a bool is refused, where int() would turn it into an index silently.
+    """
+    if isinstance(postselection, (str, bytes)):
+        raise TypeError(f"postselection must be a collection of detector indices, not the string {postselection!r}")
+    indices = set()
+    for i in postselection:
+        if isinstance(i, (bool, np.bool_)):
+            raise TypeError(f"postselection must hold detector indices (integers), not the bool {i!r}; "
+                            "pass the indices of a bool mask, such as np.flatnonzero(mask)")
+        try:
+            indices.add(operator.index(i))
+        except TypeError:
+            raise TypeError(f"postselection must hold detector indices (integers), not {i!r}") from None
+    return tuple(sorted(indices))
+
+
 @dataclass(frozen=True, eq=False)
 class Task:
     """
@@ -189,6 +210,8 @@ class Task:
     Raises:
         ValueError: If correction is not "first_order" or "exact", or is "exact" for a circuit
             without T gates, whose first-order prediction is already exact.
+        TypeError: If an entry of postselection is not an integer (a Python int or a NumPy
+            integer): a float, a string or a bool, say.
     """
 
     circuit: Circuit
@@ -212,8 +235,7 @@ class Task:
         except (TypeError, ValueError) as e:
             raise TypeError(f"json_metadata must be JSON-serializable: {e}") from None
         
-        post = tuple(sorted({int(i) for i in self.postselection}))
-        object.__setattr__(self, "postselection", post)
+        object.__setattr__(self, "postselection", _detector_indices(self.postselection))
 
         if self.detector_error_model is not None and self.detector_error_model.dimension != d:
             raise ValueError("detector_error_model and circuit have different dimensions")
