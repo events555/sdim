@@ -111,6 +111,7 @@ from fractions import Fraction
 
 import numpy as np
 
+from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .gatedata import NON_CLIFFORD_GATES
 
@@ -273,11 +274,17 @@ def _classify(det: np.ndarray, order: np.ndarray, order_stage: np.ndarray) -> np
     out = np.full(det.shape[0], ACCEPT, dtype=np.uint8)
     if len(order) == 0 or det.shape[0] == 0:
         return out
-    nz = det[:, order] != 0
-    hit = nz.any(axis=1)
-    first = nz.argmax(axis=1)
-    out[hit] = order_stage[first[hit]]
+    _classify_kernel(np.ascontiguousarray(det), order, order_stage, out)
     return out
+
+
+@_kernel(nogil=True)
+def _classify_kernel(det, order, order_stage, out):
+    for s in range(det.shape[0]):
+        for i in range(len(order)):
+            if det[s, order[i]] != 0:
+                out[s] = order_stage[i]
+                break
 
 
 def _stage_array(stage_of_detector, n_det: int, num_stages) -> tuple:
