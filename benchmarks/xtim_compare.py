@@ -9,7 +9,8 @@ The cases are:
   qubit, with a T layer between rounds: `T` on every data qubit, `DEPOLARIZE1(p)` on them, `T_DAG` on
   them, at the start of each repeated round.
 - `xtim`: the circuits of tests/testdata/xtim/qubit_laws.json and the `.stim` examples of xtim.
-- `gates`: the CS and CCZ circuit of tests/testdata/xtim/gate_laws.json, tiled k times on disjoint qubits.
+- `gates`: the CS and CCZ, CH, TPP and SPP circuits of tests/testdata/xtim/gate_laws.json, each tiled
+  10, 100 and 1000 times on disjoint qubits.
 
 The steps, each timed on fresh objects so that no cache of either tool is reused:
 
@@ -99,7 +100,10 @@ def tiled_text(text: str, copies: int, width: int) -> str:
 
 # Steps that a case leaves out, by case name: at 1000 copies a run of xtim's 10^6 shots alone takes
 # more than ten minutes, so both tools skip that step there.
-SKIPPED = {"cs_ccz x1000": ("sample_1e6",)}
+SKIPPED = {f"{name} x1000": ("sample_1e6",) for name in ("cs_ccz", "ch", "tpp", "spp")}
+
+# (name in gate_laws.json, number of qubits) of the circuits that the `gates` cases tile.
+GATE_CASES = (("cs_ccz", 3), ("ch", 2), ("tpp", 3), ("spp", 2))
 
 
 def cases(quick: bool) -> list:
@@ -115,9 +119,10 @@ def cases(quick: bool) -> list:
         for path in sorted(XTIM_EXAMPLES.glob("*.stim")):
             out.append(("xtim", f"example {path.stem}", path.read_text("utf-8")))
     gates = json.loads((ROOT / "tests" / "testdata" / "xtim" / "gate_laws.json").read_text("utf-8"))
-    cs_ccz = gates["circuits"]["cs_ccz"]["stim"]
-    for copies in ((10,) if quick else (10, 100, 1000)):
-        out.append(("gates", f"cs_ccz x{copies}", tiled_text(cs_ccz, copies, 3)))
+    for name, width in GATE_CASES:
+        text = gates["circuits"][name]["stim"]
+        for copies in ((10,) if quick else (10, 100, 1000)):
+            out.append(("gates", f"{name} x{copies}", tiled_text(text, copies, width)))
     return out
 
 
