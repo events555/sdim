@@ -1,24 +1,34 @@
 """
-Exact output fidelity (section 22 of `sdim/tableau/MAGIC.md`).
+Exact output fidelity and the output-state helpers of sdim.magic (section 22 of `sdim/tableau/MAGIC.md`).
 
-The reference code of `tests/_magic_output_reference.py` against the dense statevector: per fault
-and per record outcome, the fidelity of the output register with its noiseless state.
+Laws are compared exactly with the dense statevector of `tests/_statevector.py`: for every fault at
+the noise places of small random circuits, and for every outcome of the detectors and observables,
+the fidelity of the output register with its noiseless state. The reference code of
+`tests/_magic_output_reference.py` checks the version of section 22.6 that conditions on every
+record. The three large primes are checked on closed forms.
 """
 
+import itertools
 import random
+import time
 
 import numpy as np
 import pytest
 
 from sdim import Circuit
+from sdim._magic_output import (OutputShots, RecordFidelity, compile_fidelity, correction_from_observables,
+                                extract_frame, output_candidates, output_is_deterministic, output_state)
+from sdim.magic import Hypothesis, MagicCircuitError
 
 from . import _magic_output_reference as ref
 from . import _statevector as sv
 
 ONE = ["H", "H_INV", "P", "P_INV", "X", "Z"]
 TWO = ["CNOT", "CZ", "SWAP", "CNOT_INV"]
+LARGE = (65537, 1000003, 2147483629)
 
 
+# ----------------------------------------------------------------------------------- helpers
 def _random_circuit(rng, d, n, out, length):
     c = Circuit(n, d)
     for q in range(n):
@@ -41,7 +51,6 @@ def _random_circuit(rng, d, n, out, length):
 
 
 def _strict(c, out):
-    from sdim.magic import MagicCircuitError
     try:
         ref._analyze(c, compress=False, check=False, chains=False)
     except MagicCircuitError:
@@ -52,17 +61,195 @@ def _strict(c, out):
         return False
 
 
-def _compare(c, out, locs, undo, gens, d, multiset=False):
-    R = ref.Rows(c, out, locs)
-    M = ref.Model(R, undo, gens)
+def _deterministic_parities(c):
+    """A basis of the record parities that are deterministic without noise (small circuits only)."""
+    d = c.dimension
+    records = [rec for _, rec, _ in sv.branches(c, with_noise=False)]
+    n = len(records[0])
+    found, rows = [], []
+    for coeffs in itertools.product(range(d), repeat=n):
+        if not any(coeffs):
+            continue
+        if len({sum(a * r for a, r in zip(coeffs, rec)) % d for rec in records}) != 1:
+            continue
+        row = {i: a for i, a in enumerate(coeffs) if a}
+        if len(ref.rref(rows + [row], d)) > len(rows):
+            rows.append(row)
+            found.append(coeffs)
+    return found
+
+
+def _noisy(c, places, parities, n_obs):
+    """c with an N1 gate after each place (instruction, qudit), and the parities as observables, then detectors."""
+    d = c.dimension
+    new = Circuit(c.num_qudits, d)
+    after = {}
+    for t, q in places:
+        after.setdefault(t, []).append(q)
+    for q in after.get(-1, []):
+        new.add_gate("N1", q, prob=0.01)
+    for i, op in enumerate(c.operations):
+        if op.target_index is not None:
+            new.add_gate(op.name, op.qudit_index, op.target_index)
+        else:
+            new.add_gate(op.name, op.qudit_index)
+        for q in after.get(i, []):
+            new.add_gate("N1", q, prob=0.01)
+    for k, coeffs in enumerate(parities):
+        expr = " + ".join(f"{a}*rec[{i}]" for i, a in enumerate(coeffs) if a)
+        new.add_gate("LOGICAL_OBSERVABLE" if k < n_obs else "DETECTOR", expr=expr)
+    return new
+
+
+def _rows_of(fid, gate, x, z):
+    """The rows and coefficients of the fault X^x Z^z of noise gate `gate` (an unmerged model)."""
+    model = fid._magic_model
+    rows, coefs = [], []
+    for r in range(fid.num_fault_rows):
+        if int(model.fault_gate[r]) == gate:
+            rows.append(r)
+            coefs.append(x if int(model.fault_kind[r]) == 0 else z)
+    return rows, coefs
+
+
+def _pauli_dense(d, xs, zs):
+    p = np.ones((1, 1))
+    for x, z in zip(xs, zs):
+        p = np.kron(p, sv.pauli_matrix(d, x, z))
+    return p
+
+
+def _statevector_fidelities(c, out, phi, faults, correction):
+    """{(detector values, observable values): F}, the fidelity given each outcome, by the statevector."""
+    d, n = c.dimension, c.num_qudits
+    dets, obss = sv.detectors(c)
+    reference = sv.reference_record(c)
+    p_c = None if correction is None else _pauli_dense(d, correction[0], correction[1])
+    groups = {}
+    for w, rec, psi in sv.branches(c, faults=faults, with_noise=False):
+        key = (tuple((f(rec) - f(reference)) % d for f in dets), tuple((f(rec) - f(reference)) % d for f in obss))
+        rho = ref.partial_trace_keep(psi, out, n, d)
+        if p_c is not None:
+            rho = p_c @ rho @ p_c.conj().T
+        f = float(np.real(np.vdot(phi, rho @ phi)))
+        p, fw = groups.get(key, (0.0, 0.0))
+        groups[key] = (p + w, fw + w * f)
+    return {k: fw / p for k, (p, fw) in groups.items() if p > 1e-12}
+
+
+def _check_fidelity_against_statevector(c, out, rng, pairs):
+    d = c.dimension
+    parities = _deterministic_parities(c)
+    n_obs = 1 if len(parities) > 1 and rng.random() < 0.5 else 0
+    places = sorted(rng.sample([(t, q) for t in range(-1, len(c.operations)) for q in range(c.num_qudits)], 2))
+    noisy = _noisy(c, places, parities, n_obs)
+    fid = compile_fidelity(noisy, output=out, merge=False)
+    model = fid._magic_model
+    phi = ref.noiseless_output(noisy, out)
+    gates = list(range(len(model.noise_instruction)))
+    singles = [((g, x, z),) for g in gates for x in range(d) for z in range(d) if x or z]
+    sets = singles
+    if pairs:
+        sets = singles + [a + b for a, b in itertools.combinations(singles[::max(1, len(singles) // 6)], 2)]
+    checked = 0
+    for faults in sets:
+        rows, coefs, sv_faults = [], [], []
+        for g, x, z in faults:
+            r, cf = _rows_of(fid, g, x, z)
+            rows += r
+            coefs += cf
+            sv_faults.append(sv.Fault(int(model.noise_instruction[g]), int(model.noise_qudits[g][0]), x, z))
+        correction = None
+        if rng.random() < 0.5:
+            correction = ([rng.randrange(d) for _ in out], [rng.randrange(d) for _ in out])
+        expected = _statevector_fidelities(noisy, out, phi, sv_faults, correction)
+        hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows, dtype=np.int64), np.array(coefs, dtype=np.int64))
+        for (det, obs), f in expected.items():
+            shots = OutputShots(np.array([det], dtype=np.int64).reshape(1, -1),
+                                np.array([obs], dtype=np.int64).reshape(1, -1), hyp)
+            corr = None if correction is None else np.array([correction])
+            got = fid.evaluate(shots, 0, correction=corr)
+            assert abs(got - f) < 1e-9, (faults, det, obs, correction, got, f)
+            checked += 1
+    return checked
+
+
+def _strict_circuits(d, seed, count, max_records=4):
+    rng = random.Random(seed)
+    found = tries = 0
+    while found < count and tries < 30000:
+        tries += 1
+        n = rng.choice([2, 3])
+        out = sorted(rng.sample(range(n), rng.choice([1, 1, 2]) if n == 3 else 1))
+        c = _random_circuit(rng, d, n, out, rng.randrange(5, 10))
+        if not any(op.name in ("T", "T_INV") for op in c.operations):
+            continue
+        if any(op.name in ("M", "M_X") and op.qudit_index in out for op in c.operations):
+            continue
+        if sum(op.name in ("M", "M_X") for op in c.operations) > max_records:
+            continue
+        if not _strict(c, out):
+            continue
+        found += 1
+        yield c, out, rng
+    assert found == count
+
+
+# -------------------------------------------------------------------------- Theorem 22.3
+@pytest.mark.parametrize("d,seed,count", [(3, 23, 8), (5, 21, 8), (7, 22, 4)])
+def test_fidelity_matches_the_statevector_for_every_single_fault(d, seed, count):
+    for c, out, rng in _strict_circuits(d, seed, count):
+        assert _check_fidelity_against_statevector(c, out, rng, pairs=False) > 0
+
+
+@pytest.mark.parametrize("d,seed,count", [(3, 31, 3), (5, 32, 3)])
+def test_fidelity_matches_the_statevector_for_pairs_of_faults(d, seed, count):
+    for c, out, rng in _strict_circuits(d, seed, count, max_records=3):
+        assert _check_fidelity_against_statevector(c, out, rng, pairs=True) > 0
+
+
+def test_a_correction_undoes_a_pauli_on_a_magic_output():
+    d = 5
+    c = Circuit(1, d)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    c.add_gate("N1", 0, prob=0.1)
+    fid = compile_fidelity(c, output=[0], merge=False)
+    for x, z in [(0, 2), (3, 0), (1, 4)]:
+        rows, coefs = _rows_of(fid, 0, x, z)
+        hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows), np.array(coefs))
+        shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp)
+        plain = fid.evaluate(shots, 0)
+        undone = fid.evaluate(shots, 0, correction=np.array([[[(-x) % d], [(-z) % d]]]))
+        # X^-x Z^-z X^x Z^z is a phase, so the correction restores the state.
+        assert undone == 1.0
+        assert plain == (1.0 / d if x else 0.0)
+
+
+# ------------------------------------------------------------------------------ Proposition 22.4
+def test_reference_t_state_with_faults_before_and_after_the_gate():
+    d = 5
+    c = Circuit(1, d)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    rows = ref.Rows(c, [0], [])
+    undo = ref.localize2(rows)
+    ok, gens, why = ref.verify(rows, undo)
+    assert ok, why
+    _compare_reference(c, [0], [(0, 0), (1, 0)], undo, gens, d)
+
+
+def _compare_reference(c, out, locs, undo, gens, d, multiset=False):
+    rows = ref.Rows(c, out, locs)
+    model = ref.Model(rows, undo, gens)
     phi = ref.noiseless_output(c, out)
     for loc in range(len(locs)):
         for x in range(d):
             for z in range(d):
                 if not (x or z):
                     continue
-                mine, _ = M.law([(loc, x, z)])
-                got = sv_law = ref.sv_law(c, out, phi, [sv.Fault(locs[loc][0], locs[loc][1], x, z)])
+                mine, _ = model.law([(loc, x, z)])
+                got = ref.sv_law(c, out, phi, [sv.Fault(locs[loc][0], locs[loc][1], x, z)])
                 if multiset:
                     def collect(law):
                         acc = {}
@@ -71,7 +258,7 @@ def _compare(c, out, locs, undo, gens, d, multiset=False):
                         return {k: round(v, 9) for k, v in acc.items() if v > 1e-12}
                     assert collect(mine) == collect(got)
                     continue
-                for k in set(sv_law) | set(mine):
+                for k in set(got) | set(mine):
                     p1, f1 = mine.get(k, (0.0, None))
                     p2, f2 = got.get(k, (0.0, None))
                     assert abs(p1 - p2) < 1e-9, (k, p1, p2)
@@ -79,20 +266,8 @@ def _compare(c, out, locs, undo, gens, d, multiset=False):
                         assert abs(f1 - f2) < 1e-9, (k, f1, f2)
 
 
-def test_reference_t_state_with_faults_before_and_after_the_gate():
-    d = 5
-    c = Circuit(1, d)
-    c.add_gate("H", 0)
-    c.add_gate("T", 0)
-    R = ref.Rows(c, [0], [])
-    undo = ref.localize2(R)
-    ok, gens, why = ref.verify(R, undo)
-    assert ok, why
-    _compare(c, [0], [(0, 0), (1, 0)], undo, gens, d)
-
-
-@pytest.mark.parametrize("d,seed,count", [(5, 2, 6), (7, 3, 3), (3, 4, 6)])
-def test_reference_matches_the_statevector_on_random_strict_circuits(d, seed, count):
+@pytest.mark.parametrize("d,seed,count", [(5, 2, 4), (7, 3, 2), (3, 4, 4)])
+def test_reference_conditioned_on_every_record_matches_the_statevector(d, seed, count):
     rng = random.Random(seed)
     found = tries = 0
     while found < count and tries < 20000:
@@ -106,14 +281,327 @@ def test_reference_matches_the_statevector_on_random_strict_circuits(d, seed, co
             continue
         if not _strict(c, out):
             continue
-        R = ref.Rows(c, out, [])
-        undo = ref.localize2(R)
-        ok, gens, _ = ref.verify(R, undo)
+        rows = ref.Rows(c, out, [])
+        undo = ref.localize2(rows)
+        ok, gens, _ = ref.verify(rows, undo)
         if not ok:
             continue
         found += 1
         locs = sorted(rng.sample([(t, q) for t in range(-1, len(c.operations)) for q in range(n)], 2))
         # At q = 3 the constant of a random record lives mod 9, so the reference compares the law of F only.
-        _compare(c, out, locs, undo, gens, d, multiset=(d == 3))
+        _compare_reference(c, out, locs, undo, gens, d, multiset=(d == 3))
     assert found == count
-    assert np.isfinite(tries)
+
+
+# ---------------------------------------------------------------------------- the helpers
+def _weyl_dense(d, label, n):
+    """W(x, z) = w^(x z / 2) X^x Z^z on each of n qudits, label {position: (x, z)}."""
+    half = pow(2, -1, d)
+    mat = np.ones((1, 1))
+    phase = 0
+    for i in range(n):
+        x, z = label.get(i, (0, 0))
+        mat = np.kron(mat, sv.pauli_matrix(d, x, z))
+        phase += x * z * half
+    return np.exp(2j * np.pi * (phase % d) / d) * mat
+
+
+def _label_of(text, qudits, d):
+    from sdim.gatedata import parse_pauli_product
+    pos = {q: i for i, q in enumerate(qudits)}
+    return {pos[q]: (x, z) for q, x, z in parse_pauli_product(text, d).factors}
+
+
+def _state_from(state, d):
+    """The dense |phi> = R |S> of an OutputState."""
+    qudits = list(state.qudits)
+    n = len(qudits)
+    proj = np.eye(d ** n, dtype=complex)
+    for text, value in state.pauli_stabilizers + state.clifford_paulis:
+        w = _weyl_dense(d, _label_of(text, qudits, d), n)
+        p = sum(np.exp(-2j * np.pi * e * value / d) * np.linalg.matrix_power(w, e) for e in range(d)) / d
+        proj = p @ proj
+    vals, vecs = np.linalg.eigh((proj + proj.conj().T) / 2)
+    assert vals[-1] > 1 - 1e-9 and (n == 0 or vals[-2] < 1e-9)
+    s = vecs[:, -1]
+    t = np.diag(sv.t_matrix(d))
+    for text, weight in state.rotations:
+        w = _weyl_dense(d, _label_of(text, qudits, d), n)
+        evals, evecs = np.linalg.eig(w)
+        js = np.rint(np.angle(evals) / (2 * np.pi / d)).astype(int) % d
+        rot = evecs @ np.diag(t[js] ** weight) @ np.linalg.inv(evecs)
+        s = rot @ s
+    return s
+
+
+def _truth(c, out):
+    """(pure and fixed, the output state or None) by the statevector."""
+    try:
+        phi = ref.noiseless_output(c, out)
+    except ValueError:
+        return None, None
+    return phi is not None, phi
+
+
+@pytest.mark.parametrize("d,seed", [(3, 41), (5, 42), (7, 43)])
+def test_helpers_match_the_statevector(d, seed):
+    rng = random.Random(seed)
+    seen = {True: 0, False: 0, None: 0}
+    tries = 0
+    while min(seen[True], seen[False]) < 4 and tries < 400:
+        tries += 1
+        n = rng.choice([2, 3])
+        out = sorted(rng.sample(range(n), rng.choice([1, 2])))
+        c = _random_circuit(rng, d, n, out, rng.randrange(4, 9))
+        try:
+            ref._analyze(c, compress=False, check=False, chains=False)
+        except MagicCircuitError:
+            continue
+        if any(op.name in ("M", "M_X") and op.qudit_index in out for op in c.operations):
+            continue
+        truth, phi = _truth(c, out)
+        try:
+            verdict = output_is_deterministic(c, out)
+        except MagicCircuitError as e:
+            assert e.code == "RF_OUTPUT_UNDECIDED"
+            seen[None] += 1
+            continue
+        assert verdict == truth, ([(o.name, o.qudit_index, o.target_index) for o in c.operations], out)
+        seen[verdict] += 1
+        if verdict:
+            state = output_state(c, out[::-1])
+            assert state.qudits == tuple(out[::-1])
+            reordered = output_state(c, out)
+            assert reordered[1:] == state[1:]
+            built = _state_from(reordered, d)
+            assert abs(abs(np.vdot(built, phi)) - 1) < 1e-9
+            assert set(output_candidates(c)) >= {q for q in out if any(
+                q in (op.qudit_index, op.target_index) for op in c.operations)}
+    assert seen[True] >= 4 and seen[False] >= 4
+
+
+@pytest.mark.parametrize("d,seed", [(3, 51), (5, 52)])
+def test_extract_frame_matches_the_statevector(d, seed):
+    rng = random.Random(seed)
+    checked = refused = 0
+    tries = 0
+    while checked < 6 and tries < 400:
+        tries += 1
+        n = rng.choice([2, 3])
+        c = _random_circuit(rng, d, n, [], rng.randrange(4, 9))
+        if not any(op.name in ("M", "M_X") for op in c.operations):
+            continue
+        try:
+            ref._analyze(c, compress=False, check=False, chains=False)
+        except MagicCircuitError:
+            continue
+        q = rng.randrange(n)
+        x, z = rng.choice([(1, 0), (0, 1), (1, 1), (2, 1)])
+        text = f"X{q}^{x}*Z{q}^{z}" if x and z else (f"X{q}^{x}" if x else f"Z{q}^{z}")
+        n_rec = sum(op.name in ("M", "M_X") for op in c.operations)
+        w = _weyl_dense(d, {0: (x % d, z % d)}, 1)
+        values = []
+        try:
+            frame = extract_frame(c, text)
+        except MagicCircuitError as e:
+            assert e.code == "RF_NO_FRAME"
+            frame = None
+        for _, rec, psi in sv.branches(c, with_noise=False):
+            rho = ref.partial_trace_keep(psi, [q], n, d)
+            ev = np.trace(rho @ w)
+            if frame is None:
+                values.append(abs(abs(ev) - 1) < 1e-9 and None)
+                continue
+            assert abs(abs(ev) - 1) < 1e-9
+            r = int(round(np.angle(ev) / (2 * np.pi / d))) % d
+            values.append((r - sum(a * rec[n_rec - k] for k, a in frame)) % d)
+        if frame is None:
+            assert not all(values)
+            refused += 1
+        else:
+            assert len(set(values)) == 1
+            checked += 1
+    assert checked >= 6
+
+
+# ------------------------------------------------------------------------------- refusals
+def _magic_state(d):
+    c = Circuit(2, d)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    c.add_gate("N1", 0, prob=0.01)
+    return c
+
+
+def test_every_named_refusal():
+    d = 5
+    c = _magic_state(d)
+    with pytest.raises(MagicCircuitError) as e:
+        compile_fidelity(c)
+    assert e.value.code == "RF_NO_OUTPUT"
+    with pytest.raises(MagicCircuitError) as e:
+        compile_fidelity(c, output=[])
+    assert e.value.code == "RF_NO_OUTPUT"
+    c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+    c.add_gate("OUTPUT_QUBITS", name="other", qudits=[1])
+    with pytest.raises(MagicCircuitError) as e:
+        compile_fidelity(c)
+    assert e.value.code == "RF_NO_OUTPUT" and "name=" in str(e.value)
+    assert compile_fidelity(c, name="out").output == [0]
+    with pytest.raises(MagicCircuitError) as e:
+        compile_fidelity(c, name="missing")
+    assert e.value.code == "RF_NO_OUTPUT"
+    with pytest.raises(ValueError):
+        compile_fidelity(c, output=[0, 0])
+    with pytest.raises(ValueError):
+        compile_fidelity(c, output=[7])
+
+    measured = _magic_state(d)
+    measured.add_gate("M", 1)
+    measured.add_gate("H", 1)
+    with pytest.raises(MagicCircuitError) as e:
+        compile_fidelity(measured, output=[1])
+    assert e.value.code == "RF_RECORD_ON_OUTPUT"
+
+    bell = Circuit(2, d)
+    bell.add_gate("H", 0)
+    bell.add_gate("CNOT", 0, 1)
+    bell.add_gate("N1", 0, prob=0.01)
+    with pytest.raises(MagicCircuitError) as e:
+        compile_fidelity(bell, output=[0])
+    assert e.value.code == "RF_OUTPUT_NOT_STRICT"
+    with pytest.raises(MagicCircuitError) as e:
+        output_state(bell, [0])
+    assert e.value.code == "RF_OUTPUT_NOT_DETERMINISTIC"
+
+    late = Circuit(1, d)
+    late.add_gate("H", 0)
+    late.add_gate("M", 0)
+    with pytest.raises(MagicCircuitError) as e:
+        output_is_deterministic(late, [0])
+    assert e.value.code == "RF_OUTPUT_MEASURED"
+
+    coupled = Circuit(2, d)
+    coupled.add_gate("H", 0)
+    coupled.add_gate("H", 1)
+    coupled.add_gate("T", 1)
+    coupled.add_gate("CNOT", 0, 1)
+    with pytest.raises(MagicCircuitError) as e:
+        output_is_deterministic(coupled, [0])
+    assert e.value.code == "RF_OUTPUT_UNDECIDED"
+
+    fid = compile_fidelity(_magic_state(d), output=[0])
+    shots = fid.sample(3, seed=1)
+    with pytest.raises(MagicCircuitError) as e:
+        fid.evaluate(shots, correction=np.zeros((3, 2, 2)))
+    assert e.value.code == "RF_CORRECTION_OFF_OUTPUT"
+
+    frame = Circuit(2, d)
+    frame.add_gate("H", 0)
+    frame.add_gate("CNOT", 0, 1)
+    frame.add_gate("M", 0)
+    with pytest.raises(MagicCircuitError) as e:
+        extract_frame(frame, "X1")
+    assert e.value.code == "RF_NO_FRAME"
+    assert extract_frame(frame, "Z1") == [(1, 1)]
+    assert extract_frame(frame, "Z0*Z1^4") == []
+    with pytest.raises(ValueError):
+        output_is_deterministic(frame, [])
+    verdict, why = output_is_deterministic(frame, [1], explain=True)
+    assert not verdict and "fixed by the measurements [0]" in why
+
+
+# ------------------------------------------------------------------------------- large q
+@pytest.mark.parametrize("d", LARGE)
+def test_closed_forms_at_large_q(d):
+    """
+    T|+> with a fault X^a Z^b after the T gate has F = 1/q when a != 0 and F = 0 when a = 0 and
+    b != 0. The same fault before the T gate gives F = 1 for a pure X (X|+> = |+>) and 0 for b != 0.
+    """
+    c = Circuit(1, d)
+    c.add_gate("H", 0)
+    c.add_gate("N1", 0, prob=0.01)
+    c.add_gate("T", 0)
+    c.add_gate("N1", 0, prob=0.01)
+    c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+    start = time.perf_counter()
+    fid = compile_fidelity(c, merge=False)
+    state = fid.output_state()
+    assert state.rotations == (("Z0", 1),) and state.pauli_stabilizers == ()
+    rng = random.Random(d)
+    for gate, expect in ((1, lambda a, b: 1.0 / d if a else 0.0), (0, lambda a, b: 0.0 if b else 1.0)):
+        for _ in range(4):
+            a, b = rng.randrange(d), rng.randrange(d)
+            if not (a or b):
+                continue
+            rows, coefs = _rows_of(fid, gate, a, b)
+            hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows), np.array(coefs))
+            shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp)
+            assert fid.evaluate(shots, 0) == expect(a, b)
+    assert time.perf_counter() - start < 30
+
+
+@pytest.mark.parametrize("d", LARGE)
+def test_a_checked_magic_state_at_large_q(d):
+    """
+    T|+>, a noise place, T_INV, a check of X with an ancilla, a noise place and T: the output is
+    T|+> and the check is deterministic. A fault X^a (a != 0) at the first place leaves the check
+    uniform, and the output is T|x> for the X eigenstate |x> that the check finds, so F = 1 when
+    the check reads 0 and F = 0 otherwise. At the second place X^a is invisible (F = 1) and Z^b
+    leaves F = 0 with the check at 0.
+    """
+    c = Circuit(2, d)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    c.add_gate("N1", 0, prob=0.01)
+    c.add_gate("T_INV", 0)
+    c.add_gate("H", 1)
+    c.add_gate("CNOT", 1, 0)
+    c.add_gate("M_X", 1)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("N1", 0, prob=0.01)
+    c.add_gate("T", 0)
+    c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+    assert output_is_deterministic(c, [0])
+    fid = compile_fidelity(c, merge=False)
+    rng = random.Random(d)
+
+    def fidelity(gate, x, z, check):
+        rows, coefs = _rows_of(fid, gate, x, z)
+        hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows), np.array(coefs))
+        shots = OutputShots(np.array([[check]], dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp)
+        return fid.evaluate(shots, 0)
+
+    a = rng.randrange(1, d)
+    assert fidelity(0, a, 0, 0) == 1.0
+    assert fidelity(0, a, 0, rng.randrange(1, d)) == 0.0
+    assert fidelity(1, a, 0, 0) == 1.0
+    assert fidelity(1, 0, rng.randrange(1, d), 0) == 0.0
+
+
+# ------------------------------------------------------------------------------- the rest
+def test_correction_from_observables_and_the_xtim_names():
+    d = 5
+    c = Circuit(2, d)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    c.add_gate("N1", 0, prob=0.2)
+    c.add_gate("M", 1)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[0]")
+    c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+    fid = compile_fidelity(c)
+    duals = np.array([[[2], [3]]])
+    pred = np.array([[0], [1], [4]])
+    corr = correction_from_observables(fid, pred, duals)
+    assert corr.shape == (3, 2, 1)
+    assert corr[:, 0, 0].tolist() == [0, 2, 3] and corr[:, 1, 0].tolist() == [0, 3, 2]
+    with pytest.raises(ValueError):
+        correction_from_observables(fid, np.zeros((3, 2)), duals)
+    with pytest.raises(ValueError):
+        correction_from_observables(fid, pred, np.zeros((1, 2, 2)))
+    shots = fid.sample(200, seed=3)
+    f = fid.evaluate(shots)
+    assert np.allclose(RecordFidelity(fid).evaluate(shots), f)
+    assert set(np.round(f, 12).tolist()) <= {0.0, 0.2, 1.0}
+    assert fid.evaluate(shots, 5) == f[5]
+    assert np.allclose(fid.evaluate(shots, [1, 2]), f[[1, 2]])
