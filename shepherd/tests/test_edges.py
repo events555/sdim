@@ -792,15 +792,15 @@ def test_collect_records_the_approximation(tmp_path):
 # Predictions of each decoder on 500 shots (seed 7) of the q = 3, d = 3, p = 0.01 surface code
 # model, which has no table mechanism, as decoded before table mechanisms were read: the first 16
 # hex digits of the SHA-256 of the int64 predictions. "auto" of union_find is "generators". The
-# digests follow the DEM sampler's stream; the decoders of before table mechanisms give the same
-# digests on the shots of the current stream.
+# digests follow the DEM sampler's stream and are recorded again when it changes (last for the
+# chain walk of sdim.dem_chain).
 _NO_TABLE_PREDICTIONS = {
-    ("union_find", "auto"): "5e82785cd09064fd",
-    ("union_find", "lines"): "7b9755a786e9e6a9",
-    ("union_find", "generators"): "5e82785cd09064fd",
-    ("pymatching", "auto"): "2e89c233317d9333",
-    ("pymatching", "generators"): "4b37181a79ea0c6f",
-    ("pymatching_keppens", None): "6502ff0bb4c4713c",
+    ("union_find", "auto"): "e5fceda8ee360165",
+    ("union_find", "lines"): "0b3e795b448bdd15",
+    ("union_find", "generators"): "e5fceda8ee360165",
+    ("pymatching", "auto"): "ad9f6fa0f877ba4b",
+    ("pymatching", "generators"): "2ea79df63bc19fbe",
+    ("pymatching_keppens", None): "bdedea59c6367628",
 }
 
 
