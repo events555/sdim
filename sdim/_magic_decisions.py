@@ -44,8 +44,8 @@ import numpy as np
 from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .dem import (DetectorErrorModel, ErrorMechanism, _gc_paused, _hypothesis_terms, _sample_dtype)
-from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyze, _build_model, _chain_lists, _chain_rows,
-                    _chains_of, _determinism, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
+from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyze, _build_model, _chain_lists,
+                    _chain_rows, _chains_of, _expand, _determinism, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
                     _terms, _true_kappa)
 
 __all__ = ["DecisionModel", "DecisionSampler", "compile_decision_sampler", "decision_model"]
@@ -300,6 +300,85 @@ class DecisionModel:
         return self._law(F, chain)
 
     def _law(self, F: dict, chain: dict) -> CosetLaw:
+        law = self._law_formula(F, chain)
+        if self.dimension == 3 and self.num_decisions and chain:
+            law = self._exact_at_q3(law, F, chain)
+        return law
+
+    def _phase_tables(self) -> tuple:
+        """Per target, the axes it does not commute with and img; and the noiseless raw references."""
+        found = self.__dict__.get("_phases")
+        if found is None:
+            an = self.model.analysis
+            per = {}
+            ip, it, iv = an.img_ptr.tolist(), an.img_target.tolist(), an.img_value.tolist()
+            for g in range(len(an.axis_sign)):
+                for e in range(ip[g], ip[g + 1]):
+                    per.setdefault(it[e], []).append((g, iv[e]))
+            n_real = self.num_detectors + self.num_observables
+            ref = [int(an.reference[t]) for t in range(n_real)] + [0] * self.num_decisions
+            found = self.__dict__["_phases"] = (per, ref)
+        return found
+
+    def _exact_at_q3(self, law: CosetLaw, F: dict, chain: dict) -> CosetLaw:
+        """
+        The offset of the law at q = 3 solved from the exact phase of (24.9) (section 24.3).
+
+        The law is uniform on a coset, so its offset is fixed by J . x = phi(J) on a basis of the
+        annihilator of the coin space. In reduced form that basis is J = e_j - sum_p v_p[j] e_p over
+        the coordinates j that are not pivots. For a detector or observable j every pivot p with
+        v_p[j] != 0 is a detector or observable too, and section 8 already gives its offset. For a
+        decision j we compute phi(J) = J . F + c_J - (lam/2) sum_g sigma_g s_g (b_g + T_g)^2 plus the
+        ninth-root part -2 sum_g sigma_g h_g^3 / 3 (h_g = 2 s_g mod 3), which is a multiple of 3 on
+        the support, and move the offset on j by the difference.
+        """
+        an = self.model.analysis
+        d = 3
+        lam = int(an.lam)
+        n_real = self.num_detectors + self.num_observables
+        per, ref = self._phase_tables()
+        T = _expand(an, chain)
+        pivots = {min(row): row for row in law.basis}
+        offset = dict(law.offset)
+        sig = an.axis_sign
+        b = an.axis_phase
+        c = an.target_phase
+        for j in range(n_real, n_real + self.num_decisions):
+            if j in pivots:
+                continue
+            J = {j: 1}
+            for p, row in pivots.items():
+                if row.get(j):
+                    J[p] = (-row[j]) % d
+            s: dict = {}
+            phase = 0
+            seen_x = 0
+            for t, a in J.items():
+                phase += a * (F.get(t, 0) + int(c[t]))
+                seen_x += a * ((offset.get(t, 0) + ref[t]) % d)
+                for g, v in per.get(t, ()):
+                    s[g] = (s.get(g, 0) - a * v) % d
+            ninth = 0
+            for g, sg in s.items():
+                if not sg:
+                    continue
+                sigma = 1 if sig[g] > 0 else -1
+                mu = (int(b[g]) + T.get(g, 0)) % d
+                phase -= sigma * sg * mu * mu * lam * 2          # (lam / 2) = lam * 2 mod 3
+                h = 2 * sg % 3
+                ninth -= 2 * sigma * h ** 3
+            ninth %= 9
+            if ninth % 3:
+                raise RuntimeError("a deterministic combination has a ninth-root phase that is not a cube root of unity")
+            phase = (phase + ninth // 3) % d
+            miss = (phase - seen_x) % d
+            if miss:
+                offset[j] = (offset.get(j, 0) + miss) % d
+                if not offset[j]:
+                    del offset[j]
+        return CosetLaw(dict(sorted(offset.items())), law.basis)
+
+    def _law_formula(self, F: dict, chain: dict) -> CosetLaw:
         an = self.model.analysis
         d = self.dimension
         lam = int(an.lam)
@@ -824,7 +903,11 @@ class DecisionSampler:
         # detectors, observables and the img terms of the decisions come from `MagicSampler`
         # (with its native walk), the decisions' coins being added after.
         live_cols = set(ch.kap_col.tolist())
-        self._split = not self._n_ports and not live_cols.intersection(cols)
+        # At q = 3 a shot with a term can need the offset correction of section 24.3, which reads
+        # the shot's chain totals, so the decisions there always take the general path.
+        self._q3_fix = self._dimension == 3 and model.num_decisions > 0
+        self._split = not self._n_ports and not live_cols.intersection(cols) and not self._q3_fix
+        self._q3_cache: dict = {}
         if self._split:
             self._magic = MagicSampler(mm, seed=walk_seed, dtype=self._dtype)
         elif self._has_mechanisms:
@@ -913,8 +996,43 @@ class DecisionSampler:
         _add_rotations(det, obs, self._shot, self._key, d, self._lam, (d + 1) // 2, n_obs, term_ptr, term_run, term_w,
                        term_a, ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val,
                        cols, ptr, tgt, val, self._n_cols, self._col_key, self._reference)
+        if self._q3_fix and len(term_run):
+            self._correct_q3(obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef)
         self._shot += shots
         return det, obs[:, :n_obs], obs[:, n_obs:n_obs + n_dec]
+
+    def _correct_q3(self, obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef) -> None:
+        """
+        Adds the correction of section 24.3 to the decisions of each shot with a term, at q = 3.
+
+        The correction is the exact offset minus the offset of the formula (24.4), for the
+        shot's chain totals. It does not depend on F or on the coins, so it is computed once per
+        distinct set of chain totals.
+        """
+        model = self._model
+        mm = model.model
+        d = 3
+        n_rows = mm.num_rows
+        has = np.flatnonzero(np.diff(term_ptr) > 0)
+        for s_ in has.tolist():
+            chain: dict = {}
+            for e in range(int(hyp_ptr[s_]), int(hyp_ptr[s_ + 1])):
+                r, a = int(hyp_row[e]), int(hyp_coef[e])
+                part = mm._chain_row(r) if r < n_rows else model.port_rows[r - n_rows][1]
+                _add_row(chain, part, a, d)
+            key = tuple(sorted(chain.items()))
+            delta = self._q3_cache.get(key)
+            if delta is None:
+                plain = model._law_formula({}, chain)
+                exact = model._exact_at_q3(plain, {}, chain)
+                n_real = model.num_detectors + model.num_observables
+                delta = [(k - n_real, (exact.offset.get(k, 0) - plain.offset.get(k, 0)) % d)
+                         for k in range(n_real, n_real + model.num_decisions)]
+                delta = [(k, v) for k, v in delta if v]
+                if len(self._q3_cache) < 1 << 16:
+                    self._q3_cache[key] = delta
+            for k, v in delta:
+                obs[s_, n_obs + k] = (int(obs[s_, n_obs + k]) + v) % d
 
 
 def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Sequence[int] | np.random.SeedSequence
