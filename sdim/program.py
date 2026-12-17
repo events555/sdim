@@ -5,7 +5,7 @@ from _thread import RLock
 import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
 from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS
-from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
+from .gatedata import NON_CLIFFORD_GATE_IDS, _dataclass_eq, _dataclass_repr, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
@@ -150,10 +150,20 @@ class DetectorData:
         self.detector_data      # pending entries are made first: a copy or pickle holds the list
         return self.__dict__
 
-@dataclass
+@dataclass(init=False, repr=False, eq=False)
 class DetectorResults:
     detection_events : np.ndarray = None
     logical_operator_shifts : np.ndarray = None
+
+    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    def __init__(self, detection_events: np.ndarray = None, logical_operator_shifts: np.ndarray = None):
+        self.detection_events = detection_events
+        self.logical_operator_shifts = logical_operator_shifts
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("DetectorResults", ("detection_events", "logical_operator_shifts"))
+    __eq__ = _dataclass_eq("DetectorResults", ("detection_events", "logical_operator_shifts"))
 
 
 @contextlib.contextmanager
@@ -173,7 +183,7 @@ def _gc_paused():
             gc.enable()
 
 
-@dataclass
+@dataclass(init=False, repr=False, eq=False)
 class NoiseModel:
     """
     Per-noise-gate parameters for sampling noise inside the frame simulation.
@@ -212,6 +222,23 @@ class NoiseModel:
     table_size: np.ndarray | None = None
     table_cdf: np.ndarray | None = None
     table_exponents: np.ndarray | None = None
+
+    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    def __init__(self, kind: np.ndarray, mode: np.ndarray, log_q: np.ndarray, cdf_offset: np.ndarray, cdf_data: np.ndarray, table_offset: np.ndarray | None = None, table_size: np.ndarray | None = None, table_cdf: np.ndarray | None = None, table_exponents: np.ndarray | None = None):
+        self.kind = kind
+        self.mode = mode
+        self.log_q = log_q
+        self.cdf_offset = cdf_offset
+        self.cdf_data = cdf_data
+        self.table_offset = table_offset
+        self.table_size = table_size
+        self.table_cdf = table_cdf
+        self.table_exponents = table_exponents
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("NoiseModel", ("kind", "mode", "log_q", "cdf_offset", "cdf_data", "table_offset", "table_size", "table_cdf", "table_exponents"))
+    __eq__ = _dataclass_eq("NoiseModel", ("kind", "mode", "log_q", "cdf_offset", "cdf_data", "table_offset", "table_size", "table_cdf", "table_exponents"))
 
 
 # Noise kinds in NoiseModel.kind
@@ -256,8 +283,16 @@ _TWO_QUDIT_FRAME_TABLE = _gate_table((9, 10, 11, 12, 13, 18))
 # cost is lower than that of _detector_batch (they give the same results and errors).
 _BATCH_MIN_DETECTORS = 256
 
-# Throwaway generator used only to run numpy's own validation of prob_dist (size=0 draws nothing)
-_PROB_DIST_VALIDATOR = np.random.RandomState(0)
+# Throwaway generator used only to run numpy's own validation of prob_dist (size=0 draws nothing),
+# made at its first use: making it imports numpy.random, which nothing else here needs at import.
+_PROB_DIST_VALIDATOR = None
+
+
+def _prob_dist_validator():
+    global _PROB_DIST_VALIDATOR
+    if _PROB_DIST_VALIDATOR is None:
+        _PROB_DIST_VALIDATOR = np.random.RandomState(0)
+    return _PROB_DIST_VALIDATOR
 
 
 def _event_probability_mode(probability: float) -> tuple[int, float]:
@@ -307,7 +342,7 @@ def _prob_dist_cdf(distribution, dimension: int) -> np.ndarray:
             f"Listing all {dimension}**4 two-qudit Pauli operators would take too much memory. "
             "Use N2 with prob= and sdim.dem.DetectorErrorModel.from_circuit instead."
         )
-    _PROB_DIST_VALIDATOR.choice(a=num_events, size=0, p=distribution)
+    _prob_dist_validator().choice(a=num_events, size=0, p=distribution)
     cdf = np.asarray(distribution, dtype=np.float64).cumsum()
     cdf /= cdf[-1]
     return cdf
@@ -969,7 +1004,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
     return table_offset, table_size, table_cdf, table_exponents
 
 
-@dataclass
+@dataclass(init=False, repr=False, eq=False)
 class _FrameRun:
     """Raw output of the frame simulation, before it is turned into result objects."""
     records: np.ndarray            # (num_records, shots) int32: x mod q at each M / M_X / RESET, in circuit order
@@ -977,8 +1012,20 @@ class _FrameRun:
     record_round: np.ndarray       # measurement round of each record on its qudit
     detector_results: DetectorResults
 
+    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    def __init__(self, records: np.ndarray, record_qudit: np.ndarray, record_round: np.ndarray, detector_results: DetectorResults):
+        self.records = records
+        self.record_qudit = record_qudit
+        self.record_round = record_round
+        self.detector_results = detector_results
 
-@dataclass
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("_FrameRun", ("records", "record_qudit", "record_round", "detector_results"))
+    __eq__ = _dataclass_eq("_FrameRun", ("records", "record_qudit", "record_round", "detector_results"))
+
+
+@dataclass(init=False, repr=False, eq=False)
 class _FramePlan:
     """The arrays the frame kernel runs on, prepared once from the IR (see _prepare_frame)."""
     dimension: int
@@ -997,6 +1044,30 @@ class _FramePlan:
     record_round: np.ndarray
     measurement_rows: np.ndarray   # the record rows of the M and M_X records, which detectors read
     noise_ops: np.ndarray          # the op index of each noise gate
+
+    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    def __init__(self, dimension: int, n_qudits: int, shots: int, gate_ids: np.ndarray, op: np.ndarray, qa: np.ndarray, qb: np.ndarray, pa: np.ndarray, pb: np.ndarray, zf: np.ndarray, z_live0: np.ndarray, record_ops: np.ndarray, record_qudit: np.ndarray, record_round: np.ndarray, measurement_rows: np.ndarray, noise_ops: np.ndarray):
+        self.dimension = dimension
+        self.n_qudits = n_qudits
+        self.shots = shots
+        self.gate_ids = gate_ids
+        self.op = op
+        self.qa = qa
+        self.qb = qb
+        self.pa = pa
+        self.pb = pb
+        self.zf = zf
+        self.z_live0 = z_live0
+        self.record_ops = record_ops
+        self.record_qudit = record_qudit
+        self.record_round = record_round
+        self.measurement_rows = measurement_rows
+        self.noise_ops = noise_ops
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("_FramePlan", ("dimension", "n_qudits", "shots", "gate_ids", "op", "qa", "qb", "pa", "pb", "zf", "z_live0", "record_ops", "record_qudit", "record_round", "measurement_rows", "noise_ops"))
+    __eq__ = _dataclass_eq("_FramePlan", ("dimension", "n_qudits", "shots", "gate_ids", "op", "qa", "qb", "pa", "pb", "zf", "z_live0", "record_ops", "record_qudit", "record_round", "measurement_rows", "noise_ops"))
 
     @property
     def num_records(self) -> int:
@@ -2365,25 +2436,45 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
 
 _INT64_MAX = 2 ** 63 - 1
 
+
+class _LazyPattern:
+    """
+    A regular expression compiled at its first use, which then takes the place of this object under
+    `name` in this module: the patterns that only some detector sources need are not compiled when
+    sdim.program loads.
+    """
+
+    __slots__ = ("_name", "_args")
+
+    def __init__(self, name: str, *args):
+        self._name = name
+        self._args = args
+
+    def __getattr__(self, attribute):
+        pattern = re.compile(*self._args)
+        globals()[self._name] = pattern
+        return getattr(pattern, attribute)
+
+
 # A sum of terms c * rec[j], c * c', rec[j] and c with c, c' < 10**4, with any signs.  Each term is
 # below 10**4 * 2**31 < 2**45, and a source shorter than 2**17 characters has fewer than 2**16
 # terms, so evaluating it stays inside int64.  The quantifiers are possessive, which is faster: no
 # source of this shape needs backtracking.
 _LINEAR_TERM = r"(?:[0-9]{1,4}+\s*+\*\s*+)?+(?:rec\[[0-9]++\]|[0-9]{1,4}+)"
-_SMALL_LINEAR = re.compile(rf"[-+\s]*+{_LINEAR_TERM}(?:\s*+[-+][-+\s]*+{_LINEAR_TERM})*+\s*+")
+_SMALL_LINEAR = _LazyPattern("_SMALL_LINEAR", rf"[-+\s]*+{_LINEAR_TERM}(?:\s*+[-+][-+\s]*+{_LINEAR_TERM})*+\s*+")
 # The same for literals of any size, and one of its terms, read as (c, c') for c * c', (c, '') for
 # c * rec[j], ('', c) for c and ('', '') for rec[j].
 _ANY_LINEAR_TERM = r"(?:[0-9]++\s*+\*\s*+)?+(?:rec\[[0-9]++\]|[0-9]++)"
-_LINEAR = re.compile(rf"[-+\s]*+{_ANY_LINEAR_TERM}(?:\s*+[-+][-+\s]*+{_ANY_LINEAR_TERM})*+\s*+")
-_LINEAR_TERMS = re.compile(r"(?:([0-9]++)\s*+\*\s*+)?+(?:rec\[[0-9]++\]|([0-9]++))")
+_LINEAR = _LazyPattern("_LINEAR", rf"[-+\s]*+{_ANY_LINEAR_TERM}(?:\s*+[-+][-+\s]*+{_ANY_LINEAR_TERM})*+\s*+")
+_LINEAR_TERMS = _LazyPattern("_LINEAR_TERMS", r"(?:([0-9]++)\s*+\*\s*+)?+(?:rec\[[0-9]++\]|([0-9]++))")
 # The tokens of ring expressions: rec[j], integer literals, + - * % ( ), white space and line
 # continuations.  Besides arithmetic with the rows, they only make calls and empty tuples, such as
 # rec[0](1) and (), which fail on _RingRows with _NotRing or a TypeError.  The first pattern is a
 # faster one for the usual spelling: rec[j] as _resolve_record_references writes it and decimal
 # literals.
-_RING_TOKENS_FAST = re.compile(r"[-+*%()\s0-9]*+(?:rec\[[0-9]++\][-+*%()\s0-9]*+)*+")
-_RING_TOKENS = re.compile(r"(?:[-+*%()\s]|\\[\r\n]|rec\s*+\[\s*+[-+]?+\s*+[0-9]++\s*+\]"
-                          r"|(?:0[xX][0-9a-fA-F_]++|0[oO][0-7_]++|0[bB][01_]++|[0-9][0-9_]*+)(?![\w.]))*+")
+_RING_TOKENS_FAST = _LazyPattern("_RING_TOKENS_FAST", r"[-+*%()\s0-9]*+(?:rec\[[0-9]++\][-+*%()\s0-9]*+)*+")
+_RING_TOKENS = _LazyPattern("_RING_TOKENS", r"(?:[-+*%()\s]|\\[\r\n]|rec\s*+\[\s*+[-+]?+\s*+[0-9]++\s*+\]"
+                              r"|(?:0[xX][0-9a-fA-F_]++|0[oO][0-7_]++|0[bB][01_]++|[0-9][0-9_]*+)(?![\w.]))*+")
 
 
 class _NotRing(Exception):
@@ -2582,7 +2673,7 @@ def _ring_tree(source: str, d: int):
 
 # The exponent of a ** when it is an integer literal, past white space, line continuations, ( and +.
 # In a source that compiles, a backslash there can only start a line continuation.
-_EXPONENT = re.compile(r"\*\*[(+\s\\]*+(0[xXoObB][0-9a-fA-F_]++|[0-9][0-9_]*+)")
+_EXPONENT = _LazyPattern("_EXPONENT", r"\*\*[(+\s\\]*+(0[xXoObB][0-9a-fA-F_]++|[0-9][0-9_]*+)")
 
 
 def _large_powers(source: str) -> bool:
@@ -2600,7 +2691,7 @@ def _large_powers(source: str) -> bool:
 
 
 # A decimal number other than 0.
-_NONZERO_NUMBER = re.compile(r"[1-9][0-9]*+")
+_NONZERO_NUMBER = _LazyPattern("_NONZERO_NUMBER", r"[1-9][0-9]*+")
 
 
 def _could_leave_int64(source: str, d: int) -> bool:
@@ -2759,7 +2850,7 @@ def _paired_parentheses(tokens: str, depth: int) -> str:
 # up (nested up to 16 deep), which is not blank.  It cannot close a parenthesis that it did not
 # open, so past its leading white space it is a complete expression on its own exactly when it is
 # one in parentheses.
-_PLAIN_SOURCE = re.compile(r"(?=[ \t]*+[^ \t])" + _paired_parentheses(r"(?:[-+*% \t0-9]++|rec\[[0-9]++\])*+", 16))
+_PLAIN_SOURCE = _LazyPattern("_PLAIN_SOURCE", r"(?=[ \t]*+[^ \t])" + _paired_parentheses(r"(?:[-+*% \t0-9]++|rec\[[0-9]++\])*+", 16))
 
 
 def _closes_only_its_own_parentheses(source: str) -> bool:
@@ -2794,7 +2885,9 @@ def _compile_detector(source: str, dimension: int):
     values stay within int64.
     """
     try:
-        if not _PLAIN_SOURCE.fullmatch(source):
+        # A sum of rec[j] terms (see _PLAIN_SUM) is a plain source; the check of the others compiles
+        # _PLAIN_SOURCE, which nests 16 deep.
+        if not (_PLAIN_SUM.fullmatch(source) or _PLAIN_SOURCE.fullmatch(source)):
             try:
                 # Alone, leading white space is an unexpected indent; in the parentheses it is not.
                 compile(source.lstrip(), '<detector>', 'eval')
@@ -3665,7 +3758,7 @@ class _FallbackArraySampler(_ArraySampler):
             return super().take(count)
 
 
-@dataclass
+@dataclass(init=False, repr=False, eq=False)
 class SimulationOptions:
     shots: int = 1
     show_measurement: bool = False
@@ -3675,6 +3768,22 @@ class SimulationOptions:
     show_gate: bool = False
     exact: bool = False
     raw_detector_output : bool = False
+
+    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    def __init__(self, shots: int = 1, show_measurement: bool = False, record_tableau: bool = False, force_tableau: bool = False, verbose: bool = False, show_gate: bool = False, exact: bool = False, raw_detector_output: bool = False):
+        self.shots = shots
+        self.show_measurement = show_measurement
+        self.record_tableau = record_tableau
+        self.force_tableau = force_tableau
+        self.verbose = verbose
+        self.show_gate = show_gate
+        self.exact = exact
+        self.raw_detector_output = raw_detector_output
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("SimulationOptions", ("shots", "show_measurement", "record_tableau", "force_tableau", "verbose", "show_gate", "exact", "raw_detector_output"))
+    __eq__ = _dataclass_eq("SimulationOptions", ("shots", "show_measurement", "record_tableau", "force_tableau", "verbose", "show_gate", "exact", "raw_detector_output"))
 
 
 _SIMULATION_OPTIONS = SimulationOptions

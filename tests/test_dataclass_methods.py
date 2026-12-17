@@ -1,7 +1,8 @@
 """
-Gate, GateData, CircuitInstruction and Circuit write out the methods that @dataclass made for
-them (see sdim.gatedata._dataclass_repr): the same fields, signatures, reprs, comparisons and hash
-as a class that @dataclass makes them for, on this Python.
+Gate, GateData, CircuitInstruction, Circuit and sdim.program's DetectorResults, NoiseModel,
+_FrameRun, _FramePlan and SimulationOptions write out the methods that @dataclass made for them
+(see sdim.gatedata._dataclass_repr): the same fields, signatures, reprs, comparisons and hash as a
+class that @dataclass makes them for, on this Python.
 """
 
 import dataclasses
@@ -12,6 +13,9 @@ import pytest
 
 from sdim.circuit import Circuit, CircuitInstruction
 from sdim.gatedata import Gate, GateData
+from sdim.program import DetectorResults, NoiseModel, SimulationOptions, _FramePlan, _FrameRun
+
+PROGRAM_CLASSES = [DetectorResults, NoiseModel, _FrameRun, _FramePlan, SimulationOptions]
 
 
 def _reference(cls):
@@ -32,7 +36,7 @@ def _copy_fields(obj, cls):
     return other
 
 
-@pytest.mark.parametrize("cls", [Gate, GateData, CircuitInstruction, Circuit])
+@pytest.mark.parametrize("cls", [Gate, GateData, CircuitInstruction, Circuit] + PROGRAM_CLASSES)
 def test_the_classes_are_dataclasses_with_the_made_signature_and_hash(cls):
     reference = _reference(cls)
     assert dataclasses.is_dataclass(cls)
@@ -97,3 +101,20 @@ def test_replace_and_asdict_work_as_before():
     circuit.add_gate("H", 0)
     copy = dataclasses.replace(circuit, num_qudits=3)
     assert copy.num_qudits == 3 and copy.dimension == 3 and len(copy.operations) == 1
+
+
+@pytest.mark.parametrize("cls", PROGRAM_CLASSES)
+def test_program_classes_repr_and_compare_as_made_dataclasses(cls):
+    reference = _reference(cls)
+    names = [f.name for f in dataclasses.fields(cls)]
+    values = [list(range(len(names))), [str(i) for i in range(len(names))], [None] * len(names),
+              list(range(len(names) - 1)) + [7]]
+    objects = [cls(*v) for v in values]
+    references = [reference(*v) for v in values]
+    for a, ra in zip(objects, references):
+        assert repr(a) == repr(ra)
+        for b, rb in zip(objects, references):
+            assert (a == b) == (ra == rb) and (a != b) == (rb != ra)
+        assert a.__eq__(object()) is NotImplemented
+    if cls is SimulationOptions:
+        assert repr(SimulationOptions()) == repr(reference())
