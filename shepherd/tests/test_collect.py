@@ -94,7 +94,7 @@ def test_strong_id_is_stable_and_sensitive():
 
 
 def test_composite_dimension_is_rejected():
-    with pytest.raises(ValueError, match="prime"):
+    with pytest.raises(ValueError, match=r"prime .*; got q = 4$"):
         Task(Circuit(2, 4), "none")
 
 

@@ -227,7 +227,7 @@ class Task:
         
         # sanity checking
         if not _is_prime(d):
-            raise ValueError(f"shepherd supports only prime qudit dimensions for now; got d = {d}")
+            raise ValueError(f"shepherd supports only prime qudit dimensions for now; got q = {d}")
         if not isinstance(self.decoder, str) or not self.decoder:
             raise TypeError(f"decoder must be a non-empty string, got {self.decoder!r}")
         try:
