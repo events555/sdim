@@ -17,10 +17,12 @@
 # Bumping requires a clean Git checkout. --check can also inspect a pending version patch.
 # The installed sdim version comes from distribution metadata; never rewrite executable code.
 #
-# --check exits 1 when: the four files disagree; CHANGELOG has an "## Unreleased" section after the
-# release it names (the version was not bumped); the shepherd pin excludes the version; or the
-# previous release's version string appears anywhere outside the historical records listed in ALLOW
-# below.  --pypi also asks https://pypi.org/pypi/sdim/json (anonymous GET) whether the version is
+# --check exits 1 when: the four files disagree; CHANGELOG has more than one "## Unreleased" section,
+# or one anywhere but after the newest release (where the next bump releases it from); the shepherd
+# pin excludes the version; or the previous release's version string appears anywhere outside the
+# historical records listed in ALLOW below. An "## Unreleased" section after the newest release is
+# work for the next version and passes: CHANGELOG.md lists releases oldest first, so that section is
+# the last one, and the checkout is still the release it names.  --pypi also asks https://pypi.org/pypi/sdim/json (anonymous GET) whether the version is
 # already there: PyPI never accepts a file name twice, and publish.yml's "twine upload --skip-existing"
 # would then upload only the new file names next to the old ones.
 set -euo pipefail
@@ -146,9 +148,13 @@ def check(pypi):
             bad.append("CHANGELOG.md dates %s %s, CITATION.cff date-released %s" % (v, heading, cd))
         if not re.search(r"^\[%s\]: https?://\S+" % re.escape(v), log, re.M):
             bad.append("CHANGELOG.md has no link '[%s]: ...'" % v)
-        after = log[re.search(r"^## \[%s\]" % re.escape(v), log, re.M).end():]
-        if re.search(r"^## Unreleased", after, re.M):
-            bad.append("CHANGELOG.md has an '## Unreleased' section after [%s]: the version was not bumped" % v)
+        unreleased = [m.start() for m in re.finditer(r"^## Unreleased[ \t]*\r?$", log, re.M)]
+        newest = max((m.start() for m in re.finditer(r"^## \[[^\]]+\] - ", log, re.M)), default=-1)
+        if len(unreleased) > 1:
+            bad.append("CHANGELOG.md has %d '## Unreleased' sections" % len(unreleased))
+        elif unreleased and unreleased[0] < newest:
+            bad.append("CHANGELOG.md has its '## Unreleased' section before a release heading: it belongs "
+                       "after the newest release, [%s]" % max((r for r, _ in rel), key=Version))
     pin = re.search(r'"sdim(>=[^"]*)"', read("shepherd/pyproject.toml")).group(1)
     if not SpecifierSet(pin).contains(ver, prereleases=True):
         bad.append("shepherd/pyproject.toml pin sdim%s excludes %s (tests.yml's shepherd job fails)" % (pin, v))
