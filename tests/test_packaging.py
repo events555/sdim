@@ -166,8 +166,11 @@ def test_publish_checks_the_version_before_uploading():
     assert at["actions/download-artifact@"] < at["pypi_release_state.py"] < at["twine upload"]
     compare = steps[at["pypi_release_state.py"]]
     assert "id: pypi" in compare and "if:" not in compare
-    assert "--mode \"$MODE\" dist" in compare
+    assert "--mode \"$MODE\" --before \"$BEFORE\" dist" in compare
     assert "MODE: ${{ github.event_name == 'push' && 'push' || 'pr' }}" in compare
+    # The commit before the push reaches the script through the environment only.
+    assert "BEFORE: ${{ github.event.before }}" in compare
+    assert "${{" not in compare.split("run:", 1)[1]
     upload = steps[at["twine upload"]]
     assert "steps.pypi.outputs.upload == 'true'" in upload and "--skip-existing" in upload
     assert "--pypi" not in _workflow("publish.yml")
