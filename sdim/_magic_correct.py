@@ -109,9 +109,20 @@ def composite(data: _Data, rows: dict) -> Composite:
 
 
 def eta(data: _Data, comp: Composite) -> dict:
-    """eta_g = lam sigma_g T_g of every rotated axis."""
+    """
+    The exponents of the composite: eta_g = lam w_g T_g at odd q, and eta_g = -w_g (T_g mod 2) mod 4 at q = 2 (19.5).
+
+    w_g is the weight of the gate (+1 for `T`, -1 for `T_INV`). At q = 2 the exponent lives in Z_4.
+    """
     d = data.d
     out = {}
+    if d == 2:
+        for g, t in comp.T.items():
+            if t % 2:
+                y = -data.sign[g] % 4
+                if y:
+                    out[g] = y
+        return out
     for g, t in comp.T.items():
         y = data.lam * data.sign[g] * t % d
         if y:
@@ -157,6 +168,8 @@ def law(data: _Data, comp: Composite, K: Correction = _NO_CORRECTION) -> Law:
     gauge qudits).
     """
     d, n, r = data.d, data.n, data.r
+    if d == 2:
+        return _law_q2(data, comp, K)
     et = eta(data, comp)
     offset = dict(comp.F)
     columns: dict = {}
@@ -184,6 +197,94 @@ def law(data: _Data, comp: Composite, K: Correction = _NO_CORRECTION) -> Law:
         p = min(row)
         if p in offset:
             _add(offset, row, -offset[p], d)
+    return Law(dict(sorted(offset.items())), basis)
+
+
+def _coin_columns(data: _Data, et: dict, K: Correction) -> dict:
+    """The columns of A_(R, R and G) of Proposition 20.1 that are not zero, {column: {readout: value}}, mod q."""
+    d, n, r = data.d, data.n, data.r
+    columns: dict = {}
+    for g, e in et.items():
+        img = data.img[g]
+        for c, y in data.phi[g].items():
+            if c < n + r:
+                _add(columns.setdefault(c, {}), img, e * y, d)
+    for a, row in K.gamma.items():
+        if a >= n:
+            continue
+        for c, y in row.items():
+            if c < n + r:
+                _add(columns.setdefault(c, {}), {a: y}, 1, d)
+    return {c: v for c, v in columns.items() if v}
+
+
+def _law_q2(data: _Data, comp: Composite, K: Correction) -> Law:
+    """
+    The readout law of K E |init> at q = 2 (section 20.6 of `MAGIC.md`).
+
+    The state is sum_y i^Phi(y) |y> on the readout and gauge qubits, with Phi a Z_4-valued
+    function whose quadratic part is 2 sum_(k<l) M_kl y_k y_l and whose linear coefficients are
+    M_kk mod 2, M = sum_g (eta_g mod 2) phi_g phi_g^T + the S and CZ gates of K. A parity J of the
+    readouts is fixed exactly when M (J, 0) = 0, and then its value is (Phi(J, 0) - Phi(0)) / 2.
+    So the coins are the column space of M on the readouts, as at odd q, and a point of the law
+    takes on each readout that is no pivot of the coins the value of the parity that it and the
+    pivots form. Phi is evaluated term by term, with the bits of the axes b'_g + phi_g . y.
+    """
+    n, r = data.n, data.r
+    et = eta(data, comp)
+    chi = comp.chi
+    basis = _row_reduce(list(_coin_columns(data, et, K).values()), 2)
+    pivots = {min(row): row for row in basis}
+
+    def phi(readouts: dict) -> int:
+        """Phi(J, 0) - Phi(0) mod 4 for the readout bits `readouts` (gauge bits 0)."""
+        total = 0
+        for g, e in et.items():
+            bit = sum(y for c, y in data.phi[g].items() if c in readouts) % 2
+            if bit:
+                b = data.phase[g] % 2
+                total += e * ((b ^ 1) - b)
+        for j, y in comp.F.items():
+            if j in readouts and y % 2:
+                total += 2
+        for j, y in K.frame.items():
+            if j in readouts and y % 2:
+                total += 2
+        for a, row in K.gamma.items():
+            if a >= n:
+                continue
+            for c, y in row.items():
+                if not y % 2:
+                    continue
+                if c == a:
+                    if a in readouts:
+                        total += 1
+                elif c < n:
+                    if a < c and a in readouts and c in readouts:
+                        total += 2
+                elif a in readouts and chi.get(c, 0) % 2:
+                    total += 2
+        return total % 4
+
+    touched = set(comp.F) | set(K.frame)
+    for g in et:
+        touched.update(data.img[g])
+    for a in K.gamma:
+        if a < n:
+            touched.add(a)
+    offset: dict = {}
+    for f in sorted(touched):
+        if f in pivots:
+            continue
+        J = {f: 1}
+        for p, row in pivots.items():
+            if row.get(f, 0):
+                J[p] = 1
+        v = phi(J)
+        if v % 2:
+            raise AssertionError("a parity of the readouts with M J = 0 has an odd phase")
+        if v // 2:
+            offset[f] = 1
     return Law(dict(sorted(offset.items())), basis)
 
 
@@ -424,8 +525,9 @@ def r2b(data: _Data, hyp: Composite, syndrome, late_axes, live_only: bool = True
 
     The hypothesis' totals T_g on the late axes are cancelled by a Pauli at t_c with the shifts
     -T_g there. It is applied when it rotates a late axis with a non-empty row img and does not
-    raise the rank of the observables given the detectors. The prediction is the lexicographic
-    rule of section 14.3 with p0 the hypothesis' observable flips, on the chosen law.
+    raise the rank of the observables given the detectors. The prediction is xtim's: the value of
+    the observables that the chosen law fixes given the detectors, or the hypothesis' observable
+    flips when it fixes none.
     """
     d, nd, no = data.d, data.n_det, data.n_obs
     late = {g: -t % d for g, t in hyp.T.items() if g in late_axes}
@@ -442,8 +544,10 @@ def r2b(data: _Data, hyp: Composite, syndrome, late_axes, live_only: bool = True
         if g1.rank <= g0.rank:
             applied = True
             chosen = g1
+    # xtim's rule: the value of the observables that the chosen law fixes given s, else the
+    # hypothesis' observable flips.
     ref = [hyp.F.get(nd + k, 0) for k in range(no)]
-    prediction = ref if chosen.outside else lex_point(data, chosen, ref)
+    prediction = list(chosen.point) if not chosen.outside and chosen.rank == 0 else ref
     return R2b(late, applied, prediction)
 
 
