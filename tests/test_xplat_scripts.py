@@ -296,7 +296,8 @@ def test_windows_shard_passes_a_file_without_tests(tmp_path, log, rc, want):
     (wine / "wine").chmod(0o755)
     (tmp_path / "pytest.log").write_text(log)
     result = _run(d / "shard.sh", "lab", "tests/test_x.py",
-                  env={"SDIM_WIN": str(tmp_path), "FAKE_LOG": str(tmp_path / "pytest.log"), "FAKE_RC": str(rc)})
+                  env={"SDIM_WIN": str(tmp_path), "WINEROOT": str(tmp_path / "wine-0-amd64-wow64"),
+                       "FAKE_LOG": str(tmp_path / "pytest.log"), "FAKE_RC": str(rc)})
     assert result.returncode == 0, result.stderr
     summary = (tmp_path / "out" / "lab" / "summary.txt").read_text()
     assert summary.startswith(f"test_x rc={want} "), summary
@@ -327,7 +328,9 @@ def _windows_install(tmp_path, with_native_wheel):
     (bin_dir / "wine").write_text(f'#!/bin/bash\necho "$*" >> "{log}"\n')
     (bin_dir / "wine").chmod(0o755)
     (tmp_path / "shepherd").mkdir()
-    result = _run(d / "install.sh", tmp_path, tmp_path, env={"SDIM_WIN": str(win)})
+    # WINEROOT too: winenv.sh keeps one from the environment, which on a Wine node is the real wine.
+    result = _run(d / "install.sh", tmp_path, tmp_path,
+                  env={"SDIM_WIN": str(win), "WINEROOT": str(win / "wine-0-amd64-wow64")})
     return result, log.read_text() if log.exists() else ""
 
 
@@ -344,4 +347,5 @@ def test_windows_install_stops_without_the_native_wheel(tmp_path):
     """Without the win_amd64 wheel, C:\\venv must not get the pure wheel: the native backend would go untested."""
     result, log = _windows_install(tmp_path, with_native_wheel=False)
     assert result.returncode != 0
+    assert "win_amd64.whl" in result.stderr, result.stderr
     assert "--force-reinstall" not in log, log
