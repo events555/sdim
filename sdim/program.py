@@ -1556,6 +1556,45 @@ def _add_detector_entry(instruction, seen_measurements: int, num_detectors: int,
     detector_list.append(function)
 
 
+def _fill_detector_caches(arrays, detector_at: np.ndarray, detector_seen: np.ndarray, record_templates: dict,
+                          compiled_detectors: dict, dimension) -> bool:
+    """
+    Puts in the caches of _detector_caches the record template and compiled function of each
+    detector and observable at detector_at of a store (its block arrays) that _add_detector_entry
+    would make, in order, as it makes them, so that sdim._native's store_frame_detectors then takes
+    every one in its usual case.  Stops at the first that _add_detector_entry would take otherwise or
+    raise at, which it leaves to that loop, and then returns False.
+    """
+    ends, params = arrays[0], arrays[3]
+    for block, seen in zip(np.searchsorted(ends, detector_at, side="right").tolist(), detector_seen.tolist()):
+        block_params = params[block] if block < len(params) else None
+        if type(block_params) is not dict:
+            return False
+        expression = block_params.get('expr')
+        if type(expression) is not str:
+            return False
+        template = record_templates.get(expression, False)
+        if template is False:
+            template = _record_template(expression)
+            if template is not None:
+                template = (template[0], tuple(template[1]), template[2], template[3])
+            if len(record_templates) >= _DETECTOR_CACHE_LIMIT:
+                record_templates.clear()
+            record_templates[expression] = template
+        if template is None or seen < template[2]:
+            return False
+        key = (template[0], dimension)
+        if compiled_detectors.get(key) is None:
+            try:
+                function = _compile_detector(template[0], dimension)
+            except Exception:
+                return False
+            if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
+                compiled_detectors.clear()
+            compiled_detectors[key] = function
+    return True
+
+
 def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndarray, dimension: int,
                      frame=None, lazy: bool = False):
     """
@@ -1575,6 +1614,11 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
             out = native.store_frame_detectors(arrays[0], arrays[1], arrays[3], detector_at, detector_seen,
                                                record_templates, compiled_detectors, dimension, frame[0],
                                                frame[1], _cached_linear_form)
+            if out is None and _fill_detector_caches(arrays, detector_at, detector_seen, record_templates,
+                                                     compiled_detectors, dimension):
+                out = native.store_frame_detectors(arrays[0], arrays[1], arrays[3], detector_at, detector_seen,
+                                                   record_templates, compiled_detectors, dimension, frame[0],
+                                                   frame[1], _cached_linear_form)
             if out is not None:
                 detector_data, detector_list, num_detector_events, num_logical_operators, linear = out
                 return detector_data, detector_list, None, [], num_detector_events, num_logical_operators, linear
@@ -1772,20 +1816,33 @@ def _record_template(source: str):
     returns (rewritten source, [i + shift * (n - needed) for each index i]).  For other sources
     (a non-literal index, mixed signs, no reference) it returns None.
     """
-    ks = []
-    for match in _REC_INDEXING.finditer(source):
-        reference = _RECORD_REFERENCE.match(source, match.start())
-        if reference is None:
-            return None
-        ks.append(int(reference.group(1) + reference.group(2)))
-    if not ks:
+    # The text between the references, then (sign, digits) of each reference and the text after it.
+    # Every indexing of rec starts a reference exactly when there are as many of each: a reference
+    # starts with an indexing of rec and ends before the next one.
+    parts = _RECORD_REFERENCE.split(source)
+    count = len(parts) // 3
+    if not count or len(_REC_INDEXING.findall(source)) != count:
         return None
+    ks = [int(parts[3 * i + 1] + parts[3 * i + 2]) for i in range(count)]
     negative = ks[0] < 0
-    if any((k < 0) != negative for k in ks):
-        return None
+    for k in ks:
+        if (k < 0) != negative:
+            return None
     needed = max(-k if k < 0 else k + 1 for k in ks)
-    rewritten, arguments = _resolve_record_references(source, needed, "")
-    return rewritten, arguments, needed, int(negative)
+    # What _resolve_record_references(source, needed, "") returns: every reference is in range at
+    # `needed` records, and each one becomes rec[j], j the place of its record in order of first use.
+    arguments = []
+    position = {}
+    pieces = [parts[0]]
+    for i, k in enumerate(ks):
+        absolute = k + needed if k < 0 else k
+        j = position.get(absolute)
+        if j is None:
+            j = position[absolute] = len(arguments)
+            arguments.append(absolute)
+        pieces.append(f"rec[{j}]")
+        pieces.append(parts[3 * i + 3])
+    return "".join(pieces), arguments, needed, int(negative)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -2908,6 +2965,12 @@ def _cached_linear_form(source: str, d: int):
     return form
 
 
+# Sources that are rec[j] terms (j a decimal literal) joined by + and -, with spaces and tabs: the
+# rewritten sources of most detectors.  _linear_form reads them without a syntax tree.
+_PLAIN_SUM = re.compile(r"[ \t]*rec\[(?:0|[1-9][0-9]*)\](?:[ \t]*[-+][ \t]*rec\[(?:0|[1-9][0-9]*)\])*[ \t]*")
+_PLAIN_SUM_TERM = re.compile(r"([-+]?)[ \t]*rec\[(0|[1-9][0-9]*)\]")
+
+
 def _linear_form(source: str, d: int):
     """
     The detector expression `source` as (constant, {j: coefficient}) mod q, when it is a ring
@@ -2924,6 +2987,14 @@ def _linear_form(source: str, d: int):
     `compiled_from`, see _compile_detector).  For another source, such as "rec[0]) + (rec[1]",
     the parse here differs from what the function computes.
     """
+    if _PLAIN_SUM.fullmatch(source):
+        # rec[j] terms joined by + and -: the walk below gives coefficient 1 to the first term and adds
+        # +1 or -1 mod q for each later one, in order, and drops the zero coefficients at the end.
+        terms = {}
+        for sign, j in _PLAIN_SUM_TERM.findall(source):
+            j = int(j)
+            terms[j] = (terms.get(j, 0) + (-1 if sign == "-" else 1)) % d
+        return 0, {j: v for j, v in terms.items() if v}
     tree = _ring_tree(source, d)
     if tree is None:
         return None
