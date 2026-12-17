@@ -31,7 +31,17 @@ def _twice_atanh(n, d):
 
 
 _GRID = 256
-_LOG = tuple(_twice_atanh(j, 2 * _GRID + j) for j in range(_GRID + 1))
+# _LOG[j] = _twice_atanh(j, 2 * _GRID + j), approximately log(1 + j/_GRID), for j = 0 .. _GRID, each
+# made at its first use (see _log_at): a call reads one or two, and making all of them would cost an
+# import about 1.7 ms.
+_LOG = [None] * (_GRID + 1)
+
+
+def _log_at(j):
+    value = _LOG[j]
+    if value is None:
+        value = _LOG[j] = _twice_atanh(j, 2 * _GRID + j)
+    return value
 
 
 def _log_ratio(n, d):
@@ -39,7 +49,7 @@ def _log_ratio(n, d):
     whole, rem = divmod(n * _GRID, d)
     # log(n/d) = log(whole/GRID) + 2 atanh(rem/(2*whole*d + rem)).
     # The second atanh sees at most 1/(2*GRID+1), not 1/3.
-    return _LOG[whole - _GRID] + _twice_atanh(rem, 2 * whole * d + rem)
+    return _log_at(whole - _GRID) + _twice_atanh(rem, 2 * whole * d + rem)
 
 
 def _decimal_round(op, x):
@@ -96,7 +106,7 @@ def log(x):
     unit = 1 << (n.bit_length() - 1)
     e = unit.bit_length() - d.bit_length()
     # x = 2**e * n/unit, 1 <= n/unit < 2; d is a power of two.
-    y = e * _LOG[-1] + _log_ratio(n, unit)
+    y = e * _log_at(_GRID) + _log_ratio(n, unit)
     return _rounded(y, (2 - e) * 512, "log", x)
 
 
@@ -115,7 +125,15 @@ def _exp_series(u):
 
 
 _STEP = _ONE // _GRID
-_EXP = tuple(_exp_series(j * _STEP) for j in range(_GRID // 2 + 1))
+# _EXP[j] = _exp_series(j * _STEP) for j = 0 .. _GRID // 2, each made at its first use, as _LOG.
+_EXP = [None] * (_GRID // 2 + 1)
+
+
+def _exp_at(j):
+    value = _EXP[j]
+    if value is None:
+        value = _EXP[j] = _exp_series(j * _STEP)
+    return value
 
 
 def one_minus_exp(rate):
@@ -130,7 +148,7 @@ def one_minus_exp(rate):
     # rate > 2**-54 has at most 106 fractional bits, shifts <= 7.
     u = n << (_BITS - (d.bit_length() - 1) - shifts)
     j, rem = divmod(u, _STEP)
-    a, b = _EXP[j], _exp_series(rem)
+    a, b = _exp_at(j), _exp_series(rem)
     # h(v+w) = a + b - a*b; both partial derivatives are in [0,1].
     total = a + b - (a * b >> _BITS)
     for _ in range(shifts):
