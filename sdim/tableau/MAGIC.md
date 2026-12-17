@@ -742,6 +742,94 @@ These tests use the reference code `tests/_magic_chains.py`, which builds the ch
 | The stored rows of the verification circuit grow linearly in the rounds | `test_model_and_sampler_are_linear_in_rounds` | 3, 2147483629 |
 | Seeded samples of the chain form | `test_seeded_samples_of_the_chain_form_are_frozen` | 3, 5, 7 and the three large primes |
 
+### 24. Decisions, expectation columns and partitioned circuits
+
+This section treats the records that a circuit reports without asking them to be deterministic. xtim has four such features: `DECISION` records, `PAULI_EXPECTATION` columns, `IF` blocks driven by input bits, and `INPUT_QUBITS` ports that carry a state from another circuit. We give the qudit definition of each one, the exact law it needs, and what sdim offers. `sdim/_magic_decisions.py` implements 24.1 to 24.4. Here q is an odd prime unless we say otherwise, and section 24.9 lists what holds at $q = 2$.
+
+#### 24.1 Decision records
+
+A decision is a linear combination $\sum_i c_{ki}m_i$ of measurement records with no constant term, like a detector. Unlike a detector it may be random without noise. Its operator $O_k$ in the normal form of section 1.4 is defined as for a detector in section 1.5, and the backward sweep of section 5.1 gives its rows $\mathrm{img}_{gk}$, $\zeta_k$ and its phase $c_k$ in the same way. We write $s_{gk} = [v_g, o_k] = -\mathrm{img}_{gk}$ as in section 7.
+
+A decision reports its raw value, the value of its record expression mod q. Detectors and observables report shifts from their noiseless values, as everywhere in sdim. This is xtim's convention: `compile_twirl_sampler_from_ideal_state` calls the decision columns raw. At $q = 2$ the raw value of `DECISION(k) rec[-j]` is xtim's decision bit.
+
+We call decision $k$ a coin decision when it satisfies (D1) of section 7:
+
+$$\sum_g\sigma_g\,s_{gk}\,\kappa_g\kappa_g^{\mathsf T} = 0, \tag{24.1}$$
+
+and we define its coin row and its reference value as follows:
+
+$$\zeta'_k = \zeta_k - \lambda\sum_g\sigma_g\,s_{gk}\,b_g\,\kappa_g, \qquad r_k = c_k - \frac{\lambda}{2}\sum_g\sigma_g\,s_{gk}\,b_g^2 \quad (q \ge 5). \tag{24.2}$$
+
+The sums run over all axes. The terms are linear in $\sigma_g$, so they can be read per run with the net sign of the run (section 15.2), as the determinism test reads them. A coin decision with $\zeta'_k = 0$ is deterministic without noise and $r_k$ is its value. For a detector, (D2) together with (D1) gives $\zeta'_j = 0$ (Lemma 24.3), and $r_j$ is then the value of section 7.
+
+#### 24.2 The start frame
+
+Lemma 24.1. Let $O^J = \prod_jO_j^{J_j}$ be a product of targets (detectors, observables and decisions) with Weyl phase $c_J = \sum_jJ_jc_j$ and gauge row $\zeta_J = \sum_jJ_j\zeta_j$, and let $s_{J,g} = [v_g, o_J]$. For every function $f$ of the axis values,
+
+$$\langle S\rvert\, O^J f(Q)\,\lvert S\rangle = \omega^{c_J}\;\mathbb{E}_u\Big[\omega^{\zeta_J\cdot u}\, f\big(j(u) - s_J/2\big)\Big], \qquad j_g(u) = b_g + \kappa_g\cdot u, \tag{24.3}$$
+
+with $u$ uniform over the gauge events. For $O^J = 1$ this is (5.1).
+
+Proof. Pull everything back to the start of the normal form, where the state is $\lvert 0\cdots0\rangle$. There the axis $g$ is $B_g = \omega^{b_g}\widehat W(\beta_g)$ with X part $-\kappa_g$, and $O^J$ is $\omega^{c_J}\widehat W(\delta_J)$ with X part $-\zeta_J$ (events 1 and 4 of section 5.1). Write $f(Q) = \sum_e\hat f(e)\,Q^e$ with $f(j) = \sum_e\hat f(e)\,\omega^{e\cdot j}$. The $B_g$ commute, so $B^e = \omega^{b\cdot e}\,\widehat W(\sum_ge_g\beta_g)$, and
+
+$$\langle 0\rvert\,\widehat W(\delta_J)\,\widehat W\Big(\sum_ge_g\beta_g\Big)\lvert 0\rangle = \omega^{\frac12\sum_ge_g[\delta_J, \beta_g]}\;\Big[\zeta_J + \sum_ge_g\kappa_g = 0\Big],$$
+
+since $\langle 0\rvert\widehat W(x, z)\lvert 0\rangle$ is 1 for $x = 0$ and 0 otherwise. Here $[\delta_J, \beta_g] = [o_J, v_g] = -s_{J,g}$. We write the indicator as $\mathbb{E}_u\,\omega^{u\cdot(\zeta_J + \sum_ge_g\kappa_g)}$ and sum over $e$, which gives $f$ at $b + \kappa u - s_J/2$.
+
+Lemma 24.1 needs no assumption on the targets. Section 5.5 shows that the compressed gauge columns give the same law of the values $\kappa_g\cdot u$, and the same argument holds with the rows $\zeta_J$ added to the matrix $K$, which is how `sdim.magic` compresses them.
+
+#### 24.3 The joint law
+
+Theorem 24.1. Let $q \ge 5$ be prime. Take a circuit that satisfies the theorem of section 8 for its detectors and observables, and decisions that all satisfy (24.1). Then for every finite set of Pauli faults with totals $(F, T)$ the joint law of the detector and observable shifts and the raw decision values is uniform on $\text{offset} + \text{coins}$, with
+
+$$\text{offset} = F + \lambda\sum_g\sigma_gT_g\Big(\frac{T_g}{2} + b_g\Big)\mathrm{img}_g + \sum_k r_k\,e_k, \tag{24.4}$$
+
+$$\text{coins} = \mathrm{span}\Big\{\lambda\sum_g\sigma_gT_g\,\kappa_{gc}\,\mathrm{img}_g + \sum_k\zeta'_{kc}\,e_k \;:\; c \text{ a gauge column}\Big\}. \tag{24.5}$$
+
+Here $e_k$ is the unit vector of decision $k$, and the rows $\mathrm{img}_g$ and $F$ include the decisions as targets. A sample is
+
+$$x = F + \lambda\sum_g\sigma_gT_g\Big(\frac{T_g}{2} + j_g(u)\Big)\mathrm{img}_g + \sum_k\big(r_k + \zeta'_k\cdot u\big)\,e_k, \tag{24.6}$$
+
+with one uniform $u$ shared by the axes and the decisions. Without decisions this is (6.4). Without T gates it is the Clifford law: each decision is $c_k + \zeta_k\cdot u$, a coin from the gauge columns, as a stabilizer simulator gives it.
+
+Proof. Let $x$ be the raw values of all targets. As in section 6.5, $\mathbb{E}\,\omega^{J\cdot x} = \omega^{[o_J, P] - \sum_g\eta_gs_g^2/2}\,\langle\Psi\rvert O^J\prod_gQ_g^{-\eta_gs_g}\lvert\Psi\rangle$ with $s = s_J$, $\eta_g = \lambda\sigma_gT_g$ and $\lvert\Psi\rangle = R\lvert S\rangle$. By (3.3), $R^{\dagger}O^JR = O^J\,\Theta_J(Q)$ with $\Theta_J(j) = \prod_g\big(t(j_g)/t(j_g + s_g)\big)^{\sigma_g}$. We apply Lemma 24.1 to $f = \Theta_J(j)\,\omega^{-\sum_g\eta_gs_gj_g}$. At the midpoint $m = \mu - s/2$ the ratio of the cubic phases is $t(\mu - s/2)/t(\mu + s/2) = \omega^{-\lambda(\mu^2s/2 + s^3/24)}$, and its linear term in $\mu$ drops out. With $\mu_g = j_g(u)$ we get
+
+$$\mathbb{E}\,\omega^{J\cdot x} = \omega^{\rho(J) + J\cdot o_T}\;\mathbb{E}_u\,\omega^{-\frac{\lambda}{2}\sum_g\sigma_gs_g(\kappa_g\cdot u)^2 + \ell_J\cdot u}, \tag{24.7}$$
+
+$$\rho(J) = c_J - \lambda\sum_g\sigma_g\Big(\frac{s_g^3}{24} + \frac{s_gb_g^2}{2}\Big), \qquad \ell_J = \zeta_J - \lambda\sum_g\sigma_gs_g(b_g + T_g)\kappa_g,$$
+
+where $o_T = F + \lambda\sum_g\sigma_gT_g(T_g/2 + b_g)\mathrm{img}_g$ is the offset (6.1). The terms $\pm\sum_g\eta_gs_g^2/2$ cancel, and $[o_J, P] = J\cdot F - \lambda\sum_g\sigma_gT_g^2s_g/2$.
+
+The quadratic form in (24.7) has the matrix $\sum_g\sigma_gs_g\kappa_g\kappa_g^{\mathsf T}$, which is linear in $J$ and zero on every target by (D1) and (24.1). So $\mathbb{E}_u$ is 1 when $\ell_J = 0$ and 0 otherwise. $\ell_J$ is linear in $J$: $\ell_J = \sum_jJ_j\zeta'_j - \lambda\sum_g\sigma_gs_gT_g\kappa_g$, and $\zeta'_j = 0$ for the detectors and observables (Lemma 24.3). Its value on column $c$ is $J$ times the coin row of $c$ in (24.5), because $J\cdot\mathrm{img}_g = -s_g$. So $\ell_J = 0$ exactly when $J$ annihilates the coin space $W_T$ of (24.5).
+
+It remains to show $\rho(J) = J\cdot r$ on $W_T^{\perp}$, with $r_j$ the reference values of section 7 for the detectors and observables and (24.2) for the decisions. Then $\mathbb{E}\,\omega^{J\cdot x} = \omega^{J\cdot(r + o_T)}$ on $W_T^{\perp}$ and 0 elsewhere, which is the characteristic function of the uniform law on $r + o_T + W_T$. The shifts of the detectors and observables subtract their $r_j$. By Lemma 24.2 the cubic sum vanishes on $W_T^{\perp}$, so $\rho(J) = c_J - \frac{\lambda}{2}\sum_g\sigma_gs_gb_g^2$, which is linear in $J$ and equal to $J\cdot r$. $\square$
+
+Lemma 24.2. Under the assumptions of Theorem 24.1, every $J$ with $\ell_J = 0$ has $\sum_g\sigma_gs_g^2\kappa_g = 0$ and $\sum_g\sigma_gs_g^3 = 0$.
+
+Proof. Let $z_J$ and $z_g$ be the Z parts of $\widehat W(\delta_J)$ and $\widehat W(\beta_g)$ in the start frame of Lemma 24.1. Then $s_g = [\beta_g, \delta_J] = \kappa_g\cdot z_J - \zeta_J\cdot z_g$, and the axes commute, which reads $\kappa_h\cdot z_g = \kappa_g\cdot z_h$. Let $A = \sum_g\sigma_gs_g\kappa_g\kappa_g^{\mathsf T}$, which is 0. From $\ell_J = 0$ we get $\zeta_J = \lambda\sum_h\sigma_hs_h(b_h + T_h)\kappa_h$, so
+
+$$\zeta_J\cdot z_g = \lambda\sum_h\sigma_hs_h(b_h + T_h)\,\kappa_g\cdot z_h, \qquad \sum_g\sigma_gs_g(\zeta_J\cdot z_g)\,\kappa_g = \lambda\sum_h\sigma_hs_h(b_h + T_h)\,A z_h = 0.$$
+
+Hence $\sum_g\sigma_gs_g^2\kappa_g = Az_J - \sum_g\sigma_gs_g(\zeta_J\cdot z_g)\kappa_g = 0$. In the same way $\sum_g\sigma_gs_g^3 = \big(\sum_g\sigma_gs_g^2\kappa_g\big)\cdot z_J - \lambda\sum_h\sigma_hs_h(b_h + T_h)\big(\sum_g\sigma_gs_g^2\kappa_g\big)\cdot z_h = 0$. $\square$
+
+Lemma 24.3. A detector or observable $j$ that satisfies (D1) and (D2) has $\zeta'_j = 0$.
+
+Proof. Take $J = e_j$ and $T = 0$. The steps of Lemma 24.2 with (D2) in place of $\ell_J = 0$ give $\sum_g\sigma_gs_g^2\kappa_g = 0$, and (D2) then reads $\zeta_j = \lambda\sum_g\sigma_gs_gb_g\kappa_g$, which is $\zeta'_j = 0$. $\square$
+
+So (D2) and the condition $\zeta'_j = 0$ are the same under (D1), and (D2) is the statement that the coin row of a target is zero. For the same reason the noiseless value $r_j$ of section 7, with its term $s^3/12$, equals (24.2) on every deterministic target.
+
+The qutrit case. At $q = 3$ the cubic phase is a ninth root and $1/24$ is not defined mod 3. Everything above except the reference holds with $\lambda = 2$: the quadratic form, $\ell_J$, the coin space and the offset do not involve the cubic constant. `sdim.magic` takes the reference from section 7 as follows. The combinations $J$ of decisions with $\sum_kJ_k\zeta'_k = 0$ are deterministic without noise, and section 7 gives the value $r_J$ of the target $O^J$, with its sum mod 9, which is a multiple of 3 there. We take a basis of these $J$ in reduced echelon form and solve $J\cdot r = r_J$, with $r_k = 0$ on the free decisions. This is exact for the noiseless law. With noise, the support $W_T^{\perp}$ can hold combinations that are random without noise, and the proof above does not cover the ninth-root part of $\rho$ on them. The tests check the result against the statevector on every Pauli at every noise place of their circuits and on random pairs (section 24.10), with no mismatch. A proof at $q = 3$ is open (section 24.11).
+
+#### 24.4 Born decisions
+
+A decision that fails (24.1) is refused by `sdim.magic` with `BORN_DECISION`. The quadratic form of (24.7) does not vanish on it, so the characteristic function can have modulus $q^{-\mathrm{rank}/2}$, a quadratic Gauss sum, and the law is then not uniform on a coset. The law itself is the Fourier transform of these sums, and that transform brings back the cubic phase. The smallest example is `H 0; T 0; H_INV 0; M 0`, whose record has
+
+$$P(m) = \Big\lvert\frac1q\sum_k t(k)\,\omega^{-mk}\Big\rvert^2,$$
+
+the squared modulus of a cubic exponential sum. Such sums have no closed form over $\mathbb{F}_q$. Weil's bound $\lvert\sum_k\omega^{ak^3 + bk}\rvert \le 2\sqrt q$ bounds them, and computing them takes a sum over the $q$ residues, which sdim does not do at $q$ up to $2^{31}$. So sdim refuses the record by name instead of sampling it approximately. xtim's `BORN` columns are the $q = 2$ case of this, where the law is a finite sum of eighth roots of unity and has a closed form (section 24.9). A user who needs the record can measure a Pauli that commutes with the axes, or undo the rotation before the measurement, as the magic state protocols of the tests do.
+
+A decision that fails (24.1) can still have a law that is uniform on a coset for some fault sets. The refusal is by (24.1) alone, so it does not depend on the noise, and no accepted circuit ever gets a wrong law.
+
 ### References
 
 1. I. H. Kim, "Extended detector error model", arXiv 2612.09313.
