@@ -742,6 +742,180 @@ These tests use the reference code `tests/_magic_chains.py`, which builds the ch
 | The stored rows of the verification circuit grow linearly in the rounds | `test_model_and_sampler_are_linear_in_rounds` | 3, 2147483629 |
 | Seeded samples of the chain form | `test_seeded_samples_of_the_chain_form_are_frozen` | 3, 5, 7 and the three large primes |
 
+#### 16.4 The controlled gate CH
+
+This subsection and the next two hold at every prime $q$, $q = 2$ included. At $q = 2$ we use the Weyl form $\widehat W(x, z) = i^{\,x\cdot z}X^xZ^z$ with $x, z \in \{0, 1\}^n$ and $x\cdot z$ the integer count of qubits with $x = z = 1$, so $\widehat W(1, 1) = iXZ$ is the Pauli $Y$ and every $\widehat W(u)$ is Hermitian. At odd $q$ it is the Weyl form of section 1.3. The T gate is $T = \mathrm{diag}(1, e^{i\pi/4})$ at $q = 2$ (xtim's gate) and the gate of section 1.1 at odd $q$. In both cases $T = \sum_k t(k)\lvert k\rangle\langle k\rvert$, and for a Pauli $Q$ with $Q^q = 1$ the T gate about $Q$ is $T_Q = \sum_j t(j)\,\Pi^Q_j$ as in section 2.
+
+##### Definition
+
+Let $Y = \widehat W(1, 1)$, which is $\omega^{1/2}XZ$ at odd $q$ (with $1/2$ taken mod $q$) and $iXZ$ at $q = 2$. For a control qudit $c$ and a target qudit $t$ we define
+
+$$\mathrm{CH}(c, t) = T_{Y_t}\;\mathrm{CZ}(c, t)\;T_{Y_t}^{\dagger}. \tag{16.4.1}$$
+
+At $q = 2$ this is xtim's definition. xtim writes $\mathrm{CH}(c,t) = (W\,T\,W^{\dagger})\,\mathrm{CZ}(c,t)\,(W\,T^{\dagger}\,W^{\dagger})$ on $t$ with $W = SH$, and $W\,T\,W^{\dagger} = T_{WZW^{\dagger}} = T_Y$ because $WZW^{\dagger} = SXS^{\dagger} = Y$.
+
+##### The controlled power of a Clifford of order q
+
+**Proposition 16.4.1.** Let $U = T_Y\,Z\,T_Y^{\dagger}$ on one qudit and $V = S_Z(1)\,H^{\dagger}$, with $S_Z(1) = \sum_k\omega^{k^2/2}\lvert k\rangle\langle k\rvert$. Then
+
+1. $\mathrm{CH}(c, t) = \sum_j \lvert j\rangle\langle j\rvert_c\otimes U_t^{\,j}$,
+2. $U^q = 1$,
+3. $VZV^{\dagger} = Y$, $T_Y = VTV^{\dagger}$ and $U = V\,(T X^{-1} T^{\dagger})\,V^{\dagger}$, where
+
+$$T X^{-1} T^{\dagger} = \begin{cases}\omega^{-1/6}\,X^{-1}P^{-1} & (q \ge 5),\\ \xi^{-1}\,X^{-1}P^{-2} & (q = 3),\\ (X + Y)/\sqrt 2 & (q = 2).\end{cases}$$
+
+So $U$ is a Clifford gate of order $q$, and at $q = 2$ it is $U = H$, so CH is the controlled Hadamard.
+
+Proof. $\mathrm{CZ}(c, t) = \sum_j\lvert j\rangle\langle j\rvert_c\otimes Z_t^{\,j}$, and $T_{Y_t}$ acts on $t$ only, so conjugating by it gives item 1 with $U^j = T_YZ^jT_Y^{\dagger}$. Item 2 follows from $Z^q = 1$. For item 3, $H^{\dagger}ZH = X$ and $S_Z(1)\,X\,S_Z(1)^{\dagger}\lvert k\rangle = \omega^{(k+1)^2/2 - k^2/2}\lvert k+1\rangle = \omega^{1/2}\omega^{k}\lvert k+1\rangle = Y\lvert k\rangle$. At $q = 2$, $\omega^{1/2} = i$, $S_Z(1) = S$ and the same computation gives $SXS^{\dagger} = Y$. So $V\Pi^Z_jV^{\dagger} = \Pi^Y_j$ and $T_Y = VTV^{\dagger}$. Then $U = VT\,(V^{\dagger}ZV)\,T^{\dagger}V^{\dagger}$, and $V^{\dagger}ZV = H\,S_Z(1)^{\dagger}ZS_Z(1)\,H^{\dagger} = HZH^{\dagger} = X^{-1}$, since $S_Z(1)$ commutes with $Z$. At odd $q$ the value of $TX^{-1}T^{\dagger}$ is (3.2) at $a = -1$, $b = 0$, $\sigma = +1$, where $a(a+1)/2 = 0$. At $q = 2$, $TXT^{\dagger} = \begin{pmatrix}0 & e^{-i\pi/4}\\ e^{i\pi/4} & 0\end{pmatrix} = (X + Y)/\sqrt 2$, and with $V = SH$ we get $VXV^{\dagger} = SZS^{\dagger} = Z$ and $VYV^{\dagger} = -SYS^{\dagger} = X$, so $U = (Z + X)/\sqrt 2 = H$. $\square$
+
+##### Why this definition
+
+We take (16.4.1) for four reasons.
+
+1. At $q = 2$ it is xtim's gate and the controlled Hadamard. $V = S_Z(1)H^{\dagger}$ is the qudit form of xtim's $W = SH$: at $q = 2$, $H^{\dagger} = H$ and $S_Z(1) = S$, so $V = W$.
+2. It is a controlled power $\lvert j\rangle U^j$ of a single-qudit Clifford $U$ with $U^q = 1$, so the power depends only on $j \bmod q$ and the gate is well defined on $\mathbb{Z}_q$.
+3. It is in the third level of the Clifford hierarchy (16.4.4 below), like `T`, `CS` and `CCZ`, and it is a product of two T gates about commuting axes and a Clifford. So it enters the accepted class of section 8 without new theory.
+4. The axis $Y$ is what gives the Hadamard at $q = 2$. The T gate about $X$ in its place gives $\lvert j\rangle(T_XZT_X^{\dagger})^j$, and at $q = 2$, $T_X = e^{i\pi/8}e^{-i\pi X/8}$ and $T_XZT_X^{\dagger} = e^{-i\pi X/4}Z = (Z - Y)/\sqrt 2$, which is not the Hadamard.
+
+The controlled Fourier gate $G = \sum_j\lvert j\rangle\langle j\rvert\otimes H^j$, with $j$ taken in $\{0, \dots, q-1\}$, is not used at odd $q$. There $H^4 = 1$ and $q$ is odd, so $H^q \ne 1$, and $G$ is not in the third level. We show this as follows. For $j < q - 1$ the term $\lvert j+1\rangle\langle j\rvert$ of $GX_cG^{\dagger}$ carries $H^{j+1}H^{-j} = H$ on $t$, and for $j = q - 1$ it carries $H^0H^{-(q-1)} = H\cdot H^{-q}$. So
+
+$$G\,X_c\,G^{\dagger} = (X_c\otimes H)\,D, \qquad D = 1 + \lvert q{-}1\rangle\langle q{-}1\rvert_c\otimes(H^{-q} - 1).$$
+
+If $G$ were in the third level, $GX_cG^{\dagger}$ would be a Clifford, and so would $D$. But $DZ_tD^{\dagger}$ is block diagonal in the computational basis of $c$, with the block $Z$ for $j \ne q - 1$ and the block $H^{-q}ZH^{q}$ for $j = q - 1$. Since $H^{-q}$ is $H$ or $H^{-1}$, that block is $X^{-1}$ or $X$. A Pauli that is block diagonal in the computational basis of $c$ has the blocks $\omega^{zj}$ times one fixed operator on $t$, and $Z$ and $X^{\pm1}$ are not proportional. So $DZ_tD^{\dagger}$ is not a Pauli, $D$ is not a Clifford, and $G$ is not in the third level. At $q = 2$, $H^2 = 1$, $D = 1$ and $G$ is CH.
+
+##### The decomposition into sdim gates
+
+**Proposition 16.4.2.** With $S_Z(1)$ and $V$ as above,
+
+$$\mathrm{CH}(c, t) = S_Z(1)_t\,H^{\dagger}_t\,T_t\,H_t\;\mathrm{CZ}(c, t)\;H^{\dagger}_t\,T^{\dagger}_t\,H_t\,S_Z(1)^{\dagger}_t, \tag{16.4.2}$$
+
+exactly, with no global phase, at every prime $q$. In time order the gates on $t$ are $S_Z(1)^{\dagger}$, `H`, `T_INV`, `H_INV`, then `CZ c t`, then `H`, `T`, `H_INV`, $S_Z(1)$. The diagonal Clifford $S_Z(1)$ is written with sdim gates as follows:
+
+- $q = 2$: $S_Z(1) = S$, the gate `P`. The list is xtim's, with `H_INV` = `H`.
+- $q = 3$: $S_Z(1) = P\,Z^{1/2} = P\,Z^2$, the gates `P` and `Z_INV`.
+- $q \ge 5$: $S_Z(1) = P\,Z^{1/2}$, and $Z^{m} = \mathrm{MUL}_m^{\dagger}\,Z\,\mathrm{MUL}_m$, so $Z^{1/2}$ is `MUL` with $a = 1/2$, `Z`, `MUL` with $a = 2$ in time order. Its inverse has `Z_INV` in the middle.
+
+Proof. $(16.4.1)$ with $T_Y = VTV^{\dagger}$ reads $VTV^{\dagger}\,\mathrm{CZ}\,VT^{\dagger}V^{\dagger}$, and $V^{\dagger}\,\mathrm{CZ}\,V = H\,S_Z(1)^{\dagger}\,\mathrm{CZ}\,S_Z(1)\,H^{\dagger} = H\,\mathrm{CZ}\,H^{\dagger}$ on $t$, because the diagonal $S_Z(1)_t$ commutes with CZ. This gives (16.4.2). $P\,Z^{1/2}\lvert k\rangle = \omega^{k(k-1)/2 + k/2}\lvert k\rangle = \omega^{k^2/2}\lvert k\rangle$ at odd $q$. $\mathrm{MUL}_m^{\dagger}Z\,\mathrm{MUL}_m\lvert k\rangle = \omega^{mk}\lvert k\rangle$. $\square$
+
+The decomposition uses the gates `T` and `T_INV` of weight $\pm1$ and the Clifford gates of section 5.1, so the analysis of `sdim.magic` and the statevector oracle run it as written. Its cost is 9 gates at $q = 2$, 11 at $q = 3$ and 15 at $q \ge 5$, for every $q$.
+
+##### The axes of CH
+
+The two T gates of (16.4.2) act on $t$. We call the `T_INV` rotation 1 ($\sigma = -1$) and the `T` rotation 2 ($\sigma = +1$). Their axes, read right after the CH (section 2: the $Z_t$ of each gate pushed through the Clifford gates of the CH that follow it), are
+
+$$\text{rotation 1: } Z_cY_t, \qquad \text{rotation 2: } Y_t,$$
+
+and read right before the CH (pulled back through the Clifford gates before each gate) they are $Y_t$ and $Z_c^{-1}Y_t$. So
+
+$$\mathrm{CH}(c, t) = T_{Y_t}\;T^{\dagger}_{Z_cY_t}\;\mathrm{CZ}(c, t) = \mathrm{CZ}(c, t)\;T_{Z_c^{-1}Y_t}\;T^{\dagger}_{Y_t}. \tag{16.4.3}$$
+
+Proof. After rotation 2 come $H^{\dagger}$ and $S_Z(1)$, whose product is $V$, and $VZV^{\dagger} = Y$. After rotation 1 come $H^{\dagger}$, CZ, $H$, $H^{\dagger}$, $S_Z(1)$, whose product is $S_Z(1)H^{\dagger}\,\mathrm{CZ} = \mathrm{CZ}\,V$, and $\mathrm{CZ}\,Y_t\,\mathrm{CZ}^{\dagger} = Z_cY_t$, since CZ maps $X_t$ to $Z_cX_t$, keeps $Z_t$ and changes no Weyl phase (section 1.3, and $\mathrm{CZ}\,(iX_tZ_t)\,\mathrm{CZ} = iZ_cX_tZ_t$ at $q = 2$). The axes before the CH are these pulled back through CZ. The first form of (16.4.3) is (2.1) for the CH alone, and the second follows from $\mathrm{CZ}\,T_A\,\mathrm{CZ}^{\dagger} = T_{\mathrm{CZ}A\mathrm{CZ}^{\dagger}}$. $\square$
+
+Both axes have an X component on $t$, which is what xtim calls Y-type axes, and they commute, since $Z_c$ commutes with $Y_t$. In a circuit, each rotation of a CH is a T gate whose axis is pushed forward through the later Clifford gates as in section 2. A CH contributes two axes, and a circuit with CH gates is in the accepted class when its lowered circuit is (16.4.5 below).
+
+**Corollary 16.4.4.** CH maps every Pauli to a Clifford gate, so it is in the third level of the Clifford hierarchy. It is not a Clifford gate: $\mathrm{CH}\,X_c\,\mathrm{CH}^{\dagger} = X_c\,U_t$.
+
+Proof. By Proposition 16.4.1, $\mathrm{CH}\,X_c\,\mathrm{CH}^{\dagger} = \sum_j\lvert j+1\rangle\langle j\rvert\otimes U^{[j+1]}U^{-j}$, where $[j+1] \in \{0, \dots, q-1\}$. Since $U^q = 1$ every term carries $U$, so this is $X_cU_t$. $U$ is not a scalar times a Pauli: it is $H$ at $q = 2$, and at odd $q$ it is conjugate by $V$ to $X^{-1}P^{-\lambda}$ up to a scalar, with $\lambda \ne 0$. So CH is not a Clifford gate. For a Pauli $W$, (16.4.3) gives $\mathrm{CH}\,W\,\mathrm{CH}^{\dagger} = T_AT_B^{\dagger}\,W'\,T_BT_A^{\dagger}$ with $W' = \mathrm{CZ}\,W\,\mathrm{CZ}^{\dagger}$, $A = Y_t$ and $B = Z_cY_t$. By (3.3) this is $W'$ times $\sum_{j,k}r_A(j)\,r_B(k)\,\Pi^A_j\Pi^B_k$, where $r_A$ and $r_B$ are ratios of T phases $t(j + a)/t(j)$ or their inverses, with $a$ the shift of the axis by $W'$. At odd $q$ such a ratio is a scalar times $\omega$ to a polynomial of degree at most two in $j$ (section 3.1), so the sum is a product of rotations $S_A(e)$, $S_B(e')$ and powers of $A$ and $B$. At $q = 2$ the ratio is 1 when $a = 0$, and otherwise it takes the values $e^{i\pi/4}$ and $e^{-i\pi/4}$ on the eigenspaces $+1$ and $-1$, which is $e^{i\pi/4}$ times the phase gate $\Pi_0 - i\,\Pi_1$ about the axis. In both cases the product is a Clifford gate. $\square$
+
+##### Faults that cross a CH
+
+A noise gate never sits inside a CH, since a CH is one instruction. So a fault either acts right before a CH, and reaches both of its rotations, or right after it, and reaches neither. Let a Pauli fault $W(p)$ act right before $\mathrm{CH}(c, t)$, with components $(x_c, z_c)$ on $c$ and $(x_t, z_t)$ on $t$. By section 3.3 its shifts of the two rotations are the symplectic products with their axes read right before the CH:
+
+$$\tau_1 = [\,Y_t,\ p\,] = x_t - z_t, \qquad \tau_2 = [\,Z_c^{-1}Y_t,\ p\,] = x_t - z_t - x_c. \tag{16.4.4}$$
+
+In a longer circuit $\tau_g = [v_g, p]$ with both labels pushed to the end, and the symplectic product does not change under a common Clifford conjugation, so (16.4.4) holds there too. At odd $q$, (3.4) applied to the CH alone gives the error the fault leaves right after the CH:
+
+$$\mathrm{CH}\,W(p)\,\mathrm{CH}^{\dagger} = \Phi\;W(p')\;(Z_cY_t)^{E_1\tau_1/2}\,S_{Z_cY_t}(E_1)\;Y_t^{\,E_2\tau_2/2}\,S_{Y_t}(E_2), \qquad E_1 = -\lambda\tau_1,\ E_2 = \lambda\tau_2,$$
+
+with $p'$ the label of $\mathrm{CZ}\,W(p)\,\mathrm{CZ}^{\dagger}$ and $\Phi$ a scalar. This is the general Clifford error that xtim reports for faults across a CH. It is a Pauli exactly when $\tau_1 = \tau_2 = 0$, that is when $x_c = 0$ and $x_t = z_t$: the faults $Z_c^{z}Y_t^{k}$, which commute with both rotations. Nothing about this error is new in the model of section 5. The fault has the rows $f$ and $\tau$ of any fault of the lowered circuit, with the two entries (16.4.4) on the axes of the CH, and the law of section 6 reads it through $(F, T)$ like any other fault.
+
+**Proposition 16.4.5.** Let a circuit contain `CH`, `TPP`, `TPP_INV`, `SPP` and `SPP_INV` gates besides the gates of section 1.4, and let its lowered circuit replace each of them by its decomposition (16.4.2), (16.5.2) or (16.6.2), with every noise gate kept at its place between instructions. If the lowered circuit is in the accepted class (its T gates have pairwise commuting axes and every detector and observable is deterministic), then for every finite set of Pauli faults the law of the detectors and observables of the circuit is the law of section 6 for the lowered circuit. At $q = 2$ the same holds with the qubit law of `sdim.magic` at $q = 2$ in place of section 6.
+
+Proof. Every place between two instructions of the circuit is a place between two instructions of the lowered circuit, and every block of lowered gates between two such places is the same unitary as the instruction it replaces, exactly at odd $q$ and up to a global phase at $q = 2$ (a negated Pauli product, 16.5). So for every set of faults the noisy circuit and the noisy lowered circuit apply the same operators up to a global phase, and their laws are equal. The lowered circuit has faults only at places that the theorem of section 8 allows (it allows faults at every place), so the theorem gives its law. $\square$
+
+The lowered circuit is only a way to read the circuit. The model, the sampler and the corrector see the rows of the lowered circuit, and no fault is ever placed inside a block. The commutation test of event 2 of section 5.1 runs on the lowered gates. The two rotations of one CH always commute with each other, so the test refuses a CH exactly when one of its axes fails to commute with the axis of another rotation. The refusal names the CH, its instruction and the rotation (rotation 1 is the `T_INV` about $Z_cY_t$, rotation 2 the `T` about $Y_t$, as read after the CH), as xtim's `OUTSIDE_T_DEPTH_1` names `T_DAG (CH, rotation 1/2)` and `T (CH, rotation 2/2)`. A `T` on $t$ right before a CH is refused this way: its axis $Z_t$ does not commute with $Y_t$. A state prepared as $T_Y\lvert 0\rangle = VT\,H\lvert 0\rangle$, the qudit form of the aligned prep of xtim's `ch_cultivation` example, has the axis $Y_t$ and is accepted.
+
+Rounds of CH checks. Take a target $t$ prepared in $T_Y\lvert 0\rangle$ and checked $R$ times by a CH from a fresh control $c_r$ in $\lvert +\rangle$, which is then measured with `M_X`, as in `ch_cultivation`. The prep `T` and rotation 1 of the first CH have the same axis $Y_t$ and opposite signs, and so do rotation 2 of the CH of round $r$ and rotation 1 of the CH of round $r + 1$. These pairs are runs with net sign 0 (section 15.2). Consecutive axes of the chain of $t$ differ by $Z_{c_r}$, which the backward sweep drops at the preparation of $c_r$. So the chain rows of section 15 stay short and the cost of the model is linear in $R$, as for the verification circuit. Noise on $t$ between the rounds is a fault between the gates of a run, which section 15.3 treats exactly, with no merging of gates.
+
+#### 16.5 The T gate about a Pauli product: TPP and TPP_INV
+
+##### Definition
+
+A Pauli product is $Q = s\,\widehat W(u)$, read by `sdim.gatedata.parse_pauli_product` from text such as `X0*Y1*Z2` or `X0^2*Z3^-1`. Each factor is $(\mu, x_\mu, z_\mu)$ with $(x_\mu, z_\mu) \ne (0, 0)$ on a distinct qudit $\mu$: `X` with power $e$ is $(e, 0)$, `Z` is $(0, e)$ and `Y` is $(e, e)$, and at odd $q$ one `X` factor and one `Z` factor on the same qudit add up to a general $(x, z)$. The sign is $s = -1$ when the text negates the product with `!`, which only $q = 2$ allows, and $s = 1$ otherwise. We define
+
+$$\texttt{TPP}\ Q = T_Q = \sum_j t(j)\,\Pi^Q_j, \qquad \texttt{TPP\_INV}\ Q = T_Q^{\dagger}. \tag{16.5.1}$$
+
+##### Properties
+
+1. `TPP Z0` is `T 0`, since $\Pi^{Z}_j = \lvert j\rangle\langle j\rvert$.
+2. For every unitary $G$, $G\,T_Q\,G^{\dagger} = T_{GQG^{\dagger}}$, because $G\Pi^Q_jG^{\dagger} = \Pi^{GQG^{\dagger}}_j$.
+3. Powers. $\Pi^{Q^e}_j = \Pi^Q_{j/e}$, so $T_{Q^e} = \sum_k t(ek)\,\Pi^Q_k$. At $q \ge 5$, $t(ek) = \omega^{e^3k^3/6} = t(k)^{e^3}$. At $q = 3$, $(ek \bmod 3)^3 \equiv e^3k^3 \pmod 9$, so again $t(ek) = t(k)^{e^3}$. So `TPP` of a power $Q^e$ is the T gate about $Q$ with weight $e^3$. Phases: $T_{\omega^cQ} = \sum_j t(j + c)\,\Pi^Q_j$.
+4. At $q = 2$ the eigenvalues of $Q$ are $\pm1$, and $\Pi^Q_1$ is the eigenspace $-1$. It gets $t(1) = e^{i\pi/4}$, which is xtim's convention. A negated product gives $T_{-Q} = t(1)\,\Pi^Q_0 + \Pi^Q_1 = e^{i\pi/4}\,T_Q^{\dagger}$, so `TPP !Q` is `TPP_INV Q` up to a global phase, as xtim parses it. Since $t(j)^2 = i^j = p(j)$, `TPP Q` twice is `SPP Q` (16.6).
+
+##### The decomposition into sdim gates
+
+**Proposition 16.5.1.** Let $\nu$ be the qudit of the first factor of $Q$. There is a Clifford $A$, written below as a list of sdim gates, with $AQA^{\dagger} = s\,Z_\nu$ ($s = 1$ at odd $q$), and then
+
+$$T_Q = A^{\dagger}\,T_{\nu}\,A \ \ (s = 1), \qquad T_Q = e^{i\pi/4}\,A^{\dagger}\,T_{\nu}^{\dagger}\,A \ \ (q = 2,\ s = -1). \tag{16.5.2}$$
+
+`TPP_INV` is the same with $T_\nu$ and $T_\nu^{\dagger}$ exchanged. In time order the gates are those of $A$, then `T` (or `T_INV`) on $\nu$, then those of $A$ inverted and in reverse order.
+
+$A$ is built in time order as follows.
+
+1. For each factor $(\mu, x, z)$, in the order of the text, a basis change on $\mu$ that takes $\widehat W(x, z)$ to a phase times $Z_\mu$:
+   - If $x = 0$, nothing, and let $e = z$.
+   - If $x \ne 0$, a shear by $m = -z/x$, which takes $\widehat W(x, z)$ to a phase times $\widehat W(x, 0)$, then `H`, which takes $\widehat W(x, 0)$ to $\widehat W(0, x)$, and let $e = x$. The shear is nothing for $m = 0$ (an `X` factor), `P` for $m = 1$ and `P_INV` for $m = -1$ (a `Y` factor, as in xtim: `S_DAG` then `H`). For any other $m$, which only odd $q$ has, let $s_m = (m+1)/2$ and $t_m = (m-1)/2$, so that $m = s_m^2 - t_m^2$, and the shear is `MUL` $s_m$, `P`, `MUL` $1/s_m$, `MUL` $t_m$, `P_INV`, `MUL` $1/t_m$. Here $\mathrm{MUL}_s^{\dagger}\,P\,\mathrm{MUL}_s = P^{s^2}Z^{(s^2-s)/2}$ is a shear by $s^2$ times a Pauli.
+   - If $e \ne 1$, `MUL` $e$, which takes $Z^e$ to $Z$ (odd $q$ only, since $e = 1$ at $q = 2$).
+2. `CNOT` from $\mu$ to $\nu$ for every factor after the first. It takes $Z_\mu Z_\nu$ to $Z_\nu$.
+3. At odd $q$ the product is now $\omega^{c}Z_\nu$, with $c$ the sum of the phases that the gates of item 1 add. Then $X_\nu^{c}$, which takes $\omega^cZ_\nu$ to $Z_\nu$, as `X` ($c = 1$), `X_INV` ($c = -1$), or `MUL` $1/c$, `X`, `MUL` $c$ (since $\mathrm{MUL}_c\,X\,\mathrm{MUL}_c^{\dagger} = X^c$). At $q = 2$ the gates of item 1 add no phase, since $HXH = Z$ and $S^{\dagger}YS = X$, and item 3 is empty.
+
+The phases follow the forward rules $G\,\omega^{c}\widehat W(x, z)\,G^{\dagger}$ at odd $q$, on the qudits of the gate:
+
+| $G$ | label | phase $c$ |
+|---|---|---|
+| `H` | $(x, z) \to (-z, x)$ | unchanged |
+| `P` | $z \to z + x$ | $c \to c - x/2$ |
+| `P_INV` | $z \to z - x$ | $c \to c + x/2$ |
+| `MUL` $a$ | $(x, z) \to (ax,\ z/a)$ | unchanged |
+| `X` | unchanged | $c \to c - z$ |
+| `CNOT` $(\mu, \nu)$ | $x_\nu \to x_\nu + x_\mu,\ z_\mu \to z_\mu - z_\nu$ | unchanged |
+
+They are the rules of the table of section 5.1 read forward. For example a factor $Y^e$ gets $c_\mu = e/2$ from its `P_INV`, and factors $X^e$ and $Z^e$ get no phase.
+
+Proof. The rules give $AQA^{\dagger} = sZ_\nu$. Property 2 gives $T_Q = T_{A^{\dagger}(sZ_\nu)A} = A^{\dagger}\,T_{sZ_\nu}\,A$, and $T_{Z_\nu} = T_\nu$. At $q = 2$, $T_{-Z} = e^{i\pi/4}\,T^{\dagger}$ by property 4. $\square$
+
+At $q = 2$ the list is gate for gate the ladder of xtim and Tsim/Clifft: `H` for an `X` factor, `S_DAG` and `H` for a `Y` factor, `CX` from each other factor to the first, `T` (`T_DAG` for a negated product), and the ladder undone. The list has at most 8 single-qudit gates per factor, one `CNOT` per factor after the first, and 3 gates for the phase, on each side. Each scalar is one modular inverse. So the cost is linear in the weight of $Q$ and does not depend on $q$.
+
+##### The axis of TPP
+
+The `T` of (16.5.2) has, at the place of the TPP, the axis $A^{\dagger}Z_\nu A = Q$ ($s\,Q$ at $q = 2$). So `TPP Q` contributes one axis, $Q$ pushed forward through the later Clifford gates, with $\sigma = +1$, and `TPP_INV Q` the same with $\sigma = -1$. A fault right before a TPP shifts it by $\tau = [u, p]$, and the law is that of the lowered circuit (Proposition 16.4.5). The commutation test refuses a TPP whose axis does not commute with the axis of another rotation, and names the TPP and its instruction.
+
+##### Why this definition
+
+1. It depends on the operator $Q$ only, not on the order of the factors or on the qudit that the decomposition uses.
+2. It is the gate $T_Q$ of section 2. By (2.1) every T gate of a circuit acts as the T gate about its axis, so a TPP is a T gate whose axis at its place is $Q$, and a TPP of a single $Z$ is a T gate.
+3. It reduces to xtim's and Tsim/Clifft's `TPP` at $q = 2$, with `!` and `TPP_DAG` as they define them, and `TPP Q` twice is Stim's `SPP Q` there.
+
+#### 16.6 The P gate about a Pauli product: SPP and SPP_INV
+
+##### Definition
+
+With $Q$ as in 16.5 and $p$ the phase of sdim's `P`, $p(j) = \omega^{j(j-1)/2}$ at odd $q$ and $p(j) = i^{\,j}$ at $q = 2$,
+
+$$\texttt{SPP}\ Q = \sum_j p(j)\,\Pi^Q_j, \qquad \texttt{SPP\_INV}\ Q = \Big(\sum_j p(j)\,\Pi^Q_j\Big)^{\dagger}. \tag{16.6.1}$$
+
+`SPP Z0` is `P 0`. At odd $q$, $p(j) = \omega^{j^2/2}\,\omega^{-j/2}$, so `SPP Q` is $S_Q(1)\,Q^{-1/2}$, a Clifford gate (section 2). At $q = 2$ it is $\Pi^Q_0 + i\,\Pi^Q_1$, so the eigenspace $-1$ of $Q$ gets $i$, which is Stim's `SPP`. There `SPP !Q` is $i$ times `SPP_INV Q`, as in Stim, and `TPP Q` twice is `SPP Q`.
+
+##### The decomposition
+
+**Proposition 16.6.1.** With $A$ and $\nu$ as in Proposition 16.5.1,
+
+$$\texttt{SPP}\ Q = A^{\dagger}\,P_\nu\,A \ \ (s = 1), \qquad \texttt{SPP}\ Q = i\,A^{\dagger}\,P_\nu^{\dagger}\,A \ \ (q = 2,\ s = -1). \tag{16.6.2}$$
+
+Proof. As for 16.5.1, with $\sum_j p(j)\Pi^{Z}_j = P$ and, at $q = 2$, $\Pi^Q_1 + i\,\Pi^Q_0 = i\,(\Pi^Q_0 - i\,\Pi^Q_1)$. $\square$
+
+SPP is Clifford, so it has no axis. In `sdim.magic` its lowered gates are part of the Clifford skeleton $C$, and the backward sweep of section 5.1 runs through them. A Pauli fault that crosses an SPP stays a Pauli. By (4.2) with $e = 1$, $S_Q(1)\,W(p)\,S_Q(1)^{\dagger} = \omega^{a^2/2}\,W(p)\,Q^{a}$ with $a = [u, p]$, and $Q^{-1/2}$ commutes with $W(p)$ up to a scalar. The definition is natural for the reasons of 16.5, with $p$ in place of $t$.
+
 ### References
 
 1. I. H. Kim, "Extended detector error model", arXiv 2612.09313.
