@@ -1,7 +1,11 @@
 """Arbitrary-precision detector shifts, checked against the fixed-width compiler and closed forms."""
 
 from collections import Counter
+import copy
 from decimal import Decimal
+import pickle
+import sys
+import threading
 from unittest.mock import Mock
 
 import numpy as np
@@ -193,3 +197,68 @@ def test_negative_shot_counts_raise_before_drawing():
     with pytest.raises(TypeError):
         sampler.iter_sparse(1.0)
     assert sampler.sample(40)[0].tolist() == wide.compile_sampler(c, dimension=5, seed=3).sample(40)[0].tolist()
+
+
+def _busy_template():
+    c = Circuit(2, 3)
+    for _ in range(300):
+        c.add_gate("N2", 0, 1, prob=0.3)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[1]")
+    return c
+
+
+def _key(d, o):
+    return tuple(sorted(d.items())), tuple(sorted(o.items()))
+
+
+def _run_threads(work, n):
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(interval)
+
+
+def test_threads_take_turns_on_whole_calls_and_whole_rows():
+    q, calls, size = 2**127 - 1, 6, 25
+    c = _busy_template()
+    reference = [_key(d, o) for d, o in wide.compile_sampler(c, dimension=q, seed=21).iter_sparse(4 * calls * size)]
+    assert len(set(reference)) == len(reference)
+    position = {row: i for i, row in enumerate(reference)}
+    sampler = wide.compile_sampler(c, dimension=q, seed=21)
+    blocks, rows = [], [[] for _ in range(2)]
+
+    def work(i):
+        for _ in range(calls):
+            if i < 2:
+                det, obs = sampler.sample(size)
+                blocks.append([_key({0: v} if v else {}, {0: w} if w else {})
+                               for v, w in zip(det[:, 0], obs[:, 0])])
+            else:
+                rows[i - 2].extend(_key(d, o) for d, o in sampler.iter_sparse(size))
+
+    _run_threads(work, 4)
+    # Each sample call returns consecutive rows of the stream, and each iter_sparse row is a whole row.
+    assert all(r in position for b in blocks + rows for r in b)
+    starts = sorted(position[b[0]] for b in blocks)
+    for b in blocks:
+        assert [position[r] for r in b] == list(range(position[b[0]], position[b[0]] + size))
+    for part in rows:
+        assert [position[r] for r in part] == sorted(position[r] for r in part)
+    drawn = [r for b in blocks for r in b] + rows[0] + rows[1]
+    assert sorted(position[r] for r in drawn) == list(range(len(reference)))
+    assert len(starts) == 2 * calls
+
+
+def test_sampler_cannot_be_copied_or_pickled():
+    sampler = wide.compile_sampler(_busy_template(), dimension=5, seed=1)
+    for clone in (copy.copy, copy.deepcopy, pickle.dumps):
+        with pytest.raises(TypeError, match="cannot be copied or pickled"):
+            clone(sampler)

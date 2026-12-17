@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from itertools import accumulate, chain, repeat
 import operator
 from random import Random
+import threading
 
 import numpy as np
 
@@ -289,7 +290,17 @@ def _shot_count(shots) -> int:
 
 
 class WideSampler:
-    """Compiled shifts relative to the noiseless detector and observable values."""
+    """Compiled shifts relative to the noiseless detector and observable values.
+
+    Consecutive calls continue one stream. Calls from several threads take
+    turns: a `sample` call draws all its rows while no other call draws, and
+    an `iter_sparse` iterator draws each row while no other call draws, so
+    the rows of iterators read at the same time interleave, whole, in the
+    order they are read. A sampler cannot be copied or pickled (copy.copy,
+    copy.deepcopy and pickle raise TypeError), since a copy would return
+    the same rows as the original. To sample in several threads or
+    processes at once, compile one sampler for each, with its own seed.
+    """
 
     def __init__(self, q, nd, no, groups, seed):
         self._dimension = q
@@ -299,6 +310,12 @@ class WideSampler:
         self._draws = [(law, sites, _gap_table(len(sites), law[0], law[1]))
                        for law, sites in groups.items()]
         self._rng = Random(seed)
+        self._lock = threading.Lock()
+
+    def __reduce_ex__(self, protocol):
+        # copy.copy, copy.deepcopy and pickle all end up here, since the class has no __copy__ or __deepcopy__.
+        raise TypeError("a WideSampler cannot be copied or pickled, since the copy would return the same rows as "
+                        "the original; compile one sampler per consumer, each with its own seed")
 
     @property
     def dimension(self) -> int:
@@ -314,38 +331,45 @@ class WideSampler:
 
     def iter_sparse(self, shots: int):
         """Yield (detector dict, observable dict) per shot. Missing entries are zero."""
-        return self._rows(_shot_count(shots))
+        return self._rows(_shot_count(shots), self._lock)
 
-    def _rows(self, shots: int):
+    def _rows(self, shots: int, lock=None):
+        """The rows of the next shots, each drawn with lock held (None: the caller holds it)."""
         q, rng, nd = self.dimension, self._rng, self.num_detectors
         minus_one = q - 1
         bits = minus_one.bit_length()
         draw = rng.getrandbits
         for _ in range(shots):
-            row = {}
-            for (num, denom, ends, keys), sites, table in self._draws:
-                for i in _hits(rng, len(sites), num, denom, table):
-                    maps = sites[i]
-                    if ends:
-                        key = keys[bisect_right(ends, rng.randrange(num))]
-                        for k, response in zip(key, maps):
-                            if k and response:
-                                if k == STAR:
-                                    k = rng.randrange(1, q)
-                                _add(row, response, k, q, minus_one)
-                        continue
-                    # Reject the all-zero tuple, not each zero component.
-                    # A nonzero component counts even if its response is empty.
-                    nonzero = False
-                    while not nonzero:
-                        for response in maps:
-                            k = draw(bits)
-                            while k >= q:
-                                k = draw(bits)
-                            if k:
-                                nonzero = True
-                                if response:
+            if lock is not None:
+                lock.acquire()
+            try:
+                row = {}
+                for (num, denom, ends, keys), sites, table in self._draws:
+                    for i in _hits(rng, len(sites), num, denom, table):
+                        maps = sites[i]
+                        if ends:
+                            key = keys[bisect_right(ends, rng.randrange(num))]
+                            for k, response in zip(key, maps):
+                                if k and response:
+                                    if k == STAR:
+                                        k = rng.randrange(1, q)
                                     _add(row, response, k, q, minus_one)
+                            continue
+                        # Reject the all-zero tuple, not each zero component.
+                        # A nonzero component counts even if its response is empty.
+                        nonzero = False
+                        while not nonzero:
+                            for response in maps:
+                                k = draw(bits)
+                                while k >= q:
+                                    k = draw(bits)
+                                if k:
+                                    nonzero = True
+                                    if response:
+                                        _add(row, response, k, q, minus_one)
+            finally:
+                if lock is not None:
+                    lock.release()
             yield ({t: v for t, v in row.items() if t < nd},
                    {t - nd: v for t, v in row.items() if t >= nd})
 
@@ -354,11 +378,12 @@ class WideSampler:
         shots = _shot_count(shots)
         det = np.zeros((shots, self.num_detectors), dtype=object)
         obs = np.zeros((shots, self.num_observables), dtype=object)
-        for i, (d, o) in enumerate(self._rows(shots)):
-            for t, v in d.items():
-                det[i, t] = v
-            for t, v in o.items():
-                obs[i, t] = v
+        with self._lock:
+            for i, (d, o) in enumerate(self._rows(shots)):
+                for t, v in d.items():
+                    det[i, t] = v
+                for t, v in o.items():
+                    obs[i, t] = v
         return det, obs
 
 
