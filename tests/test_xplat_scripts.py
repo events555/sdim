@@ -189,6 +189,8 @@ def _runner_dir(tmp_path, script):
     ("\nno tests ran in 0.01s\n", 0, 0),
     ("\nno tests ran in 0.01s\n", 5, 0),
     ("\n9 deselected in 0.01s\n", 0, 5),
+    # A missing file: pytest exits 4, but proot may report 0.
+    ("ERROR: file or directory not found: tests/test_x.py\n\nno tests ran in 0.00s\n", 0, 5),
     ("....Fatal Python error: Segmentation fault\n", 0, 99),
     ("....\n4 passed in 1.02s\n", 3, 3),
 ])

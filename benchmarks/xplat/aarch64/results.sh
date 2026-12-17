@@ -16,8 +16,9 @@ PYTEST_SUMMARY="^(=+ )?(no tests ran|$_PYTEST_ITEM(, $_PYTEST_ITEM)*) in [0-9.]+
 pytest_status() {
   local log=$1 rc=$2 runs=${3:-1} empty_ok=${4:-} lines
   lines=$(grep -E "$PYTEST_SUMMARY" "$log" 2>/dev/null)
+  # pytest also prints "no tests ran" after "ERROR: file or directory not found" (exit 4): not an empty file.
   if [ "$empty_ok" = empty-ok ] && [ "$rc" -eq 0 -o "$rc" -eq 5 ] && [ -n "$lines" ] \
-      && ! grep -vqE '^(=+ )?no tests ran in ' <<< "$lines"; then echo 0; return; fi
+      && ! grep -vqE '^(=+ )?no tests ran in ' <<< "$lines" && ! grep -q '^ERROR: ' "$log"; then echo 0; return; fi
   if [ "$rc" -ne 0 ]; then echo "$rc"; return; fi
   if [ "$(printf '%s' "$lines" | grep -c .)" -lt "$runs" ]; then echo 99
   elif grep -qE '[0-9]+ (subtests? )?(failed|errors?)( |,)' <<< "$lines"; then echo 1
