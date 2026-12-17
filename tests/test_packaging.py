@@ -1,6 +1,7 @@
 """Checks on pyproject.toml: the declared dependencies and the pytest configuration."""
 
 import ast
+import importlib.util
 import os
 import re
 import sys
@@ -166,8 +167,11 @@ def test_publish_checks_the_version_before_uploading():
     assert at["actions/download-artifact@"] < at["pypi_release_state.py"] < at["twine upload"]
     compare = steps[at["pypi_release_state.py"]]
     assert "id: pypi" in compare and "if:" not in compare
-    assert "--mode \"$MODE\" dist" in compare
+    assert "--mode \"$MODE\" --before \"$BEFORE\" dist" in compare
     assert "MODE: ${{ github.event_name == 'push' && 'push' || 'pr' }}" in compare
+    # The commit before the push reaches the script through the environment only.
+    assert "BEFORE: ${{ github.event.before }}" in compare
+    assert "${{" not in compare.split("run:", 1)[1]
     upload = steps[at["twine upload"]]
     assert "steps.pypi.outputs.upload == 'true'" in upload and "--skip-existing" in upload
     assert "--pypi" not in _workflow("publish.yml")
@@ -319,3 +323,45 @@ def test_the_container_digest_says_who_updates_it():
     wheels = _workflow("wheels.yml")
     at = wheels.index("container: python:")
     assert "Dependabot does not update" in wheels[wheels.rindex("\n\n", 0, at):at]
+
+
+def _audit_pins():
+    spec = importlib.util.spec_from_file_location("audit_pins", os.path.join(REPO, ".github", "scripts", "audit_pins.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PIN_FILE = re.compile(r"(requirements.*|.*constraints.*|.*installed)\.txt|.*\.lock|pylock.*\.toml|Pipfile")
+
+
+def test_every_pin_file_is_audited_or_a_listed_record():
+    """A lock, requirements, constraints or freeze file is either audited by the lint job, which
+    fails on a known vulnerability, or a frozen record that audit_pins.py lists with its reason."""
+    audit = _audit_pins()
+    found = set()
+    for top, dirs, files in os.walk(REPO):
+        dirs[:] = [d for d in dirs if not (d.startswith(".") or d in ("build", "dist", "__pycache__", "node_modules")
+                                           or os.path.exists(os.path.join(top, d, "pyvenv.cfg")))]
+        found.update(os.path.relpath(os.path.join(top, f), REPO).replace(os.sep, "/")
+                     for f in files if PIN_FILE.fullmatch(f))
+    assert found <= set(audit.LIVE) | set(audit.RECORDS), found - set(audit.LIVE) - set(audit.RECORDS)
+    assert all(os.path.exists(os.path.join(REPO, r)) for r in audit.RECORDS)
+
+
+def test_the_audit_reads_every_live_pin():
+    pins = _audit_pins().live_pins()
+    with open(os.path.join(REPO, "poetry.lock"), "rb") as f:
+        lock = tomllib.load(f)["package"]
+    assert set(pins["poetry.lock"]) == {f"{p['name']}=={p['version']}" for p in lock}
+    for name in _workflow_names():
+        code = re.sub(r"^\s*#.*$", "", _workflow(name), flags=re.M)
+        installed = set(re.findall(r"[\w.-]+==[\w.]+", " ".join(re.findall(r"pip install ([^\n&;|]*)", code))))
+        assert installed == set(pins.get(f".github/workflows/{name}", [])), name
+    assert {"pymatching==2.4.0", "numpy==1.23.2", "numba==0.59"} <= set(pins["pyproject.toml"])
+
+
+def test_lint_job_audits_the_pins():
+    lint = _workflow_jobs("tests.yml")["lint"]
+    assert "pip-audit==" in lint
+    assert re.search(r"^      - run: python \.github/scripts/audit_pins\.py$", lint, re.M)

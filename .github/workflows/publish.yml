@@ -77,15 +77,18 @@ jobs:
           test -f "dist/sdim-$version-py3-none-any.whl"
           twine check --strict dist/*
 
-      # What PyPI has for this version: nothing (upload everything), every file with this run's
-      # sha256 (nothing to upload), some of them (resume the upload) or a file with another sha256
-      # (fail: the version must be bumped). On a pull request it only reports, with a notice,
-      # what a merge would do.
+      # What PyPI has for this version. On a push that changes the version: nothing (upload
+      # everything), every file with this run's sha256 (nothing to upload), some of them (resume
+      # the upload) or a file with another sha256 (fail: the version must be bumped). On a push
+      # that keeps it, by file names: all (nothing to upload), none (upload) or some (fail: a
+      # release was left half done). The script fetches the commit before the push alone to read
+      # its version. On a pull request it only reports, with a notice, what a merge would do.
       - name: Compare with PyPI
         id: pypi
         env:
           MODE: ${{ github.event_name == 'push' && 'push' || 'pr' }}
-        run: python .github/scripts/pypi_release_state.py --mode "$MODE" dist
+          BEFORE: ${{ github.event.before }}
+        run: python .github/scripts/pypi_release_state.py --mode "$MODE" --before "$BEFORE" dist
 
       # --skip-existing: after a partial upload, a re-run of this job uploads only the rest.
       - name: Publish to PyPI
