@@ -17,13 +17,13 @@ ROOT=${2:-$XBASE/img/$IMG/rootfs}
 PY=${HOSTPY:-/opt/cray/pe/python/3.12.12/bin/python3}
 if [ -e $ROOT/.complete ]; then echo "rootfs $ROOT already complete"; exit 0; fi
 start=$(date +%s)
-tail -n +2 $DL/layers.txt | while read -r digest size; do
+tail -n +2 $DL/layers.txt | while read -r digest size || [ -n "$digest" ]; do
   echo "${digest#sha256:}  $DL/blobs/${digest#sha256:}"
 done | sort -u | sha256sum --quiet -c -
 echo "blobs verified in $(( $(date +%s) - start )) s"
 rm -rf $ROOT; mkdir -p $ROOT
 # As docker: file modes as in the image (tar -p; a non-root tar would otherwise apply the umask).
-tail -n +2 $DL/layers.txt | while read -r digest size; do
+tail -n +2 $DL/layers.txt | while read -r digest size || [ -n "$digest" ]; do
   apply_layer "$DL/blobs/${digest#sha256:}" "$ROOT" -p
 done
 $PY -c "

@@ -1,20 +1,38 @@
 """
 Review: time single cells with the harness's own Context/steps, in one fresh process per call.
 
-    python bench_cells.py <tool> <step> <family> <L> [options-json]
+    python bench_cells.py <tool> <step> <code> <L> [options-json]
+    python bench_cells.py --check <code> <L>
 
 tool: sdim | xtim | stim. Extra sdim-only steps: frame_compile_fresh, dem_fresh, dem_compile_fresh,
 decoder_compile_fresh (a new Circuit/DEM per repetition, built outside the timer).
-Prints one JSON line: first, median, min, max, unit.
+code: repetition, rotated or unrotated (the surface codes), at q = 2 with dep noise, p = 0.001.
+Prints one JSON line: first, median, min, max, unit. --check only builds the Spec and prints it.
 """
 import importlib, json, sys, time, statistics
 sys.path.insert(0, __file__.rsplit("/review/", 1)[0])
 from circuits import Spec
+
+# Spec's family and rotated flag of each code name.
+CODES = {"repetition": ("repetition", True), "rotated": ("surface", True), "unrotated": ("surface", False)}
+
+
+def spec_of(code, L):
+    if code not in CODES:
+        sys.exit(f"bench_cells.py: unknown code {code!r}, expected one of {sorted(CODES)}")
+    family, rotated = CODES[code]
+    return Spec(family, int(L), d=2, rotated=rotated, noise="dep", p=0.001)
+
+
+if sys.argv[1] == "--check":
+    print(spec_of(*sys.argv[2:4]))
+    sys.exit(0)
+
 from harness import Settings, Context, time_call
 
 tool, step, family, L = sys.argv[1:5]
 opts = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
-spec = Spec(family, int(L), d=2, rotated=True, noise="dep", p=0.001)
+spec = spec_of(family, L)
 settings = Settings(options=opts)
 ctx = Context(spec, settings)
 mod = importlib.import_module(f"adapters.{tool}_adapter")
