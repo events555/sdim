@@ -5,7 +5,7 @@
 sdim is a stabilizer circuit simulator for **qudits** (multi-level quantum systems). For a statevector approach, see [Cirq](https://quantumai.google/cirq/build/qudits).
 
 The following are relevant details for the project:
-- Simulates Clifford circuits, and samples noisy Clifford+T circuits exactly at odd prime dimensions (see [Non-Clifford circuits](https://github.com/events555/sdim/blob/main/README.md#non-clifford-circuits)).
+- Simulates Clifford circuits, and samples noisy Clifford+T circuits exactly at prime dimensions (see [Non-Clifford circuits](https://github.com/events555/sdim/blob/main/README.md#non-clifford-circuits)).
 - The circuit simulator works from q = 2 to 2**31 - 1. Prime dimensions use an extended tableau; composite dimensions use a [Weyl tableau](https://github.com/events555/sdim/blob/main/sdim/tableau/COMPOSITE.md). For larger q, [sdim.wide](https://github.com/events555/sdim/blob/main/docs/dem.md#arbitrary-precision-detector-shifts) samples Clifford detector shifts with Python integers.
 - Builds detector error models of noisy circuits at prime dimensions and samples them (see [Detector error models](https://github.com/events555/sdim/blob/main/README.md#detector-error-models)).
 - Does not currently support `.stim` circuit notation, only a variant based on Scott Aaronson's original `.chp`
@@ -90,7 +90,7 @@ The dimension has to be prime, every detector and observable must be determinist
 - Threads, forks, and chunked sampling with `iter_detectors`.
 
 ## Non-Clifford circuits
-A circuit can also hold the T gates `T` and `T_INV` (alias `T_DAG`) at every odd prime q, q = 3 included. `Program` and `sdim.dem` refuse them with a `ValueError` that points to `sdim.magic`. `sdim.magic` samples noisy Clifford+T circuits exactly when their T gates commute and every detector is deterministic without noise. It builds the extended detector error model of I. H. Kim (arXiv 2612.09313, implemented for qubits in [xtim](https://github.com/ikim-quantum/xtim)) for qudits.
+A circuit can also hold the T gates `T` and `T_INV` (alias `T_DAG`) at every prime q, q = 2 and q = 3 included. At q = 2, `T` is the qubit T gate diag(1, e^{iπ/4}). `Program` and `sdim.dem` refuse them with a `ValueError` that points to `sdim.magic`. `sdim.magic` samples noisy Clifford+T circuits exactly when their T gates commute and every detector is deterministic without noise. It builds the extended detector error model of I. H. Kim (arXiv 2612.09313, implemented for qubits in [xtim](https://github.com/ikim-quantum/xtim)) for qudits.
 ```python
 from sdim import Circuit
 from sdim.magic import compile_sampler

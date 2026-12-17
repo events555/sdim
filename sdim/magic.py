@@ -1,5 +1,5 @@
 """
-Analysis of qudit Clifford+T circuits: the extended detector error model for odd prime q.
+Analysis of qudit Clifford+T circuits: the extended detector error model for prime q.
 
 `analyze` takes a circuit with `T` and `T_INV` gates next to the Clifford gates, measurements,
 resets, detectors and observables of sdim, and builds the sparse model of
@@ -247,7 +247,7 @@ class MagicCircuitError(ValueError):
 
     The message starts with the name of the refusal, which is also in `code`:
 
-    - `UNSUPPORTED_DIMENSION`: q is 2, composite or not below 2**31.
+    - `UNSUPPORTED_DIMENSION`: q is composite or not below 2**31.
     - `NONCOMMUTING_T_GATES`: two T or T_INV gates have axes that do not commute. `gates` holds
       their two instruction indices.
     - `NONDETERMINISTIC_DETECTOR`: a detector or observable is random without noise. `targets`
@@ -283,7 +283,7 @@ class MagicAnalysis:
     arrays of int64 with entries in increasing column order and values in [1, q).
 
     Attributes:
-        dimension (int): The qudit dimension q, an odd prime.
+        dimension (int): The qudit dimension q, a prime.
         num_qudits (int): Number of qudits of the circuit.
         num_detectors (int): Number of detectors.
         num_observables (int): Number of logical observables.
@@ -361,7 +361,7 @@ class MagicAnalysis:
 
     @property
     def axis_weight(self) -> np.ndarray:
-        """The weight w_g of each axis as a residue in [0, W), W = 9 at q = 3 and q otherwise."""
+        """The weight w_g of each axis as a residue in [0, W), W = 8 at q = 2, 9 at q = 3 and q otherwise."""
         return self.axis_sign % _weight_modulus(self.dimension)
 
     @property
@@ -1639,7 +1639,7 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
     Analyzes a Clifford+T circuit and builds its sparse extended detector error model.
 
     The circuit can hold the Clifford gates of sdim, `T`, `T_INV`, `M`, `M_X`, `RESET`,
-    `DETECTOR`, `LOGICAL_OBSERVABLE` and noise gates, at an odd prime dimension. A measured
+    `DETECTOR`, `LOGICAL_OBSERVABLE` and noise gates, at a prime dimension. A measured
     qudit can be used again with or without a `RESET`. Noise gates are ignored: the result
     describes the noiseless circuit and the objects that every fault law is built from. `model`
     reads the noise gates as well.
@@ -1667,7 +1667,7 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         MagicAnalysis: The model of the accepted circuit.
 
     Raises:
-        MagicCircuitError: A `ValueError`. `UNSUPPORTED_DIMENSION` if q is 2, composite or not
+        MagicCircuitError: A `ValueError`. `UNSUPPORTED_DIMENSION` if q is composite or not
             below 2**31. `NONCOMMUTING_T_GATES` if two `T` or `T_INV` gates have axes that do not
             commute; the message names the first such pair by instruction index and qudit.
             `NONDETERMINISTIC_DETECTOR` if a detector or observable is random without noise; the
@@ -3225,12 +3225,13 @@ class MagicDetectorErrorModel(_FaultTable):
     is read mod q, and repeated entries of one row add up.
 
     Attributes:
-        dimension (int): The qudit dimension q, an odd prime below 2**31.
+        dimension (int): The qudit dimension q, a prime below 2**31.
         num_detectors (int): Number of detectors.
         num_observables (int): Number of logical observables.
         num_gauge_columns (int): Number of gauge columns, the columns of the rows kappa.
         axis_sign (np.ndarray): The weight of each axis: +1 for `T`, -1 for `T_INV`, and in general a
-            signed residue in (-W/2, W/2] with W = 9 at q = 3 and q otherwise, not 0 mod q.
+            signed residue in (-W/2, W/2] with W = 8 at q = 2, 9 at q = 3 and q otherwise, odd at q = 2
+            and not 0 mod q otherwise.
         axis_phase (np.ndarray): b_g of each axis, a residue in [0, q).
         img_ptr, img_target, img_value (np.ndarray): img_g of each axis as CSR rows over the
             targets.
@@ -3251,7 +3252,7 @@ class MagicDetectorErrorModel(_FaultTable):
             gives every axis no parent.
 
     Raises:
-        MagicCircuitError: `UNSUPPORTED_DIMENSION`, if q is not an odd prime below 2**31.
+        MagicCircuitError: `UNSUPPORTED_DIMENSION`, if q is not a prime below 2**31.
         TypeError: If an array does not hold integers (probability: numbers), or a table is not
             a `PauliTable`.
         ValueError: If a count is negative, an array has the wrong length, a pointer array is not
@@ -3405,7 +3406,7 @@ class MagicDetectorErrorModel(_FaultTable):
 
     @property
     def axis_weight(self) -> np.ndarray:
-        """The weight w_g of each axis as a residue in [0, W), W = 9 at q = 3 and q otherwise."""
+        """The weight w_g of each axis as a residue in [0, W), W = 8 at q = 2, 9 at q = 3 and q otherwise."""
         return self.axis_sign % _weight_modulus(self.dimension)
 
     @property
