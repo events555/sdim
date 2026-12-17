@@ -214,11 +214,19 @@ def main() -> None:
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--out", default=str(ROOT / "benchmarks" / "results" / "xtim_compare.md"))
     parser.add_argument("--json", default=None, help="also write the raw timings here")
+    parser.add_argument("--from-json", default=None, help="only rebuild the table from the raw timings of a run")
     args = parser.parse_args()
     if args.worker:
         worker_main(args.worker, args.case, args.nonce)
         return
     repeats = 2 if args.quick else args.repeats
+    if args.from_json:
+        # Rebuild the table from the raw timings of an earlier run.
+        raw = json.loads(pathlib.Path(args.from_json).read_text("utf-8"))
+        kinds = {name: kind for kind, name, _ in cases(False)} | {name: kind for kind, name, _ in cases(True)}
+        rows = [(kinds.get(name, "xtim"), name, _medians(results)) for name, results in raw.items()]
+        write_table(rows, len(next(iter(raw.values()))["sdim"]), args)
+        return
     rows, raw = [], {}
     with tempfile.TemporaryDirectory() as folder:
         for index, (kind, name, text) in enumerate(cases(args.quick)):
@@ -229,19 +237,25 @@ def main() -> None:
                 for tool in ("sdim", "xtim"):               # A B A B ...
                     results[tool].append(run(tool, path, 1000 * index + repeat, args.core, args.timeout))
             raw[name] = results
-            medians = {}
-            for tool in ("sdim", "xtim"):
-                good = [r for r in results[tool] if "times" in r]
-                if not good:
-                    medians[tool] = results[tool][0].get("error", "failed")
-                    continue
-                medians[tool] = {step: statistics.median(r["times"][step] for r in good) for step in STEPS}
-                medians[tool]["cold_compile"] = statistics.median(r["cold"]["compile"] for r in good)
+            medians = _medians(results)
             rows.append((kind, name, medians))
             print(name, json.dumps(medians), flush=True)
+            if args.json:
+                pathlib.Path(args.json).write_text(json.dumps(raw, indent=1), encoding="utf-8")
     write_table(rows, repeats, args)
-    if args.json:
-        pathlib.Path(args.json).write_text(json.dumps(raw, indent=1), encoding="utf-8")
+
+
+def _medians(results: dict) -> dict:
+    """The median of each step over the runs of each tool, or the error of its first run when every run failed."""
+    medians = {}
+    for tool in ("sdim", "xtim"):
+        good = [r for r in results[tool] if "times" in r]
+        if not good:
+            medians[tool] = results[tool][0].get("error", "failed")
+            continue
+        medians[tool] = {step: statistics.median(r["times"][step] for r in good) for step in STEPS}
+        medians[tool]["cold_compile"] = statistics.median(r["cold"]["compile"] for r in good)
+    return medians
 
 
 def write_table(rows: list, repeats: int, args) -> None:
@@ -271,8 +285,13 @@ def write_table(rows: list, repeats: int, args) -> None:
                 continue
             a, b = medians["sdim"], medians["xtim"]
             if isinstance(a, str) or isinstance(b, str):
-                lines.append(f"| {name} | all | {a if isinstance(a, str) else 'ok'} | "
-                             f"{b if isinstance(b, str) else 'ok'} | - |")
+                # One tool refused the circuit: its message, and the other tool's times for reference.
+                other = b if isinstance(a, str) else a
+                for step in (STEPS if not isinstance(other, str) else ("all",)):
+                    mine = a if isinstance(a, str) else _fmt(a[step])
+                    theirs = b if isinstance(b, str) else _fmt(b[step])
+                    lines.append(f"| {name} | {step} | {mine if step in ('parse', 'all') else '-'} | "
+                                 f"{theirs if step in ('parse', 'all') or not isinstance(b, str) else '-'} | - |")
                 continue
             for step in STEPS + ("cold_compile",):
                 ratio = a[step] / b[step] if b[step] > 0 else float("inf")
