@@ -749,6 +749,29 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
         L::stream_copy(o.det + row0 * nd, o.stage, n_rows * nd);
         return;
     }
+    if (isz == 1) {
+        // Rows of fewer than 64 values: each 8 values from a byte of the row by a multiply, as one
+        // 8-byte store whose bytes past the row fall in the block's next rows, written after it.
+        // The last rows, whose stores would pass the block's end, are spread exactly.
+        auto narrow = [&](uint8_t* out, int64_t n, int64_t word) {
+            int64_t s = 0;
+            if (n >= 1 && n < 64) {
+                const int64_t chunks = (n + 7) >> 3;
+                for (const int64_t end = n_rows * n - 8 * chunks; s < n_rows && s * n <= end; ++s) {
+                    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(buf + s * W + word);
+                    for (int64_t k = 0; k < chunks; ++k) {
+                        const uint64_t x = (bytes[k] * 0x0101010101010101ull) & 0x8040201008040201ull;
+                        const uint64_t v = ((x + 0x7F7F7F7F7F7F7F7Full) >> 7) & 0x0101010101010101ull;
+                        std::memcpy(out + s * n + 8 * k, &v, 8);
+                    }
+                }
+            }
+            for (; s < n_rows; ++s) L::spread(buf + s * W + word, out + s * n, n);
+        };
+        narrow(o.det + row0 * nd, nd, 0);
+        narrow(o.obs + row0 * no, no, P.dw);
+        return;
+    }
     for (int64_t s = 0; s < n_rows; ++s) {
         const uint64_t* row = buf + s * W;
         uint8_t* drow = o.det + (row0 + s) * nd * isz;
