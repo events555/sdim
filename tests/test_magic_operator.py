@@ -197,3 +197,65 @@ def test_t_c_and_late_axes():
     assert op.canonical[0] is False
     ok, reason = op.r2b_available
     assert not ok and reason
+
+
+@pytest.mark.parametrize("d", (2, 3, 2147483629))
+def test_annotations_change_nothing(d):
+    """OUTPUT_QUBITS and DECISION act on no qudit: the operator model is that of the circuit without them."""
+    import sdim
+
+    plain = with_observable(dataclasses.replace(circuits.magic_protocol(5), d=d))
+    annotated = sdim.Circuit(plain.num_qudits, d)
+    for k, op in enumerate(plain.operations):
+        annotated.add_gate(op.name, *[q for q in (op.qudit_index, op.target_index) if q is not None], **dict(op.params))
+        if k == 3:
+            annotated.add_gate("OUTPUT_QUBITS", name="data", qudits=[0, 1])
+        if op.name == "M":
+            annotated.add_gate("DECISION", index=0, rec=-1)
+    a, b = magic.operator_model(plain), magic.operator_model(annotated)
+    assert len(annotated.operations) == len(plain.operations) + 2
+    assert (a.num_axes, a.num_gauge, a.num_hidden, a.late_axes, a.r2b_available[0], a.canonical[0]) == (
+        b.num_axes, b.num_gauge, b.num_hidden, b.late_axes, b.r2b_available[0], b.canonical[0])
+    for r in range(a.model.num_rows):
+        assert a.strict_tau(r) == b.strict_tau(r) and a.chi(r) == b.chi(r)
+
+
+def _gate_circuit(d, gate):
+    """H on three qudits, a gate between noise and its inverse (CCZ and CH: the gate d - 1 times), and X readouts."""
+    import sdim
+
+    args = {"CH": (0, 1), "CS": (0, 1), "CCZ": ([0, 1, 2],), "TPP": ("X0*Z1",), "SPP": ("X0*Z1",)}[gate]
+    inverse = {"CH": "CH", "CS": "CS_INV", "CCZ": "CCZ", "TPP": "TPP_INV", "SPP": "SPP_INV"}[gate]
+    c = sdim.Circuit(3, d)
+    c.add_gate("H", [0, 1, 2])
+    c.add_gate("N1", [0, 1, 2], noise_channel="d", prob=0.01)
+    c.add_gate(gate, *args)
+    c.add_gate("N1", [0, 1, 2], noise_channel="d", prob=0.01)
+    for _ in range(d - 1 if gate in ("CCZ", "CH") else 1):
+        c.add_gate(inverse, *args)
+    c.add_gate("N1", [0, 1, 2], noise_channel="d", prob=0.01)
+    c.add_gate("M_X", [0, 1, 2])
+    c.add_gate("DETECTOR", expr="rec[-3]")
+    c.add_gate("DETECTOR", expr="rec[-2]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return c
+
+
+@pytest.mark.parametrize("gate", ["CH", "CS", "CCZ", "TPP", "SPP"])
+@pytest.mark.parametrize("d", (2, 3, 5))
+def test_decomposed_gates_in_the_operator_model(d, gate):
+    """The gates that sdim.magic decomposes: the law of the operator model's rows is the law of the model."""
+    from sdim import _magic_correct as mc
+
+    op = magic.operator_model(_gate_circuit(d, gate), merge=False)
+    data = mc._Data(op)
+    model = op.model
+    rng = np.random.default_rng(d)
+    for _ in range(30):
+        rows = {int(i): int(rng.integers(1, d)) for i in rng.choice(model.num_rows, size=int(rng.integers(1, 4)),
+                                                                   replace=False)}
+        mine = mc.law(data, mc.composite(data, rows))
+        pairs = [(m, [rows.get(i, 0) for i in model.rows(m)]) for m in range(model.num_mechanisms)
+                 if any(rows.get(i, 0) for i in model.rows(m))]
+        want = model.law(pairs)
+        assert (mine.offset, mine.basis) == (dict(want.offset), [dict(r) for r in want.basis]), (gate, rows)

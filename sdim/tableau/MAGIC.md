@@ -1250,6 +1250,7 @@ Building the operator model costs the sweep of `model`, one sweep over the rever
 | What | Test | Dimensions |
 |---|---|---|
 | The strict $\tau$, the pivots, $\kappa'$, $b'$ and the hidden qudits of 5.4 against the dense reference | `test_strict_tau_and_reduced_model_match_the_dense_reference` | 3, 5, 7 |
+| The operator model of the decomposed gates (`CH`, `CS`, `CCZ`, `TPP`, `SPP`): the law of its rows is the law of the model, and the annotations `OUTPUT_QUBITS` and `DECISION` change nothing | `test_decomposed_gates_in_the_operator_model`, `test_annotations_change_nothing` | 2, 3, 5, 2147483629 |
 | The dense reduced model, fault by fault in time order, has the law of the model | `test_dense_reduced_model_has_the_law_of_the_model` | 3, 5 |
 | Proposition 20.1 for the correction of `"optimal"`, every syndrome, against the dense model | `test_optimal_correction_law_matches_the_dense_model` | 3, 5 |
 | (20.3): the corrected readout measured on the statevector | `test_optimal_correction_is_the_measurement_of_the_corrected_observable` | 3 |
