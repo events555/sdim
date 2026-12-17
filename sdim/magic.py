@@ -221,9 +221,10 @@ from .dem import _fired_rows, _join_fired, _no_fired
 from ._sampling import _bit_packed_rows
 from .program import Program
 
-__all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
-           "MagicDetectorErrorModel", "MagicLaw", "MagicModel", "MagicOperatorModel", "MagicSampler", "analyze",
-           "compile_corrector", "compile_sampler", "exact_correction", "model", "operator_model", "to_dem"]
+__all__ = ["CliffordCorrection", "CliffordCorrector", "CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis",
+           "InfidelityResult", "MagicAnalysis", "MagicCircuitError", "MagicDetectorErrorModel", "MagicLaw", "MagicLoop",
+           "MagicModel", "MagicOperatorModel", "MagicSampler", "MagicStatus", "analyze", "compile_corrector",
+           "compile_loop", "compile_sampler", "exact_correction", "model", "operator_model", "score_plain", "to_dem"]
 
 _T, _T_INV = 23, 24
 # Kinds of gauge events, the values of `MagicAnalysis.gauge_kind`.
@@ -3835,7 +3836,18 @@ def _chain_arrays(an) -> tuple:
             ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val)
 
 
-def _sampler_arrays(model) -> _SamplerArrays:
+def _with_dummy_position(packed: tuple) -> tuple:
+    """The chain arrays of `_chain_arrays` with one more chain position, alone on its chain and in a run without img."""
+    (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt, img_val,
+     kap_ptr, kap_col, kap_val) = packed
+    n_pos, n_runs = len(ch_end), len(run_start)
+    return (lam, np.append(ch_end, n_pos + 1), np.append(run_of, n_runs), np.append(run_start, n_pos),
+            np.append(run_end, n_pos + 1), np.append(sign_prefix, sign_prefix[-1]), net_runs,
+            np.append(run_live, 0), np.append(run_phase, 0), np.append(img_ptr, img_ptr[-1]), img_tgt, img_val,
+            np.append(kap_ptr, kap_ptr[-1]), kap_col, kap_val)
+
+
+def _sampler_arrays(model, keep=None) -> _SamplerArrays:
     """
     Packs a model for `sdim.dem._sample_chunks_magic`, in time and memory linear in its rows, axes and gauge entries.
 
@@ -3851,6 +3863,9 @@ def _sampler_arrays(model) -> _SamplerArrays:
     prefix sums of the signs give the weights of the terms. Every value is a residue below
     q < 2**31.
 
+    `keep`, a bool per row, makes those rows generators even when they change no outcome (see the
+    code), for the sampler of `sdim.magic.compile_loop`.
+
     Raises:
         ValueError: If a mechanism probability is NaN or a table cannot be packed.
     """
@@ -3862,8 +3877,23 @@ def _sampler_arrays(model) -> _SamplerArrays:
     n_pos = len(ch.order)
 
     row_ptr, row_tgt, row_val, rotates = _chain_rows(model)
-    row_len = np.diff(row_ptr)
     f_len = np.diff(model.f_ptr)
+    if keep is not None:
+        # Rows that change no outcome but must fire (an operator model's rows with an X part that only an
+        # earlier axis sees) get one entry on an extra chain position whose run has no row img: it is no
+        # term of a law and draws no coin.
+        extra = np.flatnonzero(keep & (f_len == 0) & ~rotates)
+        if len(extra):
+            owner = np.concatenate((np.repeat(np.arange(len(f_len), dtype=np.int64), np.diff(row_ptr)), extra))
+            tgt = np.concatenate((row_tgt, np.full(len(extra), n_real + n_pos, dtype=np.int64)))
+            val = np.concatenate((row_val, np.ones(len(extra), dtype=np.int64)))
+            by = np.argsort(owner, kind="stable")
+            row_tgt, row_val = tgt[by], val[by]
+            row_ptr = np.zeros(len(f_len) + 1, dtype=np.int64)
+            np.cumsum(np.bincount(owner, minlength=len(f_len)), out=row_ptr[1:])
+            rotates = rotates.copy()
+            rotates[extra] = True
+    row_len = np.diff(row_ptr)
 
     # Generators: a subgroup mechanism's rows that change an outcome, every row of a table mechanism.
     mech_of_row = np.repeat(np.arange(n_mech, dtype=np.int64), np.diff(model.generator_ptr))
@@ -3880,11 +3910,14 @@ def _sampler_arrays(model) -> _SamplerArrays:
     tab = _pack_tables(model, d) if len(model.tables) else _NO_TABLES
 
     packed = _chain_arrays(an)
+    if keep is not None:
+        packed = _with_dummy_position(packed)
     axes = (n_real, (d + 1) // 2) + packed + (an.num_gauge_columns,)
 
     # The rotation work: an entry on a chain position costs the rows img and kappa' of its run once per shot.
     run_cost = 1.0 + np.diff(ch.img_ptr) + np.diff(ch.kap_ptr)
-    weight = np.concatenate((np.zeros(n_real), run_cost[ch.run_of] if n_pos else np.zeros(0)))
+    weight = np.concatenate((np.zeros(n_real), run_cost[ch.run_of] if n_pos else np.zeros(0),
+                             np.ones(1 if keep is not None else 0)))
     ent_mech = np.repeat(mech_of_row[gens], sizes)
     prob = np.minimum(np.asarray(model.probability, dtype=np.float64), 1.0)
     cost += float((np.nan_to_num(prob[ent_mech]) * weight[ent_tgt]).sum())
@@ -3979,7 +4012,7 @@ class MagicSampler:
         self._dtype = _sample_dtype(dtype, self._dimension)
         self._num_detectors = an.num_detectors
         self._num_observables = an.num_observables
-        self._arrays = _sampler_arrays(model)
+        self._arrays = _sampler_arrays(model, self._keep_rows(model))
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -3993,6 +4026,11 @@ class MagicSampler:
         self._fired_layout = None
         self._counters = {"shots": 0, "fired_shots": 0, "postselected": 0, "discarded": 0}
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _keep_rows(model):
+        """Rows to fire although they change no outcome: none here (see `sdim._magic_loop`)."""
+        return None
 
     def __reduce_ex__(self, protocol):
         raise TypeError("a MagicSampler cannot be copied or pickled, since the copy would return the same rows as "
@@ -5122,22 +5160,49 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
             x[x_list[i]] = 0
 
 
-def compile_corrector(model, *, lines=None) -> ExactCorrector:
+def compile_corrector(model, *, lines=None, correction: str = "frame"):
     """
-    The `ExactCorrector` of an exact model, for many batches.
+    The corrector of an exact model under one of the rules of section 20 of `MAGIC.md`, for many batches.
+
+    - "frame" (the default; xtim's name "none" is accepted): the `ExactCorrector`, the prediction
+      of the observables from the exact law of the decoder's hypothesis, a Pauli frame. Its
+      results are those of `ExactCorrector(model, lines)`.
+    - "r2b": the hypothesis' rotation of the axes after t_c undone by one Pauli at t_c, with
+      xtim's guard. Needs the circuit, or its `operator_model`.
+    - "optimal": a diagonal Clifford before the readout that undoes the hypothesis' rotation of
+      every observable readout that the detectors allow to fix, with a Pauli frame. Needs the
+      circuit, or its `operator_model`.
+
+    The last two return a `CliffordCorrector`, whose hypotheses name rows of the fault table of
+    the operator model.
 
     Args:
-        model (MagicModel or MagicDetectorErrorModel): The exact model.
+        model (MagicModel, MagicDetectorErrorModel, MagicOperatorModel or Circuit): The exact
+            model, or the circuit.
         lines (GeneratorLineModel, optional): Its first-order lines, if already built (see
             `ExactCorrector`).
+        correction (str): The rule. Defaults to "frame".
 
     Returns:
-        ExactCorrector: The corrector.
+        ExactCorrector or CliffordCorrector: The corrector.
 
     Raises:
-        TypeError, ValueError: As `ExactCorrector` raises.
+        TypeError, ValueError: As `ExactCorrector` raises; ValueError for an unknown rule, for
+            "r2b" or "optimal" on a model without its circuit, and for "r2b" on a circuit
+            without it (`MagicOperatorModel.r2b_available`).
     """
-    return ExactCorrector(model, lines)
+    from ._magic_loop import CliffordCorrector, _rule
+    rule = _rule(correction)
+    if rule == "frame":
+        if isinstance(model, MagicOperatorModel):
+            model = model.model
+        elif isinstance(model, Circuit):
+            model = globals()["model"](model)
+        return ExactCorrector(model, lines)
+    if not isinstance(model, (MagicOperatorModel, Circuit)):
+        raise ValueError(f"the {rule!r} correction needs the operator model of the circuit (section 5.4 of MAGIC.md): "
+                         f"pass the circuit or sdim.magic.operator_model(circuit), not a {type(model).__name__}")
+    return CliffordCorrector(model, rule, lines)
 
 
 def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=None) -> ExactCorrection:
@@ -5176,3 +5241,5 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
 # The operator model of section 5.4 of `MAGIC.md` lives in its own module.
 from ._magic_law import MagicLaw  # noqa: E402
 from ._magic_operator import MagicOperatorModel, operator_model  # noqa: E402
+from ._magic_loop import (CliffordCorrection, CliffordCorrector, InfidelityResult, MagicLoop,  # noqa: E402
+                          MagicStatus, compile_loop, score_plain)
