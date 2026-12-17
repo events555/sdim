@@ -101,7 +101,7 @@ _ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _M
               16: _RESET, 17: _NOISE, 22: _MULTIPLY}
 _TWO_QUDIT = {9: _CNOT, 10: _CNOT_INV, 11: _CZ, 12: _CZ_INV, 13: _SWAP, 18: _NOISE}
 _PAULI_POWERS = {1: (1, 0), 2: (-1, 0), 3: (0, 1), 4: (0, -1)}
-_ANNOTATIONS = (19, 20, 21)
+_ANNOTATIONS = (19, 20, 21, 34, 35)
 _MEASUREMENTS = (_MEASURE, _MEASURE_X, _RESET)
 
 

@@ -742,6 +742,132 @@ These tests use the reference code `tests/_magic_chains.py`, which builds the ch
 | The stored rows of the verification circuit grow linearly in the rounds | `test_model_and_sampler_are_linear_in_rounds` | 3, 2147483629 |
 | Seeded samples of the chain form | `test_seeded_samples_of_the_chain_form_are_frozen` | 3, 5, 7 and the three large primes |
 
+### 16. Weighted rotations and the gates CS, CS_INV and CCZ
+
+This section extends the note from `T` and `T_INV` to rotations $T^w$ of any weight about an axis, and uses them to run the controlled phase gates `CS`, `CS_INV` and `CCZ`. Each of these gates is a product of Clifford gates and weighted T gates on single qudits, and the sweep of section 5 reads it as that product. So every formula of sections 3 to 15 applies to them once we show that it holds with the sign $\sigma_g$ replaced by a weight $w_g$. Section 16.1 proves this. Section 16.2 defines every gate that sdim adds beyond `T` and `T_INV`, at every prime $q$, $q = 2$ included, and shows that each definition reduces to xtim's at $q = 2$. Section 16.3 gives the decompositions of `CS`, `CS_INV` and `CCZ` with their proofs. Section 16.4 is kept for the decompositions of `CH`, `TPP` and `SPP`.
+
+#### 16.1 Weighted rotations
+
+The T gate has finite order. We write $W$ for it:
+
+$$W = q \ \ (q \ge 5), \qquad W = 9 \ \ (q = 3), \qquad W = 8 \ \ (q = 2),$$
+
+where at $q = 2$ the T gate is $T = \mathrm{diag}(1, e^{i\pi/4})$ (section 16.2). For an integer $w$ the rotation of weight $w$ about an axis $Q$ is
+
+$$T_Q^{\,w} = \sum_j t(j)^w\,\Pi^Q_j ,$$
+
+and it depends on $w$ mod $W$ only. `T` is the weight $w = 1$ and `T_INV` the weight $w = -1$. sdim stores a weight as the signed residue in $(-W/2, W/2]$, so a circuit with `T` and `T_INV` only stores the signs $\pm 1$ as before. `MagicAnalysis.axis_sign` and `MagicDetectorErrorModel.axis_sign` hold this signed residue, and `axis_weight` gives the residue in $[0, W)$.
+
+A weight can make the rotation a Clifford gate. At odd $q$ this happens exactly when $\lambda w \equiv 0 \pmod q$. For $q \ge 5$ this is $w \equiv 0$, and then $T^w = 1$. At $q = 3$ it is $w \in \{0, 3, 6\} \pmod 9$, and then $T^w = Z^{w/3}$ because $T^3 = Z$. In the other case the rotation is not Clifford. We see both from (3.1) with the weight $w$, which we prove below: $T^wXT^{-w}$ is a Pauli times $S_Z(w\lambda)$, and $S_Z(e)$ is a Pauli only for $e = 0$. At $q = 2$ the rotation $T^w$ is Clifford exactly when $w$ is even, since $T^2 = P$. An axis of `sdim.magic` never has a Clifford weight. Every weight that a decomposition emits makes a rotation that is not Clifford (section 16.3), and `MagicDetectorErrorModel` refuses an axis whose weight is $0 \bmod q$.
+
+**Proposition 16.1.** Let $q$ be an odd prime and let every axis $g$ carry a weight $w_g$ with $\lambda w_g \not\equiv 0 \pmod q$. Then every formula of sections 3 to 15 holds with $\sigma_g$ replaced by $w_g$, read mod $q$, except the noiseless value $r_j$ at $q = 3$, which reads $w_g$ mod 9 in its sum mod 9:
+
+$$r_j = c_j + \sum_{g\in A_j} w_g\Big(\frac{s_g^3}{12} - \frac{s_g\,b_g^2}{2}\Big) \qquad (q \ge 5),$$
+
+$$r_j = c_j - \sum_{g\in A_j} w_g\,s_g\,(1 + b_g^2) - \frac{1}{3}\Big(\sum_{g\in A_j} w_g\,s_g^3 \bmod 9\Big) \qquad (q = 3).$$
+
+*Proof.* The sign enters the note in four places, and we take them in turn.
+
+1. The single gate identity (3.1). For the weight $w$ we have $T^wX^aT^{-w}\lvert k\rangle = \big(t(k+a)/t(k)\big)^w\lvert k+a\rangle$. Section 3.1 shows that $t(k+a)/t(k) = \varphi_+(a)\,\omega^{\lambda(ak^2 + a^2k)/2}$. Its power $w$ is $\varphi_+(a)^w\,\omega^{w\lambda(ak^2+a^2k)/2}$. So (3.1) and (3.2) hold with $\sigma$ replaced by $w$, and with the scalar $\varphi_w(a) = \varphi_+(a)^w$. The scalar is a global phase. At $q = 3$ it is $\xi^{wa^3}$ and depends on $w$ mod 9, while the rest depends on $w\lambda$ mod 3 only.
+2. The exponents. Every later formula takes $\sigma_g$ from (3.1) as a factor of an exponent mod $q$. These are $E_g = \lambda\sigma_g\tau_g$ in (3.4), $\eta_g$ and $M_g$ in (4.1), the offset (6.1), the coin rows (6.2), the sample (6.4), the vectors $A_i$, $B_{ii'}$ and $w_{ik}$ of (6.6), the rows of (14.1), (D1), (D2), and the net weight $W$ of a run in (15.2) and (15.3). Each of them is linear in $\sigma_g$, and its proof uses (3.1), (3.3), (4.2) and (5.1) only. The last three hold for every exponent. So each formula holds with $w_g$ in place of $\sigma_g$, and it reads $w_g$ mod $q$ because it is an exponent of $\omega$.
+3. The units. Section 6.3 uses that $\lambda\sigma_g$ is a unit, so that $T_g = 0$ exactly when $\eta_g = 0$. Section 15.2 uses the same fact, so that the weight $\lambda W$ of a run vanishes exactly when $W \equiv 0 \pmod q$. With weights these steps need $\lambda w_g$ to be a unit, which is the hypothesis. The statement of 15.2 then reads: the run adds nothing when its net weight $W = \sum_g w_g$ over the run is $0 \bmod q$.
+4. The noiseless value. The proof of section 7 writes $R^{\dagger}O_jR = O_j\prod_g\big(t(j_g)/t(j_g+s_g)\big)^{w_g}$, with the power $w_g$ in place of $\sigma_g$. By item 1 the factor is $\omega$ to the power $-w_g\lambda(s_gj_g^2 + s_g^2j_g)/2$ times $\varphi_+(s_g)^{-w_g}$. The polynomial $\Phi(u)$ of section 7 is therefore linear in the weights, and so are (D1), (D2), the choice of $e_g$ and the constant $c_0$. The constant $\prod_g\varphi_+(s_g)^{-w_g}$ is $\omega^{-\sum_g w_gs_g^3/6}$ for $q \ge 5$ and $\xi^{-\sum_g w_gs_g^3}$ at $q = 3$. Collecting the terms as in section 7 gives the two values above. At $q = 3$ the sum mod 9 is a multiple of 3 whenever (D1) and (D2) hold, by the argument of section 7: the total is the exponent of an eigenvalue of $O_j$, so it is a cube root of unity. $\square$
+
+The theorem of section 8 and the model of section 5 hold with weights by the same four items, since their proofs use the formulas above only. A rotation with a Clifford weight at $q = 3$, $T^{3c} = Z^c$, shifts the detectors that do not commute with $Z$ on its qudit by $-c\,s_g$, and this is what the term $-\frac13(w_gs_g^3 \bmod 9)$ gives for $w_g = 3c$, since $s^3 \equiv s \pmod 3$. sdim never stores such an axis, but the check shows that the value formula has no special case at weights that are multiples of 3.
+
+At $q = 2$ the weight is a residue mod 8 and the rotation is not Clifford for odd $w$. The law of the odd-$q$ sections uses $1/2$ mod $q$ and does not apply at $q = 2$. `sdim.magic` stores the weight at $q = 2$ in the same field, and the qubit law reads it there.
+
+The text form of `MagicDetectorErrorModel` writes an axis of weight $\pm 1$ as `T` or `T_INV`, as before, and an axis of any other weight $w$ as `T^<w>`, with $w$ the residue in $[0, W)$. A text with such an axis is format qxdem v3. The texts of qxdem v1 and v2 read as before, and a model with weights $\pm 1$ only writes them unchanged.
+
+#### 16.2 The gates
+
+sdim adds the gates below. They exist at every prime $q$, $q = 2$ included, and `Circuit.add_gate` refuses them at composite $q$. The stabilizer simulators and `sdim.dem` refuse them by name and point to `sdim.magic`. Here $p(k)$ is the phase of sdim's `P` on $\lvert k\rangle$: $p(k) = \omega^{k(k-1)/2}$ at odd $q$ and $p(k) = i^k$ at $q = 2$, where `P` is the qubit $S = \mathrm{diag}(1, i)$. $t(k)$ is the phase of `T` on $\lvert k\rangle$. A Pauli product $P$ is written in Weyl form, $P = s\,\widehat W(u)$ with $\widehat W(x, z) = \omega^{xz/2}X^xZ^z$ on each qudit, $\widehat W(x, z) = i^{xz}X^xZ^z$ at $q = 2$, and a sign $s = \pm 1$ that only $q = 2$ allows. $\Pi^P_j$ is the projector on the eigenspace $\omega^j$ of $P$.
+
+| Gate | Definition at every prime $q$ | At $q = 2$ |
+|---|---|---|
+| `T`, `T_INV` | $T = \sum_k t(k)\lvert k\rangle\langle k\rvert$ of section 1.1 for odd $q$, and $T = \mathrm{diag}(1, e^{i\pi/4})$ at $q = 2$ | xtim's `T`, `T_DAG`. $T^2 = P$ |
+| `CS`, `CS_INV` (alias `CS_DAG`) | $\mathrm{CS}\lvert j, k\rangle = \lvert j\rangle P^j\lvert k\rangle = \omega^{jk(k-1)/2}\lvert j, k\rangle$ at odd $q$ | $\mathrm{diag}(1, 1, 1, i)$, xtim's `CS` |
+| `CCZ` | $\mathrm{CCZ}\lvert a, b, c\rangle = \omega^{abc}\lvert a, b, c\rangle$ | $\mathrm{diag}(1, \dots, 1, -1)$ |
+| `CH` | $T_Y\,\mathrm{CZ}\,T_Y^{-1}$ with $T_Y$ the T gate about $Y = \widehat W(1, 1)$ on the target | the controlled Hadamard, xtim's $(WTW^{\dagger})\,\mathrm{CZ}\,(WT^{\dagger}W^{\dagger})$ with $W = SH$ |
+| `TPP`, `TPP_INV` (alias `TPP_DAG`) | $T_P = \sum_j t(j)\,\Pi^P_j$ | the eigenspace $-1$ of $P$ gets $e^{i\pi/4}$, xtim's `TPP` |
+| `SPP`, `SPP_INV` (alias `SPP_DAG`) | $\sum_j p(j)\,\Pi^P_j$, a Clifford gate | Stim's `SPP`, and $T_P^2$ |
+| `CNOT rec[k] q` and the like (`FEEDBACK`) | $X^m$ on $q$ with $m$ the recorded value in $\mathbb{Z}_q$ (`CNOT_INV`: $X^{-m}$, `CZ`: $Z^m$, `CZ_INV`: $Z^{-m}$, `CY`: $\widehat W(1,1)^m$) | Stim's feedback, `CY` applying $Y^m$ |
+
+Each definition is the natural one for the following reasons.
+
+1. The qubit T gate is $\mathrm{diag}(1, e^{i\pi/4})$, and its powers are $T^2 = S$, which is sdim's `P` at $q = 2$, and $T^4 = Z$. So `T` at $q = 2$ is xtim's and Stim's gate, and its weight is a residue mod 8. `sdim.gatedata.t_phase_exponent` gives $t(k) = e^{2\pi i k/8}$.
+2. `CS` is the controlled `P`: the first qudit selects the power of `P` on the second. `P` is the qudit S gate, so this is the qudit controlled-S. At $q = 2$ it is the symmetric gate $\mathrm{diag}(1,1,1,i)$. At odd $q$ it is not symmetric, since $jk(k-1)/2$ is not. `CS` is in the third level of the Clifford hierarchy: $\mathrm{CS}\,X_j\,\mathrm{CS}^{\dagger} = X_jP_k$ and, at odd $q$, $\mathrm{CS}\,X_k\,\mathrm{CS}^{\dagger} = X_k\,\mathrm{CZ}$, since $p(k+1)/p(k) = \omega^k$. Both are Clifford.
+3. `CCZ` is the gate whose two controls $a, b$ apply $Z^{ab}$ to the third qudit. It is symmetric in its three qudits, and $\mathrm{CCZ}\,X_a\,\mathrm{CCZ}^{\dagger} = X_a\,\mathrm{CZ}_{bc}$ is Clifford.
+4. `CH` is defined through the T gate about the Weyl operator $Y = \widehat W(1,1)$, as xtim defines it at $q = 2$, where $W = SH$ maps $Z$ to $Y$. It equals $\lvert j\rangle\langle j\rvert\otimes U^j$ with the Clifford $U = T_YZT_Y^{\dagger}$. $U^q = T_YZ^qT_Y^{\dagger} = 1$, so $U$ has order $q$ and $\mathrm{CH}\,X_c\,\mathrm{CH}^{\dagger} = X_c\otimes U$ is Clifford. At $q = 2$ we have $U = (X + Z)/\sqrt2 = H$. The controlled Fourier gate $\lvert j\rangle\langle j\rvert\otimes H^j$ is not used at odd $q$. There $H^2$ is the parity $\lvert k\rangle \mapsto \lvert -k\rangle$, so $H$ has order 4, which does not divide $q$. Then $C(H)\,X_c\,C(H)^{\dagger} = X_c\big(\sum_{j\ne q-1}\lvert j\rangle\langle j\rvert\otimes H + \lvert q-1\rangle\langle q-1\rvert\otimes H^{1-q}\big)$, and $H^{1-q} \ne H$ because $q$ is not a multiple of 4. This gate applies a different Clifford for one value of the control. It is not Clifford, so the controlled Fourier gate is not in the third level of the Clifford hierarchy, and its faults would not leave Clifford errors. `test_controlled_fourier_is_not_in_the_third_level` checks this at $q = 3, 5$.
+5. `TPP` is the T gate about a Pauli product, so `TPP Z0` is `T 0`. The Weyl form is the natural phase convention: $\widehat W(u)^q = \widehat W(qu) = 1$, so the eigenvalues of $\widehat W(u)$ are powers $\omega^j$ and $t(j)$ is evaluated at $j \in \mathbb{Z}_q$. At $q = 2$ the Weyl form makes $Y = iXZ$, and $\widehat W(u)$ is Hermitian with eigenvalues $(-1)^j$, so `TPP` gives the eigenspace $-1$ the phase $t(1) = e^{i\pi/4}$, xtim's convention. A `!` before a factor negates the product, which swaps its two eigenspaces. This exists at $q = 2$ only, since $-1$ is not a power of $\omega$ at odd $q$.
+6. `SPP` is the P gate about a Pauli product, a Clifford gate. At $q = 2$ we have $p(j) = i^j = t(j)^2$, so $T_P^2$ is `SPP P`, Stim's gate. At odd $q$, $t(j)^2 \ne p(j)$ and the two differ.
+7. A Pauli controlled by a measurement record applies the recorded value $m$ as a power. At $q = 2$ this is Stim's `CX rec[-k] q`, `CZ rec[-k] q` and `CY rec[-k] q`. In the normal form of section 1.4 it is a `CNOT` or a `CZ` from the fresh qudit of the record.
+
+The text of a Pauli product is the one of Stim's `SPP` targets: factors joined by `*`, each a letter $X$, $Y$ or $Z$, the qudit and an optional power, such as `X0*Y1*Z2` or `X0^2*Z3^-1`. A factor $X^a$ is the label $(a, 0)$, $Z^b$ is $(0, b)$ and $Y^c$ is $(c, c)$, and the product is the Weyl operator of the label. A qudit takes one factor, except that at odd $q$ it may take one $X$ and one $Z$ factor, whose labels add. `sdim.gatedata.parse_pauli_product` reads it, and `sdim.unitary.generate_pauli_rotation_matrix` gives the matrices of `TPP` and `SPP`.
+
+#### 16.3 CS, CS_INV and CCZ as weighted T gates
+
+`sdim/_magic_gates.py` has one function per gate. It returns the gate as a list of sdim Clifford gates and weighted T gates on single qudits, in time order. The list equals the gate as a unitary, exactly. `_Sweep` reads every op of the list at the instruction index of the gate, so a noise gate is never inside the list, and a fault before or after the gate is a fault before or after the whole product. The circuits use the following steps on a target qudit $t$ and a control $c$. `CNOT` $(c, t)$ maps $\lvert c, t\rangle$ to $\lvert c, t + c\rangle$, and `CNOT_INV` undoes it. `MUL` $a$ maps $\lvert t\rangle$ to $\lvert at\rangle$. A rotation $T^w$ on $t$ multiplies the state by $t(t)^w$, the phase of `T` at the value that $t$ holds.
+
+**Lemma 16.2.** For all integers $a, b, c$,
+
+$$(a+b+c)^3 - (a+b)^3 - (a+c)^3 - (b+c)^3 + a^3 + b^3 + c^3 = 6abc, \tag{16.1}$$
+
+$$(j+k)^3 + (j-k)^3 - 2j^3 = 6jk^2. \tag{16.2}$$
+
+For bits $a, b, c \in \{0, 1\}$, with $\oplus$ the sum mod 2,
+
+$$(a\oplus b\oplus c) - (a\oplus b) - (a\oplus c) - (b\oplus c) + a + b + c = 4abc. \tag{16.3}$$
+
+*Proof.* (16.1) and (16.2) follow by expanding the cubes. In (16.1) the terms $a^3$, $b^3$, $c^3$ cancel, and every term $3a^2b$ appears once in $(a+b+c)^3$ and once in $(a+b)^3$, so it cancels too. The term $6abc$ appears in $(a+b+c)^3$ only. For (16.3) we use $x\oplus y = x + y - 2xy$ and $x\oplus y\oplus z = x + y + z - 2(xy + xz + yz) + 4xyz$ on bits. The linear terms add up to $(1 - 2 + 1)(a + b + c) = 0$, and the products of two add up to $(-2 + 2)(ab + ac + bc) = 0$. What remains is $4abc$. $\square$
+
+**Proposition 16.3 (CCZ).** Let $u = 2$ at $q = 3$ and $u = 1$ otherwise. The circuit
+
+1. $T^u$ on $a$, on $b$ and on $c$,
+2. `CNOT` $(a, b)$, then $T^{-u}$ on $b$, which holds $a + b$,
+3. `CNOT` $(c, b)$, then $T^{u}$ on $b$, which holds $a + b + c$,
+4. `CNOT_INV` $(a, b)$, then $T^{-u}$ on $b$, which holds $b + c$,
+5. `CNOT_INV` $(c, b)$, so $b$ holds $b$ again,
+6. `CNOT` $(a, c)$, then $T^{-u}$ on $c$, which holds $a + c$, and `CNOT_INV` $(a, c)$,
+
+equals `CCZ` on $(a, b, c)$ exactly.
+
+*Proof.* Every step permutes the computational basis and multiplies by a phase, and steps 2 to 6 return $b$ and $c$ to their values. So the circuit is diagonal, and on $\lvert a, b, c\rangle$ it multiplies by $\prod_S t(L_S)^{\epsilon_Su}$, where $S$ runs over the non-empty subsets of $\{a, b, c\}$, $L_S$ is the sum of the values in $S$ mod $q$, and $\epsilon_S = (-1)^{3 - \lvert S\rvert}$. For $q \ge 5$, $t(L) = \omega^{L^3/6}$ depends on $L$ mod $q$ only, so the product is $\omega^{\sum_S\epsilon_SL_S^3/6} = \omega^{abc}$ by (16.1). At $q = 3$, $t(L) = \xi^{L^3}$ depends on $L$ mod 3 only, since $(L+3)^3 \equiv L^3 \pmod 9$. With $u = 2$ the product is $\xi^{2\cdot 6abc} = \omega^{4abc} = \omega^{abc}$, because $\xi^3 = \omega$ and $\omega^3 = 1$. At $q = 2$, $t(L) = e^{i\pi L/4}$ with $L$ the sum mod 2, and the product is $e^{i\pi\cdot 4abc/4} = (-1)^{abc}$ by (16.3). $\square$
+
+At $q = 3$ the weight $u = 1$ would give $\xi^{6abc} = \omega^{2abc}$, which is $\mathrm{CCZ}^2$. This is why the qutrit weights are $\pm 2$. They are not Clifford weights, since $\lambda u = 4 \equiv 1 \pmod 3$.
+
+**Proposition 16.4 (CS).** The following circuits equal `CS` on $(j, k)$ exactly.
+
+1. Odd $q$: `CNOT` $(j, k)$, $T^{h}$ on $k$, which holds $j + k$, `CNOT_INV` $(j, k)$, then `MUL` $-1$ on $k$, `CNOT` $(j, k)$, $T^{h}$ on $k$, which holds $j - k$, `CNOT_INV` $(j, k)$, `MUL` $-1$ on $k$, then $T^{-2h}$ on $j$ and $\mathrm{CZ}^{-1/2}$ on $(j, k)$. Here $h = 1/2 \bmod q$ for $q \ge 5$ and $h = 1$ at $q = 3$. $\mathrm{CZ}^{m}$ is `MUL` $m$ on $j$, `CZ`, `MUL` $1/m$ on $j$, and $-1/2 \bmod q$ is $(q-1)/2$.
+2. $q = 2$: $T$ on $j$, $T$ on $k$, `CNOT` $(j, k)$, $T^{-1}$ on $k$, which holds $j \oplus k$, `CNOT` $(j, k)$.
+
+*Proof.* Each circuit is diagonal, as in Proposition 16.3. The phase of $\mathrm{CS}$ at odd $q$ is $\omega^{jk(k-1)/2} = \omega^{jk^2/2}\,\omega^{-jk/2}$. The power $\mathrm{CZ}^{-1/2}$ gives $\omega^{-jk/2}$, since `MUL` $m$, `CZ` and `MUL` $1/m$ multiply $\lvert j, k\rangle$ by $\omega^{mjk}$. For $q \ge 5$ the rotations give $\omega$ to the power $h(j+k)^3/6 + h(j-k)^3/6 - 2hj^3/6 = 6hjk^2/6 = jk^2/2$ by (16.2). At $q = 3$ they give $\xi^{(j+k)^3 + (j-k)^3 - 2j^3} = \xi^{6jk^2} = \omega^{2jk^2}$, and $2 \equiv 1/2 \pmod 3$, so this is $\omega^{jk^2/2}$. At $q = 2$ the phase of `CS` is $i^{jk} = e^{i\pi\cdot 2jk/4}$, and the rotations give $e^{i\pi(j + k - j\oplus k)/4}$, with $j + k - j\oplus k = 2jk$ on bits. $\square$
+
+`CS_INV` is the inverse list: the ops reversed, each Clifford gate inverted and each weight negated. All weights are units: $\pm 1$ and $\pm 1/2$ mod $q$ for $q \ge 5$, $\pm 1$ and $\pm 2$ at $q = 3$ with $\lambda w \in \{\pm 1\} \pmod 3$, and $\pm 1$ at $q = 2$. So every rotation of these gates is an axis in the sense of Proposition 16.1.
+
+The rotations of one `CS`, `CS_INV` or `CCZ` act on qudits that hold sums of computational basis values, so their axes are products of $Z$'s right after the gate. Products of $Z$'s commute, so the rotations of one such gate never fail the commutation test of section 8 among themselves. With other gates the test of section 8 applies as written.
+
+Cost. `CCZ` is 7 rotations and 6 `CNOT` or `CNOT_INV` gates. `CS` is 3 rotations, 4 `CNOT` or `CNOT_INV` gates, 2 `MUL` and at most 3 gates for $\mathrm{CZ}^{-1/2}$. The counts do not depend on $q$, and every number in the lists is a residue below $q$ or a weight below $W$. A power of `CZ`, of `P` or of a Pauli is written with `MUL` around one gate, so no gate is repeated $q$ times.
+
+#### 16.4 CH, TPP and SPP
+
+This section is kept for the decompositions of `CH`, `TPP`, `TPP_INV`, `SPP` and `SPP_INV`. `sdim/_magic_gates.py` already has one function for each of them.
+
+#### 16.5 Tests
+
+| Formula | Test | Dimensions |
+|---|---|---|
+| The gate table, the forms of `add_gate`, circuit files, `str(Circuit)` | `tests/test_magic_gates.py`: `test_new_gates_come_after_t_inv_with_their_aliases`, `test_add_gate_forms`, `test_circuit_files_round_trip` | 2, 3, 5, 7 and the three large primes |
+| The definitions of 16.2: `CS` is the controlled `P`, `CCZ` the cubic phase, `CH` the controlled power of a Clifford of order $q$ (the controlled Hadamard at $q = 2$, xtim's product), `TPP` and `SPP` on each eigenspace, `TPP` twice is Stim's `SPP` at $q = 2$ | `test_cs_is_the_controlled_p`, `test_ccz_is_the_cubic_phase`, `test_ch_is_the_controlled_power_of_a_clifford_of_order_q`, `test_rotations_about_a_pauli_product`, `test_qubit_rotations_follow_xtim_and_stim` | 2, 3, 5, 7 |
+| The controlled Fourier gate is not in the third level (16.2, item 4) | `test_controlled_fourier_is_not_in_the_third_level` | 3, 5 |
+| The matrices of `sdim.unitary` against the statevector oracle's own | the tests above and `test_cirq_export_matches_the_oracle` | 2, 3, 5, 7 |
+| Propositions 16.3 and 16.4 as unitaries | `test_decompositions_are_the_gates` | 2, 3, 5, 7 |
+| Propositions 16.3 and 16.4 on basis states with exact integer phases | `test_diagonal_decompositions_in_closed_form` | 2, 3, 5, 7 and the three large primes |
+| Proposition 16.1: weights in the analysis, the text form qxdem v3, refused Clifford weights | `test_weights_of_the_axes_and_the_text_form`, `test_texts_without_weights_keep_their_version`, `test_a_clifford_weight_is_not_an_axis` | 3, 5, 7 and the large primes |
+| Proposition 16.1 on the decomposed gates: the law of every fault against the statevector | `test_magic_laws_of_the_new_gates_match_the_statevector` | 3, 5, 7 |
+| Proposition 16.1 on the decomposed gates against the sparse reference with weighted rotations: rows, gauge rows, phases, verdicts, noiseless values and laws | `test_diagonal_gates_match_the_sparse_reference` | 3, 5, 7 and the three large primes |
+| The refusals of the stabilizer simulators and `sdim.dem` | `test_stabilizer_simulators_and_dems_refuse_the_new_gates` | 2, 3, 2147483629 |
+
 ### 21. Line forms for decoders
 
 A decoder that reads independent lines needs each mechanism as lines. Section 6.6 gives the first-order generator lines, which hold the support of each mechanism but not its law. This section gives the two forms of xtim for faults with a Clifford residue (`docs/usage.md` of [2], "Clifford faults in the DEM" and "Erasure output"), at every prime $q$: the pattern lines, independent lines that hold the law of a fault exactly when it has no offset and hold a spread form of it to first order when it has one, and the erasure lines, which write the law itself. It also gives the exact split of the Pauli part of a channel, and the cost of each form. `sdim._magic_lines` implements it.
