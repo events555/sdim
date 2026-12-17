@@ -444,6 +444,34 @@ void write2(const uint64_t* lo, int64_t ncols, int64_t lo_words, const int64_t* 
 
 struct ApplyOps;
 
+// --------------------------------------------------------------------------
+// The chain stream of sdim.frame_chain (see there), as the packed draw pass at q = 2 draws it.
+
+constexpr uint64_t kChainGolden = 0x9E3779B97F4A7C15ull;
+
+SDIM_FE_INLINE uint64_t chain_mix(uint64_t z) {
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+SDIM_FE_INLINE Rng chain_generator(const uint64_t* words, uint64_t i) {
+    const uint64_t step = i * kChainGolden;
+    Rng r{chain_mix(words[0] + step), chain_mix(words[1] + step), chain_mix(words[2] + step),
+          chain_mix(words[3] + step)};
+    if (!(r.s0 | r.s1 | r.s2 | r.s3)) r.s0 = 1;
+    return r;
+}
+
+struct ChainGroup {
+    int64_t m0 = 0, n = 0;
+    int mode = 0, typ = 0, coords = 0, kind = 0, r = 0;
+    uint64_t nout = 1, rej = 0;
+    int place[4] = {0, 0, 0, 0};
+    double lk = 0.0, inv = 0.0;
+    int64_t toff = 0, tsize = 0, coff = 0;
+};
+
 class PackedDraw2 {
 public:
     using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -598,6 +626,7 @@ public:
     // Whether the next hit of every geometric gate a noise entry draws is col0 or later (the check
     // of draw: each pass leaves them at its end or past it, and a hit before col0 has no row).
     bool hits_from(const int64_t* hits, int64_t col0) const {
+        if (chain_) return true;
         for (int64_t k : geometric_)
             if (hits[k] < col0) return false;
         return true;
@@ -612,6 +641,111 @@ public:
     void set_apply_ops(std::shared_ptr<const ApplyOps> ops) {
         std::lock_guard<std::mutex> hold(apply_mu_);
         apply_ops_.swap(ops);
+    }
+
+    // Draws the chain stream of sdim.frame_chain instead, with the groups of frame_chain.Groups
+    // (the noise of every gate, in groups); the drawer's tables and distributions stay those of
+    // its constructor.  Once only, before the drawer is shared.
+    void set_chain(I64 start, I64 gate, I64 mode, I64 typ, I64 coords, I64 kind, F64 lq, I64 toff, I64 tsize,
+                   I64 coff) {
+        const size_t ng = mode.shape(0);
+        if (chain_ || start.shape(0) != ng + 1 || typ.shape(0) != ng || coords.shape(0) != ng || kind.shape(0) != ng ||
+            lq.shape(0) != ng || toff.shape(0) != ng || tsize.shape(0) != ng || coff.shape(0) != ng ||
+            start.data()[0] != 0 || start.data()[ng] != static_cast<int64_t>(gate.shape(0))) {
+            throw nb::value_error("PackedDraw2.set_chain: inconsistent groups");
+        }
+        const int64_t g = static_cast<int64_t>(kinds_.size());
+        chain_gate_.assign(gate.data(), gate.data() + gate.shape(0));
+        for (int64_t k : chain_gate_) {
+            if (k < 0 || k >= g || k >= (int64_t{1} << 39)) throw nb::value_error("PackedDraw2.set_chain: a gate is out of range");
+        }
+        std::vector<ChainGroup> groups;
+        for (size_t gi = 0; gi < ng; ++gi) {
+            ChainGroup G;
+            G.m0 = start.data()[gi];
+            G.n = start.data()[gi + 1] - G.m0;
+            G.mode = static_cast<int>(mode.data()[gi]);
+            G.typ = static_cast<int>(typ.data()[gi]);
+            G.coords = static_cast<int>(coords.data()[gi]);
+            G.kind = static_cast<int>(kind.data()[gi]);
+            G.lk = lq.data()[gi];
+            G.inv = 1.0 / G.lk;
+            G.toff = toff.data()[gi];
+            G.tsize = tsize.data()[gi];
+            G.coff = coff.data()[gi];
+            if (G.n < 0 || G.coords < 1 || G.coords > 15 || G.typ < 0 || G.typ > 2 ||
+                (G.mode != kAlways && G.mode != kGeometric && G.mode != kPerShot) ||
+                (G.mode == kPerShot) != (G.typ == 2)) {
+                throw nb::value_error("PackedDraw2.set_chain: inconsistent groups");
+            }
+            if (G.typ == 1 && (G.toff < 0 || G.tsize < 1 || G.toff > static_cast<int64_t>(table_cdf_.size()) - G.tsize ||
+                               G.toff > static_cast<int64_t>(table_exp_.size() / 4) - G.tsize)) {
+                throw nb::value_error("PackedDraw2.set_chain: a table is out of range");
+            }
+            if (G.typ == 2 && (cdf_len_ != 16 || G.coff < 0 ||
+                               G.coff > static_cast<int64_t>(cdf_data_.size()) - cdf_len_)) {
+                throw nb::value_error("PackedDraw2.set_chain: a distribution is out of range");
+            }
+            for (int j = 0; j < 4; ++j) {
+                if ((G.coords >> j) & 1) G.place[G.r++] = j;
+            }
+            G.nout = (uint64_t{1} << G.r) - 1;
+            G.rej = 2048 % G.nout;
+            groups.push_back(G);
+        }
+        chain_groups_ = std::move(groups);
+        chain_ = true;
+    }
+
+    bool chain() const { return chain_; }
+
+    // The draw pass on the chain stream of `seed`: the blocks from col0 (to end, or to the first
+    // block after col0 that would take the events past cap) draw their fills into `fills` (fw words
+    // per row, the super-block's from col0) and append their events to ev.  Returns the end of the
+    // last block drawn.
+    int64_t draw_chain(int64_t block, int64_t col0, int64_t end, int64_t cap, int64_t shots, uint64_t seed,
+                       uint64_t* fills, int64_t fw, std::vector<int64_t>& ev) const {
+        ev.clear();
+        int64_t b0 = col0;
+        while (b0 < end) {
+            const int64_t width = std::min(block, shots - b0);
+            const int64_t woff = (b0 - col0) >> 6;
+            const size_t n_block = ev.size();
+            uint64_t words[4];
+            const uint64_t base = seed + 4 * static_cast<uint64_t>(b0 / block) * kChainGolden;
+            for (int j = 0; j < 4; ++j) words[j] = chain_mix(base + static_cast<uint64_t>(j + 1) * kChainGolden);
+            Rng fg = chain_generator(words, 0);
+            const bool lanes = fill_kind_ != kFillScalar && (width & 63) == 0;
+            const int64_t nw = width >> 6;
+            LaneQueue queue;
+            queue.kind = fill_kind_;
+            for (size_t e = 0; e < draw_arg_.size(); ++e) {
+                if (!draw_fill_[e]) continue;
+                uint64_t* row = fills + draw_arg_[e] * fw + woff;
+                if (lanes) {
+                    for (int64_t w = 0; w < nw; ++w) queue.push(fg, row + w);
+                } else {
+                    fill_bits(fg, row, width, fill_kind_);
+                }
+            }
+            queue.flush(fg);
+            const int64_t s0 = b0 - col0;
+            for (size_t gi = 0; gi < chain_groups_.size(); ++gi) {
+                const ChainGroup& G = chain_groups_[gi];
+                Rng lanes4[4];
+                for (int i = 0; i < 4; ++i) lanes4[i] = chain_generator(words, 5 * gi + i + 1);
+                Rng aux = chain_generator(words, 5 * gi + 5);
+                walk_chain(G, lanes4, aux, width, [&](int64_t j, int64_t s, const int64_t* e) {
+                    ev.push_back(make_event(chain_gate_[G.m0 + j], s0 + s, e[0], e[1], e[2], e[3]));
+                });
+            }
+            if (static_cast<int64_t>(ev.size()) > cap && b0 > col0) {
+                ev.resize(n_block);
+                return b0;
+            }
+            b0 += width;
+        }
+        return b0;
     }
 
 private:
@@ -748,6 +882,102 @@ private:
         return {n, b0, 0};
     }
 
+    // The events of a group in a block of `width` shots (sdim.frame_chain.walk_group at q = 2):
+    // emit(j, s, e) for its mechanism j on shot s with exponents e.
+    template <class Emit>
+    void walk_chain(const ChainGroup& G, Rng* lanes, Rng& aux, int64_t width, Emit&& emit) const {
+        const int64_t npos = G.n * width;
+        int64_t e[4];
+        auto outcome = [&](uint64_t v) {
+            e[0] = e[1] = e[2] = e[3] = 0;
+            for (int b = 0; b < G.r; ++b) e[G.place[b]] = static_cast<int64_t>((v >> b) & 1);
+        };
+        auto row = [&]() {
+            const double u = aux.unit();
+            int64_t lo = G.toff, hi = G.toff + G.tsize - 1;
+            while (lo < hi) {
+                const int64_t mid = (lo + hi) >> 1;
+                if (table_cdf_[mid] > u) {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            const int64_t* x = table_exp_.data() + 4 * lo;
+            // A class's 1 + below(1) is 1, with no draw.
+            for (int j = 0; j < 4; ++j) e[j] = G.kind == kPauliClass ? (x[j] != 0) : (x[j] & 1);
+        };
+        if (G.mode == kGeometric) {
+            int64_t x = -1, n = 0;
+            while (true) {
+                const uint64_t r = lanes[n & 3].next();
+                ++n;
+                const int64_t room = npos - 1 - x;
+                const double l = ln_fast(T_, skip_n(r));
+                const double xx = l * G.inv;
+                const double delta = (xx + (G.inv < 0 ? -G.inv : G.inv)) * kMargin;
+                if (xx - delta >= static_cast<double>(room)) return;
+                int64_t gi = static_cast<int64_t>(xx);
+                const double f = static_cast<double>(gi);
+                if (!(xx - f > delta && (f + 1.0) - xx > delta)) {
+                    const double gap = skip_exact(T_, skip_n(r), G.lk);
+                    if (gap >= static_cast<double>(room)) return;
+                    gi = static_cast<int64_t>(gap);
+                } else if (gi >= room) {
+                    return;
+                }
+                x += 1 + gi;
+                if (G.typ == 0) {
+                    uint64_t v = 1;
+                    if (G.nout > 1) {
+                        const uint64_t m = (r & 2047) * G.nout;
+                        v = (m & 2047) >= G.rej ? (m >> 11) + 1 : static_cast<uint64_t>(aux.below(G.nout)) + 1;
+                    }
+                    outcome(v);
+                } else {
+                    row();
+                }
+                const int64_t j = x / width;
+                emit(j, x - j * width, e);
+            }
+        }
+        if (G.typ == 2) {
+            const double* cdf = cdf_data_.data() + G.coff;
+            for (int64_t x = 0; x < npos; ++x) {
+                const double u = aux.unit();
+                if (u < cdf[0]) continue;
+                int64_t lo = 1, hi = cdf_len_ - 1;
+                while (lo < hi) {
+                    const int64_t mid = (lo + hi) / 2;
+                    if (cdf[mid] > u) {
+                        hi = mid;
+                    } else {
+                        lo = mid + 1;
+                    }
+                }
+                e[0] = lo >> 3;
+                e[1] = (lo >> 2) & 1;
+                e[2] = (lo >> 1) & 1;
+                e[3] = lo & 1;
+                const int64_t j = x / width;
+                emit(j, x - j * width, e);
+            }
+            return;
+        }
+        for (int64_t x = 0; x < npos; ++x) {
+            if (G.typ == 0) {
+                outcome(G.nout > 1 ? static_cast<uint64_t>(aux.below(G.nout)) + 1 : 1);
+            } else {
+                row();
+            }
+            const int64_t j = x / width;
+            emit(j, x - j * width, e);
+        }
+    }
+
+    bool chain_ = false;
+    std::vector<ChainGroup> chain_groups_;
+    std::vector<int64_t> chain_gate_;
     LogTables T_{};
     int fill_kind_ = kFillScalar;
     int64_t cdf_len_ = 0;
@@ -1443,8 +1673,8 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
         }
     }
     const int64_t events_cap = static_cast<int64_t>(bv[3].n());
-    // PackedDraw2.draw's bound on the events of one pass.
-    for (int64_t c = first; c < last; c += super_block)
+    // PackedDraw2.draw's bound on the events of one pass (the chain stream's buffers grow instead).
+    for (int64_t c = first; c < last && !drawer->chain(); c += super_block)
         if (!drawer->events_fit(events_cap, cap, block, std::min(c + super_block, last) - c)) return nb::none();
     const int64_t* draw_op = lv[3].p<int64_t>();
     const int64_t n_entries = static_cast<int64_t>(fill.n());
@@ -1453,6 +1683,37 @@ nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, 
     int64_t* hit = hits.w<int64_t>();
     uint64_t* st = rng.w<uint64_t>();
     uint64_t* records = rec.w<uint64_t>();
+    if (drawer->chain()) {
+        // rng[0] holds the chain stream's seed.
+        const uint64_t seed = st[0];
+        nb::gil_scoped_release release;
+        std::vector<int64_t> ev, ord;
+        int64_t col0 = first;
+        while (col0 < last) {
+            const int64_t end = std::min(col0 + super_block, last);
+            const int64_t stop = drawer->draw_chain(block, col0, end, cap, shots, seed, fill_lo, fw, ev);
+            const int64_t n = static_cast<int64_t>(ev.size());
+            if (ord.size() < ev.size() + 1) ord.resize(ev.size() + 1);
+            const int64_t nw = (stop - col0 + 63) >> 6, r0 = (col0 - first) >> 6;
+            if (fast) {
+                order_events(ev.data(), ord.data(), starts, n_starts, n);
+                if (nw == 1)
+                    apply_compact<1>(*compact, lv[1].p<int64_t>(), lv[2].p<int64_t>(), lv[1].n(),
+                                     static_cast<size_t>(n_qudits), nw, xl, zl, xw, fill_lo, fw, ord.data(), n,
+                                     records, rw, r0, 0, static_cast<int64_t>(n_ops));
+                else
+                    apply_compact<0>(*compact, lv[1].p<int64_t>(), lv[2].p<int64_t>(), lv[1].n(),
+                                     static_cast<size_t>(n_qudits), nw, xl, zl, xw, fill_lo, fw, ord.data(), n,
+                                     records, rw, r0, 0, static_cast<int64_t>(n_ops));
+            } else {
+                packed_apply2(op, qa, qb, pa, zf, fill_slot, lv[1].p<int64_t>(), lv[2].p<int64_t>(), lv[1].n(),
+                              static_cast<size_t>(n_qudits), nw, xl, zl, xw, fill_lo, fw, ev.data(), ord.data(),
+                              starts, n_starts, n, records, rw, r0, 0, static_cast<int64_t>(n_ops));
+            }
+            col0 = stop;
+        }
+        return nb::bool_(true);
+    }
     {
         nb::gil_scoped_release release;
         int64_t col0 = first, e0 = 0, i0 = 0;
@@ -1687,7 +1948,12 @@ void bind_frame_packed(nb::module_& m) {
                 return nb::int_(ops->ops.size());
             },
             "For the tests: the number of compact ops packed_run2 keeps for its last plan and layout, or None "
-            "where it follows the arrays themselves.");
+            "where it follows the arrays themselves.")
+        .def("set_chain", &PackedDraw2::set_chain, "start"_a.noconvert(), "gate"_a.noconvert(), "mode"_a.noconvert(),
+             "typ"_a.noconvert(), "coords"_a.noconvert(), "kind"_a.noconvert(), "lq"_a.noconvert(),
+             "toff"_a.noconvert(), "tsize"_a.noconvert(), "coff"_a.noconvert(),
+             "Draws the chain stream of sdim.frame_chain with these groups (once, before the drawer is shared)")
+        .def_prop_ro("chain", &PackedDraw2::chain, "Whether the drawer draws the chain stream");
 }
 
 }  // namespace sdim_native

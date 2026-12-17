@@ -1326,12 +1326,20 @@ class EventFrameShots:
         groups = self._groups
         width = min(stream.block, self.shots)
         cap = int(groups.expected_events(width) * 1.25) + 64
-        consts = np.ascontiguousarray(model.consts, dtype=np.uint8)
+        consts = np.asarray(model.consts, dtype=np.uint8)
+        flips, views = [], []
+        for flip, out in zip((consts[:model.n_det], consts[model.n_det:]), outs):
+            flips.append(np.packbits(flip, bitorder="little"))
+            if (not bit_packed and out.dtype == np.uint8 and out.shape[1] % 8 == 0 and out.flags.c_contiguous
+                    and out.shape[0]):
+                views.append(out.view(np.uint64))
+            else:
+                views.append(_NO_WORDS)
         self._chain.event_run(np.int64(first), np.int64(last), np.int64(stream.block), np.int64(self.shots),
                               np.uint64(stream.seed), *groups.arrays, stream.table_cdf, stream.table_exponents,
                               stream.cdf_data, np.int64(stream.cdf_len), self._visible, model.comp_off,
-                              model.comp_cols, consts, np.int64(model.n_det), np.int64(model.n_obs), outs[0],
-                              outs[1], bit_packed, np.int64(cap))
+                              model.comp_cols, np.int64(model.n_det), np.int64(model.n_obs), flips[0], flips[1],
+                              outs[0], views[0], outs[1], views[1], bit_packed, self._chain._SPREAD, np.int64(cap))
 
     def compute(self, span: tuple, outs: tuple, bit_packed: bool):
         """Writes the rows of the shots of span into outs (detectors, observables)."""
@@ -1487,6 +1495,34 @@ class EventModelQ:
         total_fills = n_live0 + int(fills.sum())
         return EventModelQ(comp_off, comp_cols, comp_coefs, fills_before, total_fills, consts, n_det, n_obs, q)
 
+    def chain_runner(self, stream, chain, module):
+        """sdim._native's ChainRunnerQ of the model for a stream's chain groups, kept while the block and
+        the groups stay, or None without it."""
+        groups = chain.groups_of(stream)
+        cached = getattr(self, "_chain_runner", None)
+        if cached is not None and cached[0] == stream.block and cached[1] is groups:
+            return cached[2]
+        runner = None
+        if hasattr(module, "ChainRunnerQ"):
+            from . import _geometric as geo
+            from ._backend import native_isa
+            from .dem_fast import _INV_C, _LN2, _LN_C
+            try:
+                runner = module.ChainRunnerQ(
+                    *groups.arrays, np.ascontiguousarray(stream.table_cdf, dtype=np.float64),
+                    np.ascontiguousarray(np.asarray(stream.table_exponents, dtype=np.int64).reshape(-1, 4)),
+                    np.ascontiguousarray(stream.cdf_data, dtype=np.float64), min(int(stream.cdf_len), 1 << 62),
+                    np.ascontiguousarray(self.comp_off, dtype=np.int64),
+                    np.ascontiguousarray(self.comp_cols, dtype=np.int32),
+                    np.ascontiguousarray(self.comp_coefs, dtype=np.int64), self.consts, self.n_det, self.n_obs,
+                    int(stream.block), self.dimension, np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C),
+                    np.ascontiguousarray(geo._LN_C_LO), np.ascontiguousarray(geo._INV_K_HI),
+                    np.ascontiguousarray(geo._INV_K_LO), float(_LN2), float(geo._LN2_LO), native_isa())
+            except ValueError:
+                runner = None
+        self._chain_runner = (stream.block, groups, runner)
+        return runner
+
     def runner(self, stream, g: int, module):
         """The EventRunnerQ of the model for a stream, kept for later streams with the same block and
         noise, or None where it rejects the noise (a distribution it cannot read)."""
@@ -1560,6 +1596,9 @@ class EventFrameShotsQ:
         if last == first:
             return
         stream = self.stream
+        if isinstance(self.runner, _backend._native().ChainRunnerQ):
+            self.runner.run(first, last, self.shots, int(stream.seed), outs[0], outs[1])
+            return
         next_hit = stream.next_hit[:self.num_gates]
         self.runner.run(first, last, self.shots, stream.rng, next_hit, outs[0], outs[1])
 
@@ -1608,8 +1647,7 @@ def _event_frame_q(stream, program, widths, bit_packed: bool):
     if bit_packed or not plan.shots:
         return None
     from .program import _chain
-    if _chain() is not None:
-        return None
+    chain = _chain()
     from ._backend import _native
     module = _native()
     if module is None or not hasattr(module, "EventRunnerQ"):
@@ -1624,6 +1662,12 @@ def _event_frame_q(stream, program, widths, bit_packed: bool):
         program._event_model = (plan.op, model)
     if not isinstance(model, EventModelQ):
         return None
+    if chain is not None:
+        runner = model.chain_runner(stream, chain, module)
+        if runner is None:
+            return None
+        source = EventFrameShotsQ(stream, model, runner)
+        return source, source.compute
     g = int(plan.noise_ops.shape[0])
     runner = model.runner(stream, g, module)
     if runner is None:
