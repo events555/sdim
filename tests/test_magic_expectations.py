@@ -242,9 +242,56 @@ def test_parse_pauli():
         parse_pauli("X5", 3, num_qudits=2)
 
 
-def test_qubit_expectations_are_refused_by_name():
-    c = Circuit(1, 2)
-    c.add_gate("H", 0)
-    with pytest.raises(MagicCircuitError) as info:
-        expectation_model(c, ["X0"])
-    assert info.value.code == "UNSUPPORTED_DIMENSION"
+def test_qubit_values_match_the_statevector():
+    """q = 2: deterministic and gauge declarations, every Pauli at every noise place; rotated ones are refused."""
+    d = 2
+    c = magic_pair(d)
+    em = expectation_model(c, [("Z1", "rec[0]"), "Z0", "Z1*Z2", "X1*X2", "Y0*Z1", "X0", "Z3"])
+    assert em.classes == ["deterministic", "gauge", "deterministic", "gauge", "rotated", "rotated", "gauge"]
+    places = [(i, op.qudit_index) for i, op in enumerate(c.operations) if op.name == "N1"]
+    for k in range(em.num_expectations):
+        gi, j = em._where[k]
+        grp = em._groups[gi]
+        an, (_, rp, rt, rv, _) = _analyze(grp.circuit, True, check=False, noise=True)
+        n_t = an.num_targets
+        for fs in [()] + [((pi, x, z),) for pi in range(len(places)) for x in range(2) for z in range(2) if x or z]:
+            F, chain = {}, {}
+            for pi, x, z in fs:
+                for kind, coef in ((0, x), (1, z)):
+                    r = 2 * pi + kind
+                    for e in range(rp[r], rp[r + 1]):
+                        t, v = int(rt[e]), int(rv[e])
+                        if t < n_t:
+                            F[t] = (F.get(t, 0) + coef * v) % d
+                        else:
+                            chain[t - n_t] = (chain.get(t - n_t, 0) + coef * v) % d
+            if em.classes[k] == "rotated":
+                with pytest.raises(MagicCircuitError) as info:
+                    em._value_qubit(grp, j, k, F, chain)
+                assert info.value.code == "QUBIT_ROTATED_EXPECTATION"
+                continue
+            truth = _statevector_value(c, d, em.paulis[k], em.frames[k],
+                                       [sv.Fault(places[pi][0], places[pi][1], x, z) for pi, x, z in fs])
+            assert abs(em._value_qubit(grp, j, k, F, chain).value - truth) < 1e-9
+
+
+def test_qubit_dem_column_against_xtim():
+    """The stored xtim DEM of `PAULI_EXPECTATION(0) Z0 rec[-1]` and a gauge `X0`: error(0.1) L0, L1 without errors."""
+    import json
+    from pathlib import Path
+
+    from sdim.stim_io import from_stim
+    entry = json.loads((Path(__file__).parent / "testdata" / "xtim" / "columns.json").read_text())
+    entry = entry["circuits"]["expectations"]
+    assert entry["dem"] == "error(0.10000000000000001) L0\nlogical_observable L1\n"
+    text = "".join(line + "\n" for line in entry["text"].splitlines() if not line.startswith("PAULI_EXPECTATION"))
+    c = from_stim(text, 2)
+    em = expectation_model(c, [("Z0", "rec[-1]"), "X0"])
+    assert em.classes == ["deterministic", "gauge"]
+    dem, columns = em.to_dem()
+    assert columns == [0, None]
+    # A subgroup mechanism of probability p draws a uniform coefficient, so it flips L0 with p / 2.
+    assert all(dem.table(m) is None for m in range(dem.num_mechanisms))
+    flips = sum(float(dem.probability[m]) / 2 for m in range(dem.num_mechanisms)
+                if any(dem.f(r).get(dem.num_detectors + 0) for r in dem.rows(m)))
+    assert abs(flips - 0.1) < 1e-12

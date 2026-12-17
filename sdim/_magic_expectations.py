@@ -46,7 +46,8 @@ import numpy as np
 
 from .circuit import Circuit
 from .dem import _gc_paused
-from .magic import (MagicCircuitError, _analyze, _build_model, _determinism, _expand, _net_run_kappas,
+from ._magic_decisions import _random_targets
+from .magic import (MagicCircuitError, _analyze, _build_model, _expand, _law_chain,
                     _target_name, _true_kappa, to_dem)
 
 __all__ = ["ExpectationModel", "ExpectationValue", "expectation_model", "parse_pauli"]
@@ -229,6 +230,19 @@ def _gadget(c: Circuit, anc: int, pauli: dict, d: int) -> None:
     exponent of the eigenvalue of W(x, z).
     """
     c.add_gate("H", anc)
+    if d == 2:
+        # At q = 2, W(x, z) = i^(x . z) X^x Z^z with x . z the number of Y factors (section 19.1),
+        # and the ancilla's phase is i^(k c) = S^c for k in {0, 1}.
+        for q, (x, z) in pauli.items():
+            if z:
+                c.add_gate("CZ", anc, q)
+        for q, (x, z) in pauli.items():
+            if x:
+                c.add_gate("CNOT", anc, q)
+        for _ in range(sum(x * z for x, z in pauli.values()) % 4):
+            c.add_gate("P", anc)
+        c.add_gate("M_X", anc)
+        return
     for q, (x, z) in pauli.items():
         if z:
             _scaled(c, "CZ", anc, q, z, d)
@@ -326,13 +340,8 @@ class _Group:
         self.analysis = an
         self.model = _build_model(an, faults, False)
         self.n_real = an.num_targets - len(members)
-        ch = an.__dict__["_chain_form"]
-        n_cols = max(an.num_gauge_columns, 1)
-        random, reference = _determinism(d, int(an.lam), an.num_targets, n_cols, an.axis_sign, an.axis_phase,
-                                         an.target_phase, an.img_ptr, an.img_target, an.img_value, an.zeta_ptr,
-                                         an.zeta_column, an.zeta_value, ch,
-                                         _net_run_kappas(d, ch, an.kappa_ptr, an.kappa_column, an.kappa_value,
-                                                         n_cols))
+        random = _random_targets(an)
+        reference = an.reference
         self.random = random
         self.reference = reference
         # Per target of the group: the axes it does not commute with, as (axis, img value).
@@ -362,7 +371,8 @@ class ExpectationModel:
         frames (list[str]): The record expression of each frame ("" for none).
         classes (list[str]): Per declaration, "deterministic" (expectation of modulus 1 without
             noise), "gauge" (expectation 0 without noise, a coin) or "born" (it reads a rotated
-            axis, modulus q**(-rank/2) or 0).
+            axis, modulus q**(-rank/2) or 0). At q = 2 a random declaration that reads an axis is
+            "rotated", and `value` and `to_dem` refuse it.
         num_detectors (int), num_observables (int): The targets of the circuit itself.
     """
 
@@ -412,6 +422,8 @@ class ExpectationModel:
         grp = self._groups[gi]
         if not grp.random[j]:
             return "deterministic"
+        if self.dimension == 2:
+            return "rotated" if grp.entries[j] else "gauge"
         return "born" if self._quadratic(grp, j) else "gauge"
 
     def _quadratic(self, grp: _Group, j: int) -> dict:
@@ -450,8 +462,31 @@ class ExpectationModel:
         gi, j = self._where[k]
         grp = self._groups[gi]
         F, chain = grp.model._totals_chain(faults)
+        if self.dimension == 2:
+            return self._value_qubit(grp, j, k, F, chain)
         T = _expand(grp.analysis, chain)
         return self._value(grp, j, F.get(j, 0), T, self._decl[k].shift)
+
+    def _value_qubit(self, grp: _Group, j: int, k: int, F: dict, chain: dict) -> ExpectationValue:
+        """
+        At q = 2 (section 24.9): (-1)^(r_j + offset_j) for a deterministic declaration when no coin row of
+        the law of section 19.5 touches it, and 0 otherwise. A gauge declaration that reads no axis keeps
+        its coin under every fault set, so its value is 0. A random declaration that reads an axis is refused.
+        """
+        cls = self.classes[k]
+        if cls == "rotated":
+            raise MagicCircuitError(
+                "QUBIT_ROTATED_EXPECTATION",
+                f"Pauli expectation {k} is random without noise and reads a T axis at q = 2: its value is a sum of "
+                "eighth roots of unity over a phase polynomial of degree 3, which has no closed form (section 24.9 "
+                "of MAGIC.md).", targets=(f"E{k}",))
+        if cls == "gauge":
+            return ExpectationValue(True, 0, 0, 1, 0, 0, 2)
+        law = _law_chain(grp.analysis, F, chain)
+        if any(row.get(j) for row in law.basis):
+            return ExpectationValue(True, 0, 0, 1, 0, 0, 2)
+        bit = (int(grp.reference[j]) + law.offset.get(j, 0)) % 2
+        return ExpectationValue(False, bit, 0, 1, 0, 0, 2)
 
     def _value(self, grp: _Group, j: int, f: int, T: dict, shift: int) -> ExpectationValue:
         d = self.dimension
@@ -509,7 +544,7 @@ class ExpectationModel:
                 (its expectation is not a phase times a coset law), `GAUGE_EXPECTATION` for a
                 gauge declaration with drop_gauge=False.
         """
-        born = [k for k, cl in enumerate(self.classes) if cl == "born"]
+        born = [k for k, cl in enumerate(self.classes) if cl in ("born", "rotated")]
         if born:
             raise MagicCircuitError(
                 "BORN_EXPECTATION",
@@ -598,11 +633,6 @@ def expectation_model(circuit: Circuit, expectations=None) -> ExpectationModel:
     """
     if not isinstance(circuit, Circuit):
         raise TypeError(f"expectation_model takes an sdim Circuit, not {type(circuit).__name__}")
-    if circuit.dimension == 2:
-        raise MagicCircuitError(
-            "UNSUPPORTED_DIMENSION",
-            "Pauli expectations at q = 2 need the Weyl phases of section 19.1 and a Gauss sum over a quadratic form "
-            "mod 4, which section 24.9 of MAGIC.md does not yet give. sdim offers them at every odd prime.")
     with _gc_paused():
         plain, decl = _declarations(circuit, expectations)
         return ExpectationModel(plain, decl)

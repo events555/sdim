@@ -276,7 +276,7 @@ So exact correction is only as good as the decoder's hypothesis. It is exact and
 
 ## Decisions, expectations and partitioned circuits
 
-Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`. They work at every odd prime q. At q = 2 they serve decisions that commute with every T axis (and the IF partitions and carried states built on them), and refuse decisions on a T axis (`QUBIT_ROTATED_DECISION`) and Pauli expectations by name.
+Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`. They work at every odd prime q. At q = 2 they serve decisions that commute with every T axis (and the IF partitions and carried states built on them), and Pauli expectations that are deterministic or read no T axis. They refuse decisions on a T axis (`QUBIT_ROTATED_DECISION`) and random expectations on a T axis (`QUBIT_ROTATED_EXPECTATION`) by name.
 
 ### Decision records
 
