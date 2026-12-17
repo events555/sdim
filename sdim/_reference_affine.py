@@ -355,6 +355,7 @@ def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray:
     stream.position = 0
     stream.block = _frame_block_size(plan.n_qudits, bool(plan.zf.any() or plan.z_live0.any()))
     stream.rng = np.zeros(4, dtype=np.uint64)
+    stream.seed = np.uint64(seed)
     stream.next_hit = np.zeros(stream.modes.shape[0], dtype=np.int64)
     _init_sampled_noise(stream.rng, np.uint64(seed), stream.modes, stream.log_q, shots, stream.next_hit)
     rec_lo, _, _ = frame_packed.PackedFrameShots(stream, None).next(shots)
