@@ -391,6 +391,8 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._geometric import _skip_unit, log_keep as _log_keep
+from . import dem_chain as _dem_chain
+from .dem_chain import block_rows, whole_rows
 from . import _backend
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
@@ -2811,6 +2813,11 @@ class _Rest(NamedTuple):
     used: int
     packed: int | None = None
 
+    @property
+    def size(self) -> int:
+        """The number of rows of the block."""
+        return self.obs.shape[0]
+
     def advanced(self, n: int):
         """The rest after n more rows were returned, or None when the block is used up."""
         used = self.used + n
@@ -3132,15 +3139,19 @@ class CompiledDemSampler:
                 walk = self._walk[0]
                 if walk is None:
                     from .dem_chain import ChainWalk
+                    # The walk reads the sampler through a weak reference: the sampler holds the walk, and
+                    # a cycle would keep both (and the model's packed arrays) until the next collection.
+                    ref = weakref.ref(self)
 
                     def source():
-                        info_mech, always_mech, _ = self._flat()[1]
-                        return self._arrays, np.concatenate((info_mech, always_mech))
+                        sampler = ref()
+                        info_mech, always_mech, _ = sampler._flat()[1]
+                        return sampler._arrays, np.concatenate((info_mech, always_mech))
 
                     core = self._core
                     if core is not None and core.chain() is not None:
                         walk = ChainWalk.from_core(core, self._dimension, self._num_detectors, self._num_observables,
-                                                   lambda: self._flat()[1][2], source)
+                                                   lambda: ref()._flat()[1][2], source)
                     else:
                         arrays, mech = source()
                         walk = ChainWalk(arrays, mech, self._num_detectors, self._num_observables,
@@ -3158,6 +3169,16 @@ class CompiledDemSampler:
         Writes every row of det and obs from blocks block, block + 1, ... of the stream with the
         sampler's chain walk (bit-packed rows when `packed` is not None). Returns the next block.
         """
+        core = self._core
+        if core is not None and block < _dem_chain.SMALL_BLOCKS and det.shape[0] <= block_rows(block):
+            # One block of the first 256 shots (a small call at the start of the stream, as most
+            # samplers that draw once make): the walk of the sampler's plan, without making the
+            # ChainWalk object, which draws the same rows.
+            plan = core.chain()
+            native = _dem_chain._native() if plan is not None else None
+            if native is not None and native.chain_walk(plan, block, 0, 1, self._stream.states(block, 1), det, obs,
+                                                        packed is not None, _backend.native_isa()):
+                return block + 1
         return self._chain().draw(self._stream, block, det, obs, packed is not None)
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
@@ -3298,16 +3319,19 @@ class CompiledDemSampler:
             block, rest = self._next_block, self._kept()
             done = 0
             if rest is not None:
-                done = min(shots, _SAMPLE_CHUNK - rest.used)
+                done = min(shots, rest.size - rest.used)
                 (rest.take_bit_packed if packed is not None else rest.take_dense)(det[:done], obs[:done])
                 rest = rest.advanced(done)
-            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            if whole:
+            whole = whole_rows(block, shots - done)
+            if whole == shots:
+                block = self._draw(block, det, obs, packed)
+                done = shots
+            elif whole:
                 block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed)
                 done += whole
             if done < shots:
-                rest_det = np.empty((_SAMPLE_CHUNK, det.shape[1]), dtype=det.dtype)
-                rest_obs = np.empty((_SAMPLE_CHUNK, obs.shape[1]), dtype=obs.dtype)
+                rest_det = np.empty((block_rows(block), det.shape[1]), dtype=det.dtype)
+                rest_obs = np.empty((block_rows(block), obs.shape[1]), dtype=obs.dtype)
                 block = self._draw(block, rest_det, rest_obs, packed)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
@@ -3337,21 +3361,21 @@ class CompiledDemSampler:
             if rest is not None:
                 used = rest.used
                 if rest_fired is None or rest_fired[0] != block - 1:
-                    again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                    again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                    again_det = np.zeros((rest.size, self._num_detectors), dtype=self._dtype)
+                    again_obs = np.zeros((rest.size, self._num_observables), dtype=self._dtype)
                     rest_fired = (block - 1, walk.draw_fired(self._stream, block - 1, again_det, again_obs)[1])
-                done = min(shots, _SAMPLE_CHUNK - used)
+                done = min(shots, rest.size - used)
                 rest.take_dense(det[:done], obs[:done])
                 parts.append(_fired_rows(rest_fired[1], used, used + done))
                 rest = rest.advanced(done)
-            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+            whole = whole_rows(block, shots - done)
             if whole:
                 block, fired = walk.draw_fired(self._stream, block, det[done:done + whole], obs[done:done + whole])
                 parts.append(fired)
                 done += whole
             if done < shots:
-                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                rest_det = np.zeros((block_rows(block), self._num_detectors), dtype=self._dtype)
+                rest_obs = np.zeros((block_rows(block), self._num_observables), dtype=self._dtype)
                 block, fired = walk.draw_fired(self._stream, block, rest_det, rest_obs)
                 rest_fired = (block - 1, fired)
                 det[done:] = rest_det[:shots - done]
@@ -3470,21 +3494,21 @@ class CompiledDemSampler:
             if rest is not None:
                 used = rest.used
                 if return_fired and (rest_fired is None or rest_fired[0] != block - 1):
-                    again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
+                    again_obs = np.zeros((rest.size, self._num_observables), dtype=dtype)
                     rest_fired = (block - 1, self._draw_sparse(block - 1, again_obs, True)[2])
-                done = min(shots, _SAMPLE_CHUNK - used)
+                done = min(shots, rest.size - used)
                 parts.append(rest.take_sparse(done, obs[:done]))
                 if return_fired:
                     fired_parts.append(_fired_rows(rest_fired[1], used, used + done))
                 rest = rest.advanced(done)
-            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+            whole = whole_rows(block, shots - done)
             if whole:
                 block, rows, fired = self._draw_sparse(block, obs[done:done + whole], return_fired)
                 parts.extend(rows)
                 fired_parts.append(fired)
                 done += whole
             if done < shots:
-                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
+                rest_obs = np.zeros((block_rows(block), self._num_observables), dtype=dtype)
                 block, (sparse,), fired = self._draw_sparse(block, rest_obs, return_fired)
                 parts.append(_sparse_rows(sparse, 0, shots - done))
                 obs[done:] = rest_obs[:shots - done]
@@ -3503,16 +3527,18 @@ class CompiledDemSampler:
         """
         Sparse detector rows of blocks block, block + 1, ... into which obs takes the observables, and
         the fired lists with `record`: (the next block, the rows as one SparseDetectors per piece,
-        the FiredMechanisms or None). The detectors are drawn as dense rows of at most
+        the FiredMechanisms or None). The detectors are drawn as dense rows of about
         `_SPARSE_PIECE_BYTES` at a time, whole blocks but for the last piece, and made sparse.
         """
+        from .dem_chain import BLOCK
         walk = self._chain()
         shots = obs.shape[0]
         width = max(1, self._num_detectors * self._dtype.itemsize)
-        step = max(1, _SPARSE_PIECE_BYTES // (width * _SAMPLE_CHUNK)) * _SAMPLE_CHUNK
+        step = max(1, _SPARSE_PIECE_BYTES // (width * BLOCK)) * BLOCK
         parts, fired_parts = [], []
-        for lo in range(0, shots, step):
-            hi = min(shots, lo + step)
+        lo = 0
+        while lo < shots:
+            hi = shots if shots - lo <= step else lo + max(whole_rows(block, step), block_rows(block))
             det = np.empty((hi - lo, self._num_detectors), dtype=self._dtype)
             if record:
                 block, fired = walk.draw_fired(self._stream, block, det, obs[lo:hi])
@@ -3520,6 +3546,7 @@ class CompiledDemSampler:
             else:
                 block = walk.draw(self._stream, block, det, obs[lo:hi], False)
             parts.append(_sparsify(det))
+            lo = hi
         if len(parts) > 1:
             parts = [_join_sparse(parts, self._dtype)]
         return block, parts, (_join_fired(fired_parts) if record else None)

@@ -532,9 +532,8 @@ struct DemSamplerCore {
     uint64_t thresh = 0, nprime = 0;
     double cost = 0.0;
     nb::object constants, no_tables, no_loose;
-    // The chains of the model (sdim.dem_chain.ChainPlan) and their ChainWalkPlan (None when the chain
-    // walk does not take the model), and the chain arrays as NumPy arrays once asked for.
-    sdim_chain::ChainArrays chains;
+    // The ChainWalkPlan of the model's chains (sdim.dem_chain.ChainPlan), None when the chain walk
+    // does not take the model, and the chain arrays as NumPy arrays once asked for.
     nb::object chain_plan, chain_made;
     bool has_key = false;
     uint64_t start = 0, gamma = 0;
@@ -610,12 +609,17 @@ struct DemSamplerCore {
     // The ChainWalkPlan of the model, or None.
     nb::object chain() const { return chain_plan; }
 
+    // build_chains of the model into out (full or not, as build_chains): whether the chain walk takes it.
+    bool chain_build(sdim_chain::ChainArrays& out, bool full = true) const;
+
     // The chain arrays (ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk, ch_binned, rec_off, rec_mech,
     // rec_thr) of sdim.dem_chain.ChainPlan, made once, or None without a chain plan.
     nb::object chain_arrays() {
         if (chain_made.is_valid()) return chain_made;
         if (chain_plan.is_none()) return nb::none();
-        const sdim_chain::ChainArrays& c = chains;
+        // Made again: the walk plan keeps what it reads, and the sampler nothing else of them.
+        sdim_chain::ChainArrays c;
+        if (!chain_build(c)) return nb::none();
         auto i64 = [](const std::vector<int64_t>& v) { return numpy_copy<int64_t>(v.data(), v.size()); };
         auto f64 = [](const std::vector<double>& v) { return numpy_copy<double>(v.data(), v.size()); };
         nb::object made = nb::make_tuple(i64(c.ch_first), i64(c.ch_n), i64(c.ch_kind), i64(c.ch_rank), f64(c.ch_p),
@@ -630,6 +634,19 @@ template <typename T>
 const T* data_or_zero(const std::vector<T>& v) {
     alignas(64) static const T zero[8] = {};
     return v.empty() ? zero : v.data();
+}
+
+template <typename T>
+const T* data_or_zero(const Buf<T>& v);
+
+bool DemSamplerCore::chain_build(sdim_chain::ChainArrays& out, bool full) const {
+    const void* pack = p.int32_pack ? static_cast<const void*>(data_or_zero(p.pack32))
+                                    : static_cast<const void*>(data_or_zero(p.pack64));
+    const size_t pack_len = p.int32_pack ? p.pack32.size() : p.pack64.size();
+    auto lk = [&](double x) { return bins_keep(&x, 1, cache, log_keep)[0]; };
+    return sdim_chain::build_chains(d, data_or_zero(p.info), p.n_live, data_or_zero(p.always_off),
+                                    p.always_off.size(), data_or_zero(p.order), pack, p.int32_pack, pack_len, lk, out,
+                                    full);
 }
 
 template <typename T>
@@ -681,13 +698,9 @@ std::unique_ptr<DemSamplerCore> make_core(nb::handle mechanisms, nb::handle mech
         const void* pack = p.int32_pack ? static_cast<const void*>(data_or_zero(p.pack32))
                                         : static_cast<const void*>(data_or_zero(p.pack64));
         const size_t pack_len = p.int32_pack ? p.pack32.size() : p.pack64.size();
-        auto lk = [&](double x) {
-            const double v = bins_keep(&x, 1, cache, log_keep)[0];
-            return v;
-        };
-        if (sdim_chain::build_chains(d, data_or_zero(p.info), p.n_live, data_or_zero(p.always_off), p.always_off.size(),
-                                     data_or_zero(p.order), pack, p.int32_pack, pack_len, lk, core->chains))
-            core->chain_plan = sdim_chain::walk_plan_of(d, n_det, n_obs, core->chains, pack, p.int32_pack, pack_len,
+        sdim_chain::ChainArrays chains;
+        if (core->chain_build(chains, false))
+            core->chain_plan = sdim_chain::walk_plan_of(d, n_det, n_obs, chains, pack, p.int32_pack, pack_len,
                                                         consts[1]);
     }
     if (!seed.is_none()) {

@@ -87,7 +87,7 @@ def test_dem_sampler_core_refuses_rows_narrower_than_the_targets():
     if native is None or core is None or core.chain() is None:
         pytest.skip("no native sampler core")
     buf, det, obs = _rows(10, 0)
-    assert native.chain_walk(core.chain(), 0, 1, D._BlockStream(5).states(0, 1), det, obs, False, "avx2") is False
+    assert native.chain_walk(core.chain(), 0, 0, 1, D._BlockStream(5).states(0, 1), det, obs, False, "avx2") is False
     assert _outside(buf, det, obs) == 0
 
 

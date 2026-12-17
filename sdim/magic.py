@@ -217,6 +217,7 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate,
                   _postselect_indices, _postselected, _read_probability, _rotate, _sample_dtype, _sample_plan,
                   _scale_lines, _segments)
+from .dem_chain import _block_shift, _block_start, block_rows, whole_rows
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
@@ -3884,9 +3885,10 @@ _ROTATE_GENERATOR = 7
 
 
 @_kernel(nogil=True)
-def _rotate_rows(states, real, tau, det, obs, nd, d, thresh, inv2, chain, n_cols):
+def _rotate_rows(states, b0, real, tau, det, obs, nd, d, thresh, inv2, chain, n_cols):
     """
-    Rows 256 c onwards of det and obs from the fault rows of block c (states[c] its state): the
+    The rows of det and obs from block_start(b0 + c) - block_start(b0) on (`sdim.dem_chain`) from
+    the fault rows of block c, block b0 + c of the stream (states[c] its state): the
     detector and observable values real[s] and the chain totals tau[s] of each shot, then for a
     shot whose totals are not all 0 the rotation term of `sdim.dem._rotate`, with the coins drawn
     from generator 7 of the block (sdim.dem_chain) and the chain positions of non-zero total in
@@ -3905,6 +3907,7 @@ def _rotate_rows(states, real, tau, det, obs, nd, d, thresh, inv2, chain, n_cols
     uval = np.zeros(max(n_cols, 1), dtype=np.int64)
     ustamp = np.full(max(n_cols, 1), -1, dtype=np.int64)
     g = np.zeros(4, dtype=np.uint64)
+    start0 = _block_start(b0)
     for c in range(states.shape[0]):
         k = np.uint64(_ROTATE_GENERATOR) * np.uint64(0x9E3779B97F4A7C15)
         for j in range(4):
@@ -3913,8 +3916,9 @@ def _rotate_rows(states, real, tau, det, obs, nd, d, thresh, inv2, chain, n_cols
             z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
             g[j] = z ^ (z >> np.uint64(31))
         s0, s1, s2, s3 = g[0], g[1], g[2], g[3]
-        for s in range(_SAMPLE_CHUNK):
-            shot = c * _SAMPLE_CHUNK + s
+        row0 = _block_start(b0 + c) - start0
+        for s in range(1 << _block_shift(b0 + c)):
+            shot = row0 + s
             if shot >= rows:
                 break
             for t in range(nd):
@@ -4102,17 +4106,17 @@ class MagicSampler:
             done = 0
             if rest is not None:
                 rest_det, rest_obs, used = rest
-                done = min(shots, _SAMPLE_CHUNK - used)
+                done = min(shots, len(rest_det) - used)
                 det[:done] = rest_det[used:used + done]
                 obs[:done] = rest_obs[used:used + done]
-                rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
-            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+                rest = (rest_det, rest_obs, used + done) if used + done < len(rest_det) else None
+            whole = whole_rows(block, shots - done)
             if whole:
                 block = self._draw(block, det[done:done + whole], obs[done:done + whole])
                 done += whole
             if done < shots:
-                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                rest_det = np.zeros((block_rows(block), self._num_detectors), dtype=self._dtype)
+                rest_obs = np.zeros((block_rows(block), self._num_observables), dtype=self._dtype)
                 block = self._draw(block, rest_det, rest_obs)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
@@ -4129,7 +4133,7 @@ class MagicSampler:
         the rotation term of each shot whose totals are not all 0, with the coins of generator 7 of
         its block (see `sdim.dem_chain`). Returns the block after the last one used.
         """
-        from .dem_chain import ChainWalk
+        from .dem_chain import ChainWalk, block_start, blocks_for
         a = self._arrays
         n_real = int(a.axes[0])
         n_pos = len(a.axes[3])
@@ -4137,17 +4141,18 @@ class MagicSampler:
         if walk is None:
             walk = self._walk = ChainWalk((a.cost, a.bins + a.walk), a.order, n_real, n_pos)
         shots = det.shape[0]
-        n_blocks = -(-shots // _SAMPLE_CHUNK)
+        n_blocks = blocks_for(block, shots)
         nd = self._num_detectors
+        start = block_start(block)
         for lo in range(0, n_blocks, _ROTATE_BLOCKS):
             hi = min(n_blocks, lo + _ROTATE_BLOCKS)
-            r0, r1 = lo * _SAMPLE_CHUNK, min(shots, hi * _SAMPLE_CHUNK)
+            r0, r1 = block_start(block + lo) - start, min(shots, block_start(block + hi) - start)
             real = np.empty((r1 - r0, n_real), dtype=np.int64)
             tau = np.empty((r1 - r0, n_pos), dtype=np.int64)
             walk.draw(self._stream, block + lo, real, tau, False)
             states = self._stream.states(block + lo, hi - lo)
-            _rotate_rows(states, real, tau, det[r0:r1], obs[r0:r1], nd, self._dimension, a.walk[2], a.axes[1],
-                         a.axes[2:-1], a.axes[-1])
+            _rotate_rows(states, block + lo, real, tau, det[r0:r1], obs[r0:r1], nd, self._dimension, a.walk[2],
+                         a.axes[1], a.axes[2:-1], a.axes[-1])
         return block + n_blocks
 
     def _fault_rows(self, faults) -> tuple:

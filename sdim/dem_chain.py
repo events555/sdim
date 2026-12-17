@@ -31,8 +31,11 @@ ONE        q != 2, r = 1: a in [1, q) from the aux stream.
 MANY       q != 2, r >= 2: each a_g in [0, q) from the aux stream, drawn again while all 0.
 =========  =================================================================================
 
-Streams.  Shots come in blocks of 256, and block c starts from the xoshiro256** state (s0, s1, s2,
-s3) of block c of the seed's stream (`sdim.dem._BlockStream`).  The block draws from xoshiro256**
+Streams.  Shots come in blocks: block 0 holds shot 0, block b in 1 .. 8 holds the 2**(b - 1)
+shots from 2**(b - 1), and block b >= 9 the 256 shots from 256 (b - 8).  So the first 256 shots
+take blocks 0 to 8, and a call for a few shots at the start of a stream walks a few shots, not 256.
+Block c starts from the xoshiro256** state (s0, s1, s2, s3) of block c of the seed's stream
+(`sdim.dem._BlockStream`).  The block draws from xoshiro256**
 generators made from that state: generator i (1 to 6) starts from the words mix(s_j + i * G), mix
 being splitmix64's output function and G = 0x9E3779B97F4A7C15.  Generators 1 to 4 are the lanes
 of the skip stream: its draw n is output n // 4 of lane n % 4 + 1.  Generator 5 is the aux stream,
@@ -40,8 +43,8 @@ which a candidate reads when it needs more numbers.  Generator 6 is the zero str
 lists.  The skip stream thus depends on the skips alone, not on what a candidate draws, and its
 numbers can be made several at a time.
 
-The walk.  The chains are walked in order.  A chain of n mechanisms has the positions 256 j + s
-of its j-th mechanism and shot s, and from position x (-1 at first) the next candidate is
+The walk.  The chains are walked in order.  In a block of B = 2**k shots, a chain of n mechanisms
+has the n B positions B j + s of its j-th mechanism and the block's shot s, and from position x (-1 at first) the next candidate is
 x + 1 + floor(ln(u) / ln(1 - p')), the number of positions skipped being geometric, with u from
 the next draw d of the skip stream: u = (2 (d >> 11) + 1) * 2**-54, uniform on (0, 1).  The skip
 is that of `sdim._geometric._skip`: the floor of ln(u) / lk with lk = ln(1 - p') and ln(u) both
@@ -71,7 +74,7 @@ largest z of the chain, and in a binned chain the threshold floor(z * 2**53 / zm
 the zero stream; a candidate where the walk put a firing is dropped, any other is a zero firing.
 
 Cost.  A block costs one draw per chain past its last candidate, plus per candidate its skip and
-entries (and its aux draws), plus its 256 rows once, to clear and write them.
+entries (and its aux draws), plus its rows once, to clear and write them.
 """
 
 from __future__ import annotations
@@ -83,6 +86,7 @@ from fractions import Fraction
 
 import numpy as np
 
+from . import _backend
 from ._geometric import _MARGIN, _ln_fast, _skip, _skip_exact
 from ._lazy_jit import _kernel
 from .dem_fast import _copy_residues, _copy_rows, _spread_bits
@@ -95,8 +99,11 @@ TABLE = 3
 ONE = 4
 MANY = 5
 
-# The shots of a block.
+# The shots of a whole block, and its log2.
 BLOCK = 256
+BLOCK_SHIFT = 8
+# The blocks before the first whole one (block b < 9 holds 2**(b - 1) shots, block 0 one).
+SMALL_BLOCKS = 9
 # A thinning threshold that keeps every candidate (and draws nothing).
 FULL = 1 << 53
 # A model with at most this many distinct (kind, r, p) gets exact chains only.
@@ -110,6 +117,50 @@ MAX_BITS_RANK = 11
 GOLDEN = 0x9E3779B97F4A7C15
 AUX = 5
 ZERO = 6
+
+
+def block_shift(b: int) -> int:
+    """log2 of the number of shots of block b of a stream."""
+    return 0 if b <= 0 else min(b - 1, BLOCK_SHIFT)
+
+
+def block_start(b: int) -> int:
+    """The first shot of block b of a stream (the shots of the blocks before it)."""
+    if b <= 0:
+        return 0
+    return 1 << (b - 1) if b < SMALL_BLOCKS else (b - SMALL_BLOCKS + 1) << BLOCK_SHIFT
+
+
+def block_rows(b: int) -> int:
+    """The number of shots of block b of a stream."""
+    return 1 << block_shift(b)
+
+
+def blocks_for(first: int, shots: int) -> int:
+    """The number of blocks from block `first` on that hold the next `shots` shots (the last one may hold more)."""
+    if shots <= 0:
+        return 0
+    if first >= SMALL_BLOCKS:
+        return (shots + BLOCK - 1) >> BLOCK_SHIFT
+    at = block_start(first) + shots
+    # The block holding shot at - 1 is the last one.
+    last = at - 1
+    b = 0 if last == 0 else (last.bit_length() if last < BLOCK else (last >> BLOCK_SHIFT) + SMALL_BLOCKS - 1)
+    return b + 1 - first
+
+
+def whole_rows(first: int, shots: int) -> int:
+    """The shots of the most whole blocks from block `first` on that `shots` shots hold."""
+    if first >= SMALL_BLOCKS:
+        return shots >> BLOCK_SHIFT << BLOCK_SHIFT
+    n = blocks_for(first, shots)
+    if n and block_start(first + n) - block_start(first) > shots:
+        n -= 1
+    return block_start(first + n) - block_start(first)
+
+
+_block_shift = _kernel(inline="always")(block_shift)
+_block_start = _kernel(inline="always")(block_start)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -438,7 +489,7 @@ def _chain_skip(d, ln, lk, inv, total, dmax, limit):
 
 
 @_kernel(inline="always")
-def _chain_lines(first, total, lk, inv, dmax, binned, rec_thr, ent_ptr, ent_code, rowbits, buf, lanes, buf8, ln8,
+def _chain_lines(first, sh, mask, total, lk, inv, dmax, binned, rec_thr, ent_ptr, ent_code, rowbits, buf, lanes, buf8, ln8,
                  idx, aux):
     """The candidates of a LINE chain in a block of `_walk_bits`.  Returns the next draw's index in buf8."""
     posf = -1.0
@@ -452,13 +503,13 @@ def _chain_lines(first, total, lk, inv, dmax, binned, rec_thr, ent_ptr, ent_code
         if posf >= total:
             return idx
         pos = np.uint64(posf)
-        j = first + (pos >> _U8)
+        j = first + (pos >> sh)
         if binned:
             th = rec_thr[j]
             if th != FULL:
                 if (_step(aux) >> _U11) >= np.uint64(th):
                     continue
-        row = (pos & _U255) * rowbits
+        row = (pos & mask) * rowbits
         e = np.uint64(ent_ptr[j])
         e1 = np.uint64(ent_ptr[j + _U1])
         while e < e1:
@@ -468,7 +519,7 @@ def _chain_lines(first, total, lk, inv, dmax, binned, rec_thr, ent_ptr, ent_code
 
 
 @_kernel(inline="always")
-def _chain_bits(first, total, lk, inv, dmax, binned, rank, rec_thr, ent_ptr, ent_code, rowbits, buf, lanes, buf8,
+def _chain_bits(first, sh, mask, total, lk, inv, dmax, binned, rank, rec_thr, ent_ptr, ent_code, rowbits, buf, lanes, buf8,
                 ln8, idx, aux):
     """The candidates of a BITS chain in a block of `_walk_bits`.  Returns the next draw's index in buf8."""
     posf = -1.0
@@ -482,13 +533,13 @@ def _chain_bits(first, total, lk, inv, dmax, binned, rank, rec_thr, ent_ptr, ent
         if posf >= total:
             return idx
         pos = np.uint64(posf)
-        j = first + (pos >> _U8)
+        j = first + (pos >> sh)
         if binned:
             th = rec_thr[j]
             if th != FULL:
                 if (_step(aux) >> _U11) >= np.uint64(th):
                     continue
-        row = (pos & _U255) * rowbits
+        row = (pos & mask) * rowbits
         v = _bits_vector(d, rank, aux)
         e = np.uint64(ent_ptr[j])
         e1 = np.uint64(ent_ptr[j + _U1])
@@ -500,7 +551,7 @@ def _chain_bits(first, total, lk, inv, dmax, binned, rank, rec_thr, ent_ptr, ent
 
 
 @_kernel(inline="always")
-def _chain_general(first, total, lk, inv, dmax, binned, kind, rank, rec_thr, ent_ptr, ent_code, ent_gw, rec_table,
+def _chain_general(first, sh, mask, total, lk, inv, dmax, binned, kind, rank, rec_thr, ent_ptr, ent_code, ent_gw, rec_table,
                    tab_info, tab_keep, tab_alias, tab_coef, rowbits, buf, sw, lanes, buf8, ln8, idx, aux):
     """The candidates of a WIDE or TABLE chain in a block of `_walk_bits`.  Returns the next draw's index."""
     posf = -1.0
@@ -514,13 +565,13 @@ def _chain_general(first, total, lk, inv, dmax, binned, kind, rank, rec_thr, ent
         if posf >= total:
             return idx
         pos = np.uint64(posf)
-        j = first + (pos >> _U8)
+        j = first + (pos >> sh)
         if binned:
             th = rec_thr[j]
             if th != FULL:
                 if (_step(aux) >> _U11) >= np.uint64(th):
                     continue
-        row = (pos & _U255) * rowbits
+        row = (pos & mask) * rowbits
         if kind == WIDE:
             _wide_vector(rank, aux, sw)
         else:
@@ -542,12 +593,13 @@ def _chain_general(first, total, lk, inv, dmax, binned, kind, rank, rec_thr, ent
 
 
 @_kernel(nogil=True)
-def _walk_bits(c_lo, c_hi, states, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk, ch_binned, rec_off, rec_thr,
+def _walk_bits(c_lo, c_hi, states, b0, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk, ch_binned, rec_off, rec_thr,
                ent_ptr, ent_code, ent_gw, rec_table, tab_info, tab_keep, tab_alias, tab_coef, nd, no, out_det,
                out_obs, mode, little):
     """
-    Draws blocks c_lo .. c_hi - 1 of a model at q = 2 into rows 256 c onwards of out_det and out_obs
-    (those that exist), from the states states[c].  Row s of a block is the bits 8 R s onwards of a
+    Draws blocks c_lo .. c_hi - 1 of a model at q = 2 from the states states[c], block c being block
+    b0 + c of the stream, into the rows of out_det and out_obs (those that exist) from
+    block_start(b0 + c) - block_start(b0) on.  Row s of a block is the bits 8 R s onwards of a
     buffer of words, R = ceil(nd / 8) + ceil(no / 8): the detectors, then the observables from bit
     8 ceil(nd / 8) of the row, the layout of stim's bit-packed rows.  Record j flips bit
     ent_code[e] >> 6 of the row for e in ent_ptr[j] .. ent_ptr[j + 1] - 1 when its generator g has
@@ -577,12 +629,22 @@ def _walk_bits(c_lo, c_hi, states, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk
     invs = np.empty(n_chains, dtype=np.float64)
     dmaxs = np.empty(n_chains, dtype=np.float64)
     for k in range(n_chains):
-        totals[k] = np.float64(ch_n[k] * BLOCK)
         invs[k] = 1.0 / ch_lk[k] if ch_lk[k] != 0.0 else 0.0
-        dmaxs[k] = (totals[k] - invs[k]) * _MARGIN
+    start0 = _block_start(b0)
+    last_shift = -1
     for c in range(c_lo, c_hi):
+        b = b0 + c
+        shift = _block_shift(b)
+        if shift != last_shift:
+            last_shift = shift
+            for k in range(n_chains):
+                totals[k] = np.float64(ch_n[k] << shift)
+                dmaxs[k] = (totals[k] - invs[k]) * _MARGIN
+        sh = np.uint64(shift)
+        mask = (_U1 << sh) - _U1
+        size = 1 << shift
         _start_block(states[c], lanes, aux)
-        buf[:] = 0
+        buf[:((size * row_bytes + 7) >> 3) + 1] = 0
         idx = _U8
         for k in range(n_chains):
             if ch_p[k] <= 0.0:
@@ -595,17 +657,17 @@ def _walk_bits(c_lo, c_hi, states, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk
             first = np.uint64(ch_first[k])
             dmax = dmaxs[k]
             if kind == LINE:
-                idx = _chain_lines(first, total, lk, inv, dmax, binned, rec_thr, ent_ptr, ent_code, rowbits, buf,
-                                   lanes, buf8, ln8, idx, aux)
+                idx = _chain_lines(first, sh, mask, total, lk, inv, dmax, binned, rec_thr, ent_ptr, ent_code,
+                                   rowbits, buf, lanes, buf8, ln8, idx, aux)
             elif kind == BITS:
-                idx = _chain_bits(first, total, lk, inv, dmax, binned, ch_rank[k], rec_thr, ent_ptr, ent_code,
-                                  rowbits, buf, lanes, buf8, ln8, idx, aux)
+                idx = _chain_bits(first, sh, mask, total, lk, inv, dmax, binned, ch_rank[k], rec_thr, ent_ptr,
+                                  ent_code, rowbits, buf, lanes, buf8, ln8, idx, aux)
             else:
-                idx = _chain_general(first, total, lk, inv, dmax, binned, kind, ch_rank[k], rec_thr, ent_ptr,
-                                     ent_code, ent_gw, rec_table, tab_info, tab_keep, tab_alias, tab_coef, rowbits,
-                                     buf, sw, lanes, buf8, ln8, idx, aux)
-        row0 = c * BLOCK
-        n_rows = min(BLOCK, rows - row0)
+                idx = _chain_general(first, sh, mask, total, lk, inv, dmax, binned, kind, ch_rank[k], rec_thr,
+                                     ent_ptr, ent_code, ent_gw, rec_table, tab_info, tab_keep, tab_alias, tab_coef,
+                                     rowbits, buf, sw, lanes, buf8, ln8, idx, aux)
+        row0 = _block_start(b) - start0
+        n_rows = min(size, rows - row0)
         if n_rows <= 0:
             continue
         if mode == 0:
@@ -858,7 +920,7 @@ def _listed(ev_c, rec_gen, ev_j, e):
 def _make_walk_residues(name: str, record: bool):
     """The residue walk (any q), and with `record` the walk that also lists every firing, named `name`."""
 
-    def walk(c_lo, c_hi, states, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk, ch_binned, rec_off, rec_thr,
+    def walk(c_lo, c_hi, states, b0, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk, ch_binned, rec_off, rec_thr,
              rec_gen, gen_ent, ent_tgt, ent_val, rec_table, tab_info, tab_keep, tab_alias, tab_coef, q, nprime, nd,
              buf, out_det, out_obs, rec_mech, ch_z, ch_lz, rec_zthr, capacity):
         rows = out_obs.shape[0]
@@ -883,12 +945,12 @@ def _make_walk_residues(name: str, record: bool):
         invs = np.empty(n_chains, dtype=np.float64)
         dmaxs = np.empty(n_chains, dtype=np.float64)
         for k in range(n_chains):
-            totals[k] = np.float64(ch_n[k] * BLOCK)
             invs[k] = 1.0 / ch_lk[k] if ch_lk[k] != 0.0 else 0.0
-            dmaxs[k] = (totals[k] - invs[k]) * _MARGIN
+        start0 = _block_start(b0)
+        task_row0 = _block_start(b0 + c_lo) - start0
         # The lists: per block the events (record, shot, position in the chain, first coefficient),
         # then per task the shots' counts, mechanisms and coefficients.
-        task_rows = max(0, min(rows, c_hi * BLOCK) - c_lo * BLOCK)
+        task_rows = max(0, min(rows, _block_start(b0 + c_hi) - start0) - task_row0)
         counts = np.zeros(task_rows if record else 0, dtype=np.int64)
         out_m = np.empty(capacity if record else 0, dtype=np.int64)
         out_c = np.empty(capacity * 2 if record else 0, dtype=np.int64)
@@ -903,13 +965,24 @@ def _make_walk_residues(name: str, record: bool):
         ch_hi = np.zeros(n_chains, dtype=np.int64)
         per_shot = np.zeros(BLOCK + 1, dtype=np.int64)
         ucols = np.uint64(cols)
+        last_shift = -1
         for c in range(c_lo, c_hi):
+            b = b0 + c
+            shift = _block_shift(b)
+            if shift != last_shift:
+                last_shift = shift
+                for k in range(n_chains):
+                    totals[k] = np.float64(ch_n[k] << shift)
+                    dmaxs[k] = (totals[k] - invs[k]) * _MARGIN
+            sh = np.uint64(shift)
+            mask = (_U1 << sh) - _U1
+            size = 1 << shift
             _start_block(states[c], lanes, aux)
             a0 = aux[0]
             a1 = aux[1]
             a2 = aux[2]
             a3 = aux[3]
-            buf[:] = 0
+            buf[:size] = 0
             idx = _U8
             n_ev = 0
             n_evc = 0
@@ -937,8 +1010,8 @@ def _make_walk_residues(name: str, record: bool):
                     if posf >= total:
                         break
                     pos = np.uint64(posf)
-                    j = first + (pos >> _U8)
-                    s = pos & _U255
+                    j = first + (pos >> sh)
+                    s = pos & mask
                     if binned:
                         th = rec_thr[j]
                         if th != FULL:
@@ -992,8 +1065,8 @@ def _make_walk_residues(name: str, record: bool):
                         n_ev += 1
                         n_evc += nc
                 ch_hi[k] = n_ev
-            row0 = c * BLOCK
-            n_rows = min(BLOCK, rows - row0)
+            row0 = _block_start(b) - start0
+            n_rows = min(size, rows - row0)
             if record:
                 # The zero firings, chain by chain, where the walk put no firing.
                 _seed(states[c], ZERO, zg)
@@ -1001,7 +1074,7 @@ def _make_walk_residues(name: str, record: bool):
                     if ch_kind[k] == TABLE or ch_z[k] <= 0.0:
                         continue
                     n = ch_n[k]
-                    total = np.float64(n * BLOCK)
+                    total = np.float64(n << shift)
                     first = ch_first[k]
                     lz = ch_lz[k]
                     inv = 1.0 / lz
@@ -1013,7 +1086,7 @@ def _make_walk_residues(name: str, record: bool):
                         if posf >= total:
                             break
                         pos = np.int64(posf)
-                        j = first + (pos >> 8)
+                        j = first + (pos >> shift)
                         if binned:
                             th = rec_zthr[j]
                             if th != FULL:
@@ -1030,7 +1103,7 @@ def _make_walk_residues(name: str, record: bool):
                         ev_c = _grow(ev_c, n_ev + 2)
                         ev_coef = _grow(ev_coef, n_evc + ng)
                         ev_j[n_ev] = j
-                        ev_s[n_ev] = pos & 255
+                        ev_s[n_ev] = pos & (size - 1)
                         ev_pos[n_ev] = pos
                         ev_c[n_ev] = n_evc
                         for g in range(ng):
@@ -1073,7 +1146,7 @@ def _make_walk_residues(name: str, record: bool):
                         out_c[n_outc + cplace[s2]] = ev_coef[x]
                         cplace[s2] += 1
                 for s2 in range(max(n_rows, 0)):
-                    counts[row0 - c_lo * BLOCK + s2] = per_shot[s2 + 1] - per_shot[s2]
+                    counts[row0 - task_row0 + s2] = per_shot[s2 + 1] - per_shot[s2]
                 n_out += kept
                 n_outc += kept_c
             if n_rows > 0:
@@ -1094,17 +1167,25 @@ _native_module = None
 def _native():
     """sdim._native with the tables of `sdim._geometric` handed to its chain walk, or None."""
     global _native_module
-    if _native_module is None:
-        from . import _backend, _geometric
-        from .dem_fast import _INV_C, _LN2, _LN_C
-        native = _backend._native()
-        if native is None or not hasattr(native, "chain_walk"):
-            return None
-        native.chain_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
-                                 float(_LN2), float(_geometric._LN2_LO))
-        _native_module = native
-    from . import _backend
-    return _native_module if _backend._native() is not None else None
+    native = _backend._native()
+    if native is None or native is _native_module:
+        return native
+    from . import _geometric
+    from .dem_fast import _INV_C, _LN2, _LN_C
+    if not hasattr(native, "chain_walk"):
+        return None
+    native.chain_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
+                             float(_LN2), float(_geometric._LN2_LO))
+    _native_module = native
+    return native
+
+
+@functools.cache
+def _dem_names():
+    """What the walk reads from sdim.dem, which imports this module: (_SAMPLE_PARALLEL_WORK,
+    _SAMPLE_TASKS_PER_THREAD, _run_tasks)."""
+    from . import dem
+    return dem._SAMPLE_PARALLEL_WORK, dem._SAMPLE_TASKS_PER_THREAD, dem._run_tasks
 
 
 class ChainWalk:
@@ -1217,41 +1298,43 @@ class ChainWalk:
             self._qn = qn_entries(self.pack, self.plan.rec_off, self.tables[0])
         return self._qn
 
-    def _tasks(self, shots: int):
-        from .dem import _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD, _thread_count
-        n_blocks = -(-shots // BLOCK)
-        n_threads = _thread_count() if n_blocks > 1 and shots * self.cost > _SAMPLE_PARALLEL_WORK else 1
-        n_tasks = min(n_blocks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    def _tasks(self, first: int, shots: int):
+        n_blocks = blocks_for(first, shots)
+        if n_blocks <= 1:
+            return n_blocks, 1, 1, [0, n_blocks]
+        from . import dem
+        parallel_work, tasks_per_thread, _ = _dem_names()
+        n_threads = dem._thread_count() if shots * self.cost > parallel_work else 1
+        n_tasks = min(n_blocks, n_threads * tasks_per_thread) if n_threads > 1 else 1
         return n_blocks, n_threads, n_tasks, [n_blocks * i // n_tasks for i in range(n_tasks + 1)]
 
     def draw(self, stream, first: int, det, obs, bit_packed: bool) -> int:
         """
         Fills det and obs with the rows of blocks first, first + 1, ... of `stream`: bit-packed uint8
-        rows at q = 2 with `bit_packed`, one value per entry otherwise.  A last block of k < 256 rows
-        gets the first k rows of the whole block.  Every row is written.  Returns the block after the
-        last one used.
+        rows at q = 2 with `bit_packed`, one value per entry otherwise.  A last block with room for
+        k rows fewer than its own gets its first k rows.  Every row is written.  Returns the block
+        after the last one used.
         """
-        from .dem import _run_tasks
         shots = det.shape[0]
-        n_blocks, n_threads, n_tasks, bounds = self._tasks(shots)
+        n_blocks, n_threads, n_tasks, bounds = self._tasks(first, shots)
         if shots == 0:
             return first + n_blocks
         states = stream.states(first, n_blocks)
         nd, no = self.num_detectors, self.num_observables
         plan = self.native_plan
+        _run_tasks = _dem_names()[2]
         if plan is not None:
-            from . import _backend
             native = _native()
-            isa = _backend.native_isa()
             if native is not None:
+                isa = _backend.native_isa()
                 if n_tasks == 1:
-                    if native.chain_walk(plan, 0, n_blocks, states, det, obs, bool(bit_packed), isa):
+                    if native.chain_walk(plan, first, 0, n_blocks, states, det, obs, bool(bit_packed), isa):
                         return first + n_blocks
                 else:
                     done = [False] * n_tasks
 
                     def task(i):
-                        done[i] = native.chain_walk(plan, bounds[i], bounds[i + 1], states, det, obs,
+                        done[i] = native.chain_walk(plan, first, bounds[i], bounds[i + 1], states, det, obs,
                                                     bool(bit_packed), isa)
 
                     _run_tasks(task, n_tasks, n_threads)
@@ -1269,12 +1352,12 @@ class ChainWalk:
                 mode = 2
 
             def task(i):
-                _walk_bits(bounds[i], bounds[i + 1], states, *self.chain_args, *self.q2, tab_info, tab_keep,
+                _walk_bits(bounds[i], bounds[i + 1], states, first, *self.chain_args, *self.q2, tab_info, tab_keep,
                            tab_alias, tab_coef, nd, no, det, obs, mode, little)
         else:
             def task(i):
                 buf = np.zeros((BLOCK, nd + no), dtype=self.work_dtype)
-                _walk_residues(bounds[i], bounds[i + 1], states, *self.chain_args, *self.qn, tab_info, tab_keep,
+                _walk_residues(bounds[i], bounds[i + 1], states, first, *self.chain_args, *self.qn, tab_info, tab_keep,
                                tab_alias, tab_coef, self.q, self.nprime, nd, buf, det, obs, _NO_I64, _NO_F64,
                                _NO_F64, _NO_I64, 0)
 
@@ -1287,9 +1370,10 @@ class ChainWalk:
             num_coefficients = self.num_coefficients
             if callable(num_coefficients):
                 num_coefficients = num_coefficients()
-        from .dem import _cached_log_keep, _fired_from_counts, _fired_in_index_order, _run_tasks
+        from .dem import _cached_log_keep, _fired_from_counts, _fired_in_index_order
+        _run_tasks = _dem_names()[2]
         shots = det.shape[0]
-        n_blocks, n_threads, n_tasks, bounds = self._tasks(shots)
+        n_blocks, n_threads, n_tasks, bounds = self._tasks(first, shots)
         states = stream.states(first, n_blocks)
         nd = self.num_detectors
         tab_info, tab_keep, tab_alias, tab_coef = self.tables
@@ -1300,7 +1384,7 @@ class ChainWalk:
         def task(i):
             buf = np.zeros((BLOCK, nd + self.num_observables), dtype=self.work_dtype)
             counts, mechanism_index, coefficients = _walk_fired(
-                bounds[i], bounds[i + 1], states, *self.chain_args, *self.qn, tab_info, tab_keep, tab_alias,
+                bounds[i], bounds[i + 1], states, first, *self.chain_args, *self.qn, tab_info, tab_keep, tab_alias,
                 tab_coef, self.q, self.nprime, nd, buf, det, obs, self.plan.rec_mech, ch_z, ch_lz, rec_zthr,
                 capacity)
             _fired_in_index_order(counts, mechanism_index, coefficients, num_coefficients)
@@ -1324,7 +1408,7 @@ class EmptyWalk:
     def draw(self, stream, first: int, det, obs, bit_packed: bool) -> int:
         det[...] = 0
         obs[...] = 0
-        return first + -(-det.shape[0] // BLOCK)
+        return first + blocks_for(first, det.shape[0])
 
 
 _NO_I64 = np.zeros(0, dtype=np.int64)

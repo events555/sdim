@@ -59,13 +59,13 @@ def _reference_models():
 _SHOTS = (1, 255, 256, 257, 1000, 3000)
 _SEEDS = (0, 1, 2 ** 64 + 3)
 _DIGESTS = {
-    "readme": "b7608ef402d79019",
-    "d2": "c14cc00158d2dc84",
-    "d3": "381d60e17d20b8b3",
-    "d4": "ee251e60ed723bab",
-    "d5_many_bins": "1612bcdbe3f5cf58",
-    "d7": "34f0637a76ea3f64",
-    "d2147483647": "5b751a87d8e946e2",
+    "readme": "11a7748ab34c59d5",
+    "d2": "cd276b176807e4bb",
+    "d3": "cf13b924770cffe2",
+    "d4": "be08fbc774b850e4",
+    "d5_many_bins": "6bf32b1bf3c53a47",
+    "d7": "b9ecbc4a6975e7f1",
+    "d2147483647": "a9815367ec1ed026",
 }
 
 
@@ -650,7 +650,7 @@ def test_first_draws_of_blocks_at_power_of_two_offsets_are_not_correlated():
 @pytest.mark.parametrize("seed", _SEEDS_OF_OLD_REPEATS[:3])
 def test_compiled_sampler_blocks_far_apart_are_not_correlated(seed):
     """The shots before each block's first firing come from the block's first draws, so they used to be correlated
-    between blocks 2**k apart for half the seeds or more from about k = 15 on."""
+    between blocks 2**k apart for half the seeds or more from about k = 15 on. Block 9 is the first of 256 shots."""
     dem = DetectorErrorModel(1000003, 1, 0, [ErrorMechanism(0.01, [{0: 1}])])
     n_blocks = 1024
 
@@ -660,10 +660,10 @@ def test_compiled_sampler_blocks_far_apart_are_not_correlated(seed):
         fired = sampler.sample(256 * n_blocks)[0].reshape(n_blocks, 256) != 0
         return np.where(fired.any(axis=1), fired.argmax(axis=1), 256)
 
-    start = first_firings(0)
+    start = first_firings(9)
     for k in range(41):
         # 0.2 is over six standard deviations of the correlation of independent blocks.
-        assert abs(np.corrcoef(start, first_firings(2 ** k))[0, 1]) < 0.2, k
+        assert abs(np.corrcoef(start, first_firings(9 + 2 ** k))[0, 1]) < 0.2, k
 
 
 @pytest.mark.parametrize("seed", [0, 1, 7, 12345])

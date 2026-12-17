@@ -23,10 +23,11 @@ struct ChainArrays {
 // sdim.dem_chain.ChainPlan of a model without tables from the arrays of sdim.dem._sampler_arrays:
 // info (n_live rows of block offset and probability bits), always_off (n_always blocks), order
 // (the mechanism of every block, binned then always-on) and pack (int32 or int64 values). log_keep
-// gives ln(1 - p) rounded correctly for 0 < p < 1. False for anything it does not take.
+// gives ln(1 - p) rounded correctly for 0 < p < 1. False for anything it does not take. Without
+// `full`, rec_mech is left empty, and rec_thr too when no chain is binned (what walk_plan_of reads).
 bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* always_off, size_t n_always,
                   const int64_t* order, const void* pack, bool int32_pack, size_t pack_len,
-                  const std::function<double(double)>& log_keep, ChainArrays& out);
+                  const std::function<double(double)>& log_keep, ChainArrays& out, bool full = true);
 
 // A ChainWalkPlan object (as chain_walk_plan makes) of chain arrays and a pack without tables, or None.
 nanobind::object walk_plan_of(int64_t q, int64_t nd, int64_t no, const ChainArrays& a, const void* pack, bool int32_pack,

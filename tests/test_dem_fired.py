@@ -438,46 +438,46 @@ def test_sampler_replay_of_one_shot_is_fast_after_the_first_call():
 # sha256 of the rows of sample(1), sample(7), ..., sample(2000) (SPLITS) for model_of(d, kind), recorded
 # from calls without fired lists. Keys are q/kind/seed/dtype.
 RECORDED = {
-    '2/mixed/0/auto': '7b92dc119957ee75',
-    '2/mixed/0/int64': '247314159d22426a',
-    '2/mixed/5/auto': 'c6bcf39a8c305989',
-    '2/mixed/5/int64': '9b9adc2d02f3e1df',
-    '3/mixed/0/auto': '61a2028436961dc5',
-    '3/mixed/0/int64': 'cd084dd4b798eb6d',
-    '3/mixed/5/auto': '24765a7749c3ff63',
-    '3/mixed/5/int64': 'e3162bcae5537ec3',
-    '3/sub/0/auto': '739823f4dd395570',
-    '3/sub/0/int64': '55e55c6a20959a91',
-    '3/sub/5/auto': '2a6e60e7743a3ff1',
-    '3/sub/5/int64': 'e9ee7ad488500c95',
-    '3/tab/0/auto': '7ac4e96a9a1b21c8',
-    '3/tab/0/int64': 'bfacc7cf179c3e13',
-    '3/tab/5/auto': 'bf982b582f352a7e',
-    '3/tab/5/int64': '3ba0b446d73db8b9',
-    '5/mixed/0/auto': '9b25edcbc6cede3c',
-    '5/mixed/0/int64': '9db43072d38b9ef9',
-    '5/mixed/5/auto': '115095f5e01befc0',
-    '5/mixed/5/int64': '53a7722ca989ae41',
-    '65537/mixed/0/auto': '9bd937b04a022bd0',
-    '65537/mixed/0/int64': '0c04b178a33be0af',
-    '65537/mixed/5/auto': '7b1dc5a876e99447',
-    '65537/mixed/5/int64': 'e36ff2f7a4cb76b5',
-    '1000003/mixed/0/auto': '1b40f05c0af7a237',
-    '1000003/mixed/0/int64': '39eec1f8dbfb6f95',
-    '1000003/mixed/5/auto': '4911871ad788f4fe',
-    '1000003/mixed/5/int64': '58f912baaa90da0a',
-    '2147483629/mixed/0/auto': 'af0620099061d7ac',
-    '2147483629/mixed/0/int64': '5e38db4a5f47b098',
-    '2147483629/mixed/5/auto': '33ef26216c6be3ac',
-    '2147483629/mixed/5/int64': '11156d22d779a895',
-    '2147483629/sub/0/auto': 'c45c7166e6a4ec3d',
-    '2147483629/sub/0/int64': 'c51eb24ee1ce01c0',
-    '2147483629/sub/5/auto': '6538e8d2c71a35c0',
-    '2147483629/sub/5/int64': 'e46f4f7ee750e698',
-    '2147483629/tab/0/auto': 'd1876bc18703c526',
-    '2147483629/tab/0/int64': 'dc13c2ceaba4c8ae',
-    '2147483629/tab/5/auto': 'ab6cab23fbf36fa4',
-    '2147483629/tab/5/int64': '9b10f3c25593985a',
+    '2/mixed/0/auto': 'ab7a0640556c76af',
+    '2/mixed/0/int64': 'f941ac4da21c1b2f',
+    '2/mixed/5/auto': 'c4421131d370b7d9',
+    '2/mixed/5/int64': 'a45ed706f416d238',
+    '3/mixed/0/auto': '57e517d411518c9b',
+    '3/mixed/0/int64': 'f78c892395543774',
+    '3/mixed/5/auto': '13f4a825688f06bb',
+    '3/mixed/5/int64': '3fa56bf6103bda9a',
+    '3/sub/0/auto': 'c4abfdd5009c97bf',
+    '3/sub/0/int64': '7546f23606db9e00',
+    '3/sub/5/auto': 'f2ed3729bf8f07fd',
+    '3/sub/5/int64': '2c50942e438549a0',
+    '3/tab/0/auto': 'c1bd80c8d7b7cddd',
+    '3/tab/0/int64': '678bf7678ef319b7',
+    '3/tab/5/auto': '6c06fe0370d9553e',
+    '3/tab/5/int64': 'e15ab568b2005d56',
+    '5/mixed/0/auto': '6a27d39a46d11cb8',
+    '5/mixed/0/int64': '0b8f155a86eb05e5',
+    '5/mixed/5/auto': '0866c88edfe411b8',
+    '5/mixed/5/int64': '74b49cc57ca3cbe1',
+    '65537/mixed/0/auto': '3041daacf9830a4c',
+    '65537/mixed/0/int64': '0e7b835053ecf550',
+    '65537/mixed/5/auto': '8a185d5c8209cde1',
+    '65537/mixed/5/int64': '241f893eb2ff1e0b',
+    '1000003/mixed/0/auto': '39e2bca68b5955f9',
+    '1000003/mixed/0/int64': '5d136fce9113b9d8',
+    '1000003/mixed/5/auto': '85d6583471f37f79',
+    '1000003/mixed/5/int64': 'e49e0aa5ac0146a7',
+    '2147483629/mixed/0/auto': '81fb4f5fdf403eaa',
+    '2147483629/mixed/0/int64': '23f8012d44d212f7',
+    '2147483629/mixed/5/auto': '6c65e3db4cf65e32',
+    '2147483629/mixed/5/int64': 'fc34aea94573b7ea',
+    '2147483629/sub/0/auto': 'db2a0e249c4154a4',
+    '2147483629/sub/0/int64': '4d3d56391fcadd88',
+    '2147483629/sub/5/auto': 'b15dc7b0bc31d59f',
+    '2147483629/sub/5/int64': 'e69e84504ad0533b',
+    '2147483629/tab/0/auto': '82ed648fba304f59',
+    '2147483629/tab/0/int64': '253461ba37f17730',
+    '2147483629/tab/5/auto': 'fc89e83ef37abf88',
+    '2147483629/tab/5/int64': 'ea021bc9fc7bd8e5',
 }
 
 
@@ -542,7 +542,7 @@ def test_lists_of_a_block_left_by_a_plain_call_are_drawn_again(monkeypatch):
     det, obs, fired = dem.compile_sampler(seed=4).sample(600, return_fired=True)
     whole = lists_of(fired)
     sampler = dem.compile_sampler(seed=4)
-    sampler.sample(300)                       # ends inside block 1, which is kept without lists
+    sampler.sample(300)                       # ends inside block 9 (shots 256 .. 511), kept without lists
     calls = []
     from sdim.dem_chain import ChainWalk
     real = ChainWalk.draw_fired
@@ -550,15 +550,15 @@ def test_lists_of_a_block_left_by_a_plain_call_are_drawn_again(monkeypatch):
                         lambda self, stream, first, det, *rest: calls.append((first, len(det)))
                         or real(self, stream, first, det, *rest))
     _, _, a = sampler.sample(100, return_fired=True)
-    assert calls == [(1, 256)], "block 1 again, nothing else"
+    assert calls == [(9, 256)], "block 9 again, nothing else"
     _, _, b = sampler.sample(50, return_fired=True)
-    assert calls == [(1, 256)], "its lists are kept with it"
+    assert calls == [(9, 256)], "its lists are kept with it"
     sampler.sample(20)
     _, _, c = sampler.sample(42, return_fired=True)
-    assert calls == [(1, 256)]
+    assert calls == [(9, 256)]
     assert lists_of(a) + lists_of(b) == whole[300:450] and lists_of(c) == whole[470:512]
     _, _, e = sampler.sample(88, return_fired=True)
-    assert calls == [(1, 256), (2, 256)]
+    assert calls == [(9, 256), (10, 256)]
     assert lists_of(e) == whole[512:600]
 
 

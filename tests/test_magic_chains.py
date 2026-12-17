@@ -462,8 +462,8 @@ def test_model_and_sampler_are_linear_in_rounds(d):
 
 # sha256 (first 16 hex digits) of seeded samples of the verification circuit with 3 rounds, 1000
 # shots from seed 7 in two calls (300 and 700), in the chain form of section 15.
-_SAMPLE_DIGESTS = {3: "9c023dad61d1c162", 5: "41e67c69402419d2", 7: "976a114bc2e3e759", 65537: "f4747f5c651be9cf",
-                   1000003: "a16987603a062a47", 2147483629: "0e5dd62d02252746"}
+_SAMPLE_DIGESTS = {3: "c8084d481560474e", 5: "1e586948bfa2ec33", 7: "e35dd7a8119865a5", 65537: "9f858423c51d1088",
+                   1000003: "3f7b26626ac3928e", 2147483629: "f66251345bc71531"}
 
 
 def _sample_digest(d):

@@ -4263,12 +4263,12 @@ class _DemCache(_FrameCache):
     qudits and dimension of the program stay unchanged, and builds the model again otherwise.
     The model does not depend on the initial tableau, which these calls only check to be a
     computational basis state.  Memory: the snapshot, a tuple of fields per operation, and the
-    fast walk's arrays (`sdim.dem_fast.FastWalk`), a few bytes per entry of the model.
+    chain walk (`sdim.dem_chain.ChainWalk`), a few bytes per entry of the model.
     """
 
     def __init__(self, snapshot, size, arrays, num_detectors: int, num_observables: int):
         super().__init__(*snapshot, None, size, None, None, None, None, None, None, None)
-        self.arrays = arrays              # the model packed for the fast walk (sdim.dem_fast.FastWalk)
+        self.arrays = arrays              # the model packed for the chain walk (sdim.dem_chain.ChainWalk)
         self.num_detectors = num_detectors
         self.num_observables = num_observables
 
@@ -4279,9 +4279,10 @@ class _DemCache(_FrameCache):
 
 class _DemShots:
     """
-    The shot source of _ArraySampler for `method="dem"`: the blocks of 256 shots of one stream of
-    the DEM sampler (`sdim.dem._BlockStream`).  `next(count)` returns the index of the block the
-    next `count` shots start in, which is where the rows of `_draw_blocks` start.
+    The shot source of _ArraySampler for `method="dem"`: the blocks of one stream of the DEM sampler
+    (`sdim.dem_chain`), taken from shot positions that are multiples of `alignment` (256), which
+    start blocks.  `next(count)` returns the index of the block the next `count` shots start in,
+    where the walk's rows start.
     """
 
     def __init__(self, shots: int, stream, alignment: int):
@@ -4291,7 +4292,8 @@ class _DemShots:
         self.alignment = alignment
 
     def next(self, count: int) -> int:
-        first = self.position // self.alignment
+        from .dem_chain import blocks_for
+        first = blocks_for(0, self.position)
         self.position += count
         return first
 

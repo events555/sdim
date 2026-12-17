@@ -63,6 +63,17 @@ std::atomic<bool> g_tables_set{false};
 // The kinds of a chain (sdim.dem_chain).
 constexpr int kLine = 0, kBits = 1, kWide = 2, kTable = 3, kOne = 4, kMany = 5;
 constexpr int kBlock = 256;
+constexpr int kBlockShift = 8;
+// Block b < kSmallBlocks of a stream holds 2**(b - 1) shots (block 0 one), the others kBlock
+// (sdim.dem_chain.block_start).
+constexpr int64_t kSmallBlocks = 9;
+
+inline int block_shift(int64_t b) { return b <= 0 ? 0 : static_cast<int>(std::min<int64_t>(b - 1, kBlockShift)); }
+
+inline int64_t block_start(int64_t b) {
+    if (b <= 0) return 0;
+    return b < kSmallBlocks ? int64_t{1} << (b - 1) : (b - kSmallBlocks + 1) << kBlockShift;
+}
 constexpr uint64_t kFull = uint64_t{1} << 53;
 constexpr uint64_t kGolden = 0x9E3779B97F4A7C15ull;
 constexpr uint64_t kLow32 = 0xFFFFFFFFull;
@@ -302,6 +313,8 @@ struct Chain {
     int kind = 0, rank = 0;
     double p = 0, lk = 0, inv = 0, total = 0, dmax = 0;
     int64_t total_i = 0;
+    int sh = kBlockShift;       // log2 of the block's shots: position x is record x >> sh, shot x & mask
+    int64_t mask = kBlock - 1;
     bool binned = false;
     int slots = 0;        // q = 2: entries per record in `codes`, or 0 for the general entries
     int64_t code_off = 0; // q = 2: the first slot of the chain's records in `codes`
@@ -487,9 +500,9 @@ SDIM_CHAIN_INLINE void walk_lines(const Plan& P, const Chain& c, Stream& st, Rng
     const uint32_t* codes = P.codes.data() + c.code_off;
     const int64_t width = P.width;
     each_candidate<L>(c, st, [&](int64_t pos, uint64_t) {
-        const int64_t jl = pos >> 8;
+        const int64_t jl = pos >> c.sh;
         if (SDIM_UNLIKELY(c.binned) && thinned(P, c, c.first + jl, aux)) return;
-        uint64_t* row = buf + (pos & 255) * width;
+        uint64_t* row = buf + (pos & c.mask) * width;
         const uint32_t* rec = codes + jl * K;
         for (int e = 0; e < K; ++e) {
             const uint32_t b = rec[e];
@@ -504,10 +517,10 @@ SDIM_CHAIN_INLINE void walk_bits(const Plan& P, const Chain& c, Stream& st, Rng&
     const int64_t width = P.width;
     const int rank = c.rank;
     each_candidate<L>(c, st, [&](int64_t pos, uint64_t d) {
-        const int64_t jl = pos >> 8;
+        const int64_t jl = pos >> c.sh;
         if (SDIM_UNLIKELY(c.binned) && thinned(P, c, c.first + jl, aux)) return;
         const uint64_t v = bits_vector(d, rank, aux);
-        uint64_t* row = buf + (pos & 255) * width;
+        uint64_t* row = buf + (pos & c.mask) * width;
         const uint32_t* rec = codes + jl * K;
         for (int e = 0; e < K; ++e) {
             const uint32_t code = rec[e];
@@ -523,7 +536,7 @@ template <class L>
 SDIM_CHAIN_INLINE void walk_general(const Plan& P, const Chain& c, Stream& st, Rng& aux, uint64_t* buf, uint64_t* sw) {
     const int64_t width = P.width;
     each_candidate<L>(c, st, [&](int64_t pos, uint64_t d) {
-        const int64_t j = c.first + (pos >> 8);
+        const int64_t j = c.first + (pos >> c.sh);
         if (thinned(P, c, j, aux)) return;
         if (c.kind == kLine) {
             sw[0] = 1;
@@ -540,7 +553,7 @@ SDIM_CHAIN_INLINE void walk_general(const Plan& P, const Chain& c, Stream& st, R
             for (int64_t gi = 0; gi < info[3]; ++gi)
                 if (P.tab_coef[base + gi] & 1) sw[gi >> 6] |= uint64_t{1} << (gi & 63);
         }
-        uint64_t* row = buf + (pos & 255) * width;
+        uint64_t* row = buf + (pos & c.mask) * width;
         for (int64_t k = P.gen_ptr[j]; k < P.gen_ptr[j + 1]; ++k) {
             const uint32_t b = P.gen_b[k];
             const uint32_t gi = P.gen_g[k];
@@ -623,6 +636,7 @@ SDIM_CHAIN_TARGET("avx512f,avx512bw") void spread_avx512(const uint64_t* w, uint
 
 // Rows 0 .. n_rows - 1 of a block's buffer into rows row0 onwards of the outputs.
 struct Out {
+    int64_t b0 = 0;  // the stream's block of states[0]
     uint8_t* det = nullptr;
     uint8_t* obs = nullptr;
     nb::dlpack::dtype dt;
@@ -682,6 +696,21 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
     }
 }
 
+// The chains of a block of 2**sh shots: P's for a whole block, else a copy in `scratch` with the
+// block's positions.
+inline const std::vector<Chain>& block_chains(const Plan& P, int sh, std::vector<Chain>& scratch) {
+    if (sh == kBlockShift) return P.chains;
+    scratch = P.chains;
+    for (Chain& c : scratch) {
+        c.sh = sh;
+        c.mask = (int64_t{1} << sh) - 1;
+        c.total_i = c.n << sh;
+        c.total = static_cast<double>(c.total_i);
+        c.dmax = (c.total - c.inv) * sdim_geo::kMargin;
+    }
+    return scratch;
+}
+
 template <class L>
 SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows,
                                  const Out& o) {
@@ -692,17 +721,21 @@ SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, cons
     Stream st;
     st.g = &g_tables;
     Rng aux;
+    std::vector<Chain> scratch;
+    const int64_t start0 = block_start(o.b0);
     for (int64_t c = c_lo; c < c_hi; ++c) {
         const uint64_t* state = states + 4 * c;
+        const int sh = block_shift(o.b0 + c);
+        const int64_t size = int64_t{1} << sh;
         st.start(state);
         aux.seed(state, kAux);
-        std::memset(buf, 0, sizeof(uint64_t) * static_cast<size_t>(kBlock * W));
-        for (const Chain& ch : P.chains) {
+        std::memset(buf, 0, sizeof(uint64_t) * static_cast<size_t>(size * W));
+        for (const Chain& ch : block_chains(P, sh, scratch)) {
             if (ch.p <= 0.0) continue;
             walk_chain_q2<L>(P, ch, st, aux, buf, sw.data());
         }
-        const int64_t row0 = c * kBlock;
-        const int64_t n_rows = std::min<int64_t>(kBlock, rows - row0);
+        const int64_t row0 = block_start(o.b0 + c) - start0;
+        const int64_t n_rows = std::min<int64_t>(size, rows - row0);
         if (n_rows > 0) rows_out_q2<L>(P, buf, row0, n_rows, o);
     }
 }
@@ -797,23 +830,26 @@ SDIM_CHAIN_INLINE void walk_q_t(const Plan& P, int64_t c_lo, int64_t c_hi, const
     Stream st;
     st.g = &g_tables;
     Rng aux;
+    std::vector<Chain> scratch;
+    const int64_t start0 = block_start(o.b0);
     for (int64_t c = c_lo; c < c_hi; ++c) {
         const uint64_t* state = states + 4 * c;
+        const int sh = block_shift(o.b0 + c);
         st.start(state);
         aux.seed(state, kAux);
-        const int64_t row0 = c * kBlock;
-        const int64_t n_rows = std::min<int64_t>(kBlock, rows - row0);
+        const int64_t row0 = block_start(o.b0 + c) - start0;
+        const int64_t n_rows = std::min<int64_t>(int64_t{1} << sh, rows - row0);
         if (n_rows > 0 && !listed) {
             std::memset(det + row0 * nd, 0, sizeof(T) * static_cast<size_t>(n_rows * nd));
             std::memset(obs + row0 * no, 0, sizeof(T) * static_cast<size_t>(n_rows * no));
         }
-        for (const Chain& ch : P.chains) {
+        for (const Chain& ch : block_chains(P, sh, scratch)) {
             if (ch.p <= 0.0) continue;
             each_candidate<L>(ch, st, [&](int64_t pos, uint64_t) {
-                const int64_t j = ch.first + (pos >> 8);
+                const int64_t j = ch.first + (pos >> ch.sh);
                 if (thinned(P, ch, j, aux)) return;
                 vector_q(P, ch, j, aux, coef.data());
-                const int64_t s = pos & 255;
+                const int64_t s = pos & ch.mask;
                 if (s >= n_rows) return;
                 if (!listed) {
                     add_gens_out(P, j, coef.data(), det + (row0 + s) * nd, obs + (row0 + s) * no);
@@ -927,57 +963,99 @@ int64_t pack_at(const void* pack, int64_t k) {
 // The q = 2 entries of a plan (Plan::codes, gen_*) from `pack`.
 template <typename T>
 bool fill_q2(Plan& P, const T* pack, int64_t pack_len, const int64_t* rec_off, int64_t n_rec) {
+    (void)pack_len;
     const int64_t nd = P.nd;
     const int64_t obs_bit = 64 * P.dw;
     const uint32_t junk = static_cast<uint32_t>(64 * (P.dw + P.ow));
     if (64 * P.width >= (int64_t{1} << 27)) return false;
-    P.gen_ptr.assign(static_cast<size_t>(n_rec) + 1, 0);
-    P.rec_table.assign(static_cast<size_t>(n_rec), -1);
-    P.gen_b.reserve(static_cast<size_t>(pack_len / 2 + 1));
-    P.gen_g.reserve(static_cast<size_t>(pack_len / 2 + 1));
-    // The general entries of every record (also those of slotted chains, which the slots copy).
-    for (int64_t j = 0; j < n_rec; ++j) {
-        const int64_t off = rec_off[j];
-        const int64_t head = static_cast<int64_t>(pack[off]);
-        int64_t ng = head;
+    const int64_t n_tab = static_cast<int64_t>(P.tab_info.size() / 5);
+    if (n_tab) P.rec_table.assign(static_cast<size_t>(n_rec), -1);
+    // The entries of each record with an odd coefficient (the others change nothing at q = 2).
+    std::vector<int32_t> count(static_cast<size_t>(n_rec));
+    auto generators = [&](int64_t j, int64_t& ng) {
+        const int64_t head = static_cast<int64_t>(pack[rec_off[j]]);
+        ng = head;
         if (head < 0) {
             const int64_t tb = -head - 1;
-            if (tb >= static_cast<int64_t>(P.tab_info.size() / 5)) return false;
+            if (tb >= n_tab) return false;
             P.rec_table[static_cast<size_t>(j)] = static_cast<int32_t>(tb);
             ng = P.tab_info[5 * tb + 3];
         }
-        int64_t p = off + 1;
-        for (int64_t g = 0; g < ng; ++g) {
-            const int64_t size = static_cast<int64_t>(pack[p++]);
-            for (int64_t e = 0; e < size; ++e, p += 2) {
-                if (!(static_cast<int64_t>(pack[p + 1]) & 1)) continue;
-                const int64_t t = static_cast<int64_t>(pack[p]);
-                const int64_t b = t < nd ? t : obs_bit + t - nd;
-                P.gen_b.push_back(static_cast<uint32_t>(b));
-                P.gen_g.push_back(static_cast<uint32_t>(g));
-            }
-        }
-        P.gen_ptr[static_cast<size_t>(j) + 1] = static_cast<int64_t>(P.gen_b.size());
-        P.max_rank = std::max<int64_t>(P.max_rank, ng);
-    }
-    // Slots: LINE chains (codes are bits) and BITS chains (bit << 5 | generator) of at most kMaxSlots entries.
+        return true;
+    };
+    bool general = false;
     for (Chain& c : P.chains) {
-        c.slots = 0;
-        if (c.kind != kLine && c.kind != kBits) continue;
         int64_t most = 1;
-        for (int64_t j = c.first; j < c.first + c.n; ++j) most = std::max(most, P.gen_ptr[j + 1] - P.gen_ptr[j]);
-        if (most > kMaxSlots) continue;
+        for (int64_t j = c.first; j < c.first + c.n; ++j) {
+            int64_t ng;
+            if (!generators(j, ng)) return false;
+            int64_t p = rec_off[j] + 1, n = 0;
+            for (int64_t g = 0; g < ng; ++g) {
+                const int64_t size = static_cast<int64_t>(pack[p++]);
+                for (int64_t e = 0; e < size; ++e, p += 2) n += static_cast<int64_t>(pack[p + 1]) & 1;
+            }
+            count[static_cast<size_t>(j)] = static_cast<int32_t>(n);
+            most = std::max(most, n);
+            P.max_rank = std::max<int64_t>(P.max_rank, ng);
+        }
+        // Slots: LINE chains (codes are bits) and BITS chains (bit << 5 | generator) of at most
+        // kMaxSlots entries per record, the rest of a record's slots holding the spare word's bit.
+        c.slots = 0;
+        if ((c.kind != kLine && c.kind != kBits) || most > kMaxSlots) {
+            general = true;
+            continue;
+        }
         int k = static_cast<int>(most);
         if (c.kind == kBits && k < 2) k = 2;
         if (k == 5) k = 6;
         if (k == 7) k = 8;
         c.slots = k;
         c.code_off = static_cast<int64_t>(P.codes.size());
+        P.codes.resize(P.codes.size() + static_cast<size_t>(c.n * k), c.kind == kLine ? junk : junk << 5);
+        uint32_t* w = P.codes.data() + c.code_off;
+        for (int64_t j = c.first; j < c.first + c.n; ++j, w += k) {
+            const int64_t head = static_cast<int64_t>(pack[rec_off[j]]);
+            const int64_t ng = head < 0 ? P.tab_info[5 * (-head - 1) + 3] : head;
+            int64_t p = rec_off[j] + 1;
+            int e_out = 0;
+            for (int64_t g = 0; g < ng; ++g) {
+                const int64_t size = static_cast<int64_t>(pack[p++]);
+                for (int64_t e = 0; e < size; ++e, p += 2) {
+                    if (!(static_cast<int64_t>(pack[p + 1]) & 1)) continue;
+                    const int64_t t = static_cast<int64_t>(pack[p]);
+                    const auto b = static_cast<uint32_t>(t < nd ? t : obs_bit + t - nd);
+                    w[e_out++] = c.kind == kLine ? b : (b << 5) | static_cast<uint32_t>(g);
+                }
+            }
+        }
+    }
+    if (!general) return true;
+    // The general entries of the records of the other chains: for record j, gen_b[k] (the bit of
+    // the row) and gen_g[k] (the generator) for k in gen_ptr[j] .. gen_ptr[j + 1].
+    P.gen_ptr.assign(static_cast<size_t>(n_rec) + 1, 0);
+    for (const Chain& c : P.chains)
+        if (c.slots == 0)
+            for (int64_t j = c.first; j < c.first + c.n; ++j) P.gen_ptr[static_cast<size_t>(j) + 1] = count[static_cast<size_t>(j)];
+    for (int64_t j = 0; j < n_rec; ++j) P.gen_ptr[static_cast<size_t>(j) + 1] += P.gen_ptr[static_cast<size_t>(j)];
+    P.gen_b.resize(static_cast<size_t>(P.gen_ptr[static_cast<size_t>(n_rec)]));
+    P.gen_g.resize(P.gen_b.size());
+    for (const Chain& c : P.chains) {
+        if (c.slots != 0) continue;
         for (int64_t j = c.first; j < c.first + c.n; ++j) {
-            int e = 0;
-            for (int64_t x = P.gen_ptr[j]; x < P.gen_ptr[j + 1]; ++x, ++e)
-                P.codes.push_back(c.kind == kLine ? P.gen_b[x] : (P.gen_b[x] << 5) | P.gen_g[x]);
-            for (; e < k; ++e) P.codes.push_back(c.kind == kLine ? junk : junk << 5);
+            const int64_t head = static_cast<int64_t>(pack[rec_off[j]]);
+            const int64_t ng = head < 0 ? P.tab_info[5 * (-head - 1) + 3] : head;
+            int64_t p = rec_off[j] + 1;
+            auto k = static_cast<size_t>(P.gen_ptr[static_cast<size_t>(j)]);
+            for (int64_t g = 0; g < ng; ++g) {
+                const int64_t size = static_cast<int64_t>(pack[p++]);
+                for (int64_t e = 0; e < size; ++e, p += 2) {
+                    if (!(static_cast<int64_t>(pack[p + 1]) & 1)) continue;
+                    const int64_t t = static_cast<int64_t>(pack[p]);
+                    P.gen_b[k] = static_cast<uint32_t>(t < nd ? t : obs_bit + t - nd);
+                    P.gen_g[k] = static_cast<uint32_t>(g);
+                    ++k;
+                }
+            }
         }
     }
     return true;
@@ -1041,8 +1119,10 @@ std::unique_ptr<ChainWalkPlan> make_plan(int64_t q, int64_t nd, int64_t no, size
     P.tab_keep.assign(tab_keep, tab_keep + n_keep);
     P.tab_alias.assign(tab_alias, tab_alias + n_alias);
     P.tab_coef.assign(tab_coef, tab_coef + n_coef);
-    P.thr.resize(static_cast<size_t>(n_rec));
-    for (int64_t j = 0; j < n_rec; ++j) P.thr[static_cast<size_t>(j)] = static_cast<uint64_t>(rec_thr[j]);
+    bool any_binned = false;
+    for (size_t k = 0; k < n_chains; ++k) any_binned |= ch_binned[k] != 0;
+    // The thresholds, read by binned chains alone.
+    if (any_binned) P.thr.assign(rec_thr, rec_thr + n_rec);
     P.chains.reserve(n_chains);
     for (size_t k = 0; k < n_chains; ++k) {
         Chain c;
@@ -1122,11 +1202,12 @@ bool c_contiguous(const AnyRows& a) {
 // exist), from the states states[c]: bit-packed uint8 rows at q = 2 with `packed`, one value per
 // entry otherwise. False, with nothing written, for outputs it does not take (not C-contiguous,
 // not of an integer dtype, or rows that do not fit the model).
-bool chain_walk(const ChainWalkPlan& plan, int64_t c_lo, int64_t c_hi, CU64_2 states, AnyRows det, AnyRows obs,
-                bool packed, const std::string& isa) {
+bool chain_walk(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo, int64_t c_hi, CU64_2 states, AnyRows det,
+                AnyRows obs, bool packed, const std::string& isa) {
     const Plan& P = plan.p;
     if (!g_tables_set.load(std::memory_order_acquire)) return false;
     if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<size_t>(c_hi) > states.shape(0)) return false;
+    if (b0 < 0 || b0 > (int64_t{1} << 52)) return false;
     if (det.shape(0) != obs.shape(0) || !c_contiguous(det) || !c_contiguous(obs)) return false;
     if (!(det.dtype() == obs.dtype()) || !int_dtype(det.dtype())) return false;
     if (packed) {
@@ -1138,6 +1219,7 @@ bool chain_walk(const ChainWalkPlan& plan, int64_t c_lo, int64_t c_hi, CU64_2 st
     }
     const int64_t rows = static_cast<int64_t>(det.shape(0));
     Out o;
+    o.b0 = b0;
     o.det = static_cast<uint8_t*>(det.data());
     o.obs = static_cast<uint8_t*>(obs.data());
     o.dt = det.dtype();
@@ -1238,8 +1320,9 @@ int64_t threshold_of(double p, double pmax) {
 
 bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* always_off, size_t n_always,
                   const int64_t* order, const void* pack, bool int32_pack, size_t pack_len,
-                  const std::function<double(double)>& log_keep, ChainArrays& out) {
+                  const std::function<double(double)>& log_keep, ChainArrays& out, bool full) {
     const size_t n = n_live + n_always;
+    auto offset = [&](size_t i) { return i < n_live ? info[2 * i] : always_off[i - n_live]; };
     // The groups of one (rank, p), which fix the kind: each record's group, found by a hash of the
     // key, looked up only where the key changes from the record before.
     struct Group {
@@ -1249,20 +1332,18 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
     };
     std::vector<Group> groups;
     std::vector<int32_t> group_of(n);
-    std::vector<int64_t> off(n);
     // An open-addressing table of the groups by key (size a power of 2, kept at most half full).
     std::vector<int32_t> table(64, -1);
     std::vector<std::pair<int64_t, double>> factors;  // (rank, keep factor)
     int64_t last_rank = -1, last_pbits = 0;
     int32_t last = -1;
     for (size_t i = 0; i < n; ++i) {
-        const int64_t o = i < n_live ? info[2 * i] : always_off[i - n_live];
+        const int64_t o = offset(i);
         if (o < 0 || static_cast<size_t>(o) >= pack_len) return false;
         const int64_t head = int32_pack ? static_cast<const int32_t*>(pack)[o] : static_cast<const int64_t*>(pack)[o];
         if (head < 1) return false;  // tables (and empty blocks) are not taken
         const double pe = i < n_live ? std::bit_cast<double>(info[2 * i + 1]) : 1.0;
         const int64_t pbits = std::bit_cast<int64_t>(pe);
-        off[i] = o;
         if (head != last_rank || pbits != last_pbits) {
             const uint64_t hash = (static_cast<uint64_t>(pbits) ^ (static_cast<uint64_t>(head) << 52)) * 0x9E3779B97F4A7C15ULL;
             size_t mask = table.size() - 1, slot = static_cast<size_t>(hash >> 40) & mask;
@@ -1368,47 +1449,49 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
         if (!groups[g].exact) thr[g] = threshold_of(groups[g].prime, ch_pmax[static_cast<size_t>(groups[g].chain)]);
     // The records of each chain by mechanism: the records taken in mechanism order, each put at
     // the next place of its chain.
-    std::vector<int64_t> by_mech;
-    bool sorted = true;
-    for (size_t i = 1; i < n && sorted; ++i) sorted = order[i - 1] < order[i];
-    if (!sorted) {
-        int64_t lo = 0, hi = -1;
-        for (size_t i = 0; i < n; ++i) {
-            lo = i ? std::min(lo, order[i]) : order[i];
-            hi = i ? std::max(hi, order[i]) : order[i];
-        }
-        if (hi - lo + 1 <= static_cast<int64_t>(4 * n + 64)) {
-            std::vector<int64_t> at(static_cast<size_t>(hi - lo + 1), -1);
-            bool distinct = true;
-            for (size_t i = 0; i < n && distinct; ++i) {
-                int64_t& slot = at[static_cast<size_t>(order[i] - lo)];
-                distinct = slot < 0;
-                slot = static_cast<int64_t>(i);
-            }
-            if (distinct) {
-                by_mech.reserve(n);
-                for (const int64_t i : at)
-                    if (i >= 0) by_mech.push_back(i);
-            }
-        }
-        if (by_mech.size() != n) {
-            by_mech.resize(n);
-            for (size_t i = 0; i < n; ++i) by_mech[i] = static_cast<int64_t>(i);
-            std::stable_sort(by_mech.begin(), by_mech.end(), [&](int64_t a, int64_t b) { return order[a] < order[b]; });
-        }
-    }
+    bool any_binned = false;
+    for (const Group& g : groups) any_binned |= !g.exact;
     out.rec_off.resize(n);
-    out.rec_mech.resize(n);
-    out.rec_thr.resize(n);
+    if (full) out.rec_mech.resize(n);
+    if (full || any_binned) out.rec_thr.resize(n);
     std::vector<int64_t> place(out.ch_first);
-    for (size_t k = 0; k < n; ++k) {
-        const size_t i = sorted ? k : static_cast<size_t>(by_mech[k]);
+    auto put = [&](size_t i) {
         const auto g = static_cast<size_t>(group_of[i]);
         const auto at = static_cast<size_t>(place[static_cast<size_t>(groups[g].chain)]++);
-        out.rec_off[at] = off[i];
-        out.rec_mech[at] = order[i];
-        out.rec_thr[at] = thr[g];
+        out.rec_off[at] = offset(i);
+        if (full) out.rec_mech[at] = order[i];
+        if (full || any_binned) out.rec_thr[at] = thr[g];
+    };
+    bool sorted = true;
+    for (size_t i = 1; i < n && sorted; ++i) sorted = order[i - 1] < order[i];
+    if (sorted) {
+        for (size_t i = 0; i < n; ++i) put(i);
+        return true;
     }
+    int64_t lo = order[0], hi = order[0];
+    for (size_t i = 1; i < n; ++i) {
+        lo = std::min(lo, order[i]);
+        hi = std::max(hi, order[i]);
+    }
+    if (hi - lo + 1 <= static_cast<int64_t>(4 * n + 64) && n < (size_t{1} << 31)) {
+        std::vector<int32_t> at(static_cast<size_t>(hi - lo + 1), -1);
+        bool distinct = true;
+        for (size_t i = 0; i < n && distinct; ++i) {
+            int32_t& slot = at[static_cast<size_t>(order[i] - lo)];
+            distinct = slot < 0;
+            slot = static_cast<int32_t>(i);
+        }
+        if (distinct) {
+            for (const int32_t i : at)
+                if (i >= 0) put(static_cast<size_t>(i));
+            return true;
+        }
+        std::copy(out.ch_first.begin(), out.ch_first.end(), place.begin());
+    }
+    std::vector<int64_t> by_mech(n);
+    for (size_t i = 0; i < n; ++i) by_mech[i] = static_cast<int64_t>(i);
+    std::stable_sort(by_mech.begin(), by_mech.end(), [&](int64_t a, int64_t b) { return order[a] < order[b]; });
+    for (const int64_t i : by_mech) put(static_cast<size_t>(i));
     return true;
 }
 
@@ -1436,6 +1519,6 @@ void register_dem_chain(nb::module_& m) {
           "ch_binned"_a.noconvert(), "rec_off"_a.noconvert(), "rec_thr"_a.noconvert(), "pack"_a.noconvert(),
           "tab_info"_a.noconvert(), "tab_keep"_a.noconvert(), "tab_alias"_a.noconvert(), "tab_coef"_a.noconvert(),
           "nprime"_a);
-    m.def("chain_walk", &chain_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "states"_a.noconvert(), "det"_a.noconvert(),
+    m.def("chain_walk", &chain_walk, "plan"_a, "b0"_a, "c_lo"_a, "c_hi"_a, "states"_a.noconvert(), "det"_a.noconvert(),
           "obs"_a.noconvert(), "packed"_a, "isa"_a);
 }
