@@ -1438,129 +1438,6 @@ def _store_ir(circuit, num_qudits: int, dimension):
     return None if result is None else (*result, operations)
 
 
-# pauli_probs samplers by (q, table content), kept between frame builds: a circuit's tables are
-# checked and turned into their sampling form once per content, as a build does within itself.
-_TABLE_SAMPLERS = {}
-_TABLE_SAMPLERS_LIMIT = 4096
-
-
-def _content_table_sampler(table, dimension, num_qudits: int):
-    """pauli_table_sampler of a gate's table (checked again, as the Python build does), by content."""
-    key = None
-    if type(table) is dict:
-        values = table.values()
-        if 0 not in values:
-            # Keys and values with their types, compared by ==: a value of 0 (whose sign repr
-            # would tell apart) takes _table_content instead.
-            try:
-                key = (type(dimension), dimension, num_qudits, tuple(map(type, table)), tuple(map(type, values)),
-                       tuple(table.items()))
-                hash(key)
-            except Exception:
-                key = None
-    if key is None:
-        content = _table_content(table, num_qudits)
-        key = None if content is None else (type(dimension), dimension, content)
-    if key is not None:
-        sampler = _TABLE_SAMPLERS.get(key)
-        if sampler is not None:
-            return sampler
-    name = "N1" if num_qudits == 1 else "N2"
-    sampler = pauli_table_sampler(table, dimension, num_qudits, f"{name} pauli_probs")
-    if key is not None:
-        if len(_TABLE_SAMPLERS) >= _TABLE_SAMPLERS_LIMIT:
-            _TABLE_SAMPLERS.clear()
-        _TABLE_SAMPLERS[key] = sampler
-    return sampler
-
-
-def _table_proxies(arrays, dimension):
-    """
-    For the frame's store builds (see _store_build_ir): the store's block params with the dict of
-    each N1 or N2 block with pauli_probs replaced by one that store_ir reads as the same noise row
-    but for its kind (an N1 "f" or an N2 with prob = the table's total, so the same mode and
-    log(1 - p)), and for each such block (first noise row, rows, sampler), for _patch_tables.
-    None where no block has a table, or a table is refused (the Python build then raises).
-    """
-    ends, gate_ids, params = arrays[0], arrays[1], arrays[3]
-    noisy = (gate_ids == 17) | (gate_ids == 18)
-    proxies, found = None, []
-    for b in np.flatnonzero(noisy).tolist():
-        block_params = params[b]
-        if type(block_params) is not dict:
-            continue
-        table = block_params.get("pauli_probs")
-        if table is None:
-            continue
-        num_table_qudits = 1 if gate_ids[b] == 17 else 2
-        try:
-            sampler = _content_table_sampler(table, dimension, num_table_qudits)
-        except Exception:
-            return None
-        total = float(sampler.total)
-        if proxies is None:
-            proxies = list(params)
-        proxies[b] = {"noise_channel": "f", "prob": total} if num_table_qudits == 1 else {"prob": total}
-        found.append((b, sampler))
-    if proxies is None:
-        return None
-    sizes = np.diff(ends, prepend=0) * noisy
-    starts = np.cumsum(sizes) - sizes
-    return proxies, [(int(starts[b]), int(sizes[b]), sampler) for b, sampler in found]
-
-
-def _patch_tables(noise_model, rows) -> None:
-    """The table rows of _table_proxies into a NoiseModel that store_ir's rows made, as the Python
-    build makes them (tables of equal content share one copy)."""
-    kind = np.array(noise_model.kind, dtype=np.int64)
-    table_offset = np.array(noise_model.table_offset, dtype=np.int64)
-    table_size = np.array(noise_model.table_size, dtype=np.int64)
-    offsets, cdf_parts, exponent_parts, entries = {}, [], [], 0
-    for start, count, sampler in rows:
-        content = (sampler.num_qudits, sampler.key)
-        offset = offsets.get(content)
-        if offset is None:
-            offset = offsets[content] = entries
-            exponents = np.zeros((len(sampler), 4), dtype=np.int64)
-            exponents[:, :sampler.exponents.shape[1]] = sampler.exponents
-            cdf_parts.append(sampler.conditional)
-            exponent_parts.append(exponents)
-            entries += len(sampler)
-        kind[start:start + count] = _NOISE_PAULI_CLASS if sampler.uniform else _NOISE_PAULI_TABLE
-        table_offset[start:start + count] = offset
-        table_size[start:start + count] = len(sampler)
-    noise_model.kind = kind
-    noise_model.table_offset = table_offset
-    noise_model.table_size = table_size
-    noise_model.table_cdf = np.concatenate(cdf_parts) if cdf_parts else np.zeros(0, dtype=np.float64)
-    noise_model.table_exponents = (np.concatenate(exponent_parts) if exponent_parts
-                                   else np.zeros((0, 4), dtype=np.int64))
-
-
-def _store_ir_tables(circuit, num_qudits: int, dimension):
-    """_store_ir for the frame's builds, with pauli_probs gates (see _table_proxies): (fast, the
-    table rows or None), or None."""
-    from ._backend import _native, compile_operations, is_store
-    native = _native()
-    if native is None:
-        return None
-    operations = compile_operations(circuit)
-    if not is_store(operations):
-        return None
-    arrays = operations.block_arrays()
-    if arrays is None or type(dimension) is not int or type(num_qudits) is not int:
-        return None
-    ends, gate_ids, kinds, params, _, qudits, targets, _ = arrays
-    proxied = _table_proxies(arrays, dimension)
-    if proxied is not None:
-        params = proxied[0]
-    result = native.store_ir(ends, gate_ids, kinds, params, qudits, targets, num_qudits, dimension,
-                             _event_probability_mode)
-    if result is None:
-        return None
-    return (*result, operations), (None if proxied is None else proxied[1])
-
-
 def _add_detector_entry(instruction, seen_measurements: int, num_detectors: int, num_observables: int,
                         record_templates: dict, compiled_detectors: dict, dimension: int, detector_data: list,
                         detector_list: list) -> None:
@@ -1684,7 +1561,7 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
 
 
 def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra_shots: int, fast=None,
-                    frame=None, ir=True, lazy_entries=False, table_rows=None):
+                    frame=None, ir=True, lazy_entries=False):
     """
     Program._build_ir of one circuit held as a store, with lazy noise or without noise gates (the
     DEM's circuit without its noise gates): sdim._native builds the IR and the noise rows from the
@@ -1694,17 +1571,10 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     _DetectorProgram there too (see _store_detectors), which the detector data keeps for it.  With
     ir false, the IR array (the first item) is None: for a caller that does not read it.  With
     lazy_entries, the entries of the detector data of a native batch are made when first read (see
-    _DetectorEntries): for a caller that may not read them.  With lazy noise, the pauli_probs
-    gates' rows come from _table_proxies (`table_rows` for a given `fast`).
+    _DetectorEntries): for a caller that may not read them.
     """
     if fast is None:
-        if lazy_noise:
-            made = _store_ir_tables(circuit, num_qudits, dimension)
-            if made is None:
-                return None
-            fast, table_rows = made
-        else:
-            fast = _store_ir(circuit, num_qudits, dimension)
+        fast = _store_ir(circuit, num_qudits, dimension)
         if fast is None:
             return None
     if not lazy_noise and fast[1].shape[0]:
@@ -1751,8 +1621,6 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
         table_cdf=table_cdf,
         table_exponents=table_exponents,
     )
-    if table_rows:
-        _patch_tables(noise_model, table_rows)
     return ir_array, None, detection_info, noise_model
 
 
@@ -5757,15 +5625,10 @@ class Program:
         if (arrays is None or count < runner._MIN_WORK or count < runner._MIN_PER_SHOT
                 or count * runner._QUDITS_SQUARED_PER_OPERATION < n ** 2):
             return None
-        # pauli_probs gates go to sdim._native as the gates of their firing probability (see
-        # _table_proxies), and their rows are put back after.
-        proxied = _table_proxies(arrays, circuit.dimension) if type(circuit.dimension) is int else None
-        params = arrays[3] if proxied is None else proxied[0]
-        table_rows = None if proxied is None else proxied[1]
         if _NATIVE_FUSED_PREP:
             # The checks, the runner program, the IR and the frame plan below, in one call.
             prep = native.frame_reference_prep(
-                arrays[0], arrays[1], arrays[2], params, arrays[5], arrays[6], n, d, circuit.dimension,
+                arrays[0], arrays[1], arrays[2], arrays[3], arrays[5], arrays[6], n, d, circuit.dimension,
                 _event_probability_mode, _NON_CLIFFORD_TABLE, runner._ONE_QUDIT_TABLE, runner._TWO_QUDIT_TABLE,
                 runner._ANNOTATION_TABLE, runner._PAULI_TABLE, runner._PAULI_A_TABLE, runner._PAULI_B_TABLE,
                 runner._SKIP, runner._MEASURE, runner._MEASURE_X, runner._RESET, _FRAME_GATE_TABLE,
@@ -5786,10 +5649,9 @@ class Program:
             codes = program[:, 0]
             if (codes < 0).any():
                 return None
-            made = _store_ir_tables(circuit, n, circuit.dimension)
-            if made is None:
+            fast = _store_ir(circuit, n, circuit.dimension)
+            if fast is None:
                 return None
-            fast, table_rows = made
             rows = fast[0]
             measuring = np.flatnonzero((codes == runner._MEASURE) | (codes == runner._MEASURE_X)
                                        | (codes == runner._RESET))
@@ -5850,15 +5712,13 @@ class Program:
         # Nor are the detector entries made until read: no frame call reads them (_DetectorProgram
         # takes the linear rows or the groups).
         ir_array, _, detector_info, noise_model = _store_build_ir(circuit, n, circuit.dimension, True, shots, fast,
-                                                                  frame, ir=False, lazy_entries=True,
-                                                                  table_rows=table_rows)
+                                                                  frame, ir=False, lazy_entries=True)
         plan = _FramePlan(int(d), int(n), int(shots), gate_ids, *out)
         if z_used is not None:
             # _FrameStream's block size, from what sdim._native saw of zf and z_live0.
             plan.__dict__["_block_size"] = _frame_block_size(plan.n_qudits, z_used)
         # _FrameStream's noise arrays, which _make_noise makes the same: store_ir's noise rows are
-        # one per noise gate of the plan, of kinds 0 to 3, and the tables of _patch_tables are those
-        # of checked samplers, so its checks pass.
+        # one per noise gate of the plan, of kinds 0 to 3 and without tables, so its checks pass.
         noise = (noise_model.kind, noise_model.mode, noise_model.log_q, noise_model.cdf_offset,
                  noise_model.cdf_data, 0, noise_model.table_offset, noise_model.table_size,
                  noise_model.table_cdf, noise_model.table_exponents, {})
