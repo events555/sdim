@@ -102,20 +102,37 @@ jobs:
           { echo "### source install ${{ matrix.os }}"; cat times.md; } >> "$GITHUB_STEP_SUMMARY"
 
   # The sdist and the pure-Python wheel (SDIM_NO_NATIVE=1), which pip takes on a platform that
-  # has no binary wheel.
+  # has no binary wheel. The wheel is built from the sdist, and both files are installed and
+  # tested here as they are uploaded, not the checkout.
   pure:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      TESTS: tests/test_native.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: python -m pip install build twine
-      - run: python -m build --sdist
-      - run: SDIM_NO_NATIVE=1 python -m build --wheel
+      - run: python -m pip install build twine pytest
+      # The sdist, then the wheel from it. SDIM_NO_NATIVE=1 changes only the wheel.
+      - run: SDIM_NO_NATIVE=1 python -m build
       - run: twine check --strict dist/*
       - run: test -f dist/sdim-*-py3-none-any.whl
+      # -P and --import-mode=append import the installed sdim, not the checkout.
+      - name: Test the pure-Python wheel
+        run: |
+          python -m pip install dist/sdim-*-py3-none-any.whl
+          python -P -c "import sdim, sdim._backend as b; print(b.report()); assert 'site-packages' in sdim.__file__, sdim.__file__; assert b.backend() == 'numba'"
+          python -P -m pytest -q -p no:cacheprovider --import-mode=append $TESTS
+          python -m pip uninstall -y sdim
+      - name: Test the sdist, built with the runner's compiler
+        env:
+          SDIM_REQUIRE_NATIVE: "1"
+        run: |
+          python -m pip install dist/sdim-*.tar.gz
+          python -P -c "import sdim, sdim._backend as b; print(b.report()); assert 'site-packages' in sdim.__file__, sdim.__file__; assert b.backend() == 'native'"
+          python -P -m pytest -q -p no:cacheprovider --import-mode=append $TESTS
       - uses: actions/upload-artifact@v4
         with:
           name: dist-pure

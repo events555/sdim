@@ -60,3 +60,26 @@ def test_numba_deprecations_are_errors(category):
     category = getattr(numba.core.errors, category)
     with pytest.raises(category):
         warnings.warn_explicit("deprecated", category, numba.core.errors.__file__, 1)
+
+
+def _workflow_jobs(name):
+    """The text of each job of .github/workflows/<name>, by job id."""
+    with open(os.path.join(REPO, ".github", "workflows", name), encoding="utf-8") as f:
+        body = f.read().split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([\w-]+):\n", body, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def test_every_uploaded_distribution_is_installed_and_tested_before_its_upload():
+    """publish.yml uploads every dist-* artifact of wheels.yml. cibuildwheel tests the binary
+    wheels. The job that uploads the sdist and the pure-Python wheel must install each of those
+    files, not the checkout, and run the tests on it before the upload."""
+    jobs = _workflow_jobs("wheels.yml")
+    assert {name for name, text in jobs.items() if "name: dist-" in text} == {"binary", "pure"}
+    assert "pypa/cibuildwheel@" in jobs["binary"]
+    pure = jobs["pure"]
+    upload = pure.index("actions/upload-artifact@")
+    installs = [pure.find("pip install " + f) for f in ("dist/sdim-*-py3-none-any.whl", "dist/sdim-*.tar.gz")]
+    assert all(0 <= i < upload for i in installs), installs
+    for start, end in zip(sorted(installs), sorted(installs)[1:] + [upload]):
+        assert "-m pytest" in pure[start:end]
