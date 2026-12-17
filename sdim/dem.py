@@ -1755,21 +1755,21 @@ class DetectorErrorModel:
         """
         Samples detector and observable values.
 
-        Mechanisms are grouped into bins of similar probability. Within a bin
-        the sampler jumps straight to the next candidate firing with a
-        geometric skip, and a mechanism whose probability is below the bin's
-        maximum keeps each candidate with probability pi / pi_max. Each shot
-        only visits the bins that have a candidate in it (found in a bitmap
-        of the bins), so the cost grows with the number of firings plus one
-        skip per bin per block of shots, not with shots * len(mechanisms) or
-        shots * (number of bins).
+        The mechanisms are grouped into chains of one kind, number of
+        generators and probability (or a narrow class of probabilities), and
+        the sampler walks each chain with geometric skips from one firing to
+        the next, over all the chain's mechanisms and the shots of a block
+        at once (see `sdim.dem_chain`). So the cost grows with the number of
+        firings plus one draw per chain per block, not with
+        shots * len(mechanisms).
 
-        Shots are split into fixed blocks of 256, and large jobs spread the
-        blocks over several threads (numba's thread count, see
-        `_thread_count`). Each block draws from its own xoshiro256**
-        generator, started from a state that depends on `seed` and the
-        block's index alone (see `_BlockStream`), so a given seed gives the
-        same samples whatever the number of threads.
+        Shots come in blocks: the first 256 shots in blocks of 1, 1, 2, 4,
+        ..., 128 shots, then blocks of 256, and large jobs spread the blocks
+        over several threads (numba's thread count, see `_thread_count`).
+        Each block draws from its own xoshiro256** generators, started from
+        a state that depends on `seed` and the block's index alone (see
+        `_BlockStream`), so a given seed gives the same samples whatever the
+        number of threads.
 
         Targets and coefficients must be integers (Python or NumPy). Every
         target must be a detector or observable of the model, and
@@ -1806,10 +1806,8 @@ class DetectorErrorModel:
         stim's `bit_packed=True` does, with the values of the call without
         it (see `CompiledDemSampler.sample`).
 
-        `fast` draws with the fast walk of `sdim.dem_fast` instead: the same
-        law from another random stream, so other rows than the default
-        under the same seed, several times faster on large models (see
-        `compile_sampler`).
+        `fast` is kept for code written for the earlier samplers: fast=True
+        and fast=False draw the same rows for a seed.
 
         Args:
             shots (int): Number of samples. With `postselect`, the number
@@ -1830,8 +1828,8 @@ class DetectorErrorModel:
                 first) of byte c // 8 and the bits past the last column 0.
                 For models at q = 2 only. dtype is still checked but not
                 used. Defaults to False.
-            fast (bool, optional): Whether to draw with the fast walk.
-                Defaults to False.
+            fast (bool, optional): Accepted for compatibility; the rows are
+                the same either way. Defaults to False.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape
@@ -2016,13 +2014,9 @@ class DetectorErrorModel:
         its own packed copy of the model, so later changes to the model do
         not reach it.
 
-        With `fast`, the sampler draws with the fast walk of
-        `sdim.dem_fast`: the same law, another random stream, so other rows
-        than the default under the same seed. It visits each block of 256
-        shots mechanism by mechanism, which keeps the rows of the block in
-        cache, and is several times faster on large models. Such a sampler
-        draws dense or bit-packed rows (`sample`, `iter_sample`, with or
-        without `postselect`) and nothing else.
+        `fast` is kept for code written for the earlier samplers: a sampler
+        compiled with fast=True draws the same rows as one compiled with
+        fast=False under the same seed, and offers every call.
 
         Args:
             seed (int, sequence of ints or np.random.SeedSequence, optional):
@@ -2030,8 +2024,8 @@ class DetectorErrorModel:
                 is used if None.
             dtype (optional): Integer dtype of the arrays the sampler
                 returns, or "auto", as for `sample`. Defaults to np.int64.
-            fast (bool, optional): Whether to draw with the fast walk.
-                Defaults to False.
+            fast (bool, optional): Accepted for compatibility; the rows are
+                the same either way. Defaults to False.
 
         Returns:
             CompiledDemSampler: The sampler.
@@ -2941,8 +2935,10 @@ class CompiledDemSampler:
     draws. The arrays are a copy: later changes to the model do not reach
     the sampler.
 
-    The shots come in blocks of 256, block c drawn from a xoshiro256**
-    state that depends on the seed and c alone (see `_BlockStream`), so
+    The shots come in blocks (the first 256 shots in blocks of 1, 1, 2, 4,
+    ..., 128 shots, then blocks of 256; see `sdim.dem_chain`), block c
+    drawn from a xoshiro256** state that depends on the seed and c alone
+    (see `_BlockStream`), so
     consecutive calls continue one stream: their rows, put together, are
     the rows of `DetectorErrorModel.sample(total, seed)`, however the shots
     are split between the calls and whatever the number of threads. No two
@@ -2958,10 +2954,8 @@ class CompiledDemSampler:
 
     A call that ends inside a block draws the whole block and keeps the
     rows it does not return for the next call, so between calls a sampler
-    holds up to one block: 256 rows of the model's detectors and
-    observables. A `sample` call that ends within the first 32 rows of a
-    new block draws only those rows, and the next call that needs the
-    block draws it whole again (the same rows). Calls from several threads take turns. A sampler cannot
+    holds up to one block: at most 256 rows of the model's detectors and
+    observables. Calls from several threads take turns. A sampler cannot
     be copied or pickled (copy.copy, copy.deepcopy and pickle raise
     TypeError), since a copy would return the same rows as the original.
     To sample in several threads or processes at once, compile one sampler
@@ -3198,8 +3192,8 @@ class CompiledDemSampler:
         shot's k fired mechanisms by index (k log k), whatever the
         dimension and the number of detectors. A call without
         `return_fired` pays nothing for them. When a call without it
-        ended inside a block of 256 shots and the next call asks for the
-        lists, that one block is drawn a second time to get them.
+        ended inside a block and the next call asks for the lists, that
+        one block is drawn a second time to get them.
 
         With `postselect` the call keeps only the shots in which every
         detector of the mask is 0 and also returns how many it discarded.

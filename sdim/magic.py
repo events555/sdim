@@ -3963,8 +3963,9 @@ class MagicSampler:
        all mod q. A shot without terms is the plain shift F. Chain entries that reach no axis
        with a non-empty row img are dropped when the sampler is compiled.
 
-    Seeding and threads are those of `sdim.dem.CompiledDemSampler`: shots come in blocks of 256,
-    block c drawn from a xoshiro256** state that depends on the seed and c alone, made by
+    Seeding and threads are those of `sdim.dem.CompiledDemSampler`: shots come in blocks (the
+    first 256 shots in blocks of 1, 1, 2, ..., 128 shots, then blocks of 256; see
+    `sdim.dem_chain`), block c drawn from a xoshiro256** state that depends on the seed and c alone, made by
     SplitMix64 from the seed's SeedSequence. Consecutive calls continue one stream, a call that
     ends inside a block keeps the rest of the block for the next call, and the rows do not depend
     on the number of threads or on how the shots are split between calls. On a model in which no
@@ -3975,7 +3976,7 @@ class MagicSampler:
 
     Cost. Compiling is linear in the rows, entries and mechanisms of the model and in the
     entries of img and kappa, plus the entries of the rows kappa' that it writes. A shot costs
-    the walk of `sdim.dem` (the firings, plus one skip per bin per block), the entries of the
+    the walk of `sdim.dem_chain` (the firings, plus one draw per chain per block), the entries of the
     fired generators, a sort of the chain positions they touch, and for each term the entries of
     its rows kappa' and img, where kappa' has at most one entry more than the per-axis row kappa_g
     of the run (section 15.4). It does not grow with the number of detectors, gates or T gates

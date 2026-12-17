@@ -1181,11 +1181,10 @@ def _native():
 
 
 @functools.cache
-def _dem_names():
-    """What the walk reads from sdim.dem, which imports this module: (_SAMPLE_PARALLEL_WORK,
-    _SAMPLE_TASKS_PER_THREAD, _run_tasks)."""
+def _dem():
+    """The module sdim.dem, which imports this one, for what the walk reads from it at each call."""
     from . import dem
-    return dem._SAMPLE_PARALLEL_WORK, dem._SAMPLE_TASKS_PER_THREAD, dem._run_tasks
+    return dem
 
 
 class ChainWalk:
@@ -1302,10 +1301,9 @@ class ChainWalk:
         n_blocks = blocks_for(first, shots)
         if n_blocks <= 1:
             return n_blocks, 1, 1, [0, n_blocks]
-        from . import dem
-        parallel_work, tasks_per_thread, _ = _dem_names()
-        n_threads = dem._thread_count() if shots * self.cost > parallel_work else 1
-        n_tasks = min(n_blocks, n_threads * tasks_per_thread) if n_threads > 1 else 1
+        dem = _dem()
+        n_threads = dem._thread_count() if shots * self.cost > dem._SAMPLE_PARALLEL_WORK else 1
+        n_tasks = min(n_blocks, n_threads * dem._SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
         return n_blocks, n_threads, n_tasks, [n_blocks * i // n_tasks for i in range(n_tasks + 1)]
 
     def draw(self, stream, first: int, det, obs, bit_packed: bool) -> int:
@@ -1322,7 +1320,7 @@ class ChainWalk:
         states = stream.states(first, n_blocks)
         nd, no = self.num_detectors, self.num_observables
         plan = self.native_plan
-        _run_tasks = _dem_names()[2]
+        _run_tasks = _dem()._run_tasks
         if plan is not None:
             native = _native()
             if native is not None:
@@ -1371,7 +1369,7 @@ class ChainWalk:
             if callable(num_coefficients):
                 num_coefficients = num_coefficients()
         from .dem import _cached_log_keep, _fired_from_counts, _fired_in_index_order
-        _run_tasks = _dem_names()[2]
+        _run_tasks = _dem()._run_tasks
         shots = det.shape[0]
         n_blocks, n_threads, n_tasks, bounds = self._tasks(first, shots)
         states = stream.states(first, n_blocks)

@@ -634,6 +634,52 @@ SDIM_CHAIN_TARGET("avx512f,avx512bw") void spread_avx512(const uint64_t* w, uint
 }
 #endif
 
+// n bytes from src to dst, with non-temporal stores to the 64-byte lines of dst that it fills
+// whole (plain copies before and after them). The caller fences (stream_fence) before the rows are
+// read on another thread.
+SDIM_CHAIN_INLINE void stream_copy_scalar(uint8_t* dst, const uint8_t* src, int64_t n) {
+#if SDIM_CHAIN_X86
+    const int64_t head = std::min<int64_t>(n, (64 - static_cast<int64_t>(reinterpret_cast<uintptr_t>(dst) & 63)) & 63);
+    std::memcpy(dst, src, static_cast<size_t>(head));
+    int64_t k = head;
+    for (; k + 16 <= n; k += 16)
+        _mm_stream_si128(reinterpret_cast<__m128i*>(dst + k), _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + k)));
+    std::memcpy(dst + k, src + k, static_cast<size_t>(n - k));
+#else
+    std::memcpy(dst, src, static_cast<size_t>(n));
+#endif
+}
+
+inline void stream_fence() {
+#if SDIM_CHAIN_X86
+    _mm_sfence();
+#endif
+}
+
+#if SDIM_CHAIN_X86
+SDIM_CHAIN_TARGET("avx2") void stream_copy_avx2(uint8_t* dst, const uint8_t* src, int64_t n) {
+    const int64_t head = std::min<int64_t>(n, (64 - static_cast<int64_t>(reinterpret_cast<uintptr_t>(dst) & 63)) & 63);
+    std::memcpy(dst, src, static_cast<size_t>(head));
+    int64_t k = head;
+    for (; k + 32 <= n; k += 32)
+        _mm256_stream_si256(reinterpret_cast<__m256i*>(dst + k),
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + k)));
+    std::memcpy(dst + k, src + k, static_cast<size_t>(n - k));
+}
+
+SDIM_CHAIN_TARGET("avx512f") void stream_copy_avx512(uint8_t* dst, const uint8_t* src, int64_t n) {
+    const int64_t head = std::min<int64_t>(n, (64 - static_cast<int64_t>(reinterpret_cast<uintptr_t>(dst) & 63)) & 63);
+    std::memcpy(dst, src, static_cast<size_t>(head));
+    int64_t k = head;
+    for (; k + 64 <= n; k += 64) _mm512_stream_si512(reinterpret_cast<__m512i*>(dst + k), _mm512_loadu_si512(src + k));
+    std::memcpy(dst + k, src + k, static_cast<size_t>(n - k));
+}
+#endif
+
+// Outputs of this many bytes or more are written with non-temporal stores: they do not fit in the
+// cache, so the stores skip reading the lines they fill.
+constexpr int64_t kStreamBytes = int64_t{1} << 25;
+
 // Rows 0 .. n_rows - 1 of a block's buffer into rows row0 onwards of the outputs.
 struct Out {
     int64_t b0 = 0;  // the stream's block of states[0]
@@ -642,6 +688,8 @@ struct Out {
     nb::dlpack::dtype dt;
     int64_t itemsize = 1;
     bool packed = false;
+    bool stream = false;  // dense uint8 rows of kStreamBytes or more: det goes through `stage`
+    uint8_t* stage = nullptr;
 };
 
 template <typename T>
@@ -682,6 +730,15 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
         return;
     }
     const int64_t isz = o.itemsize;
+    if (o.stream) {
+        for (int64_t s = 0; s < n_rows; ++s) {
+            const uint64_t* row = buf + s * W;
+            L::spread(row, o.stage + s * nd, nd);
+            L::spread(row + P.dw, o.obs + (row0 + s) * no, no);
+        }
+        L::stream_copy(o.det + row0 * nd, o.stage, n_rows * nd);
+        return;
+    }
     for (int64_t s = 0; s < n_rows; ++s) {
         const uint64_t* row = buf + s * W;
         uint8_t* drow = o.det + (row0 + s) * nd * isz;
@@ -723,6 +780,13 @@ SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, cons
     Rng aux;
     std::vector<Chain> scratch;
     const int64_t start0 = block_start(o.b0);
+    Out out = o;
+    std::vector<uint8_t> stage;
+    if (!o.packed && o.itemsize == 1 && rows * (P.nd + P.no) >= kStreamBytes) {
+        stage.resize(static_cast<size_t>(kBlock * P.nd) + 64);
+        out.stream = true;
+        out.stage = stage.data();
+    }
     for (int64_t c = c_lo; c < c_hi; ++c) {
         const uint64_t* state = states + 4 * c;
         const int sh = block_shift(o.b0 + c);
@@ -736,8 +800,9 @@ SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, cons
         }
         const int64_t row0 = block_start(o.b0 + c) - start0;
         const int64_t n_rows = std::min<int64_t>(size, rows - row0);
-        if (n_rows > 0) rows_out_q2<L>(P, buf, row0, n_rows, o);
+        if (n_rows > 0) rows_out_q2<L>(P, buf, row0, n_rows, out);
     }
+    if (out.stream) stream_fence();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -904,6 +969,9 @@ struct LScalar {
         pre_scalar(ln, sk, from, inv, total, dmax);
     }
     static SDIM_CHAIN_INLINE void spread(const uint64_t* w, uint8_t* out, int64_t n) { spread_scalar(w, out, n); }
+    static SDIM_CHAIN_INLINE void stream_copy(uint8_t* dst, const uint8_t* src, int64_t n) {
+        stream_copy_scalar(dst, src, n);
+    }
 };
 
 void walk_scalar(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows, const Out& o) {
@@ -917,6 +985,9 @@ struct LAvx2 {
         pre_avx2(ln, sk, from, inv, total, dmax);
     }
     static SDIM_CHAIN_INLINE void spread(const uint64_t* w, uint8_t* out, int64_t n) { spread_avx2(w, out, n); }
+    static SDIM_CHAIN_INLINE void stream_copy(uint8_t* dst, const uint8_t* src, int64_t n) {
+        stream_copy_avx2(dst, src, n);
+    }
 };
 
 struct LAvx512 {
@@ -925,6 +996,9 @@ struct LAvx512 {
         pre_avx512(ln, sk, from, inv, total, dmax);
     }
     static SDIM_CHAIN_INLINE void spread(const uint64_t* w, uint8_t* out, int64_t n) { spread_avx512(w, out, n); }
+    static SDIM_CHAIN_INLINE void stream_copy(uint8_t* dst, const uint8_t* src, int64_t n) {
+        stream_copy_avx512(dst, src, n);
+    }
 };
 
 SDIM_CHAIN_TARGET("avx2,bmi,bmi2,lzcnt,popcnt")
