@@ -12,7 +12,7 @@ T=$(cd "$(dirname "$0")" && pwd)   # logical path: the rootfs binds $HOME by its
 S=$W/src-$TAG; O=$W/out-$TAG; V=/tmp/sdim-arm64/v${TAG:2:3}c
 mkdir -p $S $O
 [ -e $S/pyproject.toml ] || tar xzf ${SNAP:-$HOME/sdim-wp7-val/dist/b9/repo.tar.gz} -C $S
-. $T/results.sh
+. $T/results.sh || exit 1
 step() {  # name, cmd...
   local n=$1; shift; local s=$(date +%s)
   "$@" > $O/$n.log 2>&1; local rc=$?

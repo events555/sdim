@@ -15,7 +15,7 @@
 set -u
 Q=$1; N=$2; SRC=${3:-/tmp/sdim-arm64/work/b11}; VN=${4:-/tmp/sdim-arm64/v11n}; VP=${5:-/tmp/sdim-arm64/v11p}
 T=$(cd "$(dirname "$0")" && pwd)   # logical path: the rootfs binds $HOME by its own path
-. $T/results.sh
+. $T/results.sh || exit 1
 mkdir -p $Q/claims $Q/results $Q/logs
 host=$(hostname)
 # The WP7 sweep's cache-publication stress script (not in the repository).
@@ -37,6 +37,7 @@ run_job() {
        AWD=/tmp AENV="$envm STRESS_SHARED=$sh" timeout 14400 nice -n 19 "${py[@]}" -P \
            $STRESS 40 $target > $log 2>&1; rc=$? ;;
     race) rc=0
+       : > $log   # pytest_status counts the summary lines of this run's log only
        for i in 1 2 3 4 5; do
          AWD=$SRC/shepherd AENV="$envm" timeout 7200 nice -n 19 "${py[@]}" -P -m pytest -q \
              -p no:cacheprovider --import-mode=append tests/test_pymatching_batch.py tests/test_magic_exact_correction.py \
@@ -48,7 +49,7 @@ run_job() {
   # proot exits with the status of the last process to end: pytest jobs take their status from pytest's
   # summary lines (results.sh, five runs for race), other jobs need a result line at all.
   case $kind in
-    t) rc=$(pytest_status $log $rc) ;;
+    t) rc=$(pytest_status $log $rc 1 empty-ok) ;;   # one file: a file without tests passes
     race) rc=$(pytest_status $log $rc 5) ;;
     *) [ -z "$last" ] && [ $rc = 0 ] && rc=99 ;;
   esac
