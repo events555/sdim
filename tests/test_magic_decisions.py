@@ -365,3 +365,37 @@ def test_random_detector_is_still_refused():
     with pytest.raises(MagicCircuitError) as info:
         decision_model(c)
     assert info.value.code == "NONDETERMINISTIC_DETECTOR"
+
+
+@pytest.mark.parametrize("d", (3, 5, 2147483629))
+def test_noiseless_prefix_contract(d):
+    """Section 24.5: with compress=False and no noise, a decision's values depend on the text up to its records."""
+    prefix = [("H", 0), ("M", 0), ("H", 1), ("T", 1), ("H", 2), ("CZ", 2, 1), ("M_X", 2), ("H", 3), ("M", 3)]
+    suffixes = [
+        [],
+        [("M", 4)],
+        [("T", 0), ("H", 0), ("M", 0)],                     # a rotation on a measured qudit: a Born record
+        [("H", 4), ("M", 4), ("CNOT", 0, 4), ("M", 4)],
+        [("RESET", 3), ("H", 3), ("T", 3), ("T_INV", 3), ("M_X", 3), ("DETECTOR", "rec[-1]")],
+        [("H", 4), ("T_INV", 1), ("CNOT", 4, 1), ("T", 1), ("M_X", 4), ("DECISION_LAST",)],
+    ]
+    rows = []
+    for suffix in suffixes:
+        extra = []
+        ops = []
+        for op in suffix:
+            if op[0] == "DECISION_LAST":
+                extra = ["rec[-1]"]
+            else:
+                ops.append(op)
+        c = _circuit(d, 5, prefix + ops)
+        try:
+            s = compile_decision_sampler(c, [0, 1, 2] + extra, seed=9, compress=False)
+        except MagicCircuitError as e:
+            assert e.code == "BORN_DECISION" and suffix[0] == ("T", 0)
+            s = compile_decision_sampler(c, [0, 1, 2], seed=9, compress=False)
+        _, _, dec = s.sample(300)
+        rows.append(dec[:, :3])
+    for r in rows[1:]:
+        assert np.array_equal(r, rows[0])
+    assert len({tuple(r[:, 0]) for r in rows}) == 1 and len(set(rows[0][:, 0].tolist())) > 1

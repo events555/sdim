@@ -378,11 +378,13 @@ def _reference_q3(an, n_real: int, coin: list) -> np.ndarray:
     d = 3
     n_dec = len(coin)
     # The combinations with zeta'_J = 0: the kernel of the map J -> sum J_k zeta'_k, tracked by
-    # eliminating the rows (zeta'_k | e_k).
+    # eliminating the rows (zeta'_k | e_k). The decisions are numbered from the last one, so that
+    # each kernel vector has its pivot on its last decision: a decision's reference then depends
+    # on the decisions before it only (the prefix contract of section 24.5).
     width = max([max(r) + 1 for r in coin if r] + [0])
-    rows = [{**coin[k], width + k: 1} for k in range(n_dec)]
+    rows = [{**coin[k], width + (n_dec - 1 - k): 1} for k in range(n_dec)]
     reduced = _row_reduce(rows, d)
-    kernel = [{t - width: y for t, y in row.items()} for row in reduced if min(row) >= width]
+    kernel = [{n_dec - 1 - (t - width): y for t, y in row.items()} for row in reduced if min(row) >= width]
     # Per axis entries on the decisions: s and the per-axis terms of section 7 at q = 3.
     sig = an.axis_sign.tolist()
     b = (np.asarray(an.axis_phase) % 3).tolist()
@@ -407,16 +409,16 @@ def _reference_q3(an, n_real: int, coin: list) -> np.ndarray:
             raise RuntimeError("a deterministic combination of decisions has a ninth-root phase that is not a cube "
                                "root of unity")
         conditions.append((J, (cj - plain - ninth // 3) % 3))
-    # Solve J . r = r_J on the kernel basis (reduced echelon, each J with its own pivot).
+    # Solve J . r = r_J on the kernel basis, each J for its pivot, its last decision, in order.
     ref = np.zeros(n_dec, dtype=np.int64)
-    for J, value in conditions:
-        pivot = min(J)
+    for J, value in sorted(conditions, key=lambda item: max(item[0])):
+        pivot = max(J)
         rest = sum(y * int(ref[k]) for k, y in J.items() if k != pivot)
         ref[pivot] = (value - rest) * pow(J[pivot], -1, 3) % 3
     return ref
 
 
-def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True) -> DecisionModel:
+def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True, compress: bool = True) -> DecisionModel:
     """
     Builds the joint model of the detectors, observables and decisions of a noisy Clifford+T circuit.
 
@@ -427,6 +429,9 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True) -> D
             (negative ones count back from the end) or record expressions such as "rec[-1]" or
             "rec[2] + 2*rec[5]".
         merge (bool): As for `sdim.magic.model`. Defaults to True.
+        compress (bool): Restrict the gauge rows to a column basis (section 5.5 of `MAGIC.md`).
+            The law is the same either way. With False every gauge event is a column, which a
+            sampler of a noiseless circuit needs for the prefix contract of section 24.5.
 
     Returns:
         DecisionModel: The model.
@@ -438,15 +443,15 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True) -> D
         ValueError: If a decision expression refers to a record that does not exist.
     """
     with _gc_paused():
-        return _decision_model(circuit, decisions, merge)
+        return _decision_model(circuit, decisions, merge, (), compress)
 
 
-def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = ()) -> DecisionModel:
+def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (), compress: bool = True) -> DecisionModel:
     if not isinstance(circuit, Circuit):
         raise TypeError(f"decision_model takes an sdim Circuit, not {type(circuit).__name__}")
     plain, exprs = _decision_expressions(circuit, decisions)
     copy = _with_targets(plain, exprs)
-    an, faults = _analyze(copy, True, check=False, noise=True)
+    an, faults = _analyze(copy, compress, check=False, noise=True)
     port_rows = _port_rows(copy, an, faults, ports)
     n_dec = len(exprs)
     n_all = an.num_targets
@@ -615,7 +620,7 @@ def _coin(key, shot, column, d):
     """A coin uniform on Z_q for (key, shot, column): SplitMix64 of a counter, with rejection."""
     du = np.uint64(d)
     limit = np.uint64(0xFFFFFFFFFFFFFFFF) - (np.uint64(0xFFFFFFFFFFFFFFFF) % du)
-    x = key ^ (np.uint64(shot) * np.uint64(0x9E3779B97F4A7C15)) ^ (np.uint64(column) * np.uint64(0xD1B54A32D192ED03))
+    x = key ^ (np.uint64(shot) * np.uint64(0x9E3779B97F4A7C15)) ^ (column * np.uint64(0xD1B54A32D192ED03))
     while True:
         x += np.uint64(0x9E3779B97F4A7C15)
         z = x
@@ -629,13 +634,15 @@ def _coin(key, shot, column, d):
 @_kernel(nogil=True)
 def _add_rotations(out, first_shot, key, d, lam, inv2, n_real, term_ptr, term_run, term_w, term_a, run_phase,
                    img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, dec_cols, dec_ptr, dec_tgt, dec_val,
-                   n_cols):
+                   n_cols, col_key):
     """
     Adds the terms of (15.3) and the coins of the decisions to every shot of `out`.
 
     out has the detectors, observables and decisions of each shot as columns, holding F. The
-    coin u_k of gauge column k in the coordinates of section 15.4 is `_coin(key, shot, k)`, so a
-    column that a term and a decision both read has one value in the shot. The decisions add
+    coin u_k of gauge column k is `_coin(key, shot, col_key[k])`, col_key[k] naming the gauge
+    event of the column (its instruction, qudit and kind), so a column that a term and a decision
+    both read has one value in the shot, and a column has the same coin in two circuits that
+    share the event. The decisions add
     sum over dec_cols k of u_k times the row dec_ptr[k]:dec_ptr[k + 1] (targets n_real + i).
     """
     shots = out.shape[0]
@@ -651,7 +658,7 @@ def _add_rotations(out, first_shot, key, d, lam, inv2, n_real, term_ptr, term_ru
                 k = kap_col[e]
                 if ustamp[k] != shot:
                     ustamp[k] = shot
-                    uval[k] = _coin(key, shot, k, d)
+                    uval[k] = _coin(key, shot, col_key[k], d)
                 acc = (acc + (kap_val[e] * uval[k]) % d) % d
             c = (((((lam * term_w[i]) % d) * tg) % d) * acc) % d
             if c == 0:
@@ -663,7 +670,7 @@ def _add_rotations(out, first_shot, key, d, lam, inv2, n_real, term_ptr, term_ru
             k = dec_cols[x]
             if ustamp[k] != shot:
                 ustamp[k] = shot
-                uval[k] = _coin(key, shot, k, d)
+                uval[k] = _coin(key, shot, col_key[k], d)
             u = uval[k]
             if u == 0:
                 continue
@@ -741,10 +748,16 @@ class DecisionSampler:
             self._port_f = dense
         self._port_base = mm.num_rows
         self._rows = (row_ptr, row_tgt, row_val)
-        cols = sorted({k for row in model._chain_coin_rows for k in row})
+        # Without a fault or a frame that can fire, no term is ever drawn, and the coins of the
+        # decisions can be read in the gauge columns of section 5.5 (zeta') rather than in the
+        # coordinates of the chain form (whose restarts depend on later gates).
+        noiseless = not self._has_mechanisms or not (np.asarray(mm.probability) > 0).any()
+        noiseless = noiseless and not model.port_rows
+        dec_rows = model.coin_rows if noiseless else model._chain_coin_rows
+        cols = sorted({k for row in dec_rows for k in row})
         ptr, tgt, val = [0], [], []
         for k in cols:
-            for i, row in enumerate(model._chain_coin_rows):
+            for i, row in enumerate(dec_rows):
                 if k in row:
                     tgt.append(i)
                     val.append(row[k])
@@ -752,6 +765,11 @@ class DecisionSampler:
         self._dec = (np.array(cols, dtype=np.int64), np.array(ptr, dtype=np.int64), np.array(tgt, dtype=np.int64),
                      np.array(val, dtype=np.int64))
         self._n_cols = int(an.num_gauge_columns)
+        kinds = np.asarray(an.gauge_kind, dtype=np.int64)
+        self._col_key = ((np.asarray(an.gauge_instruction, dtype=np.int64) + 1) * (1 << 34)
+                         + np.asarray(an.gauge_qudit, dtype=np.int64) * 4 + kinds).astype(np.uint64)
+        if not len(self._col_key):
+            self._col_key = np.zeros(1, dtype=np.uint64)
         self._lam = int(an.lam)
         self._shot = 0
 
@@ -836,7 +854,7 @@ class DecisionSampler:
         cols, ptr, tgt, val = self._dec
         _add_rotations(out, self._shot, self._key, d, self._lam, (d + 1) // 2, n_real, term_ptr, term_run, term_w,
                        term_a, ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val,
-                       cols, ptr, tgt, val, self._n_cols)
+                       cols, ptr, tgt, val, self._n_cols, self._col_key)
         self._shot += shots
         n_det, n_obs = self._model.num_detectors, self._model.num_observables
         out = out.astype(self._dtype, copy=False)
@@ -844,7 +862,8 @@ class DecisionSampler:
 
 
 def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Sequence[int] | np.random.SeedSequence
-                             | None = None, dtype=np.int64, *, merge: bool = True) -> DecisionSampler:
+                             | None = None, dtype=np.int64, *, merge: bool = True,
+                             compress: bool = True) -> DecisionSampler:
     """
     Compiles an exact sampler of the detectors, observables and decisions of a noisy Clifford+T circuit.
 
@@ -855,6 +874,10 @@ def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Seque
         seed (optional): Seed of the streams. Fresh entropy if None.
         dtype (optional): Integer dtype of the arrays, or "auto". Defaults to np.int64.
         merge (bool): As for `sdim.magic.model`.
+        compress (bool): As for `decision_model`. With False, a noiseless circuit's decisions
+            satisfy the prefix contract of section 24.5 of `MAGIC.md`: with the same seed, a
+            decision has the same value at every shot index in two circuits whose text agrees up
+            to the last record it reads.
 
     Returns:
         DecisionSampler: The sampler. `sample(shots)` returns (detectors, observables, decisions).
@@ -862,4 +885,4 @@ def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Seque
     Raises:
         MagicCircuitError: As `decision_model`.
     """
-    return decision_model(circuit, decisions, merge=merge).compile_sampler(seed=seed, dtype=dtype)
+    return decision_model(circuit, decisions, merge=merge, compress=compress).compile_sampler(seed=seed, dtype=dtype)
