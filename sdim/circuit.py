@@ -1485,6 +1485,17 @@ class Circuit:
         with _run_lock_of(self):
             self.operations.extend(_make_instructions(head, gate_name_upper, controls, targets, params))
 
+    def without_noise(self) -> "Circuit":
+        """
+        A copy of the circuit without its noise gates (`N1`, `N2`), as Stim's and xtim's
+        `Circuit.without_noise`. The other instructions are kept in order.
+
+        Returns:
+            Circuit: A new circuit of the same dimension and qudit count.
+        """
+        from ._magic_tools import without_noise
+        return without_noise(self)
+
     def __mul__(self, repetitions:int):
         """
         Replicates the circuit by the specified number of times.

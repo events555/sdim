@@ -71,6 +71,15 @@ def test_scale_noise_refuses_bad_strengths():
 def test_without_noise():
     out = without_noise(_noisy(5))
     assert [op.name for op in out.operations] == ["RESET"] * 4 + ["M"] * 4
+    method = _noisy(5).without_noise()
+    assert (method.dimension, method.num_qudits) == (out.dimension, out.num_qudits)
+    assert [str(op) for op in method.operations] == [str(op) for op in out.operations]
+
+
+def test_public_names_in_sdim_magic():
+    import sdim.magic
+    for name in ("PostselectedLER", "postselected_logical_error_rate", "scale_noise", "without_noise"):
+        assert name in sdim.magic.__all__ and getattr(sdim.magic, name) is globals()[name]
 
 
 def _verification(d: int, p: float) -> Circuit:

@@ -5141,3 +5141,10 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
         ValueError: As `ExactCorrector.correct` raises.
     """
     return ExactCorrector(model).correct(syndromes, hypothesis, first_order)
+
+
+# Studies of noisy circuits (sdim/_magic_tools.py), as xtim's names.
+from ._magic_tools import (PostselectedLER, postselected_logical_error_rate, scale_noise,  # noqa: E402
+                           without_noise)
+
+__all__ += ["PostselectedLER", "postselected_logical_error_rate", "scale_noise", "without_noise"]
