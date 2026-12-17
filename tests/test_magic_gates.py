@@ -825,3 +825,167 @@ def test_annotation_refusals(call, message):
     with pytest.raises(ValueError, match=message):
         call(c)
     assert c.operations == []
+
+
+# --------------------------------------------------------------------------
+# CS and CCZ in sdim.magic at the large primes, against the sparse reference (no statevector)
+
+
+def _expanded(circuit):
+    """
+    The op list of tests/_magic_sparse.py for a circuit, CS, CS_INV and CCZ expanded by
+    sdim._magic_gates.decompose (weighted T ops as ("T", q, w)), and the instruction of each op.
+    """
+    from sdim._magic_gates import decompose
+    ops, where = [], []
+    d = circuit.dimension
+    for index, op in enumerate(circuit.operations):
+        if op.name in ("CS", "CS_INV", "CCZ"):
+            qudits = op.params["qudits"] if op.name == "CCZ" else (op.qudit_index, op.target_index)
+            for item in decompose(op.name, tuple(qudits), op.params, d):
+                if item[0] == "T":
+                    ops.append(item)
+                elif item[0] == "MUL":
+                    ops.append(("MUL", item[1], item[3]["a"]))
+                elif item[2] is None:
+                    ops.append((item[0], item[1]))
+                else:
+                    ops.append((item[0], item[1], item[2]))
+                where.append(index)
+        elif op.name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+            continue
+        elif op.target_index is not None:
+            ops.append((op.name, op.qudit_index, op.target_index))
+            where.append(index)
+        else:
+            ops.append((op.name, op.qudit_index))
+            where.append(index)
+    return ops, where
+
+
+def _diagonal_cases(d):
+    """Accepted circuits with CS, CS_INV and CCZ at any q, with their detectors as {record: coefficient}."""
+    cases = []
+    c = Circuit(2, d)
+    c.add_gate("H", [0, 1])
+    c.add_gate("CS", 0, 1)
+    c.add_gate("T", 1)
+    c.add_gate("CS_DAG", 0, 1)
+    c.add_gate("T_DAG", 1)
+    c.add_gate("H_INV", [0, 1])
+    c.add_gate("M", [0, 1])
+    cases.append((c, [{0: 1}, {1: 1}]))
+    c = Circuit(3, d)
+    c.add_gate("H", [1, 2])
+    c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("CS", 2, 0)
+    c.add_gate("M", 0)
+    c.add_gate("M_X", [1, 2])
+    cases.append((c, [{0: 1}, {1: 1}, {2: 1, 0: 1}]))
+    c = Circuit(3, d)
+    c.add_gate("H", [0, 1, 2])
+    c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("CS_DAG", 1, 2)
+    c.add_gate("M", [0, 1, 2])
+    c.add_gate("RESET", [0, 2])
+    c.add_gate("H", 2)
+    c.add_gate("T", 1)
+    c.add_gate("CCZ", [1, 0, 2])
+    c.add_gate("M_X", 2)
+    cases.append((c, [{3: 1}]))
+    for circuit, detectors in cases:
+        for det in detectors:
+            circuit.add_gate("DETECTOR", expr=" + ".join(f"{v}*rec[{r}]" for r, v in det.items()))
+    return cases
+
+
+@pytest.mark.parametrize("d", (3, 5, 7) + LARGE)
+def test_diagonal_gates_match_the_sparse_reference(d):
+    """
+    The analysis of circuits with CS, CS_INV and CCZ equals the sparse reference run on the expanded
+    op list: weights, rows img, gauge rows, phases, the determinism verdicts and noiseless values,
+    and the law of random totals.  The reference has no cost in q.
+    """
+    from sdim import magic
+    from tests import _magic_sparse as sparse
+    from tests.test_magic_analysis import as_sparse
+    rng = np.random.default_rng(d)
+    verdicts_seen = set()
+    for circuit, detectors in _diagonal_cases(d):
+        ops, where = _expanded(circuit)
+        expect = sparse.analyze(d, circuit.num_qudits, ops, detectors, compress=False)
+        assert not expect.clashes
+        raw = magic._analyze(circuit, False, check=False)
+        assert raw.axis_sign.tolist() == expect.axis_sign
+        assert raw.axis_instruction.tolist() == [where[i] for i in expect.axis_pos]
+        assert [raw.img(g) for g in range(raw.num_axes)] == expect.img
+        assert raw.axis_phase.tolist() == expect.b
+        assert raw.target_phase.tolist() == expect.c_det
+
+        def key(k, an=raw):
+            kind, instruction, qudit = an.gauge_event(k)
+            return ("start", qudit) if kind == "start" else (kind, instruction)
+
+        def mapped(row):
+            return {(event[0], event[1] if event[0] == "start" else where[event[1]]): v for event, v in row.items()}
+
+        assert [{key(k): v for k, v in raw.kappa(g).items()} for g in range(raw.num_axes)] == \
+               [mapped(row) for row in expect.kappa]
+        verdicts = [sparse.determinism(expect, j) for j in range(expect.n_det)]
+        assert [sparse.determinism(as_sparse(raw), j) for j in range(expect.n_det)] == verdicts
+        assert all(ok for ok, _ in verdicts)
+        analysis = magic.analyze(circuit)
+        assert analysis.reference.tolist() == [value for _, value in verdicts]
+        verdicts_seen.add(tuple(value for _, value in verdicts))
+        mine = as_sparse(analysis)
+        for _ in range(10):
+            F = {j: int(rng.integers(1, d)) for j in range(expect.n_det) if rng.random() < 0.5}
+            T = {g: int(rng.integers(1, d)) for g in range(expect.N) if rng.random() < 0.4}
+            assert sparse.law_from_totals(mine, F, T) == sparse.law_from_totals(expect, F, T)
+
+
+def _basis_phase(ops, state, d):
+    """
+    The phase exponent of the ops on a computational basis state, with exact integers: the state
+    after the ops and the exponent of exp(2 pi i / m), m = 8, 9 or q.  Valid for ops that permute
+    the basis with phases (CNOT, CNOT_INV, CZ, CZ_INV, MUL, T, Z), as the diagonal gates are.
+    """
+    from sdim.gatedata import t_phase_exponent, t_phase_order
+    m = t_phase_order(d)
+    per_omega = m // d           # omega = exp(2 pi i / q) is this power of the unit
+    state, phase = list(state), 0
+    for op in ops:
+        name = op[0]
+        if name == "T":
+            phase += op[2] * t_phase_exponent(state[op[1]], d)
+        elif name == "MUL":
+            state[op[1]] = state[op[1]] * op[3]["a"] % d
+        elif name in ("CNOT", "CNOT_INV"):
+            state[op[2]] = (state[op[2]] + (1 if name == "CNOT" else -1) * state[op[1]]) % d
+        elif name in ("CZ", "CZ_INV"):
+            phase += (1 if name == "CZ" else -1) * per_omega * state[op[1]] * state[op[2]]
+        else:
+            raise ValueError(name)
+    return state, phase % m
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE)
+def test_diagonal_decompositions_in_closed_form(d):
+    """
+    On random basis states the ops of CS, CS_INV and CCZ give back the state and the phase of the gate:
+    w^(j k (k - 1) / 2) for CS (i^(j k) at q = 2), its inverse for CS_INV, and w^(a b c) for CCZ.
+    Exact integers at every q; at q = 3 the T phases are ninth roots, so this checks the weights mod 9.
+    """
+    from sdim._magic_gates import decompose
+    from sdim.gatedata import t_phase_order
+    m = t_phase_order(d)
+    per_omega = m // d
+    rng = np.random.default_rng(d)
+    for _ in range(200 if d > 7 else 50):
+        j, k, c = (int(v) for v in rng.integers(d, size=3))
+        cs_phase = (j * (k * k - k) // 2 * per_omega) if d > 2 else (j * k * 2)
+        for name, expected in (("CS", cs_phase), ("CS_INV", -cs_phase)):
+            state, phase = _basis_phase(decompose(name, (0, 1), {}, d), (j, k), d)
+            assert state == [j, k] and phase == expected % m, (name, j, k)
+        state, phase = _basis_phase(decompose("CCZ", (0, 1, 2), {}, d), (j, k, c), d)
+        assert state == [j, k, c] and phase == j * k % d * c % d * per_omega % m
