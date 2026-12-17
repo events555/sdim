@@ -1,6 +1,6 @@
 # Ship lead status
 
-Last updated 2026-12-17 04:12 UTC. Release branch head: `4d8b59f` (merges held until its CI run finishes, then one batch).
+Last updated 2026-12-17 07:30 UTC. Release branch head: `de217c5`.
 
 ## What the ship lead owns
 
@@ -37,25 +37,30 @@ Review results so far:
   is 2.0.0 everywhere.
 - Native: in progress.
 
-## Waiting for the batch merge (reviewed by a session that did not write them)
+## Batch merge (pushed 07:28 UTC as `de217c5`)
 
-| Branch | Head | What | Review |
-|---|---|---|---|
-| `ship-fix-lead` | `0d8b463` | review fixes of the lead's own script commits (race log, missing results.sh, deselected-only, compare_dumps non-directory, tar locale and literal names, empty layers.txt, CELLS_CPU); gap tail statistic without censored gaps (Copilot review 6384907866); per-file runners pass a file that holds no tests (tests/test_dem_sampler.py) | passed (independent agent), last commit is the reviewer's own suggested fix |
-| `ship-fix-shepherd-packaging` | `9f13898` | push to main decided by version change (hashes) or file names; "## Unreleased" accepted | passed (ship lead) |
-| `ship-fix-deps` | `d70908e` | no live pin vulnerable (main's 43 alerts are pillow 12.3.0, the branch has 13.0.0); .github/scripts/audit_pins.py in the lint job (needs network to PyPI and OSV) | passed (ship lead) |
-| `ship-fix-dem` | `76d9365` | sdim.wide m to q, N2 bound, lock; shepherd postselection, q in text, decoder cache (payload sha256), README links | first review found the cache must-fix, fixed; re-review in progress |
-| `ship-fix-native` | `0f12c20` + follow-ups | subnormal event rate in the packed frame layout (OverflowError); follow-ups: AVX-512 guard with BMI1/BMI2/LZCNT/POPCNT, invalid SDIM_NATIVE_ISA raises on the q > 2 event path, exception-safe flat_generators, DEM sample(-1) message | review of 0f12c20 in progress; follow-ups in progress |
+CI on `4d8b59f` was green everywhere, including the publish dry run 49969686792. Then these merged
+with plain messages, each reviewed by a session that did not write it:
 
-Merge order: ship-fix-lead, ship-fix-shepherd-packaging, ship-fix-deps, ship-fix-dem, ship-fix-native, each with `git merge --no-ff -m "<plain message>"`, then one push without [skip ci].
-Expect a conflict-free merge except tests/test_packaging.py (packaging and deps both add tests) and CHANGELOG.md.
+| Merge | Branch head | What |
+|---|---|---|
+| `8a211c4` | ship-fix-lead `0d8b463` | runner and script fixes from the independent review; gap tail statistic without censored gaps and empty-shard handling (Copilot review 6384907866) |
+| `1747825` | ship-fix-shepherd-packaging `9f13898` | push to main decided by version change (hashes) or file names; "## Unreleased" accepted |
+| `5fdc693` | ship-fix-deps `d70908e` | no live pin vulnerable (main's 43 alerts are pillow 12.3.0, the branch has 13.0.0); `.github/scripts/audit_pins.py` in the lint job |
+| `de217c5` | ship-fix-dem `190b409` | sdim.wide (MUL error, negative shots, lock, N1 and N2 above full mixing, pauli_probs once); shepherd (postselection entries, q in text, decoder cache payload sha256, README links) |
+
+## In progress
+
+| Who | Branch | What |
+|---|---|---|
+| session_012n4FDvkNUerALVE8R4Bq2x | `ship-fix-native` (`0291674` at 07:23) | reviewed must-fix `0f12c20` (packed frame layout overflows for rates below about 7.3e-304) plus follow-ups: AVX-512 guard with BMI1/BMI2/LZCNT/POPCNT, invalid SDIM_NATIVE_ISA raises on the q > 2 event path, exception-safe flat_generators, DEM sample(-1) message, review nits. Needs a review of the follow-ups, then merge. |
+| ship lead | local | speed comparison rounds 3 to 5 and the QuickQudits part of the win-count run (container restarts lost them twice) |
 
 ## PR #6 review state
 
 - Copilot reviews: 6384097171 (27bff77), 6384405397 (32e5c9e), 6384589247 (8470ec8),
   6384673828 (548019f), 6384907866 (4d8b59f; gap tail bias and empty shards, fixed on ship-fix-lead).
-- Thread 4956420098 (aarch64 setup_rootfs.sh): fixed by `32e5c9e` and `f8b71fc`, still open,
-  outdated. Resolve once CI on a head that contains `f8b71fc` is green.
+- Thread 4956420098 (aarch64 setup_rootfs.sh): fixed by `32e5c9e` and `f8b71fc`, resolved after CI on `4d8b59f` passed.
 - Thread 4956420146 (compare_dumps.sh): resolved.
 - The summary findings of reviews 6384589247 and 6384673828 have no threads. Fixed in `548019f` and `4d8b59f`.
 
@@ -76,11 +81,10 @@ merge. If this session stops, rerun them as described under "How to run the fina
 
 ## Next steps, in order
 
-1. Merge `ship-fix-native`, `ship-fix-dem` and the next `ship-fix-shepherd-packaging` head, each
-   after a session that did not write it has reviewed it. Plain merge messages.
+1. Review the `ship-fix-native` follow-ups (a session that did not write them), then merge with a plain message.
 2. Check PR #6 every 30 minutes: reviews (summary bodies too), pulls/6/comments, issues/6/comments,
    pulls/6/ccr/review_threads. Fix each AI finding with a test that fails before the fix.
-3. Merge `ship-fix-deps` after its review.
+3. Watch CI and the publish dry run on `de217c5`.
 4. Report the speed table and win counts.
 5. After `speed-xtim` and `magic-parity` are merged: run the final release check on that head.
 
