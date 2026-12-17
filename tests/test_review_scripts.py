@@ -77,3 +77,21 @@ def test_sweep_stops_on_a_failed_run(tmp_path, fail_runs):
         assert result.returncode == 0, result.stderr
         # 19 runs per repetition, two repetitions per cell.
         assert len(out.read_text().splitlines()) == 19 * 2 * len(_cells())
+
+
+def test_r5_final_reports_a_cell_without_a_t31_result(tmp_path):
+    """r5_final.py keeps a cell that has a b17 result and no t31 result, marked missing, and the rest of the table."""
+    import json
+    rows = [
+        {"tool": "sdim", "venv": "b17", "step": "frame_sample", "key": "rotated-L3", "result": {"median": 2.0}},
+        {"tool": "sdim", "venv": "t31", "step": "dem_sample", "key": "rotated-L3", "result": {"median": 1.0}},
+        {"tool": "sdim", "venv": "b17", "step": "dem_sample", "key": "rotated-L3", "result": {"median": 2.0}},
+        {"tool": "stim", "step": "frame_sample", "key": "rotated-L3", "result": {"median": 0.5}},
+    ]
+    path = tmp_path / "cells.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    result = subprocess.run([sys.executable, str(REVIEW / "r5_final.py"), str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert any(line.startswith("frame_sample | rotated-L3 | - | missing | 2 | - | - [0.5]") for line in lines), lines
+    assert any(line.startswith("dem_sample | rotated-L3 | - | 1 | 2 | 0.500") for line in lines), lines
