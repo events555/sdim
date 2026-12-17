@@ -748,15 +748,15 @@ This section extends the note from `T` and `T_INV` to rotations $T^w$ of any wei
 
 #### 16.1 Weighted rotations
 
-The T gate has finite order. We write $W$ for it:
+The T gate has finite order. We write $\mu$ for it:
 
-$$W = q \ \ (q \ge 5), \qquad W = 9 \ \ (q = 3), \qquad W = 8 \ \ (q = 2),$$
+$$\mu = q \ \ (q \ge 5), \qquad \mu = 9 \ \ (q = 3), \qquad \mu = 8 \ \ (q = 2),$$
 
 where at $q = 2$ the T gate is $T = \mathrm{diag}(1, e^{i\pi/4})$ (section 16.2). For an integer $w$ the rotation of weight $w$ about an axis $Q$ is
 
 $$T_Q^{\,w} = \sum_j t(j)^w\,\Pi^Q_j ,$$
 
-and it depends on $w$ mod $W$ only. `T` is the weight $w = 1$ and `T_INV` the weight $w = -1$. sdim stores a weight as the signed residue in $(-W/2, W/2]$, so a circuit with `T` and `T_INV` only stores the signs $\pm 1$ as before. `MagicAnalysis.axis_sign` and `MagicDetectorErrorModel.axis_sign` hold this signed residue, and `axis_weight` gives the residue in $[0, W)$.
+and it depends on $w$ mod $\mu$ only. `T` is the weight $w = 1$ and `T_INV` the weight $w = -1$. sdim stores a weight as the signed residue in $(-\mu/2, \mu/2]$, so a circuit with `T` and `T_INV` only stores the signs $\pm 1$ as before. `MagicAnalysis.axis_sign` and `MagicDetectorErrorModel.axis_sign` hold this signed residue, and `axis_weight` gives the residue in $[0, \mu)$. We keep the letter $W$ for the net weight of a run, as in section 15.2.
 
 A weight can make the rotation a Clifford gate. At odd $q$ this happens exactly when $\lambda w \equiv 0 \pmod q$. For $q \ge 5$ this is $w \equiv 0$, and then $T^w = 1$. At $q = 3$ it is $w \in \{0, 3, 6\} \pmod 9$, and then $T^w = Z^{w/3}$ because $T^3 = Z$. In the other case the rotation is not Clifford. We see both from (3.1) with the weight $w$, which we prove below: $T^wXT^{-w}$ is a Pauli times $S_Z(w\lambda)$, and $S_Z(e)$ is a Pauli only for $e = 0$. At $q = 2$ the rotation $T^w$ is Clifford exactly when $w$ is even, since $T^2 = P$. An axis of `sdim.magic` never has a Clifford weight. Every weight that a decomposition emits makes a rotation that is not Clifford (section 16.3), and `MagicDetectorErrorModel` refuses an axis whose weight is $0 \bmod q$.
 
@@ -777,7 +777,7 @@ The theorem of section 8 and the model of section 5 hold with weights by the sam
 
 At $q = 2$ the weight is a residue mod 8 and the rotation is not Clifford for odd $w$. The law of the odd-$q$ sections uses $1/2$ mod $q$ and does not apply at $q = 2$. `sdim.magic` stores the weight at $q = 2$ in the same field, and the qubit law reads it there.
 
-The text form of `MagicDetectorErrorModel` writes an axis of weight $\pm 1$ as `T` or `T_INV`, as before, and an axis of any other weight $w$ as `T^<w>`, with $w$ the residue in $[0, W)$. A text with such an axis is format qxdem v3. The texts of qxdem v1 and v2 read as before, and a model with weights $\pm 1$ only writes them unchanged.
+The text form of `MagicDetectorErrorModel` writes an axis of weight $\pm 1$ as `T` or `T_INV`, as before, and an axis of any other weight $w$ as `T^<w>`, with $w$ the residue in $[0, \mu)$. A text with such an axis is format qxdem v3. The texts of qxdem v1 and v2 read as before, and a model with weights $\pm 1$ only writes them unchanged.
 
 #### 16.2 The gates
 
@@ -796,7 +796,7 @@ sdim adds the gates below. They exist at every prime $q$, $q = 2$ included, and 
 Each definition is the natural one for the following reasons.
 
 1. The qubit T gate is $\mathrm{diag}(1, e^{i\pi/4})$, and its powers are $T^2 = S$, which is sdim's `P` at $q = 2$, and $T^4 = Z$. So `T` at $q = 2$ is xtim's and Stim's gate, and its weight is a residue mod 8. `sdim.gatedata.t_phase_exponent` gives $t(k) = e^{2\pi i k/8}$.
-2. `CS` is the controlled `P`: the first qudit selects the power of `P` on the second. `P` is the qudit S gate, so this is the qudit controlled-S. At $q = 2$ it is the symmetric gate $\mathrm{diag}(1,1,1,i)$. At odd $q$ it is not symmetric, since $jk(k-1)/2$ is not. `CS` is in the third level of the Clifford hierarchy: $\mathrm{CS}\,X_j\,\mathrm{CS}^{\dagger} = X_jP_k$ and, at odd $q$, $\mathrm{CS}\,X_k\,\mathrm{CS}^{\dagger} = X_k\,\mathrm{CZ}$, since $p(k+1)/p(k) = \omega^k$. Both are Clifford.
+2. `CS` is the controlled `P`: the first qudit selects the power of `P` on the second. `P` is the qudit S gate, so this is the qudit controlled-S. At $q = 2$ it is the symmetric gate $\mathrm{diag}(1,1,1,i)$. At odd $q$ it is not symmetric, since $jk(k-1)/2$ is not. `CS` is in the third level of the Clifford hierarchy. At odd $q$ we have $\mathrm{CS}\,X_j\,\mathrm{CS}^{\dagger} = X_jP_k$, because $P^q = 1$, and $\mathrm{CS}\,X_k\,\mathrm{CS}^{\dagger} = X_k\,\mathrm{CZ}$, because $p(k+1)/p(k) = \omega^k$. At $q = 2$ the power of $P$ wraps at $P^2 = Z$ instead, and $\mathrm{CS}\,X_j\,\mathrm{CS}^{\dagger} = X_jP_k\,\mathrm{CZ}$. All of these are Clifford.
 3. `CCZ` is the gate whose two controls $a, b$ apply $Z^{ab}$ to the third qudit. It is symmetric in its three qudits, and $\mathrm{CCZ}\,X_a\,\mathrm{CCZ}^{\dagger} = X_a\,\mathrm{CZ}_{bc}$ is Clifford.
 4. `CH` is defined through the T gate about the Weyl operator $Y = \widehat W(1,1)$, as xtim defines it at $q = 2$, where $W = SH$ maps $Z$ to $Y$. It equals $\lvert j\rangle\langle j\rvert\otimes U^j$ with the Clifford $U = T_YZT_Y^{\dagger}$. $U^q = T_YZ^qT_Y^{\dagger} = 1$, so $U$ has order $q$ and $\mathrm{CH}\,X_c\,\mathrm{CH}^{\dagger} = X_c\otimes U$ is Clifford. At $q = 2$ we have $U = (X + Z)/\sqrt2 = H$. The controlled Fourier gate $\lvert j\rangle\langle j\rvert\otimes H^j$ is not used at odd $q$. There $H^2$ is the parity $\lvert k\rangle \mapsto \lvert -k\rangle$, so $H$ has order 4, which does not divide $q$. Then $C(H)\,X_c\,C(H)^{\dagger} = X_c\big(\sum_{j\ne q-1}\lvert j\rangle\langle j\rvert\otimes H + \lvert q-1\rangle\langle q-1\rvert\otimes H^{1-q}\big)$, and $H^{1-q} \ne H$ because $q$ is not a multiple of 4. This gate applies a different Clifford for one value of the control. It is not Clifford, so the controlled Fourier gate is not in the third level of the Clifford hierarchy, and its faults would not leave Clifford errors. `test_controlled_fourier_is_not_in_the_third_level` checks this at $q = 3, 5$.
 5. `TPP` is the T gate about a Pauli product, so `TPP Z0` is `T 0`. The Weyl form is the natural phase convention: $\widehat W(u)^q = \widehat W(qu) = 1$, so the eigenvalues of $\widehat W(u)$ are powers $\omega^j$ and $t(j)$ is evaluated at $j \in \mathbb{Z}_q$. At $q = 2$ the Weyl form makes $Y = iXZ$, and $\widehat W(u)$ is Hermitian with eigenvalues $(-1)^j$, so `TPP` gives the eigenspace $-1$ the phase $t(1) = e^{i\pi/4}$, xtim's convention. A `!` before a factor negates the product, which swaps its two eigenspaces. This exists at $q = 2$ only, since $-1$ is not a power of $\omega$ at odd $q$.
@@ -847,7 +847,7 @@ At $q = 3$ the weight $u = 1$ would give $\xi^{6abc} = \omega^{2abc}$, which is 
 
 The rotations of one `CS`, `CS_INV` or `CCZ` act on qudits that hold sums of computational basis values, so their axes are products of $Z$'s right after the gate. Products of $Z$'s commute, so the rotations of one such gate never fail the commutation test of section 8 among themselves. With other gates the test of section 8 applies as written.
 
-Cost. `CCZ` is 7 rotations and 6 `CNOT` or `CNOT_INV` gates. `CS` is 3 rotations, 4 `CNOT` or `CNOT_INV` gates, 2 `MUL` and at most 3 gates for $\mathrm{CZ}^{-1/2}$. The counts do not depend on $q$, and every number in the lists is a residue below $q$ or a weight below $W$. A power of `CZ`, of `P` or of a Pauli is written with `MUL` around one gate, so no gate is repeated $q$ times.
+Cost. `CCZ` is 7 rotations and 6 `CNOT` or `CNOT_INV` gates. `CS` is 3 rotations, 4 `CNOT` or `CNOT_INV` gates, 2 `MUL` and at most 3 gates for $\mathrm{CZ}^{-1/2}$. The counts do not depend on $q$, and every number in the lists is a residue below $q$ or a weight below $\mu$. A power of `CZ`, of `P` or of a Pauli is written with `MUL` around one gate, so no gate is repeated $q$ times.
 
 #### 16.4 The controlled gate CH
 
