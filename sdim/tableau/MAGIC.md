@@ -997,9 +997,21 @@ Every number is a residue below $q < 2^{31}$, and every inverse is a modular inv
 
 #### 22.11 Tests
 
+The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statevector.py`, and `tests/_magic_output_reference.py` is a second implementation of sections 22.3 and 22.6 written with dictionaries, which the tests read only.
+
 | Formula | Test | Dimensions |
 |---|---|---|
-| Proposition 22.4 and the fidelity given every record, by the reference code, per record outcome against the statevector | `test_reference_matches_the_statevector_on_random_strict_circuits` | 3, 5, 7 |
+| Theorem 22.3 for every single fault of random strict circuits, each Pauli of each noise gate, against the statevector per detector and observable outcome | `test_fidelity_matches_the_statevector_for_every_single_fault` | 3, 5, 7 |
+| Theorem 22.3 for pairs of faults | `test_fidelity_matches_the_statevector_for_pairs_of_faults` | 3, 5 |
+| Theorem 22.3 with a Pauli correction, which undoes a Pauli fault after a T gate | `test_a_correction_undoes_a_pauli_on_a_magic_output` | 5 |
+| Proposition 22.4 and the fidelity given every record, by the reference code, for a fault before and after a T gate | `test_reference_t_state_with_faults_before_and_after_the_gate` | 5 |
+| Proposition 22.4 per record outcome against the statevector | `test_reference_conditioned_on_every_record_matches_the_statevector` | 3, 5, 7 |
+| Proposition 22.1, Proposition 22.2 and section 22.7: the state built from `output_state` equals the noiseless output, and `output_is_deterministic` agrees with the statevector | `test_helpers_match_the_statevector` | 3, 5, 7 |
+| Section 22.8: the frame of `extract_frame` fixes the Pauli on every branch | `test_extract_frame_matches_the_statevector` | 3, 5 |
+| Every refusal of section 22.4 and of the helpers | `test_every_named_refusal` | 5 |
+| The closed forms of a T state: $F = 1/q$ for $X$ after the gate, 0 for $Z$, 1 for $X$ before it | `test_closed_forms_at_large_q` | 65537, 1000003, 2147483629 |
+| A checked T state: $F = 1$ exactly when the check reads 0 | `test_a_checked_magic_state_at_large_q` | 65537, 1000003, 2147483629 |
+| The correction from observables and xtim's names | `test_correction_from_observables_and_the_xtim_names` | 5 |
 
 ### References
 
