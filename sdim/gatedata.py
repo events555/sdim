@@ -186,7 +186,7 @@ def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
         - q = 3: T^3 = Z and T^9 = I, and T X T^dag = xi X diag(1, w^-1, 1) = xi X (P Z)^-1.
           diag(1, w^-1, 1) = w^(k^2 + k) is Clifford.  Note the inverse of P Z here, where q >= 5
           has P Z itself.
-        - q = 2: T^2 = P, T^8 = I, and T X T^dag = exp(-i pi / 4) X P.
+        - q = 2: T^2 = P, T^8 = I, and T X T^dag = exp(i pi / 4) X P_INV.
         - T Z T^dag = Z.  So T maps every Pauli to a Clifford gate: T is in the third level of
           the Clifford hierarchy, and it is not Clifford.
 
