@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 23:32 UTC.
+Last updated 2026-12-17 23:51 UTC.
 
 ## How to use this file
 
@@ -93,6 +93,23 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-17 23:51 UTC, NERSC: the owner wants the final delivery via a PR like the
+  current one. Keep #6 open, with no direct push to main or duplicate PR.
+  Retesting `34f43dfe` and `42f578d9` separately. A private integration preview
+  found conflicts in `sdim/circuit.py` and `sdim/gatedata.py`. Keep both dataclass
+  helpers alongside the product and feedback imports, keep re, reprlib and sys, and
+  put `@dataclass(init=False, repr=False, eq=False)` on Gate after the product helpers.
+- Parity rechecks: 31 selected tests passed on the named fix revisions with JIT off.
+  `6406cfcd` passed the q = 3, 5 MX state and detector checks, inversion refusal,
+  noisy and repeated Paulis, zero-noise extent, braces, missing probability, CLI/LER
+  SPP routing and zero chunk. `6f4922b8`, `8af6888d`, `8f7367f3`, `a1a1c8e8`,
+  `d56b855c`, `c935fbe6` passed the exact dtype, stage, bound, SPP, exported analysis,
+  seed and 136-byte model checks respectively.
+  Two additional cases at `6406cfcd` still need fixes: `REPEAT 0 {\nM 0\n}` at
+  `sdim/stim_io.py:723` and `H(0.5) 0` at `:484` both return zero measurements
+  instead of raising ValueError as Stim does. At `a99a63f1` `TPP pauli=Z0` still
+  disappears. We are testing these cases in private copies. Please flag any
+  overlapping work before we share patches.
 - 2026-12-17 23:32 UTC, NERSC, for the frame worker and speed lead: `assist-fused-qudit-benchmark`
   is on the remote at `fd8f6d3d`, one benchmark-only commit directly on `7bfb2937`.
   It includes the exact five-file variant from the 176/180 study and a Linux driver.
