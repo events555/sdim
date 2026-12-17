@@ -23,8 +23,8 @@ from .dem import _segments
 
 
 @_kernel(nogil=True)
-def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind, probe_dedupe,
-                  n_qudits, n_targets):
+def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
+                  probe_dedupe, n_qudits, n_targets):
     """
     One backward sweep over a qubit Clifford+T circuit, on labels lifted to Z_4 (section 19.2 of `MAGIC.md`).
 
@@ -39,10 +39,20 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
         M_X            phase <- phase - c X(t), then Z <- Z + R
         RESET          phase <- phase + x z  for every target, then X <- 0, Z <- 0
         MUL            nothing (a = 1 at q = 2)
+        DIAG a b       X <- X + a Z,  phase <- phase + 2 b Z   (P^a Z^b: P = S changes no phase)
+        FEEDBACK_X     S <- S + c X(qa)      FEEDBACK_Z   S <- S + c Z(qa)
+        M, M_X         with qb >= 0, the reads S of slot qb are added as the record's reads R are
 
     and the start of every qubit acts as a RESET after the last op. A record (a measurement, or
     the virtual record of a T gate) multiplies its readers on the right by Z (or X) of its qubit,
     with the phase i^(-c x) of the normal form's fresh qubit, so the phases are exact.
+
+    Paulis controlled by a record (`sdim.magic._FEEDBACK_X`, `_FEEDBACK_Z`, with c = mul_a and the
+    record's slot qb) are, in the normal form, a CNOT or a CZ from the record's fresh qubit, whose
+    lifted rules change no phase. Going backward they add c times the qubit's X map (or Z map) to
+    the slot's map, which holds the Z part of every target on that fresh qubit, and the M or M_X
+    op of the record reads the slot as more readers of the record: the phase -c' x for a total read
+    c' is linear in c', so the record's own reads and the slot's add up.
 
     A probe reads its map just before the sweep goes back over op probe_op, as in `_magic_kernel`,
     and its response is the set of targets with an odd value (the values mod 2). With
@@ -56,7 +66,12 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
     """
     n_ops = gid.shape[0]
     n_probes = visit.shape[0]
-    n_maps = 2 * n_qudits
+    # The maps of the qubits, then one map per record slot of the feedback ops.
+    n_dyn = 0
+    for op in range(n_ops):
+        if (gid[op] == 1001 or gid[op] == 1002) and qb[op] + 1 > n_dyn:
+            n_dyn = qb[op] + 1
+    n_maps = 2 * n_qudits + n_dyn
     phase = np.zeros(n_targets, dtype=np.int64)
     mstart = np.zeros(n_maps, dtype=np.int64)
     mlen = np.zeros(n_maps, dtype=np.int64)
@@ -189,6 +204,24 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
             for i in range(mstart[m], mstart[m] + mlen[m]):
                 t = pool_t[i]
                 phase[t] = (phase[t] + 2 * pool_v[i]) & 3
+        elif g == 1000:  # DIAG: P^a Z^b with a = mul_a, b = mul_inv
+            x = 2 * qa[op]
+            z = x + 1
+            if mul_inv[op] & 1:
+                for i in range(mstart[z], mstart[z] + mlen[z]):
+                    t = pool_t[i]
+                    phase[t] = (phase[t] + 2 * pool_v[i]) & 3
+            if mul_a[op] & 3:
+                n_act = 1
+                act[0, 0] = x
+                act[0, 1] = z
+                act[0, 2] = mul_a[op] & 3
+        elif g == 1001 or g == 1002:  # FEEDBACK_X, FEEDBACK_Z: the slot qb reads c X or c Z of qubit qa
+            if mul_a[op] & 3:
+                n_act = 1
+                act[0, 0] = 2 * n_qudits + qb[op]
+                act[0, 1] = 2 * qa[op] + (0 if g == 1001 else 1)
+                act[0, 2] = mul_a[op] & 3
         elif g >= 5 and g <= 8 or g == 22 or g >= 14 and g <= 16 or g == 23 or g == 24:
             x = 2 * qa[op]
             z = x + 1
@@ -214,14 +247,22 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
                 mlen[z] = 0
             else:  # M, T and T_INV read Z and add to X, M_X reads X and adds to Z
                 rec = rec_of_op[op]
-                if g == 15:
-                    _record_phase(rtgt, rcoef, rptr[rec], rptr[rec + 1], pool_t, pool_v, mstart[x], mlen[x], phase, 3)
-                else:
-                    _record_phase(rtgt, rcoef, rptr[rec], rptr[rec + 1], pool_t, pool_v, mstart[z], mlen[z], phase, 1)
+                other = x if g == 15 else z
+                sign = 3 if g == 15 else 1
+                _record_phase(rtgt, rcoef, rptr[rec], rptr[rec + 1], pool_t, pool_v, mstart[other], mlen[other],
+                              phase, sign)
                 n_act = 1
                 act[0, 0] = z if g == 15 else x
                 act[0, 1] = -1 - rec
                 act[0, 2] = 1
+                if g != 23 and g != 24 and qb[op] >= 0:  # the reads that feedback ops added to this record
+                    slot = 2 * n_qudits + qb[op]
+                    _record_phase(pool_t, pool_v, mstart[slot], mstart[slot] + mlen[slot], pool_t, pool_v,
+                                  mstart[other], mlen[other], phase, sign)
+                    n_act = 2
+                    act[1, 0] = act[0, 0]
+                    act[1, 1] = slot
+                    act[1, 2] = 1
             if neg >= 0:
                 for i in range(mstart[neg], mstart[neg] + mlen[neg]):
                     pool_v[i] = 4 - pool_v[i]
@@ -344,7 +385,8 @@ def run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chain
     visit = np.argsort(-probe_op, kind="stable")
     n_targets = sweep.num_detectors + sweep.num_observables + sweep.num_axes
     rptr, rtgt, rcoef = sweep.chain_records if chains else (sweep.rptr, sweep.rtgt, sweep.rcoef)
-    return _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
+    return _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.rec_of_op, rptr, rtgt,
+                         rcoef, visit, probe_op,
                          np.ascontiguousarray(probe_qudit, dtype=np.int64),
                          np.ascontiguousarray(probe_kind, dtype=np.int64),
                          np.ascontiguousarray(probe_dedupe, dtype=np.int64), sweep.num_qudits, n_targets)
@@ -472,8 +514,8 @@ def query_phases(sweep, queries) -> np.ndarray:
     rtgt = np.ascontiguousarray(np.array(tgt, dtype=np.int64)[order])
     rcoef = np.ascontiguousarray(np.array(coef, dtype=np.int64)[order])
     empty = np.zeros(0, dtype=np.int64)
-    _, _, _, out, _ = _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.rec_of_op, rptr, rtgt, rcoef, empty, empty,
-                                    empty, empty, empty, sweep.num_qudits, len(queries))
+    _, _, _, out, _ = _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.rec_of_op, rptr,
+                                    rtgt, rcoef, empty, empty, empty, empty, empty, sweep.num_qudits, len(queries))
     return out
 
 
