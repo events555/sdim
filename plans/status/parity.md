@@ -1,6 +1,6 @@
 # Parity lead status
 
-Last updated 2026-12-17 08:05 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
+Last updated 2026-12-17 13:05 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
 
 Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inventory is
 `docs/xtim-features.md` on branch `magic-parity`. Rows that gate the release are listed below.
@@ -18,6 +18,8 @@ Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inv
 | 7ce294c | Merge of parity-gates' front end (851bf56): gate ids CS 25, CS_INV 26, CCZ 27, CH 28, TPP 29, TPP_INV 30, SPP 31, SPP_INV 32, FEEDBACK 33; T at q = 2; .chp, unitary.py, Cirq, statevector oracle. Fingerprints at q = 2, 3, 5 unchanged |
 | 8728c45 | stim_io: CCZ as one gate, xtim gates and feedback written back to Stim text |
 | 2240ba2 | Merge of the release branch at de217c5 (full suite: 6600 passed, 37 skipped) |
+| 7b26df4 | Merge of parity-accepted-class's kernel ops f91a9ac (DIAG 1000, FEEDBACK_X/Z 1001/1002) and parity-gates up to c1e0017 (OUTPUT_QUBITS 34, DECISION 35, MAGIC.md 16.1 to 16.3, large-prime and xtim law tests). Magic suites 764 passed, fingerprints q = 2, 3, 5 unchanged |
+| 6093fb2 | stim_io reads and writes OUTPUT_QUBITS and DECISION as sdim annotations |
 | b015e64 | Merge of parity-gates 3e95d74 (weighted rotations: axis_sign holds a signed weight residue, qxdem v3 `T^<w>`, CS, CS_INV, CCZ decompositions) and 2d4dc13 (CH, TPP, TPP_INV, SPP, SPP_INV decompositions, now owned by parity-ch-tpp). Magic suites 861 passed, fingerprints q = 2, 3, 5 unchanged |
 
 xtim reference build: `/root/venv-xtim` (4.4.0, commit 112136d), stim and pymatching in `/root/xtim-extra`
@@ -46,11 +48,11 @@ Reviewers: one independent session per new gate theory before its branch merges.
 | Review | Session | Branch, section | State |
 |---|---|---|---|
 | q = 2 T | session_012n4FDydjh8CugJ5u66k7QP | parity-qubit-t, MAGIC.md 19 | running |
-| decoder line forms | session_012n4FDyDbPUYRdqJ7jYBhRh | parity-decoder-model, MAGIC.md 21 | running |
-| CS/CCZ, weights | (when 16.1 to 16.3 are pushed) | parity-gates | waiting |
-| CH/TPP/SPP | (when 16.4 to 16.6 are pushed) | parity-ch-tpp | waiting |
-| Clifford corrections | (when 20 is pushed) | parity-corrections | waiting |
-| merging, feedback | (when 17, 18 are pushed) | parity-accepted-class | waiting |
+| decoder line forms | session_012n4FDyDbPUYRdqJ7jYBhRh | parity-decoder-model, MAGIC.md 21, then 23 | 21 reported (3 must-fix cost bugs, 6 should-fix, forwarded); 23 running |
+| CS/CCZ, weights | session_012n4FDvGDJVyji9VMov17bo | magic-parity, MAGIC.md 16.1 to 16.3 | running |
+| CH/TPP/SPP | (when the short CH form and the shear fix are pushed) | parity-ch-tpp, MAGIC.md 16.4 to 16.6 | waiting |
+| Clifford corrections | session_012n4FDwM7XDy5eDtFKJekPB | parity-corrections, MAGIC.md 20, 5.4 | running |
+| merging, feedback | session_012n4FDyAyP26ABpWL3q4TSL | parity-accepted-class, MAGIC.md 17 (18 when pushed) | running |
 | output fidelity | (when 22 is pushed) | parity-output-state | waiting |
 | sampling until accept | lead | parity-attempts, MAGIC.md 25 | read by the lead: no findings |
 
@@ -61,16 +63,18 @@ Row 6.11 (GPU) is out of this release. Every other row ships if it is merged in 
 
 ## In progress
 
-A 5-hour usage limit paused every session from about 04:20 to 07:20 UTC. All nine worker containers
-survived. Pushed so far: parity-gates 851bf56 (front end, merged), parity-qubit-t 8f8c6c2 (q = 2 reference
-code and statevector tests, 755 circuits, 0 mismatches), parity-corrections b974290 (operator model of
-MAGIC.md 5.4), parity-decoder-model 5323379 (`sdim/_magic_lines.py`: Clifford records, pattern and erasure
-lines), parity-attempts 9ebf6c5 (`sdim.attempts`, `sdim.examples`, MAGIC.md 25).
+Usage-limit pauses: 04:20 to 07:20 and 07:55 to 12:20 UTC. Every session was resumed at 12:57. No work was
+lost (every worker but parity-output-state had pushed; it is told to push first).
 
-Waiting on: parity-gates weights (blocks parity-qubit-t's hooks), the `_magic_gates.py` interface (blocks
-parity-ch-tpp), the OUTPUT_QUBITS and DECISION registrations (block parity-output-state and parity-columns).
+Worker heads at 12:57: parity-qubit-t de86979 (sdim.magic at q = 2: laws equal xtim's on 6330 stored line
+sets), parity-corrections 4fbd573 (operator model, "r2b"/"optimal", MagicLoop, sampler options, MAGIC.md 20),
+parity-decoder-model 5baa935 (line forms, Stim DEM text, DemWithReject, canonical_report, xdem reader,
+MAGIC.md 21 and 23), parity-accepted-class a7dfe01 (merging, MAGIC.md 17), parity-ch-tpp b7ab5ab (MAGIC.md
+16.4 to 16.6), parity-columns 0c289a9 (decision records, MAGIC.md 24), parity-attempts b36c65a
+(sdim.attempts, sdim.examples, MAGIC.md 25), parity-gates 87bd7bf (merged), parity-output-state nothing pushed.
 
-- Lead: full test suite on magic-parity 2240ba2; review of parity-attempts section 25 (non-gating).
+- Lead: integrating parity-qubit-t into magic-parity (trial merge 03d3691, MAGIC.md conflict resolved by
+  keeping sections 16 and 19; full native suite, numba-only magic suites and fingerprints running).
 
 ## Next steps, in order
 
