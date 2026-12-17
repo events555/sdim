@@ -4185,6 +4185,41 @@ class MagicSampler:
             result = (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
         return result
 
+    def predict_fired(self, detectors, fired):
+        """
+        The genie's prediction: the observables of largest probability given each shot's fired faults and detectors.
+
+        The fired faults of a shot give its exact law, and given the detectors the observables are
+        uniform on a coset (Proposition 14.1 of `MAGIC.md`). The prediction is the point of that
+        coset that `ExactCorrector` picks with the faults as the hypothesis: the sampled values
+        whenever the faults and the detectors fix them, and otherwise the point whose difference
+        from the faults' observable shift is lexicographically least.
+
+        Args:
+            detectors: (shots, num_detectors) detector values of the shots.
+            fired (FiredMechanisms): Their fired lists, as `sample(return_fired=True)` returns them.
+
+        Returns:
+            np.ndarray: (shots, num_observables) int64 predictions.
+
+        Raises:
+            ValueError: If a list's faults cannot give its row's detectors (it belongs to another
+                shot), or the sizes do not match.
+        """
+        from ._magic_sample import fired_hypothesis
+        detectors = np.asarray(detectors)
+        if fired.num_shots != detectors.shape[0]:
+            raise ValueError(f"{fired.num_shots} fired lists for {detectors.shape[0]} shots")
+        corrector = self.__dict__.get("_genie_corrector")
+        if corrector is None:
+            corrector = self.__dict__["_genie_corrector"] = ExactCorrector(self._model)
+        result = corrector.correct(detectors, fired_hypothesis(self._model, fired))
+        if result.outside.any():
+            bad = np.flatnonzero(result.outside)
+            raise ValueError(f"the fired lists of shots {bad[:10].tolist()} cannot give their detector values: "
+                             "they belong to other shots")
+        return result.predictions
+
     def counters(self) -> dict:
         """
         Counts of the calls of this sampler, as xtim's `XdemSampler.counters()`.

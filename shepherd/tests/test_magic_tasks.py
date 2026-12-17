@@ -18,9 +18,10 @@ The checks:
     all for "none" or for settings that read no model,
   * a Study whose experiment has T gates runs through the same tasks,
   * a circuit outside the class of `sdim.magic` and a bad postselection are refused by name,
-  * fault-count sampling, the "genie" and any decoder that `needs_fired` are refused for a task
-    with T gates, whose exact sampler draws neither shots of a fixed fault count nor fired lists,
-    before anything is sampled; a Clifford task keeps both, with its DEM as its decoder model.
+  * fault-count sampling is refused for a task with T gates, whose exact sampler draws no shots of
+    a fixed fault count, before anything is sampled; the "genie" and any decoder that `needs_fired`
+    get the fired faults of the magic sampler and predict from their exact law; a Clifford task
+    keeps both, with its DEM as its decoder model.
 """
 
 from __future__ import annotations
@@ -248,12 +249,24 @@ def test_fault_count_sampling_is_refused_for_t_gates_before_anything_runs(sampli
     assert not path.exists() and builds == []
 
 
-def test_the_genie_is_refused_for_t_gates_before_anything_runs(tmp_path, builds):
-    path = tmp_path / "rows.jsonl"
-    with pytest.raises(ValueError, match="decoder 'genie' reads the fired mechanisms"):
-        collect(tasks=[Task(verification(3, 2), "genie")], num_workers=0, max_shots=1000,
-                save_resume_filepath=path)
-    assert not path.exists() and builds == []
+def test_the_genie_runs_for_t_gates(tmp_path):
+    """The genie predicts from the exact law of the fired faults: it fails only where they leave the readout open."""
+    tasks = [Task(verification(3, 2, p=0.02), decoder, postselection=(0,)) for decoder in ("genie", "union_find")]
+    genie, union_find = collect(tasks=tasks, num_workers=0, max_shots=4000)
+    assert genie.shots == union_find.shots == 4000
+    assert genie.errors <= union_find.errors
+    model = tasks[0].dem()
+    sampler = magic.compile_sampler(model, seed=3)
+    det, obs, fired = sampler.sample(2000, return_fired=True)
+    predictions = sampler.predict_fired(det, fired)
+    exact = magic.compile_corrector(model).correct(det, worker_fired_hypothesis(model, fired))
+    lossy = exact.lossy
+    assert ((predictions != obs).any(axis=1) <= lossy).all()
+
+
+def worker_fired_hypothesis(model, fired):
+    from sdim._magic_sample import fired_hypothesis
+    return fired_hypothesis(model, fired)
 
 
 class _FiredWhenCompiled:
@@ -266,10 +279,10 @@ class _FiredWhenCompiled:
 def test_the_worker_refuses_what_the_magic_sampler_cannot_give(tmp_path):
     path = tmp_path / "rows.jsonl"
     task = Task(verification(3, 2), "fired_when_compiled")
-    with pytest.raises(ValueError, match="'fired_when_compiled' reads the fired mechanisms"):
-        collect(tasks=[task], custom_decoders={"fired_when_compiled": _FiredWhenCompiled()}, num_workers=0,
-                max_shots=1000, save_resume_filepath=path)
-    assert read_stats_file(path) == {}
+    # A decoder that reads fired lists gets those of the magic sampler.
+    stats = collect(tasks=[task], custom_decoders={"fired_when_compiled": _FiredWhenCompiled()}, num_workers=0,
+                    max_shots=1000, save_resume_filepath=path)
+    assert stats[0].shots == 1000
     i = task.strong_id()
     worker.init_worker({i: worker.WorkerTask(i, 3, task.dem(), "none", ())}, {})
     with pytest.raises(ValueError, match="sampling='fault_count' is not supported"):
