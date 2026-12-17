@@ -232,9 +232,9 @@ from sdim.examples import example_stages, load_example
 
 circuit = load_example("magic_state_verification", dimension=5)
 program = compile_attempts(circuit, example_stages(circuit))     # [0, 1, 2]: one stage per check
-result = sample_until_accept(program, rows=4096, seed=7, min_round="auto")
-result.attempts     # int64[4096]: the attempts of each row, up to its first accept
-result.aborts       # int64[4096, 3]: the aborts of each row by stage
+until = sample_until_accept(program, rows=4096, seed=7, min_round="auto")
+until.attempts      # int64[4096]: the attempts of each row, up to its first accept
+until.aborts        # int64[4096, 3]: the aborts of each row by stage
 ```
 
 - `compile_attempts` reads a circuit with T gates through `sdim.magic` and any other circuit through `sdim.dem`, so a Clifford circuit runs at q = 2 too. Both are exact samplers. Both refuse a circuit with a detector that is random without noise, where xtim accepts it when the detector is not checked.
@@ -252,10 +252,10 @@ The statistics agree with xtim's at q = 2 on the Clifford twins of the examples 
 from sdim.port import Consume, compile_segment
 
 segment = compile_segment(circuit, Consume(detectors=True, groups=True))
-result = segment.run(shots=10_000, seed=42)
-result.detectors, result.group_id, result.num_groups, result.group_keys
-result.group_law(0)       # the exact law of the shots of group 0 (a CosetLaw)
-result.group_totals(0)    # their totals (F, T)
+run = segment.run(shots=10_000, seed=42)
+run.detectors, run.group_id, run.num_groups, run.group_keys
+run.group_law(0)          # the exact law of the shots of group 0 (a CosetLaw)
+run.group_totals(0)       # their totals (F, T)
 ```
 
 `detectors` and `observables` come from the exact sampler. `groups` runs the record route: it draws the faults of each shot, adds their rows into the totals (F, T) of section 4 of `MAGIC.md`, and groups the shots by their totals. Shots with equal totals have one law, so the group key, the canonical bytes of the totals, is the sdim counterpart of xtim's record keys. The route draws each shot exactly from its group's law, a second exact stream of the same law, as xtim's record surface is. `model` puts the model on the segment. xtim's plan contents, layout-3 keys, `group_prefix`, `group_outcomes`, `signs` and plan read model describe its engine's stored output state, which sdim does not keep. Section 25.5 of `MAGIC.md` gives the sdim meaning of each.
