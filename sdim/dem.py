@@ -8381,7 +8381,47 @@ def _odd_term_flips(runs, n_odd, kap_ptr, kap_col):
     return flip
 
 
-@njit()
+@njit(inline="always")
+def _all_private(runs, n_odd, kap_ptr, kap_col):
+    """
+    Whether each of the terms runs[:n_odd] has a gauge column in its row kappa' that no other of them has.
+
+    Then no combination of the rows vanishes, L = 0 and the solve of `_odd_term_flips` gives nothing, so
+    most shots of a sampler need no elimination and allocate nothing. Rows are sorted, so a column is
+    looked up in another row by binary search. A shot with more than 16 odd terms is left to the solver.
+    """
+    if n_odd > 16:
+        return False
+    for i in range(n_odd):
+        r = runs[i]
+        found = False
+        for e in range(kap_ptr[r], kap_ptr[r + 1]):
+            k = kap_col[e]
+            shared = False
+            for i2 in range(n_odd):
+                if i2 == i:
+                    continue
+                r2 = runs[i2]
+                lo = kap_ptr[r2]
+                hi = kap_ptr[r2 + 1]
+                while lo < hi:
+                    mid = (lo + hi) >> 1
+                    if kap_col[mid] < k:
+                        lo = mid + 1
+                    else:
+                        hi = mid
+                if lo < kap_ptr[r2 + 1] and kap_col[lo] == k:
+                    shared = True
+                    break
+            if not shared:
+                found = True
+                break
+        if not found:
+            return False
+    return True
+
+
+@njit(inline="always")
 def _rotate_qubit(det, obs, shot, nd, tlist, nt, tval, chain, term_run, term_w, term_a, uval, ustamp, s0, s1, s2,
                   s3):
     """
@@ -8422,7 +8462,7 @@ def _rotate_qubit(det, obs, shot, nd, tlist, nt, tval, chain, term_run, term_w, 
                     det[shot, t] ^= 1
                 else:
                     obs[shot, t - nd] ^= 1
-    if n_odd >= 2:
+    if n_odd >= 2 and not _all_private(term_run, n_odd, kap_ptr, kap_col):
         flips = _odd_term_flips(term_run, n_odd, kap_ptr, kap_col)
         for i in range(n_odd):
             if flips[i]:
