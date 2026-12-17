@@ -982,7 +982,7 @@ A shot in which neither the fired faults nor the hypothesis rotate an axis with 
 
 #### 20.8 Cost
 
-Building the operator model costs the sweep of `model`, one sweep over the reversed circuit (the pairs of faults and earlier axes that meet), and the elimination over the $N$ gauge rows of section 5.4. A plain shot costs its share of the array operations. A shot with a rotation costs, for the hypothesis and the fired faults, their per-axis totals, the rows $\phi_g$ of the rotated axes, the column space of Proposition 20.1 (an elimination of the columns of the rotated axes over the readouts they touch) and, for `"optimal"`, the pivots of $\Omega$ over the detectors the rotated axes touch. Nothing depends on $q$: every number is a residue below $q < 2^{31}$, products are reduced at once, and inverses are modular powers.
+Building the operator model costs the sweep of `model`, one sweep over the reversed circuit (the pairs of faults and earlier axes that meet), and the elimination over the $N$ gauge rows of section 5.4. A plain shot costs its share of the array operations. A shot with a rotation costs, for the hypothesis and the fired faults, their per-axis totals, the rows $\phi_g$ of the rotated axes, the column space of Proposition 20.1 (an elimination of the columns of the rotated axes over the readouts they touch) and, for `"optimal"`, the pivots of $\Omega$ over the detectors the rotated axes touch. Nothing depends on $q$: every number is a residue below $q < 2^{31}$, products are reduced at once, and inverses are modular powers. Shots that share their hypothesis, their fired faults and their syndrome get the same score, so `MagicLoop` keeps each result under these inputs, as xtim keeps its laws, and computes it once.
 
 #### 20.9 Tests
 
