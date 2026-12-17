@@ -896,6 +896,82 @@ The pattern form and the erasure form both read every alternative of a rotating 
 
 All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arrays over the span of the record, not by sampling.
 
+### 23. xtim's xdem files at q = 2
+
+xtim writes its extended detector error model as an xdem file (`docs/xdem.md` of [2], sections 1 and 2), and its `XdemSampler` samples, decodes and scores from the file alone. This section maps the file to sdim's model at $q = 2$ (section 19) and its operator form (section 5.4), and back, and proves that the two have the same law. `sdim._magic_xdem` implements it. At odd $q$ sdim writes its own text (`MagicDetectorErrorModel`, qxdem), which holds the same objects with residues mod $q$.
+
+#### 23.1 The file
+
+An xdem file is a Stim DEM with three additions when some fault rotates:
+
+```
+xdem 1 detectors <D> observables <O> gauge <r> hidden <m> tc <t>
+# xdem absorbed faults=<N> mass=<p>
+axis Q<a> [sign -] [img <D.. L..>] [gauge <g..>] [hidden <h..>]
+error(<p>) <targets> [x <Q..>] [rot <±Q..>] [late <±Q..>]
+```
+
+It describes $n = D + O$ readout qubits and $r$ gauge qubits in $\lvert+\rangle$, $m$ hidden qubits in $\lvert 0\rangle$, and axes
+
+$$\widehat Z_a = (-1)^{\hat b_a}\,Z[\mathrm{img}_a \mid \kappa_a \mid \varsigma_a]. \tag{23.1}$$
+
+Error line $i$ fires with probability $p_i$, independently of the others, and applies
+
+$$M_i = Z[f_i]\,X[\chi_i]\prod_a e^{i\pi E_{ia}\widehat Z_a/4}, \qquad (\kappa_a \mid \varsigma_a)\cdot\chi_i = \tau_{ia}, \tag{23.2}$$
+
+the rotation first, where $f_i$ are the targets, $\tau_i$ the axes of the field `x`, and $E_{ia} \in \{\pm 1\}$ the signs of the fields `rot` and `late`. The fired lines act in file order, and then X is read on the readout qubits. A composite of lines $i_1 < \dots < i_k$ has
+
+$$f = \sum_jf_{i_j}, \qquad \tau = \sum_j\tau_{i_j}, \qquad \eta_a = \sum_j(-1)^{\tau_{<j}(a)}E_{i_ja} \bmod 4, \tag{23.3}$$
+
+with $\tau_{<j}$ the sum over the lines before $i_j$ (`docs/xdem.md`, section 3). The field `tc` counts the lines before $t_c$, the point after the instruction that measures the last detector record (section 21.9). `rot` holds the rotations of the axes of gates before $t_c$ and `late` those after it. The law reads their sum only. A file of a circuit with no rotating fault is the plain DEM of section 21.7.
+
+#### 23.2 From sdim's model to a file
+
+Let a circuit at $q = 2$ be accepted by section 19, with axes $g = 1, \dots, N$ in circuit order and weights $w_g \in \mathbb{Z}_8$. The writer builds the file as follows.
+
+1. Readout qubits: the detectors, then the observables.
+2. Axes: one per gate $g$, $Q_{g-1}$, in circuit order. Its `img` is $\mathrm{img}_g$. Its `gauge` and `hidden` entries are the rows $\kappa'_g$ and $\varsigma_g$ of the operator model of section 5.4 at $q = 2$: the $t$-th pivot axis owns gauge qubit $g_t$, a non-pivot axis lists the pivots its row depends on, and the hidden qubits are a basis of the relations among the axes whose products are stabilizers but not $\pm 1$. Its sign is $\hat b_g = b'_g$, 0 on the pivots and the sign of the stabilizer $Q_g\prod_\pi Q_\pi^{\kappa'_{g\pi}}$ on the others, the sign function (19.8).
+3. Lines: every mechanism is first split into its exact independent lines, on the vectors $(f, \tau^s)$ that hold its whole operator. At $q = 2$ a subgroup mechanism of rank $k$ and probability $\pi$ has the $2^k - 1$ lines $c \ne 0$, each flipping with probability $\pi_\ell/2$, $\pi_\ell$ of (21.2), by Proposition 21.1 on these vectors. A table mechanism is solved by Proposition 21.3 on the same vectors, and written as first-order lines when it has no split. Line $c$ has the targets $f = \sum_ic_if_i$, the field `x` from the strict shift $\tau^{s} = \sum_ic_i\tau^s_i$ over every axis (section 5.4), and
+
+$$E_g = w_g\,\big(\tau_g \bmod 2\big) \bmod 4 \tag{23.4}$$
+
+on the axes of the later gates. An exponent $E_g = 2$ is folded into the targets as $\mathrm{img}_g$, and $E_g = \pm1$ goes to `rot` or `late` by the side of $t_c$ of gate $g$.
+4. Order and merging: lines are listed in the time order of their faults. A line joins the open line of the same key $(f, \tau^s, E^<, E^>)$ on the same side of $t_c$, with $p \leftarrow p(1 - p') + p'(1 - p)$, and every new line closes each open line whose swap with it is visible: with $\mathrm{odd}_i$ the axes of odd $E_i$ and $Z$ the axes with $\mathrm{img} \ne 0$,
+
+$$\text{visible}(i, j) \iff \sum_{a \in S}\mathrm{img}_a \ne 0, \qquad S = \big(\tau^s_i \wedge \mathrm{odd}_j\big) \oplus \big(\tau^s_j \wedge \mathrm{odd}_i\big). \tag{23.5}$$
+
+This is xtim's rule (its `LineAccumulator::merge`).
+5. `tc` is the number of lines whose faults lie before $t_c$, and the comment `# xdem absorbed faults=N mass=p` reports section 21.10.
+
+**Proposition 23.1.** For every set of fired lines, the law of the file (23.3) equals the law of section 19 for the faults of those lines.
+
+*Proof.* We prove three things.
+
+(a) Each line is the operator of its fault. By section 5.4 the fault with label $p$ is, in the reduced model, $X[\chi]Z[f]\prod_gS_{\widehat Z_g}(-w_g\tau_g)$ with $(\kappa' \mid \varsigma)\cdot\chi = \tau^s$. By (19.3), $e^{i\pi E\widehat Z/4} = \zeta^E S_{\widehat Z}(-E)$, so with (23.4) the line is that operator up to a phase. A phase and the order of $Z[f]$ and $X[\chi]$ change no law. Folding $E_g = 2$: $e^{i\pi\widehat Z_g/2} = i\widehat Z_g$, whose readout part is $Z[\mathrm{img}_g]$. Its gauge and hidden part commutes with every rotation and with the readout, and anticommutes with some $X[\chi]$ only up to a sign, so it changes no law.
+
+(b) In time order, (23.3) is (19.5). Fix an axis $a$ of gate $g$. A fault before gate $g$ has $E_a = w_g\tau_a$ and a fault after it has $E_a = 0$. In time order the faults with $E_a \ne 0$ come first, so $\tau_{<j}(a)$ counts faults before gate $g$ only, where the strict and the later shifts agree. The non-zero terms of (23.3) alternate in sign and sum to $w_g(T_g \bmod 2)$, which is $-\eta_g$ of (19.5). The law does not change when every $\eta$ changes sign: in the proof of Theorem 19.1 it enters through $i^{-\sum_{A_J}\eta_g}$ on the $J$ of the annihilator of the coins, where this number is real and so equal to $i^{\sum_{A_J}\eta_g}$. This is the remark of section 19.5 on xtim's sign.
+
+(c) Merging keeps the law. Joining a fault to an open line moves it, in the file, before the lines that were created after that line. Moving line $j$ before line $i$ changes (23.3) only on the axes of $S$ of (23.5): there one of the two exponents changes sign, so $\eta_a$ changes by 2, which adds $\mathrm{img}_a$ to the offset of (19.12) and changes nothing else. The total change is $\sum_{a\in S}\mathrm{img}_a$, which is 0 when the swap is invisible. A line is closed before any visible swap could be needed, so every move made by a join is through invisible swaps. Two faults that fire together on one line cancel. Their product on the line is the identity, and the XOR rule is the law of two independent faults on one line.
+
+Together, the composite of the fired lines in file order has the totals $(F, T)$ of their faults and the same law. $\square$
+
+At $q = 2$ the file has every quantity of section 19.10. Two writers can choose different sign functions, different pivots, and different orders of the lines of one instant, and give files with the same law (section 19.10). So we compare files by their laws, not by their bytes.
+
+#### 23.3 From a file to sdim's model
+
+The reader takes a file and returns sdim's model at $q = 2$. A file of a circuit has a weight per axis: every line with $E_a \ne 0$ has $E_a = w_a$ up to the folded value 2, because $\tau_a = 1$ on such a line. The reader takes $w_a \bmod 4$ from the lines. The later shift of a line is the set of axes with $E_a \ne 0$, its strict shift is the field `x`, and its rows are $f$ with the folded flips. Each line becomes a rank-1 mechanism with its flip probability $p$ (a line of `sdim.dem` with $\pi = 2p$), and the axes keep $\mathrm{img}$, $\kappa$, $\hat b$ and $\varsigma$. By Proposition 23.1 read backwards, the law of every set of lines is the law of the file. A file in which two lines give one axis different odd exponents, or a line rotates an axis it does not shift, is not the file of a circuit and is refused, with the line named. A plain Stim DEM (no `xdem` header) is read as the rank-1 mechanisms of its lines.
+
+#### 23.4 Provenance
+
+With `provenance=True` the writer appends xtim's comments
+
+```
+# provenance line <i>: <loc> | <loc> | ...
+# provenance none: <loc> | ...
+```
+
+that name, per line, the channel alternatives whose own line key it carries, and the alternatives that no single line carries (the absorbed ones, and those whose effect is a product of several lines). A location is `<gate> <qubits> <pauli> @<instruction>#<step> p=<p>`, with the sdim instruction index in place of xtim's source line. Readers skip comments, so the law does not change. `read_provenance(text)` parses the block into `{line id: [location], None: [location]}`.
+
 ### References
 
 1. I. H. Kim, "Extended detector error model", arXiv 2612.09313.
