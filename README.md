@@ -90,7 +90,7 @@ The dimension has to be prime, every detector and observable must be determinist
 - Threads, forks, and chunked sampling with `iter_detectors`.
 
 ## Non-Clifford circuits
-`sdim.magic` samples noisy circuits with non-Clifford gates exactly, at every prime q, q = 2 and q = 3 included. It takes the following gates at every prime q, next to the Clifford gates, measurements, resets and noise, unless the list says otherwise:
+`sdim.magic` samples noisy circuits with non-Clifford gates exactly, at every prime q, q = 2 and q = 3 included. It takes the following gates at every prime q, next to the Clifford gates, measurements, resets and noise:
 
 - `T` and `T_INV` (alias `T_DAG`). At q = 2, `T` is the qubit T gate diag(1, e^{iπ/4}).
 - `CS` and `CS_INV` (alias `CS_DAG`), the controlled phase gate, diag(1, 1, 1, i) at q = 2.
@@ -98,7 +98,7 @@ The dimension has to be prime, every detector and observable must be determinist
 - `CH`, the controlled power of the Clifford T_Y Z T_Y^-1 with Y the Weyl operator XZ, which is the controlled Hadamard at q = 2.
 - `TPP` and `TPP_INV` (alias `TPP_DAG`), the T gate about a Pauli product such as `X0*Y1*Z2`.
 - `SPP` and `SPP_INV` (alias `SPP_DAG`), the phase gate about a Pauli product, Stim's `SPP` at q = 2.
-- Paulis controlled by measurement records, such as `add_gate('CNOT', 'rec[-1]', 3)`, at odd q.
+- Paulis controlled by measurement records, such as `add_gate('CNOT', 'rec[-1]', 3)`.
 
 `Program` and `sdim.dem` refuse these gates with a `ValueError` that points to `sdim.magic`. `sdim.magic` samples a circuit exactly when its rotations commute (after merging rotations about one axis) and every detector is deterministic without noise. It builds the extended detector error model of I. H. Kim (arXiv 2612.09313, implemented for qubits in [xtim](https://github.com/ikim-quantum/xtim)) for qudits. [xtim features in sdim](https://github.com/events555/sdim/blob/main/docs/xtim-features.md) lists every feature of xtim and the sdim name and qudit definition of each.
 ```python
