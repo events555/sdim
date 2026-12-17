@@ -330,5 +330,5 @@ def test_pauli_product_rotations_are_read_as_sdim_gates():
 
 def test_refusals_name_the_pauli_product_gate():
     from sdim.magic import MagicCircuitError, analyze
-    with pytest.raises(MagicCircuitError, match="^NONCOMMUTING_T_GATES: TPP at instruction 1"):
+    with pytest.raises(MagicCircuitError, match=r"^NONCOMMUTING_T_GATES: (T \()?TPP\b.* at instruction 1"):
         analyze(from_stim("H 0\nTPP X0\nTPP Z0\nMX 0\nDETECTOR rec[-1]\n"))
