@@ -148,12 +148,23 @@ def test_a_probability_above_1_is_1():
         assert np.array_equal(a[0], b[0])
 
 
-def test_law_with_many_bins_and_thinning():
-    """Mechanisms of many probabilities share bins (within 9/8), so most candidates are thinned."""
+@pytest.mark.parametrize("q", [2, 3])
+def test_law_with_many_bins_and_thinning(q):
+    """
+    Mechanisms of one and two generators with as many probabilities, each below 1/64 (p' of a
+    group of one), all go to binned chains (within 9/8 of their chain's largest), so every record
+    but the largest of each chain has a threshold, and most candidates are thinned or kept by a draw.
+    """
     rng = np.random.default_rng(3)
-    mechs = [ErrorMechanism(float(p), [{int(t): 1}]) for p, t in zip(rng.uniform(0.001, 0.3, 40),
-                                                                       rng.integers(0, 4, 40))]
-    dem = DetectorErrorModel(2, 4, 0, mechs)
+    mechs = [ErrorMechanism(float(p), [{int(t): 1}]) for p, t in zip(rng.uniform(0.002, 0.022, 160),
+                                                                       rng.integers(0, 4, 160))]
+    mechs += [ErrorMechanism(float(p), [{int(a): 1}, {int(b): q - 1}])
+              for p, a, b in zip(rng.uniform(0.002, 0.017, 60), rng.integers(0, 4, 60), rng.integers(0, 4, 60))]
+    dem = DetectorErrorModel(q, 4, 0, mechs)
+    from sdim.dem_chain import FULL, ChainWalk
+    plan = ChainWalk.of_model(dem).plan
+    assert plan.ch_binned.all()
+    assert (np.asarray(plan.rec_thr) < FULL).mean() > 0.7
     det, obs = dem.sample(200_000, seed=1, fast=True)
     assert law.chi_square_test(det, obs, law.dem_law(dem)).passed
 

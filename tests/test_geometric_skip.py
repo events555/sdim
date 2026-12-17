@@ -32,10 +32,12 @@ _SDIM_DIR = os.path.dirname(os.path.abspath(sdim.__file__))
 _P = 0.12948431274539846
 _U = float.fromhex("0x1.83fe0ac176d1cp-1")
 # The DEM sampler's example: at q = 2 a mechanism of one generator fires with p' = p / 2, and the
-# first draw of the skip stream of seed 1 (sdim.dem_chain) gives u = _EXAMPLE_U, for which
-# fl(ln u) / fl(ln(1 - p')) = 2 exactly, so the first row that the mechanism flips is row 2.
-_EXAMPLE_P = 0.7040265276115554
-_EXAMPLE_U = float.fromhex("0x1.adf6ced8c28d9p-2")
+# first draw of the skip stream of block 3 of seed 1 (sdim.dem_chain; the block of shots 4 to 7)
+# gives u = _EXAMPLE_U, for which fl(ln u) / fl(ln(1 - p')) = 2 exactly, so the first of the
+# block's rows that the mechanism flips is row 6. With the next double above _EXAMPLE_P the
+# quotient is just below 2, and the first is row 5.
+_EXAMPLE_P = 0.6453984837119091
+_EXAMPLE_U = float.fromhex("0x1.d5bef91bb593dp-2")
 _SEED = 1
 
 # (u, p, skip), skip = floor(fl(ln u) / fl(ln(1 - p))) with both logarithms correctly rounded.
@@ -165,14 +167,15 @@ def _single_mechanism_rows(p, seed, shots=16):
     return det[:, 0]
 
 
-def test_constructed_example_fires_first_in_row_2():
-    assert np.flatnonzero(_single_mechanism_rows(_EXAMPLE_P, _SEED))[0] == 2
+def test_constructed_example_fires_first_in_row_6():
+    assert _single_mechanism_rows(_EXAMPLE_P, _SEED)[4:8].tolist() == [0, 0, 1, 0]
+    assert _single_mechanism_rows(np.nextafter(_EXAMPLE_P, 1.0), _SEED)[4:8].tolist() == [0, 1, 0, 0]
 
 
 def _seeded_draws():
     """Seeded output of every sampler with geometric skips, and the golden skips, for the subprocess test."""
     out = {"golden": _golden_skips().tolist()}
-    out["example_first_row"] = int(np.flatnonzero(_single_mechanism_rows(_EXAMPLE_P, _SEED))[0])
+    out["example_rows"] = _single_mechanism_rows(_EXAMPLE_P, _SEED)[4:8].tolist()
     mechanisms = [ErrorMechanism(p, [{i % 5: 1 + i % 2}]) for i, p in
                   enumerate([_P, 0.01, 0.3, 1e-4, 0.9, 1.0, 0.5, 2e-3, 2e-3 * (1 + 2.0 ** -40)])]
     dem = DetectorErrorModel(3, 5, 0, mechanisms)
@@ -226,7 +229,7 @@ def test_skips_do_not_depend_on_the_jit_or_the_platform_log(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     plain, perturbed = json.loads(out.read_text())
     expected = _seeded_draws()
-    assert expected["example_first_row"] == 2
+    assert expected["example_rows"] == [0, 0, 1, 0]
     for key, value in expected.items():
         assert plain[key] == value, key
         assert perturbed[key] == value, key
