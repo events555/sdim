@@ -5376,7 +5376,7 @@ class Program:
                 and not (program.other[False] or program.other[True]) and source.shots < _BEYOND_INT64):
             frame_events = _sdim_module("frame_events")
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
-        packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots
+        packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots and _chain() is None
                   and source.dimension in _PACKED_DIMENSIONS
                   and (program is None or not (program.other[False] or program.other[True])))
         native_packed = None

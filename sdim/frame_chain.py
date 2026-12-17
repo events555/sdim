@@ -113,6 +113,8 @@ DISTRIBUTION = 2
 _KIND_COORDS = {_NOISE_N1_D: 0b0011, _NOISE_N1_F: 0b0001, _NOISE_N1_P: 0b0010}
 # The largest q**r - 1 drawn with one below(), plus one.
 _ONE_DRAW = 1 << 62
+# walk_block's `visible` that walks every group.
+_ALL_GROUPS = np.zeros(0, dtype=np.bool_)
 
 
 # --------------------------------------------------------------------------
@@ -477,14 +479,17 @@ def walk_group(gens, gi, d, width, start, gate, mode, typ, coords, kind, lq, tof
 
 @_kernel
 def walk_block(words, d, width, start, gate, mode, typ, coords, kind, lq, toff, tsize, coff, table_cdf,
-               table_exponents, cdf_data, cdf_len, gens, ev_gate, ev_shot, ev_exp):
+               table_exponents, cdf_data, cdf_len, visible, gens, ev_gate, ev_shot, ev_exp):
     """
-    The noise events of the block whose words are `words`, of `width` shots, every group's in
-    turn (see walk_group), into the arrays; returns their number, or -1 when the arrays have no
-    room.  gens is the caller's (5, 4) uint64 scratch.
+    The noise events of the block whose words are `words`, of `width` shots, the groups' in turn
+    (see walk_group), into the arrays; returns their number, or -1 when the arrays have no room.
+    Only the groups with visible[group] walk (an empty `visible` walks them all).  gens is the
+    caller's (5, 4) uint64 scratch.
     """
     n = np.int64(0)
     for gi in range(mode.shape[0]):
+        if visible.shape[0] and not visible[gi]:
+            continue
         for i in range(PER_GROUP):
             generator(words, PER_GROUP * gi + i + 1, gens[i])
         n = walk_group(gens, gi, d, width, start, gate, mode, typ, coords, kind, lq, toff, tsize, coff,
@@ -545,7 +550,7 @@ def frame_ops(op, qa, qb, pa, pb, zf, d, x, z, z_live0, block, records, first, l
         generator(words, 0, fill)
         while True:
             n = walk_block(words, d, width, start, gate, mode, typ, coords, kind, lq, toff, tsize, coff, table_cdf,
-                           table_exponents, cdf_data, cdf_len, gens, ev_gate, ev_shot, ev_exp)
+                           table_exponents, cdf_data, cdf_len, _ALL_GROUPS, gens, ev_gate, ev_shot, ev_exp)
             if n >= 0:
                 break
             cap *= 2
@@ -680,3 +685,81 @@ def run_frame(stream, first: int, last: int, records) -> None:
     frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, plan.dimension, stream.x, stream.z, plan.z_live0,
               stream.block, records, first, last, plan.shots, stream.seed, *groups.arrays, stream.table_cdf,
               stream.table_exponents, stream.cdf_data, stream.cdf_len, groups.num_gates, cap)
+
+
+# --------------------------------------------------------------------------
+# The q = 2 detector sampler on the chain stream (numba; sdim._native's ChainRunner is the same)
+
+
+def visible_groups(groups: Groups, comp_off: np.ndarray) -> np.ndarray:
+    """Which groups have a mechanism with a column on one of its coordinates (comp_off: the
+    EventModel's component offsets, 4 per noise gate)."""
+    lengths = np.diff(np.asarray(comp_off, dtype=np.int64)).reshape(-1, 4) > 0
+    out = np.zeros(groups.mode.shape[0], dtype=np.bool_)
+    for gi in range(out.shape[0]):
+        gates = groups.gate[groups.start[gi]:groups.start[gi + 1]]
+        cols = [(int(groups.coords[gi]) >> j) & 1 == 1 for j in range(4)]
+        out[gi] = bool(lengths[gates][:, cols].any()) if gates.shape[0] else False
+    return out
+
+
+@_kernel
+def event_run(first, last, block, shots, seed, start, gate, mode, typ, coords, kind, lq, toff, tsize, coff,
+              table_cdf, table_exponents, cdf_data, cdf_len, visible, comp_off, comp_cols, consts, n_det, n_obs,
+              det_out, obs_out, packed, cap):
+    """
+    The detectors and observables of the shots first .. last - 1 of `shots` at q = 2 into rows
+    0 .. last - first - 1 of det_out and obs_out (bit-packed rows when packed): every event of the
+    visible groups (walk_block) toggles the columns of its odd exponents' components, the
+    EventModel's lists comp_cols[comp_off[4 k + c]:comp_off[4 k + c + 1]] of gate k's component c.
+    """
+    words = np.empty(4, dtype=np.uint64)
+    gens = np.empty((PER_GROUP, 4), dtype=np.uint64)
+    cap = max(cap, 16)
+    ev_gate = np.empty(cap, dtype=np.int64)
+    ev_shot = np.empty(cap, dtype=np.int64)
+    ev_exp = np.empty((cap, 4), dtype=np.int64)
+    ncols = n_det + n_obs
+    rows = np.zeros((block, ncols), dtype=np.uint8)
+    col0 = np.int64(first)
+    while col0 < last:
+        width = min(block, shots - col0)
+        block_words(seed, col0 // block, words)
+        while True:
+            n = walk_block(words, 2, width, start, gate, mode, typ, coords, kind, lq, toff, tsize, coff, table_cdf,
+                           table_exponents, cdf_data, cdf_len, visible, gens, ev_gate, ev_shot, ev_exp)
+            if n >= 0:
+                break
+            cap *= 2
+            ev_gate = np.empty(cap, dtype=np.int64)
+            ev_shot = np.empty(cap, dtype=np.int64)
+            ev_exp = np.empty((cap, 4), dtype=np.int64)
+        for e in range(n):
+            k = ev_gate[e]
+            row = rows[ev_shot[e]]
+            for c in range(4):
+                if ev_exp[e, c] & 1:
+                    for t in range(comp_off[4 * k + c], comp_off[4 * k + c + 1]):
+                        row[comp_cols[t]] ^= 1
+        for s in range(width):
+            r = col0 - first + s
+            row = rows[s]
+            if packed:
+                for b in range(det_out.shape[1]):
+                    det_out[r, b] = 0
+                for c in range(n_det):
+                    if row[c] ^ consts[c]:
+                        det_out[r, c >> 3] |= 1 << (c & 7)
+                for b in range(obs_out.shape[1]):
+                    obs_out[r, b] = 0
+                for c in range(n_obs):
+                    if row[n_det + c] ^ consts[n_det + c]:
+                        obs_out[r, c >> 3] |= 1 << (c & 7)
+            else:
+                for c in range(n_det):
+                    det_out[r, c] = row[c] ^ consts[c]
+                for c in range(n_obs):
+                    obs_out[r, c] = row[n_det + c] ^ consts[n_det + c]
+            for c in range(ncols):
+                row[c] = 0
+        col0 += width

@@ -1202,6 +1202,11 @@ class EventFrameShots:
         # A noise model may describe more gates than the circuit has; the others never draw.
         g = int(plan.noise_ops.shape[0])
         self.num_gates = g
+        from .program import _chain
+        self._chain = _chain()
+        if self._chain is not None:
+            self._chain_setup()
+            return
         layout = model.layout(stream, g)
         self.every, self.flips, self.toggles, self._rows = layout.every, layout.flips, layout.toggles, layout.rows
         self._layout = layout
@@ -1257,10 +1262,57 @@ class EventFrameShots:
             rows = self._rows[key] = tuple(rows)
         return rows
 
+    def _chain_setup(self):
+        """The chain stream's groups, which of them reach a column, and sdim._native's ChainRunner
+        for them (kept on the model while the block and the groups stay)."""
+        chain = self._chain
+        stream, model = self.stream, self.model
+        groups = chain.groups_of(stream)
+        cached = getattr(model, "_chain_runner", None)
+        if cached is not None and cached[0] == stream.block and cached[1] is groups:
+            self._groups, self._visible, self._runner = cached[1:]
+            return
+        visible = chain.visible_groups(groups, model.comp_off)
+        runner = None
+        from ._backend import _native, native_isa
+        module = _native()
+        if module is not None and hasattr(module, "ChainRunner"):
+            from . import _geometric as geo
+            from .dem_fast import _INV_C, _LN2, _LN_C
+            table_exponents = np.ascontiguousarray(np.asarray(stream.table_exponents, dtype=np.int64).reshape(-1, 4))
+            runner = module.ChainRunner(
+                *groups.arrays, np.ascontiguousarray(stream.table_cdf, dtype=np.float64), table_exponents,
+                np.ascontiguousarray(stream.cdf_data, dtype=np.float64), int(stream.cdf_len),
+                np.ascontiguousarray(model.comp_off, dtype=np.int64), np.ascontiguousarray(model.comp_cols, dtype=np.int32),
+                np.ascontiguousarray(model.consts, dtype=np.uint8), int(model.n_det), int(model.n_obs), int(stream.block),
+                np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+                np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
+                float(geo._LN2_LO), native_isa())
+        model._chain_runner = (stream.block, groups, visible, runner)
+        self._groups, self._visible, self._runner = groups, visible, runner
+
+    def _chain_compute(self, first: int, last: int, outs: tuple, bit_packed: bool):
+        stream, model = self.stream, self.model
+        if self._runner is not None and all(o.dtype.kind in "biu" for o in outs):
+            self._runner.run(first, last, self.shots, int(stream.seed), outs[0], outs[1], bit_packed)
+            return
+        groups = self._groups
+        width = min(stream.block, self.shots)
+        cap = int(groups.expected_events(width) * 1.25) + 64
+        consts = np.ascontiguousarray(model.consts, dtype=np.uint8)
+        self._chain.event_run(np.int64(first), np.int64(last), np.int64(stream.block), np.int64(self.shots),
+                              np.uint64(stream.seed), *groups.arrays, stream.table_cdf, stream.table_exponents,
+                              stream.cdf_data, np.int64(stream.cdf_len), self._visible, model.comp_off,
+                              model.comp_cols, consts, np.int64(model.n_det), np.int64(model.n_obs), outs[0],
+                              outs[1], bit_packed, np.int64(cap))
+
     def compute(self, span: tuple, outs: tuple, bit_packed: bool):
         """Writes the rows of the shots of span into outs (detectors, observables)."""
         first, last = span
         if last == first:
+            return
+        if self._chain is not None:
+            self._chain_compute(first, last, outs, bit_packed)
             return
         stream = self.stream
         model = self.model
@@ -1525,6 +1577,9 @@ def _event_frame_q(stream, program, widths, bit_packed: bool):
     """event_frame at q > 2, with the C++ extension only."""
     plan = stream.plan
     if bit_packed or not plan.shots:
+        return None
+    from .program import _chain
+    if _chain() is not None:
         return None
     from ._backend import _native
     module = _native()
