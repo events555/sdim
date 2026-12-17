@@ -2,7 +2,8 @@
 The shell scripts of benchmarks/xplat that check fingerprints and build the emulated rootfs must
 report failures. compare_dumps.sh fails when a dump directory is missing or unreadable, and
 setup_rootfs.sh writes its .complete marker only after every layer extracted, tolerating only the
-device nodes that an unprivileged tar cannot create.
+device nodes that an unprivileged tar cannot create. The aarch64 runners take a run's status from
+what pytest or fingerprints.py printed, since proot can exit 0 when the command it started failed.
 """
 import io
 import os
@@ -85,7 +86,7 @@ def _layer(path, members):
     return path
 
 
-def _aarch64_downloads(tmp_path, layers):
+def _aarch64_downloads(tmp_path, layers, final_newline=True):
     """A download directory as aarch64/setup_rootfs.sh reads it: layers.txt with a header line, the blobs, bin/."""
     dl = tmp_path / "xplat" / "dl" / "arm64"
     (dl / "blobs").mkdir(parents=True)
@@ -98,7 +99,7 @@ def _aarch64_downloads(tmp_path, layers):
         if blob is not None:
             shutil.copy(blob, dl / "blobs" / digest)
         lines.append(f"sha256:{digest} 0")
-    (dl / "layers.txt").write_text("\n".join(lines) + "\n")
+    (dl / "layers.txt").write_text("\n".join(lines) + ("\n" if final_newline else ""))
     return {"XPLAT": str(tmp_path / "xplat"), "ARM64_BASE": str(tmp_path / "base")}
 
 
@@ -121,10 +122,20 @@ def test_aarch64_rootfs_complete_only_after_every_layer(tmp_path):
     assert (root / "etc" / "a").read_text() == "1" and (root / "etc" / "b").read_text() == "3"
     assert not (root / "etc" / "gone").exists()
 
-    # A corrupt layer, and a layer whose blob is missing: no marker, and the next run starts over.
-    for name, layers in [("corrupt", [good, corrupt, second]), ("missing", [good, None])]:
+    # Without a newline after its last line, layers.txt still applies every layer.
+    shutil.rmtree(tmp_path / "base")
+    env = _aarch64_downloads(tmp_path / "unterminated", [good, second], final_newline=False)
+    env["ARM64_BASE"] = str(tmp_path / "base")
+    result = _run(script, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "etc" / "b").read_text() == "3"
+
+    # A corrupt layer, and a layer whose blob is missing (also as the unterminated last line): no
+    # marker, and the next run starts over.
+    for name, layers, final_newline in [("corrupt", [good, corrupt, second], True), ("missing", [good, None], True),
+                                        ("missing-last", [good, None], False)]:
         shutil.rmtree(tmp_path / "base")
-        env = _aarch64_downloads(tmp_path / name, layers)
+        env = _aarch64_downloads(tmp_path / name, layers, final_newline)
         env["ARM64_BASE"] = str(tmp_path / "base")
         result = _run(script, env=env)
         assert result.returncode != 0, result.stdout
@@ -132,3 +143,76 @@ def test_aarch64_rootfs_complete_only_after_every_layer(tmp_path):
         assert not (root / ".complete").exists()
         assert _run(script, env=env).returncode != 0
         assert not (root / ".complete").exists()
+
+
+# A stand-in for arun.sh (proot under qemu) that prints $FAKE_LOG and exits with $FAKE_RC, 0 by
+# default, as proot does when a child outlives the failed main process.
+FAKE_ARUN = """#!/bin/bash
+cat "$FAKE_LOG"
+exit "${FAKE_RC:-0}"
+"""
+
+
+def _runner_dir(tmp_path, script):
+    """A copy of an aarch64 runner and results.sh next to the fake arun.sh."""
+    d = tmp_path / "runner"
+    d.mkdir(exist_ok=True)
+    for name in (script, "results.sh"):
+        shutil.copy(XPLAT / "aarch64" / name, d / name)
+    (d / "arun.sh").write_text(FAKE_ARUN)
+    (d / "arun.sh").chmod(0o755)
+    return d
+
+
+@pytest.mark.parametrize("log, rc, want", [
+    ("....\n4 passed in 1.02s\n", 0, 0),
+    ("....\n== 3 passed, 1 skipped, 2 warnings in 2.50s ==\n", 0, 0),
+    ("F...\n1 failed, 3 passed in 1.10s\n", 0, 1),
+    ("E\n1 error in 0.50s\n", 0, 1),
+    ("EE\n1 passed, 2 errors in 0.50s\n", 0, 1),
+    ("\nno tests ran in 0.01s\n", 0, 5),
+    ("....Fatal Python error: Segmentation fault\n", 0, 99),
+    ("....\n4 passed in 1.02s\n", 3, 3),
+])
+def test_aarch64_run_tests_status_from_pytest_summary(tmp_path, log, rc, want):
+    d = _runner_dir(tmp_path, "run_tests.sh")
+    (tmp_path / "pytest.log").write_text(log)
+    out = tmp_path / "out"
+    result = _run(d / "run_tests.sh", tmp_path / "venv", tmp_path, out, 1, "X=1", "tests/test_x.py",
+                  env={"FAKE_LOG": str(tmp_path / "pytest.log"), "FAKE_RC": str(rc)})
+    assert result.returncode == 0, result.stderr
+    summary = (out / "summary.txt").read_text()
+    assert summary.startswith(f"test_x rc={want} "), summary
+
+
+@pytest.mark.parametrize("log, want", [
+    ("check against benchmarks/fingerprints.json: 994 equal, 0 changed, 0 missing, 0 new\n", 0),
+    ("CHANGED  dem.q3\ncheck against benchmarks/fingerprints.json: 993 equal, 1 changed, 0 missing, 0 new\n", 1),
+    ("check against benchmarks/fingerprints.json: 990 equal, 0 changed, 4 missing, 0 new\n", 1),
+    ("check against benchmarks/fingerprints.json: 994 equal, 0 changed, 0 missing, 2 new\n", 1),
+    ("Traceback (most recent call last):\n", 99),
+])
+def test_aarch64_run_fp_status_from_check_line(tmp_path, log, want):
+    d = _runner_dir(tmp_path, "run_fp.sh")
+    (tmp_path / "fp.log").write_text(log)
+    out = tmp_path / "out"
+    result = _run(d / "run_fp.sh", tmp_path / "venv", tmp_path, out, 1, "numba",
+                  env={"FAKE_LOG": str(tmp_path / "fp.log"), "QS": "3"})
+    assert result.returncode == 0, result.stderr
+    summary = (out / "summary.txt").read_text()
+    assert summary.startswith(f"numba q=3 rc={want} "), summary
+
+
+def test_pytest_status_counts_every_run(tmp_path):
+    """The race job runs pytest five times into one log: every run must finish, and cleanly."""
+    log = tmp_path / "race.log"
+
+    def status(text, runs):
+        log.write_text(text)
+        cmd = f'. "{XPLAT / "aarch64" / "results.sh"}"; pytest_status "{log}" 0 {runs}'
+        return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True).stdout.strip()
+
+    ok = "..\n2 passed in 0.10s\n"
+    assert status(ok * 5, 5) == "0"
+    assert status(ok * 4, 5) == "99"
+    assert status(ok * 2 + "F.\n1 failed, 1 passed in 0.10s\n" + ok * 2, 5) == "1"

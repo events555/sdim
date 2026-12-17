@@ -13,7 +13,7 @@ cp -f $DL/bin/qemu-aarch64 $DL/bin/proot $BASE/bin/
 if [ -e $ROOT/.complete ]; then echo "rootfs already complete"; exit 0; fi
 rm -rf $ROOT; mkdir -p $ROOT
 start=$(date +%s)
-tail -n +2 $DL/layers.txt | while read -r digest size; do
+tail -n +2 $DL/layers.txt | while read -r digest size || [ -n "$digest" ]; do
   apply_layer "$DL/blobs/${digest#sha256:}" "$ROOT"
 done
 touch $ROOT/.complete
