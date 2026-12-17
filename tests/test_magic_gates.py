@@ -533,9 +533,18 @@ def _ops_matrix(ops, d, n):
 
 def _decomposition_cases(d):
     from sdim.unitary import generate_ccz_matrix as ccz
-    return [("CS", (0, 1), {}, _embed(generate_cs_matrix(d), [0, 1], d, 3)),
-            ("CS_INV", (2, 0), {}, _embed(generate_cs_matrix(d, inverse=True), [2, 0], d, 3)),
-            ("CCZ", (1, 2, 0), {}, _embed(ccz(d), [1, 2, 0], d, 3))]
+    cases = [("CS", (0, 1), {}, _embed(generate_cs_matrix(d), [0, 1], d, 3)),
+             ("CS_INV", (2, 0), {}, _embed(generate_cs_matrix(d, inverse=True), [2, 0], d, 3)),
+             ("CCZ", (1, 2, 0), {}, _embed(ccz(d), [1, 2, 0], d, 3)),
+             ("CH", (2, 1), {}, _embed(generate_ch_matrix(d), [2, 1], d, 3))]
+    texts = ["X0*Y1*Z2", "Z1", "Y2*X0", "X1"] + (["!X0*Z1", "Y0*!Y2"] if d == 2 else
+                                                 ["X0^2*Z0*Z2^-1", "Y1^2*X2^2", "X0*Z0^2", "X2^3*Z2^-2"])
+    for text in texts:
+        for name in ("TPP", "TPP_INV", "SPP", "SPP_INV"):
+            if d == 3 and "^3" in text:
+                continue
+            cases.append((name, (), {"pauli": text}, generate_pauli_rotation_matrix(d, text, 3, name)))
+    return cases
 
 
 @pytest.mark.parametrize("d", SMALL)
@@ -551,8 +560,10 @@ def test_decompositions_are_the_gates(d):
 def test_decompositions_cost_nothing_in_q(d):
     """The number of ops of every decomposition is bounded independently of q, and its numbers are residues."""
     from sdim._magic_gates import decompose
-    limit = {"CS": 16, "CS_INV": 16, "CCZ": 13}
-    for name, qudits, params in (("CS", (0, 1), {}), ("CS_INV", (0, 1), {}), ("CCZ", (0, 1, 2), {})):
+    limit = {"CS": 16, "CS_INV": 16, "CCZ": 13, "CH": 30, "TPP": 60, "SPP": 60}
+    for name, qudits, params in (("CS", (0, 1), {}), ("CS_INV", (0, 1), {}), ("CCZ", (0, 1, 2), {}), ("CH", (0, 1), {}),
+                                 ("TPP", (), {"pauli": "X0*Y1*Z2*X3^5*Z4^7" if d > 7 else "X0*Y1*Z2*X3*Z4"}),
+                                 ("SPP", (), {"pauli": "Y0^12*X1^3" if d > 13 else "Y0*X1"})):
         ops = decompose(name, qudits, params, d)
         assert len(ops) <= limit[name], (name, len(ops))
         for op in ops:
@@ -600,6 +611,30 @@ def _magic_cases(d):
     c.add_gate("DETECTOR", expr="rec[0]")
     c.add_gate("LOGICAL_OBSERVABLE", expr="rec[1]")
     cases.append(("CS", c))
+    c = Circuit(2, d)
+    c.add_gate("H", 0)
+    for k in range(d):
+        c.add_gate("CH", 0, 1)
+        if k == 0:
+            c.add_gate("N1", [0, 1], prob=0.01)
+    c.add_gate("H_INV", 0)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    cases.append(("CH", c))
+    c = Circuit(3, d)
+    c.add_gate("H", [0, 2])
+    c.add_gate("TPP", "X0*Z1*Y2" if d > 2 else "X0*Z1")
+    c.add_gate("N1", [0, 1, 2], prob=0.01)
+    c.add_gate("TPP_DAG", "X0*Z1*Y2" if d > 2 else "X0*Z1")
+    c.add_gate("SPP", "X0*X2")
+    c.add_gate("N1", 2, prob=0.01)
+    c.add_gate("SPP_DAG", "X0*X2")
+    c.add_gate("H_INV", [0, 2])
+    c.add_gate("M", [0, 1, 2])
+    for k in range(3):
+        c.add_gate("DETECTOR", expr=f"rec[{k}]")
+    cases.append(("TPP", c))
     return cases
 
 

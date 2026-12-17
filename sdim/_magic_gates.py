@@ -22,6 +22,8 @@ reduced at once.
 
 from __future__ import annotations
 
+from .gatedata import parse_pauli_product
+
 __all__ = ["DECOMPOSITIONS", "INVERSE", "decompose", "decomposition", "inverse", "rotation_weights"]
 
 # Canonical gate name -> function (qudits, params, d) -> ops.  See the module docstring.
@@ -212,3 +214,146 @@ def decompose(name: str, qudits: tuple, params: dict, d: int) -> list:
     if function is None:
         raise ValueError(f"sdim.magic has no decomposition of {name}")
     return function(qudits, params, d)
+
+
+# ------------------------------------------------------------------ CH, TPP, TPP_INV, SPP, SPP_INV
+
+
+class _Tracked:
+    """
+    A Pauli e^(i pi c / q) prod X^x Z^z (Z first on each qudit, sdim's X and Z), pushed forward
+    through Clifford gates: G O G^dag for each gate G in time order.  c is kept mod 2 q, so the
+    phases of every q fit, i at q = 2 included.
+    """
+
+    def __init__(self, d: int, labels: dict, phase: int):
+        self.d = d
+        self.labels = dict(labels)
+        self.c = phase % (2 * d)
+
+    def apply(self, op) -> None:
+        d = self.d
+        name, a, b, params = op
+        two = 2 * d
+        if b is None:
+            x, z = self.labels.get(a, (0, 0))
+            if name == "H":                   # X -> Z, Z -> X^-1
+                x, z, self.c = -z % d, x, (self.c - 2 * x * z) % two
+            elif name == "H_INV":             # X -> Z^-1, Z -> X
+                x, z, self.c = z, -x % d, (self.c - 2 * x * z) % two
+            elif name in ("P", "P_INV"):      # X -> X Z (i X Z at q = 2), its inverse for P_INV
+                sign = 1 if name == "P" else -1
+                extra = x if d == 2 else x * (x - 1)
+                x, z, self.c = x, (z + sign * x) % d, (self.c + sign * extra) % two
+            elif name in ("X", "X_INV"):
+                self.c = (self.c - 2 * (1 if name == "X" else -1) * z) % two
+            elif name in ("Z", "Z_INV"):
+                self.c = (self.c + 2 * (1 if name == "Z" else -1) * x) % two
+            elif name == "MUL":
+                scalar = params["a"] % d
+                x, z = scalar * x % d, z * pow(scalar, -1, d) % d
+            else:
+                raise ValueError(f"no rule for {name}")
+            self._set(a, x, z)
+            return
+        xc, zc = self.labels.get(a, (0, 0))
+        xt, zt = self.labels.get(b, (0, 0))
+        if name == "CNOT":
+            xt, zc = (xt + xc) % d, (zc - zt) % d
+        elif name == "CNOT_INV":
+            xt, zc = (xt - xc) % d, (zc + zt) % d
+        elif name in ("CZ", "CZ_INV"):
+            sign = 1 if name == "CZ" else -1
+            self.c = (self.c + sign * 2 * xc * xt) % two
+            zc, zt = (zc + sign * xt) % d, (zt + sign * xc) % d
+        else:
+            raise ValueError(f"no rule for {name}")
+        self._set(a, xc, zc)
+        self._set(b, xt, zt)
+
+    def _set(self, qudit, x, z):
+        if x or z:
+            self.labels[qudit] = (x, z)
+        else:
+            self.labels.pop(qudit, None)
+
+
+def _to_z(factors: tuple, negated: bool, d: int) -> tuple:
+    """
+    A Clifford G (a list of ops) and a qudit r with G s W(u) G^dag = Z_r, for the Pauli product
+    s W(u) of the factors (qudit, x, z) in Weyl form (s = -1 when negated, q = 2 only).
+
+    Each factor is turned into Z^e on its qudit (a shear P^k that clears z, then H), scaled to Z
+    with MUL, and the other qudits are folded onto the first factor's qudit r with CNOT.  The
+    phase that the product picked up is undone with a power of X on r.  The cost is linear in the
+    number of factors and does not depend on q.
+    """
+    # The product in the form e^(i pi c / q) X^x Z^z: W(x, z) = w^(x z / 2) X^x Z^z at odd q, i^(x z) X^x Z^z at q = 2.
+    phase = sum(x * z if d == 2 else x * z * (d + 1) for _, x, z in factors) + (d if negated else 0)
+    tracked = _Tracked(d, {qudit: (x, z) for qudit, x, z in factors}, phase)
+    ops = []
+
+    def emit(new):
+        for op in new:
+            tracked.apply(op)
+            ops.append(op)
+
+    for qudit, _, _ in factors:
+        x, z = tracked.labels[qudit]
+        if x:
+            emit(shear(qudit, -z * pow(x, -1, d), d))
+            emit([("H", qudit, None, None)])
+        x, z = tracked.labels[qudit]
+        emit(mul(qudit, z, d))
+    pivot = factors[0][0]
+    for qudit, _, _ in factors[1:]:
+        emit([("CNOT", qudit, pivot, None)])
+    if tracked.labels != {pivot: (0, 1)} or tracked.c % 2:
+        raise RuntimeError("the basis change did not reach Z on one qudit")
+    # e^(i pi c / q) Z: X^m Z X^-m = w^-m Z, so m = c / 2.
+    emit(pauli_power("X", pivot, tracked.c // 2, d))
+    if tracked.c:
+        raise RuntimeError("the phase fix did not reach Z")
+    return ops, pivot
+
+
+def _rotation(factors: tuple, negated: bool, weight: int, d: int) -> list:
+    """T^weight about a Pauli product: G^dag T^weight_r G, with G and r from _to_z."""
+    ops, pivot = _to_z(factors, negated, d)
+    return ops + [("T", pivot, signed_weight(weight, d))] + inverse(ops, d)
+
+
+@decomposition("TPP")
+def tpp(qudits: tuple, params: dict, d: int) -> list:
+    """The T gate about the Pauli product params["pauli"]: G^dag T_r G with G s W(u) G^dag = Z_r."""
+    product = parse_pauli_product(params["pauli"], d)
+    return _rotation(product.factors, product.negated, 1, d)
+
+
+@decomposition("TPP_INV")
+def tpp_inv(qudits: tuple, params: dict, d: int) -> list:
+    """The inverse of TPP: G^dag T^-1_r G."""
+    product = parse_pauli_product(params["pauli"], d)
+    return _rotation(product.factors, product.negated, -1, d)
+
+
+@decomposition("SPP")
+def spp(qudits: tuple, params: dict, d: int, inverse_gate: bool = False) -> list:
+    """The P gate about the Pauli product params["pauli"]: G^dag P_r G, a Clifford."""
+    product = parse_pauli_product(params["pauli"], d)
+    ops, pivot = _to_z(product.factors, product.negated, d)
+    return ops + [("P_INV" if inverse_gate else "P", pivot, None, None)] + inverse(ops, d)
+
+
+@decomposition("SPP_INV")
+def spp_inv(qudits: tuple, params: dict, d: int) -> list:
+    """The inverse of SPP: G^dag P_INV_r G."""
+    return spp(qudits, params, d, inverse_gate=True)
+
+
+@decomposition("CH")
+def ch(qudits: tuple, params: dict, d: int) -> list:
+    """CH = T_Y CZ T_Y^-1 with T_Y the T gate about the Weyl operator Y = W(1, 1) on the target."""
+    control, target = qudits
+    y = ((target, 1, 1),)
+    return _rotation(y, False, -1, d) + [("CZ", control, target, None)] + _rotation(y, False, 1, d)
