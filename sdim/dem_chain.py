@@ -164,20 +164,18 @@ class ChainPlan:
         table = np.where(head < 0, -head - 1, -1)
         rank = np.where(head < 0, tab_info[np.maximum(table, 0), 3] if len(tab_info) else 0, head)
         n_rec = len(off)
-        kind = np.empty(n_rec, dtype=np.int64)
-        prime = np.empty(n_rec, dtype=np.float64)
-        factors = {}
-        for i in range(n_rec):
-            is_table = table[i] >= 0
-            r = int(rank[i])
-            kind[i] = kind_of(q, r, is_table)
-            if is_table:
-                prime[i] = p_eff[i]
-            else:
-                f = factors.get(r)
-                if f is None:
-                    f = factors[r] = keep_factor(q, r)
-                prime[i] = p_eff[i] * f
+        is_table = table >= 0
+        if q == 2:
+            kind = np.where(rank == 1, LINE, np.where(rank <= MAX_BITS_RANK, BITS, WIDE))
+        else:
+            kind = np.where(rank == 1, ONE, MANY)
+        kind = np.where(is_table, TABLE, kind).astype(np.int64)
+        # p' = min(p, 1) * k(q, r) for a subgroup mechanism (one multiplication), min(p, 1) for a table.
+        factor = np.ones(n_rec)
+        ranks = np.unique(rank[~is_table]) if n_rec else np.zeros(0, np.int64)
+        for r in ranks.tolist():
+            factor[(rank == r) & ~is_table] = keep_factor(q, int(r))
+        prime = np.where(is_table, p_eff, p_eff * factor)
         rank_key = np.where(kind == TABLE, 0, rank)
         pbits = p_eff.view(np.int64)
         # Groups of one (kind, r, p), in key order.
@@ -948,8 +946,31 @@ def _make_walk_residues(name: str, record: bool):
                             if (r >> _U11) >= np.uint64(th):
                                 continue
                     tb = rec_table[j]
-                    slot, a0, a1, a2, a3 = _vector4(kind, rank, d, tb, q, t_q, t_q1, tab_info, tab_keep, tab_alias,
-                                                    tab_coef, coef, a0, a1, a2, a3)
+                    slot = np.int64(-1)
+                    if kind == MANY:
+                        while True:
+                            nonzero = False
+                            for g in range(rank):
+                                while True:
+                                    r, a0, a1, a2, a3 = _next4(a0, a1, a2, a3)
+                                    m = (r >> _U32) * qu
+                                    if (m & _LOW32) >= t_q:
+                                        break
+                                coef[g] = m >> _U32
+                                if coef[g] != np.uint64(0):
+                                    nonzero = True
+                            if nonzero:
+                                break
+                    elif kind == ONE:
+                        while True:
+                            r, a0, a1, a2, a3 = _next4(a0, a1, a2, a3)
+                            m = (r >> _U32) * np.uint64(q - 1)
+                            if (m & _LOW32) >= t_q1:
+                                break
+                        coef[0] = (m >> _U32) + _U1
+                    else:
+                        slot, a0, a1, a2, a3 = _vector4(kind, rank, d, tb, q, t_q, t_q1, tab_info, tab_keep, tab_alias,
+                                                        tab_coef, coef, a0, a1, a2, a3)
                     _add_gens(rec_gen, gen_ent, ent_tgt, ent_val, j, coef, qu, nprime, flat, s * ucols)
                     if record:
                         ng = rec_gen[j + _U1] - rec_gen[j]

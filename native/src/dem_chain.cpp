@@ -10,9 +10,8 @@
 // made: the skip stream's draws and their fast logarithms come 64 at a time (four lanes stepped
 // in vectors, the logarithms eight at a time with AVX-512 or four with AVX2), and a record's
 // entries at q = 2 sit in a fixed number of 32-bit slots per chain, the unused ones aimed at a
-// spare word of the row, so that a candidate flips its bits without a branch. At q != 2 a large
-// block of rows is summed shot by shot from a list of the block's firings, in a row that stays in
-// the L1 cache; sums mod q do not depend on the order of their terms.
+// spare word of the row, so that a candidate flips its bits without a branch. At q != 2 a block's
+// residues add up in its output rows, which are zeroed first.
 #include "dem_chain.hpp"
 
 #include "cpu.hpp"
@@ -72,6 +71,8 @@ constexpr int kAux = 5;
 constexpr int kBatch = 64;
 // The most entries a record keeps in fixed slots at q = 2.
 constexpr int kMaxSlots = 8;
+// At q != 2, a block whose output rows take more bytes than this is filled from a list (walk_q_t).
+constexpr int64_t kListBytes = int64_t{1} << 19;
 
 inline uint64_t rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
 
@@ -734,10 +735,14 @@ SDIM_CHAIN_INLINE int64_t vector_q(const Plan& P, const Chain& c, int64_t j, Rng
     return -1;
 }
 
-template <typename W>
-SDIM_CHAIN_INLINE void add_gens(const Plan& P, int64_t j, const uint64_t* coef, W* row) {
+// Adds sum_g coef[g] * generator_g of record j to a row of the outputs, residues mod q: column t
+// is det[t] for t < nd, else obs[t - nd], each a T that holds q - 1.
+template <typename T>
+SDIM_CHAIN_INLINE void add_gens_out(const Plan& P, int64_t j, const uint64_t* coef, T* det, T* obs) {
     const uint64_t qu = static_cast<uint64_t>(P.q);
     const uint64_t nprime = P.nprime;
+    const int64_t nd = P.nd;
+    T* const obs_base = obs - nd;
     const int64_t g0 = P.rec_gen[j], g1 = P.rec_gen[j + 1];
     for (int64_t g = g0; g < g1; ++g) {
         const uint64_t a = coef[g - g0];
@@ -753,49 +758,42 @@ SDIM_CHAIN_INLINE void add_gens(const Plan& P, int64_t j, const uint64_t* coef, 
             } else {
                 inc = (a * v) % qu;
             }
-            W& cell = row[P.ent_tgt[e]];
+            const int64_t t = P.ent_tgt[e];
+            T& cell = (t < nd ? det : obs_base)[t];
             const uint64_t y = static_cast<uint64_t>(cell) + inc;
-            cell = static_cast<W>(y >= qu ? y - qu : y);
+            cell = static_cast<T>(y >= qu ? y - qu : y);
         }
     }
 }
 
-template <typename W, typename T>
-void copy_row(const W* row, uint8_t* det, uint8_t* obs, int64_t nd, int64_t no) {
-    T* d = reinterpret_cast<T*>(det);
-    T* o = reinterpret_cast<T*>(obs);
-    for (int64_t t = 0; t < nd; ++t) d[t] = static_cast<T>(row[t]);
-    for (int64_t t = 0; t < no; ++t) o[t] = static_cast<T>(row[nd + t]);
-}
-
-template <typename W>
-void copy_row_any(const W* row, uint8_t* det, uint8_t* obs, int64_t nd, int64_t no, int bytes) {
-    switch (bytes) {
-        case 1: return copy_row<W, uint8_t>(row, det, obs, nd, no);
-        case 2: return copy_row<W, uint16_t>(row, det, obs, nd, no);
-        case 4: return copy_row<W, uint32_t>(row, det, obs, nd, no);
-        default: return copy_row<W, uint64_t>(row, det, obs, nd, no);
+// The increment of entry e of a generator with coefficient a, mod q.
+SDIM_CHAIN_INLINE uint64_t increment(const Plan& P, uint64_t a, uint64_t v) {
+    const uint64_t qu = static_cast<uint64_t>(P.q);
+    if (P.nprime != 0) {
+        const uint64_t prod = a * v;
+        const uint64_t m = ((prod & kLow32) * P.nprime) & kLow32;
+        const uint64_t x = (prod + m * qu) >> 32;
+        return x >= qu ? x - qu : x;
     }
+    return (a * v) % qu;
 }
 
-// An event of a block at q != 2: the record of a firing and its first coefficient in a list of
-// coefficients.
-struct Event {
-    uint32_t j;
-    uint32_t c;
-};
-
-template <class L, typename W>
+// The walk at q != 2 into rows of T. A block's output rows are zeroed and its firings add up in
+// them. When the block's rows are large (kListBytes), the walk instead lists each entry it adds
+// (column, increment) under its shot, and the lists then fill the rows one after the other, so that
+// each row stays in the cache while it is filled. Sums mod q do not depend on the order of their
+// terms.
+template <class L, typename T>
 SDIM_CHAIN_INLINE void walk_q_t(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows,
-                                const Out& o, bool by_shot) {
-    const int64_t cols = P.nd + P.no;
-    const int bytes = o.dt.bits / 8;
-    std::vector<W> buf(static_cast<size_t>((by_shot ? 1 : kBlock) * cols) + 1);
+                                const Out& o) {
     std::vector<uint64_t> coef(static_cast<size_t>(P.max_rank) + 1);
-    std::vector<Event> events;
-    std::vector<uint64_t> ev_coef;
-    std::vector<uint32_t> ev_shot, order;
-    int64_t per_shot[kBlock + 1];
+    T* const det = reinterpret_cast<T*>(o.det);
+    T* const obs = reinterpret_cast<T*>(o.obs);
+    const int64_t nd = P.nd, no = P.no;
+    const uint64_t qu = static_cast<uint64_t>(P.q);
+    const bool listed = static_cast<int64_t>(kBlock) * (nd + no) * static_cast<int64_t>(sizeof(T)) > kListBytes
+                        && nd + no < (int64_t{1} << 32);
+    std::vector<std::vector<uint64_t>> by_shot(listed ? kBlock : 0);  // column << 32 | increment
     Stream st;
     st.g = &g_tables;
     Rng aux;
@@ -805,51 +803,48 @@ SDIM_CHAIN_INLINE void walk_q_t(const Plan& P, int64_t c_lo, int64_t c_hi, const
         aux.seed(state, kAux);
         const int64_t row0 = c * kBlock;
         const int64_t n_rows = std::min<int64_t>(kBlock, rows - row0);
-        if (!by_shot) std::fill(buf.begin(), buf.end(), W{0});
-        events.clear();
-        ev_coef.clear();
-        ev_shot.clear();
+        if (n_rows > 0 && !listed) {
+            std::memset(det + row0 * nd, 0, sizeof(T) * static_cast<size_t>(n_rows * nd));
+            std::memset(obs + row0 * no, 0, sizeof(T) * static_cast<size_t>(n_rows * no));
+        }
         for (const Chain& ch : P.chains) {
             if (ch.p <= 0.0) continue;
             each_candidate<L>(ch, st, [&](int64_t pos, uint64_t) {
                 const int64_t j = ch.first + (pos >> 8);
-                const int64_t s = pos & 255;
                 if (thinned(P, ch, j, aux)) return;
                 vector_q(P, ch, j, aux, coef.data());
-                if (!by_shot) {
-                    add_gens(P, j, coef.data(), buf.data() + s * cols);
-                } else if (s < n_rows) {
-                    const int64_t ng = P.rec_gen[j + 1] - P.rec_gen[j];
-                    events.push_back({static_cast<uint32_t>(j), static_cast<uint32_t>(ev_coef.size())});
-                    ev_shot.push_back(static_cast<uint32_t>(s));
-                    ev_coef.insert(ev_coef.end(), coef.begin(), coef.begin() + ng);
+                const int64_t s = pos & 255;
+                if (s >= n_rows) return;
+                if (!listed) {
+                    add_gens_out(P, j, coef.data(), det + (row0 + s) * nd, obs + (row0 + s) * no);
+                    return;
+                }
+                const int64_t g0 = P.rec_gen[j], g1 = P.rec_gen[j + 1];
+                for (int64_t g = g0; g < g1; ++g) {
+                    const uint64_t a = coef[g - g0];
+                    if (a == 0) continue;
+                    const int64_t e0 = P.gen_ent[g], e1 = P.gen_ent[g + 1];
+                    std::vector<uint64_t>& out = by_shot[static_cast<size_t>(s)];
+                    for (int64_t e = e0; e < e1; ++e)
+                        out.push_back((static_cast<uint64_t>(P.ent_tgt[e]) << 32) | increment(P, a, P.ent_val[e]));
                 }
             });
         }
-        if (n_rows <= 0) continue;
-        if (!by_shot) {
-            for (int64_t s = 0; s < n_rows; ++s)
-                copy_row_any(buf.data() + s * cols, o.det + (row0 + s) * P.nd * bytes, o.obs + (row0 + s) * P.no * bytes,
-                             P.nd, P.no, bytes);
-            continue;
-        }
-        std::fill(per_shot, per_shot + kBlock + 1, 0);
-        for (uint32_t s : ev_shot) ++per_shot[s + 1];
-        for (int s = 0; s < kBlock; ++s) per_shot[s + 1] += per_shot[s];
-        order.resize(events.size());
-        {
-            int64_t place[kBlock];
-            std::copy(per_shot, per_shot + kBlock, place);
-            for (size_t e = 0; e < events.size(); ++e) order[static_cast<size_t>(place[ev_shot[e]]++)] = static_cast<uint32_t>(e);
-        }
-        W* row = buf.data();
+        if (!listed || n_rows <= 0) continue;
         for (int64_t s = 0; s < n_rows; ++s) {
-            std::fill(buf.begin(), buf.end(), W{0});
-            for (int64_t x = per_shot[s]; x < per_shot[s + 1]; ++x) {
-                const Event& ev = events[order[static_cast<size_t>(x)]];
-                add_gens(P, ev.j, ev_coef.data() + ev.c, row);
+            T* drow = det + (row0 + s) * nd;
+            T* orow = obs + (row0 + s) * no;
+            std::memset(drow, 0, sizeof(T) * static_cast<size_t>(nd));
+            std::memset(orow, 0, sizeof(T) * static_cast<size_t>(no));
+            T* const obs_base = orow - nd;
+            std::vector<uint64_t>& list = by_shot[static_cast<size_t>(s)];
+            for (const uint64_t v : list) {
+                const int64_t t = static_cast<int64_t>(v >> 32);
+                T& cell = (t < nd ? drow : obs_base)[t];
+                const uint64_t y = static_cast<uint64_t>(cell) + (v & kLow32);
+                cell = static_cast<T>(y >= qu ? y - qu : y);
             }
-            copy_row_any(row, o.det + (row0 + s) * P.nd * bytes, o.obs + (row0 + s) * P.no * bytes, P.nd, P.no, bytes);
+            list.clear();
         }
     }
 }
@@ -858,12 +853,12 @@ template <class L>
 SDIM_CHAIN_INLINE void walk_any_t(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows,
                                   const Out& o) {
     if (P.q == 2) return walk_q2_t<L>(P, c_lo, c_hi, states, rows, o);
-    const int64_t cols = P.nd + P.no;
-    const int wbytes = P.q <= 256 ? 1 : P.q <= 65536 ? 2 : 4;
-    const bool by_shot = static_cast<int64_t>(kBlock) * cols * wbytes > (int64_t{1} << 15);
-    if (wbytes == 1) return walk_q_t<L, uint8_t>(P, c_lo, c_hi, states, rows, o, by_shot);
-    if (wbytes == 2) return walk_q_t<L, uint16_t>(P, c_lo, c_hi, states, rows, o, by_shot);
-    walk_q_t<L, uint32_t>(P, c_lo, c_hi, states, rows, o, by_shot);
+    switch (o.dt.bits) {
+        case 8: return walk_q_t<L, uint8_t>(P, c_lo, c_hi, states, rows, o);
+        case 16: return walk_q_t<L, uint16_t>(P, c_lo, c_hi, states, rows, o);
+        case 32: return walk_q_t<L, uint32_t>(P, c_lo, c_hi, states, rows, o);
+        default: return walk_q_t<L, uint64_t>(P, c_lo, c_hi, states, rows, o);
+    }
 }
 
 // The levels: what fills the skip stream, precomputes skips and spreads bits into bytes.
