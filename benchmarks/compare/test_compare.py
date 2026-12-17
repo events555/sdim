@@ -400,3 +400,81 @@ def test_headline_matches_independent_recount():
 
     text = REPORT.read_text()
     assert text.split("<!-- BEGIN headline -->\n")[1].split("\n<!-- END headline -->")[0] == headline()
+
+
+def _timing_job(spec, tool, seconds, *, packed=False):
+    records = [dict(step=step, status="ok", unit="s/shot", median=seconds, values=[seconds] * 5,
+                    shots=4096, repeats=5, extra={"output": "bit-packed uint8"} if packed else {})
+               for step in ("frame_sample", "dem_sample", "measure_sample")]
+    return dict(spec=spec.to_dict(), tool=tool, records=records)
+
+
+def test_sampling_gate_checks_every_output_against_fastest_build():
+    from review.sampling_gate import qubit_losses
+
+    spec = Spec("surface", 3)
+    key = spec.key()
+    jobs = {(key, "sdim"): _timing_job(spec, "sdim", 1),
+            (key, "xtim-a"): _timing_job(spec, "xtim", 3, packed=True),
+            (key, "xtim-b"): _timing_job(spec, "xtim", 2, packed=True)}
+    for step in ("frame_sample", "dem_sample"):
+        jobs[key, "sdim-packed-" + step] = _timing_job(spec, "sdim", 1, packed=True)
+
+    def losses():
+        return list(qubit_losses(jobs, [spec], ["a", "b"]))
+
+    assert not losses()
+    jobs[key, "sdim"] = _timing_job(spec, "sdim", 2)
+    assert len(losses()) == 2  # A tie with the faster build is not a win.
+    jobs[key, "sdim-packed-dem_sample"]["records"][1]["shots"] = 2048
+    with pytest.raises(ValueError, match="packed batch"):
+        losses()
+    del jobs[key, "sdim-packed-dem_sample"]
+    with pytest.raises(ValueError, match="missing job"):
+        losses()
+
+
+def test_sampling_gate_rejects_failed_or_regressed_qudit_cells():
+    from review.sampling_gate import qudit_regressions
+
+    spec = Spec("surface", 5, d=2147483629)
+    key = spec.key(), "sdim"
+    before = {key: _timing_job(spec, "sdim", 1)}
+    after = {key: _timing_job(spec, "sdim", 1.05)}
+    assert not list(qudit_regressions(before, after, [spec]))
+    after[key]["records"][2] = _timing_job(spec, "sdim", 1.06)["records"][2]
+    problem, = qudit_regressions(before, after, [spec])
+    assert "measure_sample" in problem
+    after[key]["records"][1]["status"] = "timeout"
+    with pytest.raises(ValueError, match="failed"):
+        list(qudit_regressions(before, after, [spec]))
+
+
+def test_sampling_gate_catches_partial_reruns_and_stale_builds(tmp_path):
+    import json
+    from review.sampling_gate import read_grid
+
+    path = tmp_path / "grid.jsonl"
+    row = dict(key="k", job="sdim", tool="sdim",
+               hello=dict(threads=1, tool="sdim", versions={"sdim_commit": "abc1234"},
+                          machine=dict(cpu="cpu", platform="linux", python="3.12")))
+    path.write_text(json.dumps(row) + "\n")
+    with pytest.raises(ValueError, match="expected"):
+        read_grid(path, "f" * 40)
+    path.write_text(path.read_text() * 2)
+    with pytest.raises(ValueError, match="duplicate job"):
+        read_grid(path, "abc1234" + "0" * 33)
+
+
+def test_sampling_gate_rejects_missing_or_failed_distributions():
+    from pathlib import Path
+    from review.sampling_gate import check_correctness
+    from run import load_summary
+
+    analysis = load_summary(Path(HERE) / "results" / "stim.json")["analysis"]
+    check_correctness("stim", analysis)
+    with pytest.raises(ValueError, match="distinct checks"):
+        check_correctness("stim", {**analysis, "ler": analysis["ler"][:-1]})
+    analysis["stats"][0]["DEM vs DEM"]["verdict"] = "differ"
+    with pytest.raises(ValueError, match="failed check"):
+        check_correctness("stim", analysis)
