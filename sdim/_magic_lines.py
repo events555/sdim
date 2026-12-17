@@ -336,6 +336,17 @@ class CliffordRecord:
         return sorted(out)
 
 
+def _lossy_record(record: CliffordRecord, num_detectors: int) -> bool:
+    """
+    Whether the record's coin space holds a vector that is zero on every detector.
+
+    Its basis is in reduced row echelon form with detectors first, so this is a basis vector whose
+    pivot is an observable. Such a vector changes observables only, so given the syndrome the
+    observables are a coin flip (section 14.2 of `MAGIC.md`).
+    """
+    return any(min(row) >= num_detectors for row in record.basis)
+
+
 @dataclass
 class _Split:
     """A model split into Pauli mechanisms and Clifford records."""
@@ -616,8 +627,7 @@ class LineForm:
         record_kept (list): Per record, the number of lines kept.
         record_dropped (list): Per record, the first-order mass of the lines dropped by the cutoff.
         approximate (bool): Whether some Pauli channel was written as first-order lines.
-        absorbed_faults (int or None): Alternatives of the circuit's channels that change nothing.
-        absorbed_mass (float or None): Their total probability.
+        circuit (Circuit or None): The circuit it came from, for `absorbed_faults` and `absorbed_mass`.
     """
 
     dem: DetectorErrorModel
@@ -630,8 +640,30 @@ class LineForm:
     record_kept: list
     record_dropped: list
     approximate: bool = False
-    absorbed_faults: int | None = None
-    absorbed_mass: float | None = None
+    circuit: object = field(default=None, repr=False, compare=False)
+    _absorbed: tuple | None = field(default=None, repr=False, compare=False)
+
+    def _absorbed_report(self) -> tuple:
+        if self._absorbed is None:
+            if self.circuit is None:
+                return (None, None)
+            from ._magic_reject import absorbed_faults
+
+            try:
+                self._absorbed = absorbed_faults(self.circuit)
+            except ValueError:
+                return (None, None)
+        return self._absorbed
+
+    @property
+    def absorbed_faults(self):
+        """The channel alternatives of the circuit that change no law (`sdim.magic.absorbed_faults`), or None without a circuit."""
+        return self._absorbed_report()[0]
+
+    @property
+    def absorbed_mass(self):
+        """Their total probability, or None without a circuit."""
+        return self._absorbed_report()[1]
 
     @property
     def dimension(self) -> int:
@@ -1011,13 +1043,8 @@ def erasure_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
 
 
 def _attach_absorbed(form: LineForm, model, circuit) -> None:
-    if circuit is None:
-        return
-    try:
-        from ._magic_reject import absorbed_faults
-    except ImportError:
-        return
-    form.absorbed_faults, form.absorbed_mass = absorbed_faults(circuit)
+    """Keeps the circuit, so that the absorbed faults are counted when they are asked for."""
+    form.circuit = circuit
 
 
 def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = False,

@@ -4960,3 +4960,16 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
         ValueError: As `ExactCorrector.correct` raises.
     """
     return ExactCorrector(model).correct(syndromes, hypothesis, first_order)
+
+
+# ------------------------------------------------------------------------------ line forms for decoders
+# The pattern lines, the erasure lines, the Stim DEM text and the reject list of section 21 of
+# `MAGIC.md` live in their own modules and are exported here.
+from ._magic_lines import (CliffordRecord, LineForm, detector_error_model, detector_error_model_text,  # noqa: E402
+                           erasure_lines, pattern_lines)
+from ._magic_reject import (DemWithReject, PostselectFault, absorbed_faults, canonical_report,  # noqa: E402
+                            detector_error_model_with_reject)
+
+__all__ += ["CliffordRecord", "DemWithReject", "LineForm", "PostselectFault", "absorbed_faults", "canonical_report",
+            "detector_error_model", "detector_error_model_text", "detector_error_model_with_reject",
+            "erasure_lines", "pattern_lines"]

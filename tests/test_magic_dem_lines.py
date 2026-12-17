@@ -21,6 +21,7 @@ import sdim
 from sdim import magic
 from sdim import _magic_lines as ml
 from sdim.dem import line_probability
+from sdim.magic import PostselectFault
 
 from . import _magic_circuits as circuits
 from . import _magic_reference as ref
@@ -464,3 +465,136 @@ def test_record_text_is_xtims_at_q2(case):
         else:
             form = ml._build(split, cutoff=cut, erasure=False, max_lines=10 ** 6, approximate=False)
         assert form.text() == want, cutoff
+
+
+# ------------------------------------------------------------------------------ canonical form, absorbed faults, reject list
+def _canonical_cases():
+    path = TESTDATA / "canonical.json"
+    return json.loads(path.read_text())["cases"] if path.exists() else []
+
+
+@pytest.mark.parametrize("case", _canonical_cases(), ids=lambda c: c["name"])
+def test_canonical_report_is_xtims(case):
+    """canonical_report on Stim text gives xtim's verdict and reason (`tests/testdata/xtim/make_canonical.py`)."""
+    assert magic.canonical_report(case["circuit"]) == (case["canonical"], case["reason"])
+
+
+def test_canonical_report_of_an_sdim_circuit_counts_its_operations():
+    """
+    On an sdim circuit each operation is an instruction. A Stim `M 0 1 2` is three sdim operations,
+    so its last record is after the detector's: pass the Stim text to group them as xtim does.
+    """
+    from sdim.stim_io import from_stim
+
+    same = "R 0 1 2\nX_ERROR(0.1) 0\nM 0 1 2\nDETECTOR rec[-3]\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+    assert magic.canonical_report(same)[0] is False
+    assert magic.canonical_report(from_stim(same)) == (True, None)
+    noisy_t = "RX 0 1\nMX 0\nDETECTOR rec[-1]\nX_ERROR(0.1) 1\nT 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+    ok, reason = magic.canonical_report(from_stim(noisy_t, dimension=3))
+    assert not ok and reason.startswith("noise N1 at operation")
+
+
+def test_absorbed_faults_by_hand():
+    """
+    RX 0 1 then DEPOLARIZE2 at q = 3: the X faults on |+> change nothing, a subgroup of rank 2, so
+    8 of the 80 alternatives are absorbed, each with 0.03 / 80. The X fault of a DEPOLARIZE1 right
+    before an MX adds 2 alternatives of 0.01 / 8.
+    """
+    from sdim.stim_io import from_stim
+
+    text = "RX 0 1\nDEPOLARIZE2(0.03) 0 1\nCX 0 1\nDEPOLARIZE1(0.01) 1\nMX 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n"
+    n, mass = magic.absorbed_faults(from_stim(text, dimension=3))
+    assert n == 10 and mass == pytest.approx(8 * 0.03 / 80 + 2 * 0.01 / 8, rel=1e-14)
+    form = magic.pattern_lines(from_stim(text, dimension=3))
+    assert (form.absorbed_faults, form.absorbed_mass) == (n, mass)
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_absorbed_alternatives_change_no_law(d):
+    """
+    By the statevector: forcing an absorbed alternative leaves every outcome at its noiseless
+    value, also together with another fault, and the count is the number of alternatives with
+    zero rows over the detectors, observables and axes.
+    """
+    rng = np.random.default_rng(40 + d)
+    circ = circuits.magic_protocol(d)
+    circuit, _ = noisy(circ, everywhere=True)
+    analysis, faults = magic._analyze(circuit, True, noise=True)
+    noise, row_ptr, row_tgt, row_val, shift = faults
+    sizes = np.where(shift, 0, np.diff(row_ptr))
+    count, mass, absorbed, live = 0, 0.0, [], []
+    for i in range(len(noise.codes)):
+        probes = range(int(noise.probe_start[i]), int(noise.probe_start[i + 1]))
+        rows = [{int(t): int(v) for t, v in zip(row_tgt[row_ptr[k]:row_ptr[k + 1]], row_val[row_ptr[k]:row_ptr[k + 1]])}
+                if sizes[k] else {} for k in probes]
+        for c in itertools.product(range(d), repeat=len(rows)):
+            if not any(c):
+                continue
+            total: dict = {}
+            for row, a in zip(rows, c):
+                ml._add(total, row, a, d)
+            pauli = {}
+            for k, a in zip(probes, c):
+                nu, kind = int(noise.probe_qudit[k]), int(noise.probe_kind[k])
+                x, z = pauli.get(nu, (0, 0))
+                pauli[nu] = ((x + a) % d, z) if kind == 0 else (x, (z + a) % d)
+            fault = [sv.Fault(int(noise.instruction[i]), nu, x, z) for nu, (x, z) in pauli.items()]
+            (live if total else absorbed).append(fault)
+            if not total:
+                count += 1
+                mass += float(noise.pi[i]) / d ** len(rows)
+    assert magic.absorbed_faults(circuit) == (count, pytest.approx(mass, rel=1e-12))
+    assert count > 0
+    zero = tuple([0] * analysis.num_targets)
+    for fault in [absorbed[i] for i in rng.permutation(len(absorbed))[:6]]:
+        support, _ = ref.law_support(sv.detector_law(circuit, fault, with_noise=False, reference="zero"))
+        assert support == {zero}
+        other = live[int(rng.integers(len(live)))]
+        both, _ = ref.law_support(sv.detector_law(circuit, sorted(fault + other, key=lambda f: f.after),
+                                                  with_noise=False, reference="zero"))
+        alone, _ = ref.law_support(sv.detector_law(circuit, other, with_noise=False, reference="zero"))
+        assert both == alone
+
+
+@pytest.mark.parametrize("d", LARGE)
+def test_absorbed_faults_closed_form_at_large_q(d):
+    """At large q the count is q**k - 1 for a kernel of dimension k, found without enumerating F_q."""
+    c = sdim.Circuit(2, d)
+    c.add_gate("H", [0, 1])
+    c.add_gate("N2", 0, 1, prob=0.01)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("M_X", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    n, mass = magic.absorbed_faults(c)
+    assert n == d * d - 1
+    assert mass == pytest.approx(0.01 / (1 - 1 / d ** 4) * (d * d - 1) / d ** 4, rel=1e-12)
+
+
+@pytest.mark.parametrize("d", (3, 5))
+def test_reject_list(d):
+    """
+    By default the result is xtim's for a circuit without expectation columns: the pattern lines,
+    no flagged fault, and the records with their dropped mass. flag_unmodelled flags the records
+    that the cutoff removes entirely and the lossy ones, and keep_mask drops the shots in which one
+    of their detectors fired.
+    """
+    circuit, _ = noisy(circuits.magic_protocol(d), everywhere=True)
+    plain = magic.detector_error_model_with_reject(circuit)
+    form = magic.pattern_lines(circuit)
+    assert plain.postselect_faults == [] and plain.reject_detectors == []
+    assert plain.clifford_faults == form.num_clifford_faults and plain.clifford_dropped_mass == form.dropped_mass
+    assert [m.generators for m in plain.dem.mechanisms] == [m.generators for m in form.dem.mechanisms]
+    dets = np.zeros((4, plain.dem.num_detectors), dtype=np.int64)
+    assert plain.keep_mask(dets).all()
+    flagged = magic.detector_error_model_with_reject(circuit, clifford_cutoff=0, flag_unmodelled=True)
+    nd = form.dem.num_detectors
+    zero = ml.pattern_lines(circuit, clifford_cutoff=0)
+    want = [PostselectFault([t for t in rec.support if t < nd], rec.probability)
+            for i, rec in enumerate(zero.records) if not zero.record_kept[i] or ml._lossy_record(rec, nd)]
+    assert flagged.postselect_faults == want and want
+    assert flagged.reject_detectors == sorted({j for f in want for j in f.detectors})
+    dets[1, flagged.reject_detectors[0]] = 1
+    assert flagged.keep_mask(dets).tolist() == [True, False, True, True]
+    with pytest.raises(ValueError, match="columns"):
+        flagged.keep_mask(dets[:, :-1])
