@@ -603,3 +603,54 @@ def test_reject_list(d):
     assert flagged.keep_mask(dets).tolist() == [True, False, True, True]
     with pytest.raises(ValueError, match="columns"):
         flagged.keep_mask(dets[:, :-1])
+
+
+# ------------------------------------------------------------------------------ live comparison with xtim
+def _parse_lines(text: str) -> list:
+    """The lines of a DEM text as (head, probability, targets), comments as themselves."""
+    out = []
+    for line in text.splitlines():
+        if line.startswith("error"):
+            head, rest = line.split("(", 1)
+            p, targets = rest.split(")", 1)
+            out.append((head, float(p), targets.strip()))
+        elif line.strip():
+            out.append((line, None, None))
+    return out
+
+
+def _same_text(ours: str, theirs: str, rel: float = 1e-12) -> None:
+    a, b = _parse_lines(ours), _parse_lines(theirs)
+    assert len(a) == len(b), (ours, theirs)
+    for x, y in zip(a, b):
+        assert x[0] == y[0] and x[2] == y[2], (x, y)
+        if x[1] is not None:
+            assert x[1] == pytest.approx(y[1], rel=rel), (x, y)
+
+
+@pytest.mark.parametrize("task", ["surface_code:rotated_memory_z", "repetition_code:memory"])
+def test_live_clifford_text_is_xtims(task):
+    """With SDIM_XTIM_PYTHON set: the text of a Clifford circuit at q = 2 is xtim's, line for line."""
+    from . import _xtim
+    from sdim.stim_io import from_stim
+
+    stim = pytest.importorskip("stim")
+    _xtim.require_xtim()
+    c = stim.Circuit.generated(task, distance=3, rounds=2, after_clifford_depolarization=0.002,
+                               before_measure_flip_probability=0.003)
+    # Without coordinates: the text writes no `detector(...)` lines, and xtim writes none either then.
+    lines = [line for line in str(c.flattened()).splitlines() if not line.startswith(("QUBIT_COORDS", "SHIFT_COORDS"))]
+    text = "\n".join("DETECTOR " + line.split(")", 1)[1].strip() if line.startswith("DETECTOR(") else line
+                     for line in lines) + "\n"
+    _same_text(ml.detector_error_model_text(from_stim(text)), _xtim.xtim_dem_text(text))
+
+
+def test_live_canonical_report_is_xtims():
+    """With SDIM_XTIM_PYTHON set: canonical_report agrees with xtim's on the stored circuits, run live."""
+    from . import _xtim
+
+    _xtim.require_xtim()
+    for case in _canonical_cases():
+        got = _xtim.run_xtim("import xtim.xdem\n_out(list(xtim.xdem.canonical_report(_args['text'])))",
+                             text=case["circuit"])
+        assert magic.canonical_report(case["circuit"]) == tuple(got)
