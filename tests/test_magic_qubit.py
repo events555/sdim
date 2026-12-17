@@ -322,11 +322,12 @@ def test_diag_ops_are_the_gates_they_lift(monkeypatch):
     """
     The op P^a Z^b of the sweep at q = 2 (`_DIAG`), which a merged run of T gates leaves, against
     the gates it lifts: with every P, P_INV and Z written as P^a Z^b, the reference values and the
-    law of every unit fault and of sets of faults stay those of the circuit.
+    law of every unit fault and of sets of faults stay those of the circuit. `phase_axis` has a
+    chain target with sign 1 (section 19.4), and with it the test tells the sign of a.
     """
     rng = np.random.default_rng(7)
     checked = 0
-    for circ in _circuits(43, 20):
+    for circ in [mc.phase_axis(2)] + _circuits(43, 20):
         circuit, _ = noisy(circ, everywhere=True)
         if not any(op[0] in ("P", "P_INV", "Z") for op in circ.ops):
             continue
@@ -354,33 +355,57 @@ def test_diag_ops_are_the_gates_they_lift(monkeypatch):
 
 class _FeedbackSweep(magic._Sweep):
     """
-    `sdim.magic._Sweep` in which a CNOT or CZ right after an M of its control becomes the Pauli
-    controlled by that record: X^m (op `_FEEDBACK_X`) or Z^m (op `_FEEDBACK_Z`) on the target,
-    each with a record slot of its own.
+    `sdim.magic._Sweep` in which a CNOT or CZ right after an M of its control, or between two H of
+    its control right after an M_X of it, becomes the Pauli controlled by that record: X^m (op
+    `_FEEDBACK_X`) or Z^m (op `_FEEDBACK_Z`) on the target. The two H then cancel. Every record
+    uses slot 0, which the kernel clears at the record, so a slot is used again whenever a circuit
+    has two such records.
     """
 
     def __init__(self, circuit):
         super().__init__(circuit)
         gid, qa, qb = self.gid.copy(), self.qa.copy(), self.qb.copy()
-        hit = np.flatnonzero((gid[:-1] == 14) & np.isin(gid[1:], (9, 11)) & (qa[1:] == qa[:-1]))
-        for slot, i in enumerate(hit.tolist()):
+        n, hits = len(gid), 0
+        for i in range(n - 1):
+            if gid[i] == 14 and gid[i + 1] in (9, 11) and qa[i + 1] == qa[i]:
+                at = i + 1
+            elif (gid[i] == 15 and i + 3 < n and gid[i + 1] == 5 and gid[i + 2] in (9, 11) and gid[i + 3] == 5
+                  and qa[i + 1] == qa[i + 2] == qa[i + 3] == qa[i]):
+                at = i + 2
+            else:
+                continue
             assert qb[i] < 0
-            gid[i + 1] = magic._FEEDBACK_X if gid[i + 1] == 9 else magic._FEEDBACK_Z
-            qa[i + 1], qb[i + 1], qb[i] = qb[i + 1], slot, slot
+            gid[at] = magic._FEEDBACK_X if gid[at] == 9 else magic._FEEDBACK_Z
+            qa[at], qb[at], qb[i] = qb[at], 0, 0
+            hits += 1
         self.gid, self.qa, self.qb = gid, qa, qb
-        _FeedbackSweep.replaced += len(hit)
+        _FeedbackSweep.replaced += hits
 
     replaced = 0
 
 
-def _feedback_circuits(seed: int, count: int, gate: str, length=None) -> list:
+def _feedback_pairs(ops) -> list:
+    """(index of the record, its qubit, its basis, index of the gate) of every pattern that `_FeedbackSweep` converts."""
+    out = []
+    for i, op in enumerate(ops):
+        if op[0] == "M" and i + 1 < len(ops) and ops[i + 1][0] in ("CNOT", "CZ") and ops[i + 1][1] == op[1]:
+            out.append((i, op[1], "M", i + 1))
+        elif (op[0] == "M_X" and i + 3 < len(ops) and ops[i + 1] == ("H", op[1]) and ops[i + 3] == ("H", op[1])
+              and ops[i + 2][0] in ("CNOT", "CZ") and ops[i + 2][1] == op[1]):
+            out.append((i, op[1], "M_X", i + 2))
+    return out
+
+
+def _feedback_circuits(seed: int, count: int, patterns, length=None) -> list:
     """
-    Random circuits with an M of qubit a right before a `gate` from a to b, with their deterministic
-    parities as detectors. Returns (circuit, pairs, clash) for each: pairs is the set of (index of
-    the M, its qubit) of every M right before a CNOT or CZ from its qubit, which `_FeedbackSweep`
-    turns into feedback, and clash says whether two T gates have axes that do not commute once
-    each such pair is written with the record as a qubit of its own: M a becomes CNOT a f, the gate
-    comes from f, and f is measured at the end.
+    Random circuits with the record-controlled patterns `patterns`, each (basis, gate): an M of
+    qubit a right before `gate` from a to b, or an M_X of a, then H a, `gate` from a to b and H a.
+    The detectors are the deterministic parities. Returns (circuit, excluded, clash) for each.
+    excluded holds (place, qubit, kind) of the faults that tell a pattern from its feedback form:
+    an X fault on a between the M and the gate, or a Z fault on a right after the M_X and an X
+    fault on a right before the gate. clash says whether two T gates have axes that do not commute
+    once each record is a qubit f of its own: M a becomes CNOT a f, M_X a becomes H a, CNOT a f,
+    H a, the gate comes from f, and f is measured at the end.
     """
     from .test_magic_qubit_theory import _deterministic_parities, _random_ops
     rng = np.random.default_rng(seed)
@@ -388,50 +413,70 @@ def _feedback_circuits(seed: int, count: int, gate: str, length=None) -> list:
     while len(out) < count:
         n = int(rng.integers(2, 4))
         drawn = int(rng.integers(5, 11))
-        ops = _random_ops(rng, n, drawn if length is None else length)
-        a, b = (int(v) for v in rng.choice(n, size=2, replace=False))
-        at = int(rng.integers(1, len(ops) - n + 1))
-        ops = ops[:at] + [("M", a), (gate, a, b)] + ops[at:]
+        blocks = [[op] for op in _random_ops(rng, n, drawn if length is None else length)]
+        for basis, gate in patterns:
+            a, b = (int(v) for v in rng.choice(n, size=2, replace=False))
+            at = int(rng.integers(1, len(blocks) - n + 1))
+            block = [("M", a), (gate, a, b)] if basis == "M" else [("M_X", a), ("H", a), (gate, a, b), ("H", a)]
+            blocks.insert(at, block)
+        ops = [op for block in blocks for op in block]
         records = sum(1 for op in ops if op[0] in ("M", "M_X"))
         if records > 8:
             continue
         probe = Circuit(2, n, ops, [{r: 1} for r in range(records)], name="probe")
         if mq.analyze(probe).clashes:
             continue
-        basis = _deterministic_parities(mq.dense_law(probe), records)
-        if basis:
-            pairs = {(i, op[1]) for i, op in enumerate(ops[:-1])
-                     if op[0] == "M" and ops[i + 1][0] in ("CNOT", "CZ") and ops[i + 1][1] == op[1]}
-            normal = list(ops)
-            for k, (i, c) in enumerate(sorted(pairs)):
-                normal[i] = ("CNOT", c, n + k)
-                normal[i + 1] = (normal[i + 1][0], n + k, normal[i + 1][2])
-            normal += [("M", n + k) for k in range(len(pairs))]
-            clash = bool(mq.analyze(Circuit(2, n + len(pairs), normal, [{0: 1}], name="normal")).clashes)
-            out.append((Circuit(2, n, ops, [{r: 1 for r in s} for s in basis], name=f"feedback({seed}, {len(out)})"),
-                        pairs, clash))
+        basis_rows = _deterministic_parities(mq.dense_law(probe), records)
+        if not basis_rows:
+            continue
+        pairs = _feedback_pairs(ops)
+        excluded = set()
+        for i, c, kind, g in pairs:
+            excluded.add((g - 1, c, "x"))
+            if kind == "M_X":
+                excluded.add((i, c, "z"))
+        fresh = {i: n + k for k, (i, _, _, _) in enumerate(pairs)}
+        gates = {g: fresh[i] for i, _, _, g in pairs}
+        normal = []
+        for i, op in enumerate(ops):
+            if i in fresh:
+                c = op[1]
+                normal += [("CNOT", c, fresh[i])] if op[0] == "M" else [("H", c), ("CNOT", c, fresh[i]), ("H", c)]
+            elif i in gates:
+                normal.append((op[0], gates[i], op[2]))
+            else:
+                normal.append(op)
+        normal += [("M", n + k) for k in range(len(pairs))]
+        clash = bool(mq.analyze(Circuit(2, n + len(pairs), normal, [{0: 1}], name="normal")).clashes)
+        out.append((Circuit(2, n, ops, [{r: 1 for r in s} for s in basis_rows], name=f"feedback({seed}, {len(out)})"),
+                    excluded, clash))
     return out
 
 
-@pytest.mark.parametrize("gate, seed, count, length", [("CNOT", 29, 12, None), ("CZ", 31, 12, None),
-                                                      ("CZ", 112, 2, 14), ("CZ", 121, 4, 14), ("CNOT", 239, 4, 16)])
-def test_record_controlled_paulis_have_the_statevector_law(gate, seed, count, length, monkeypatch):
+@pytest.mark.parametrize("patterns, seed, count, length", [
+    ((("M", "CNOT"),), 29, 12, None), ((("M", "CZ"),), 31, 12, None), ((("M", "CZ"),), 112, 2, 14),
+    ((("M", "CZ"),), 121, 4, 14), ((("M", "CNOT"),), 239, 4, 16), ((("M_X", "CNOT"),), 41, 10, None),
+    ((("M_X", "CZ"),), 43, 10, None), ((("M_X", "CNOT"),), 311, 4, 14), ((("M_X", "CZ"),), 407, 3, 14),
+    ((("M", "CNOT"), ("M_X", "CZ")), 47, 10, None)])
+def test_record_controlled_paulis_have_the_statevector_law(patterns, seed, count, length, monkeypatch):
     """
     The feedback ops of the sweep at q = 2 (`_FEEDBACK_X`, `_FEEDBACK_Z` with their record slots).
     A CNOT or CZ right after an M of its control acts as X^m or Z^m on its target, with m the
-    record, so the sweep with the feedback op in place of the gate must give the statevector law
-    of the circuit: the reference values, and the law of every unit fault and of sets of faults.
-    An X fault on the control between the M and the gate is the one fault that tells the two
-    apart, and it is left out. A CNOT or CZ of the random part right after an M of its control
-    becomes feedback as well. The two forms make the same states but not the same T axes, so the
-    feedback form is refused exactly when its axes clash with the record written as a qubit.
-    The cases of seeds 112, 121 and 239 need the phase that a slot adds at its record.
+    record, and so does a CNOT or CZ between two H of its control right after an M_X of it. So the
+    sweep with the feedback op in place of the gate must give the statevector law of the circuit:
+    the reference values, and the law of every unit fault and of sets of faults. The faults on
+    the control between the record and the gate that tell the two forms apart are left out. Such
+    patterns in the random part become feedback as well. The two forms make the same states but
+    not the same T axes, so the feedback form is refused exactly when its axes clash with each
+    record written as a qubit. The cases of seeds 112, 121 and 239 need the phase that a slot adds
+    at an M record, those of seeds 311 and 407 the phase at an M_X record, and the case with two
+    patterns uses one slot for two records.
     """
     monkeypatch.setattr(magic, "_Sweep", _FeedbackSweep)
     monkeypatch.setattr(_FeedbackSweep, "replaced", 0)
     rng = np.random.default_rng(23)
     checked = shifted = 0
-    for circ, pairs, clash in _feedback_circuits(seed, count, gate, length):
+    for circ, excluded, clash in _feedback_circuits(seed, count, patterns, length):
         circuit, place = noisy(circ, everywhere=True)
         before = _FeedbackSweep.replaced
         if clash:
@@ -451,7 +496,8 @@ def test_record_controlled_paulis_have_the_statevector_law(gate, seed, count, le
         an = model.analysis
         singles = [[(g, ((int(model.noise_qudits[g, 0]), x, z),))] for g in range(len(model.noise_code))
                    for x, z in ((1, 0), (0, 1), (1, 1))
-                   if not (x and (place[g], int(model.noise_qudits[g, 0])) in pairs)]
+                   if not (x and (place[g], int(model.noise_qudits[g, 0]), "x") in excluded)
+                   and not (z and (place[g], int(model.noise_qudits[g, 0]), "z") in excluded)]
         sets = singles + [[singles[i][0] for i in rng.choice(len(singles), size=k, replace=False)]
                           for k in (2, 3) for _ in range(6)]
         for faults in sets:
