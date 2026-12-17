@@ -317,6 +317,133 @@ nb::object linear_groups(PartsBool logical, nb::list groups, PartsInt64 measurem
     return nb::make_tuple(result[0], result[1]);
 }
 
+// The columns part of sdim.frame_events.EventModel.build, from the linear rows of its detectors
+// and observables (det_form, obs_form: (offsets, rows, coefs, consts, cols) or None): (consts as
+// uint8, rec_off, rec_cols), each record's columns being those it is read by an odd number of
+// times, in increasing order.  None where build returns None (a form missing for a width, columns
+// out of order, an even coefficient, a constant other than 0 and 1, a record out of range), and
+// False where the forms are not consistent int64 arrays, which the Python code then reads itself.
+nb::object event_model_columns(nb::handle det_form, nb::handle obs_form, int64_t n_det, int64_t n_obs,
+                               int64_t num_records) {
+    if (n_det < 0 || n_obs < 0 || num_records < 0) return nb::bool_(false);
+    const int64_t ncols = n_det + n_obs;
+    const int64_t scale = std::max<int64_t>(ncols, 1);
+    std::vector<uint8_t> consts(static_cast<size_t>(ncols), 0);
+    std::vector<int64_t> keys;
+    const nb::handle forms[2] = {det_form, obs_form};
+    const int64_t bases[2] = {0, n_det}, widths[2] = {n_det, n_obs};
+    for (int k = 0; k < 2; ++k) {
+        const int64_t width = widths[k];
+        if (forms[k].is_none()) {
+            if (width) return nb::none();
+            continue;
+        }
+        if (!PyTuple_CheckExact(forms[k].ptr()) || PyTuple_GET_SIZE(forms[k].ptr()) != 5) return nb::bool_(false);
+        PartsInt64 parts[5];
+        for (int j = 0; j < 5; ++j)
+            if (!nb::try_cast(nb::handle(PyTuple_GET_ITEM(forms[k].ptr(), j)), parts[j], false))
+                return nb::bool_(false);
+        const PartsInt64 &offsets = parts[0], &rows = parts[1], &coefs = parts[2], &cs = parts[3], &cols = parts[4];
+        // The checks of build, in its order.
+        if (static_cast<int64_t>(cols.shape(0)) != width) return nb::none();
+        for (int64_t i = 0; i < width; ++i)
+            if (cols.data()[i] != i) return nb::none();
+        for (size_t i = 0; i < coefs.shape(0); ++i)
+            if ((coefs.data()[i] & 1) == 0) return nb::none();
+        for (size_t i = 0; i < cs.shape(0); ++i)
+            if (cs.data()[i] != 0 && cs.data()[i] != 1) return nb::none();
+        for (size_t i = 0; i < rows.shape(0); ++i)
+            if (rows.data()[i] < 0 || rows.data()[i] >= num_records) return nb::none();
+        // Shapes that NumPy would refuse or broadcast go to the Python code.
+        if (static_cast<int64_t>(cs.shape(0)) != width || static_cast<int64_t>(offsets.shape(0)) != width + 1)
+            return nb::bool_(false);
+        int64_t terms = 0;
+        for (int64_t i = 0; i < width; ++i) {
+            const int64_t count = offsets.data()[i + 1] - offsets.data()[i];
+            if (count < 0) return nb::bool_(false);
+            terms += count;
+        }
+        if (terms != static_cast<int64_t>(rows.shape(0))) return nb::bool_(false);
+        for (int64_t i = 0; i < width; ++i) consts[static_cast<size_t>(bases[k] + i)] = static_cast<uint8_t>(cs.data()[i]);
+        size_t t = 0;
+        for (int64_t i = 0; i < width; ++i) {
+            const int64_t col = bases[k] + i;
+            for (int64_t c = offsets.data()[i]; c < offsets.data()[i + 1]; ++c, ++t)
+                keys.push_back(rows.data()[t] * scale + col);
+        }
+    }
+    std::sort(keys.begin(), keys.end());
+    std::vector<int64_t> rec_off(static_cast<size_t>(num_records) + 1, 0), rec_cols;
+    for (size_t i = 0; i < keys.size();) {
+        size_t j = i;
+        while (j < keys.size() && keys[j] == keys[i]) ++j;
+        if ((j - i) % 2 == 1) {
+            const int64_t row = keys[i] / scale;
+            rec_cols.push_back(keys[i] - row * scale);
+            ++rec_off[static_cast<size_t>(row) + 1];
+        }
+        i = j;
+    }
+    for (size_t r = 0; r < static_cast<size_t>(num_records); ++r) rec_off[r + 1] += rec_off[r];
+    return nb::make_tuple(numpy_array<uint8_t>(std::move(consts)), ints(std::move(rec_off)), ints(std::move(rec_cols)));
+}
+
+using PartsInt32 = nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+// The rest of EventModel.build after its analysis: (comp_off, comp_cols as int32, runs_before,
+// run_rows) from the components (comp_start, comp_end, 4 per gate) written into cols, and the draw
+// order of a block from the plan's op, zf and z_live0.  None where a gate's record would hold more
+// than max_ends columns (build returns None), False where the components do not lie inside cols.
+nb::object event_model_layout(PartsInt64 comp_start, PartsInt64 comp_end, PartsInt32 cols, PartsInt64 op,
+                              PartsInt64 zf, PartsBool z_live0, int64_t num_gates, int64_t max_ends, int64_t z_a,
+                              int64_t m, int64_t m_x, int64_t reset, int64_t noise1, int64_t noise2) {
+    const size_t components = comp_start.shape(0);
+    if (num_gates < 0 || comp_end.shape(0) != components || components != static_cast<size_t>(4 * num_gates) ||
+        zf.shape(0) != op.shape(0))
+        return nb::bool_(false);
+    std::vector<int64_t> comp_off(components + 1, 0);
+    for (size_t k = 0; k < components; ++k) {
+        const int64_t start = comp_start.data()[k], length = comp_end.data()[k] - start;
+        if (length < 0 || start < 0 || start + length > static_cast<int64_t>(cols.shape(0))) return nb::bool_(false);
+        comp_off[k + 1] = comp_off[k] + length;
+    }
+    for (int64_t g = 0; g < num_gates; ++g)
+        if (comp_off[static_cast<size_t>(4 * g + 4)] - comp_off[static_cast<size_t>(4 * g)] > max_ends)
+            return nb::none();
+    RawArray<int32_t> comp_cols(static_cast<size_t>(comp_off[components]));
+    for (size_t k = 0; k < components; ++k)
+        std::copy(cols.data() + comp_start.data()[k], cols.data() + comp_end.data()[k],
+                  comp_cols.data.get() + comp_off[k]);
+    // The draws of a block: the live initial Z rows (fills), then the fills and noise gates in op order.
+    std::vector<uint8_t> is_fill;
+    for (size_t q = 0; q < z_live0.shape(0); ++q)
+        if (z_live0.data()[q]) is_fill.push_back(1);
+    for (size_t i = 0; i < op.shape(0); ++i) {
+        const int64_t o = op.data()[i];
+        const bool fill = o == m_x || ((o == m || o == reset) && (zf.data()[i] & z_a) != 0);
+        if (fill)
+            is_fill.push_back(1);
+        else if (o == noise1 || o == noise2)
+            is_fill.push_back(0);
+    }
+    std::vector<int64_t> run_rows, runs_before;
+    int64_t runs = 0;
+    for (size_t i = 0; i < is_fill.size(); ++i) {
+        if (is_fill[i]) {
+            if (i == 0 || !is_fill[i - 1]) {
+                ++runs;
+                run_rows.push_back(0);
+            }
+            ++run_rows.back();
+        } else {
+            runs_before.push_back(runs);
+        }
+    }
+    const size_t total = static_cast<size_t>(comp_off[components]);
+    return nb::make_tuple(ints(std::move(comp_off)), numpy_array<int32_t>(std::move(comp_cols), total),
+                          ints(std::move(runs_before)), ints(std::move(run_rows)));
+}
+
 }  // namespace
 
 void bind_frame_detectors(nb::module_& m) {
@@ -325,6 +452,11 @@ void bind_frame_detectors(nb::module_& m) {
           "compiled_detectors"_a, "dimension"_a, "program_dimension"_a, "measurement_rows"_a.noconvert(),
           "linear_form"_a);
     m.def("linear_groups", &linear_groups, "logical"_a.noconvert(), "groups"_a, "measurement_rows"_a.noconvert());
+    m.def("event_model_columns", &event_model_columns, "det_form"_a.none(), "obs_form"_a.none(), "n_det"_a, "n_obs"_a,
+          "num_records"_a);
+    m.def("event_model_layout", &event_model_layout, "comp_start"_a.noconvert(), "comp_end"_a.noconvert(),
+          "cols"_a.noconvert(), "op"_a.noconvert(), "zf"_a.noconvert(), "z_live0"_a.noconvert(), "num_gates"_a,
+          "max_ends"_a, "z_a"_a, "m"_a, "m_x"_a, "reset"_a, "noise1"_a, "noise2"_a);
 }
 
 }  // namespace sdim_native
