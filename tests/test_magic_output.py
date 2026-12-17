@@ -9,16 +9,21 @@ record. The three large primes are checked on closed forms.
 """
 
 import itertools
+import json
+import math
 import random
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from sdim import Circuit
-from sdim._magic_output import (OutputShots, RecordFidelity, compile_fidelity, correction_from_observables,
-                                extract_frame, output_candidates, output_is_deterministic, output_state)
+from sdim._magic_output import (OutputShots, OutputState, RecordFidelity, compile_fidelity,
+                                correction_from_observables, extract_frame, output_candidates, output_is_deterministic,
+                                output_state)
 from sdim.magic import Hypothesis, MagicCircuitError
+from sdim.stim_io import from_stim
 
 from . import _magic_output_reference as ref
 from . import _statevector as sv
@@ -610,3 +615,79 @@ def test_correction_from_observables_and_the_xtim_names():
     assert set(np.round(f, 12).tolist()) <= {0.0, 0.2, 1.0}
     assert fid.evaluate(shots, 5) == f[5]
     assert np.allclose(fid.evaluate(shots, [1, 2]), f[[1, 2]])
+
+
+# --------------------------------------------------------------------------------- xtim at q = 2
+XTIM_DATA = Path(__file__).parent / "testdata" / "xtim" / "output_states.json"
+XTIM_EXAMPLES = ["cultivation_d3_faithful", "cultivation_d3_rate", "ch_cultivation"]
+
+
+def _xtim_entry(name):
+    data = json.loads(XTIM_DATA.read_text(encoding="utf-8"))
+    return next(e for e in data["circuits"] if e["name"] == name)
+
+
+def _xtim_state(qudits, st):
+    """xtim's output state as an OutputState: a sign s becomes the value (1 - s) / 2, and xtim's rotation
+    exp(-i pi w P / 8) is T_P**w up to a global phase (section 22.9 of MAGIC.md)."""
+    return OutputState(tuple(qudits), tuple((t, int(w)) for t, w in st["rotations"]),
+                       tuple((t, (1 - int(s)) // 2) for t, s in st["pauli_stabilizers"]),
+                       tuple((t, (1 - int(s)) // 2) for t, s in st["clifford_paulis"]))
+
+
+def _compare_with_xtim(c, qudits, st):
+    mine = output_state(c, qudits)
+    theirs = _xtim_state(qudits, st)
+    # The Pauli stabilizer group of the state is canonical: the same generators in reduced echelon form with
+    # the same signs.
+    assert mine.pauli_stabilizers == theirs.pauli_stabilizers
+    # R |S> is not unique: a rotation can trade a Clifford with |S>. The state is.
+    assert abs(abs(np.vdot(_state_from(mine, 2), _state_from(theirs, 2))) - 1) < 1e-9
+    return mine, theirs
+
+
+@pytest.mark.parametrize("name", XTIM_EXAMPLES)
+def test_output_state_matches_xtim_on_its_examples(name):
+    entry = _xtim_entry(name)
+    c = from_stim(entry["text"])
+    assert output_is_deterministic(c, entry["output"])
+    mine, theirs = _compare_with_xtim(c, entry["output"], entry["output_state"])
+    if name == "cultivation_d3_faithful":
+        # sdim undoes T**3 about Z21*Z22*Z24 where xtim undoes T about Z21*Z23*Z26. The two axes are equal on
+        # the state (their product is the stabilizer Z22*Z23*Z24*Z26), and T**3 = T S, so the Clifford Paulis
+        # differ.
+        assert [w for _, w in mine.rotations] == [3] and [w for _, w in theirs.rotations] == [1]
+    else:
+        assert mine == theirs
+
+
+def test_mean_output_infidelity_matches_xtim():
+    # Proposition 22.5: conditioning on the detectors and observables, or on every record as xtim's
+    # RecordFidelity does, gives the same mean. xtim's numbers are from 10**6 shots.
+    entry = _xtim_entry("cultivation_d3_faithful")
+    stats = entry["record_fidelity"]
+    fid = compile_fidelity(from_stim(entry["noisy_text"]))
+    shots = fid.sample(100_000, seed=3)
+    f = fid.evaluate(shots)
+    n, nx = len(f), stats["shots"]
+    mean, mean_x = float((1 - f).mean()), stats["sum_1mF"] / nx
+    var, var_x = float(((1 - f) ** 2).mean()) - mean ** 2, stats["sumsq_1mF"] / nx - mean_x ** 2
+    assert abs(mean - mean_x) < 5 * math.sqrt(var / n + var_x / nx), (mean, mean_x)
+    accepted, accepted_x = float((~shots.detectors.any(axis=1)).mean()), stats["accepted"] / nx
+    assert abs(accepted - accepted_x) < 5 * math.sqrt(accepted_x * (1 - accepted_x) * (1 / n + 1 / nx))
+    assert set(np.unique(f).tolist()) <= {0.0, 0.5, 1.0}
+
+
+def test_output_state_matches_live_xtim():
+    from ._xtim import require_xtim, run_xtim
+    require_xtim()
+    for name in XTIM_EXAMPLES:
+        entry = _xtim_entry(name)
+        st = run_xtim("""
+            st = xtim.output_state(xtim.Circuit(_args['text']), _args['qubits'])
+            _out({'rotations': [list(r) for r in st.rotations],
+                  'pauli_stabilizers': [list(s) for s in st.pauli_stabilizers],
+                  'clifford_paulis': [list(s) for s in st.clifford_paulis]})
+        """, text=entry["text"], qubits=entry["output"])
+        assert st == entry["output_state"]
+        _compare_with_xtim(from_stim(entry["text"]), entry["output"], st)
