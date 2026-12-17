@@ -8087,6 +8087,10 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
     sums sign_prefix of the signs. Terms with W = 0 mod q or a run with an empty row img
     (run_live 0) are left out. tlist[:nt] is sorted in place. The terms go to term_run, term_w
     and term_a, which have room for 2 nt plus the number of runs, and their number is returned.
+
+    At q = 2 the weight W of a term is taken mod 4, since a run of weight W rotates by S_Q(-W)
+    with an exponent mod 4 (section 19.8 of the note), and net_runs then holds the runs whose net
+    weight is not 0 mod 4.
     """
     if nt <= 32:
         for i in range(1, nt):
@@ -8098,6 +8102,7 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
             tlist[j + 1] = x
     else:
         tlist[:nt].sort()
+    wmod = 4 if d == 2 else d
     n_terms = 0
     i = 0
     while i < nt:
@@ -8134,13 +8139,13 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
                 else:
                     r = last
                     w = sign_prefix[stop] - sign_prefix[run_start[last]]
-                # W mod q. |W| is a sum of signs, usually below q, so the division is rarely needed.
+                # W mod q, and mod 4 at q = 2. |W| is a sum of weights, usually below the modulus.
                 if w < 0:
-                    w += d
-                if w < 0 or w >= d:
-                    w %= d
+                    w += wmod
+                if w < 0 or w >= wmod:
+                    w %= wmod
                     if w < 0:
-                        w += d
+                        w += wmod
                 if w == 0 or run_live[r] == 0:
                     continue
                 term_run[n_terms] = r
@@ -8148,6 +8153,287 @@ def _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_pr
                 term_a[n_terms] = total
                 n_terms += 1
     return n_terms
+
+
+@njit()
+def _odd_term_flips(runs, n_odd, kap_ptr, kap_col):
+    """
+    The odd terms of a q = 2 shot whose row img the offset holds once more: the vector y of
+    Theorem 19.1 of `sdim/tableau/MAGIC.md`, for the terms runs[:n_odd] with gauge rows kappa'.
+
+    y is any vector with y . s = |s| / 2 mod 2 on the radical of L = {s : kappa'_s = 0}. First a
+    term with a column that no other remaining term has is removed, again and again: it is in no
+    vector of L. When fewer than two terms remain, L is 0 and y is 0, which decides most shots with
+    no elimination. Otherwise three eliminations on bit rows: a basis of L from the rows kappa' of
+    the remaining terms (tracking the combinations), the radical of the Gram matrix of that basis,
+    and a reduced basis of the radical, each of whose vectors with |s| / 2 odd puts its pivot in y.
+    The cost is the entries of the rows, plus the eliminations on the terms that remain.
+
+    Returns:
+        np.ndarray: One bool per term, True for the terms of y.
+    """
+    flip = np.zeros(n_odd, dtype=np.bool_)
+    n_ent = 0
+    for i in range(n_odd):
+        n_ent += kap_ptr[runs[i] + 1] - kap_ptr[runs[i]]
+    ent_col = np.empty(n_ent, dtype=np.int64)
+    ent_term = np.empty(n_ent, dtype=np.int64)
+    e = 0
+    for i in range(n_odd):
+        r = runs[i]
+        for k in range(kap_ptr[r], kap_ptr[r + 1]):
+            ent_col[e] = kap_col[k]
+            ent_term[e] = i
+            e += 1
+    order = np.argsort(ent_col, kind="mergesort")
+    # Local column ids, the terms of each column (CSR) and the columns of each term.
+    local = np.empty(n_ent, dtype=np.int64)
+    m = 0
+    for j in range(n_ent):
+        if j > 0 and ent_col[order[j]] != ent_col[order[j - 1]]:
+            m += 1
+        local[order[j]] = m
+    m = m + 1 if n_ent else 0
+    col_ptr = np.zeros(m + 1, dtype=np.int64)
+    for j in range(n_ent):
+        col_ptr[local[j] + 1] += 1
+    for c in range(m):
+        col_ptr[c + 1] += col_ptr[c]
+    col_term = np.empty(n_ent, dtype=np.int64)
+    fill = col_ptr[:m].copy()
+    for j in range(n_ent):
+        c = local[j]
+        col_term[fill[c]] = ent_term[j]
+        fill[c] += 1
+    term_ptr = np.zeros(n_odd + 1, dtype=np.int64)
+    for i in range(n_odd):
+        term_ptr[i + 1] = term_ptr[i] + kap_ptr[runs[i] + 1] - kap_ptr[runs[i]]
+    count = col_ptr[1:] - col_ptr[:m]
+    alive = np.ones(n_odd, dtype=np.bool_)
+    queue = np.empty(n_ent + 1, dtype=np.int64)
+    nq = 0
+    for c in range(m):
+        if count[c] == 1:
+            queue[nq] = c
+            nq += 1
+    n_alive = n_odd
+    head = 0
+    while head < nq:
+        c = queue[head]
+        head += 1
+        if count[c] != 1:
+            continue
+        owner = -1
+        for j in range(col_ptr[c], col_ptr[c + 1]):
+            if alive[col_term[j]]:
+                owner = col_term[j]
+                break
+        if owner < 0:
+            continue
+        alive[owner] = False
+        n_alive -= 1
+        for j in range(term_ptr[owner], term_ptr[owner + 1]):
+            c2 = local[j]
+            count[c2] -= 1
+            if count[c2] == 1:
+                queue[nq] = c2
+                nq += 1
+    if n_alive < 2:
+        return flip
+    # The remaining terms and their columns, renumbered.
+    keep = np.empty(n_alive, dtype=np.int64)
+    p = 0
+    for i in range(n_odd):
+        if alive[i]:
+            keep[p] = i
+            p += 1
+    col_new = np.full(m, -1, dtype=np.int64)
+    m2 = 0
+    for a in range(n_alive):
+        i = keep[a]
+        for j in range(term_ptr[i], term_ptr[i + 1]):
+            if col_new[local[j]] < 0:
+                col_new[local[j]] = m2
+                m2 += 1
+    wc = (m2 + 63) // 64
+    wt = (n_alive + 63) // 64
+    one = np.uint64(1)
+    rows = np.zeros((n_alive, wc), dtype=np.uint64)
+    combo = np.zeros((n_alive, wt), dtype=np.uint64)
+    for a in range(n_alive):
+        i = keep[a]
+        for j in range(term_ptr[i], term_ptr[i + 1]):
+            c = col_new[local[j]]
+            rows[a, c >> 6] ^= one << np.uint64(c & 63)
+        combo[a, a >> 6] = one << np.uint64(a & 63)
+    # 1. A basis of L: the combinations of rows that vanish.
+    pivot_row = np.full(m2, -1, dtype=np.int64)
+    null = np.zeros((n_alive, wt), dtype=np.uint64)
+    n_null = 0
+    for a in range(n_alive):
+        while True:
+            low = -1
+            for w in range(wc):
+                if rows[a, w] != 0:
+                    v = rows[a, w]
+                    b = 0
+                    while (v >> np.uint64(b)) & one == 0:
+                        b += 1
+                    low = 64 * w + b
+                    break
+            if low < 0:
+                for w in range(wt):
+                    null[n_null, w] = combo[a, w]
+                n_null += 1
+                break
+            pr = pivot_row[low]
+            if pr < 0:
+                pivot_row[low] = a
+                break
+            for w in range(wc):
+                rows[a, w] ^= rows[pr, w]
+            for w in range(wt):
+                combo[a, w] ^= combo[pr, w]
+    if n_null == 0:
+        return flip
+    # 2. The radical of L: the combinations of the basis whose Gram rows vanish.
+    wn = (n_null + 63) // 64
+    gram = np.zeros((n_null, wn), dtype=np.uint64)
+    gcombo = np.zeros((n_null, wn), dtype=np.uint64)
+    for a in range(n_null):
+        for b2 in range(n_null):
+            par = 0
+            for w in range(wt):
+                v = null[a, w] & null[b2, w]
+                while v != 0:
+                    v &= v - one
+                    par ^= 1
+            if par:
+                gram[a, b2 >> 6] ^= one << np.uint64(b2 & 63)
+        gcombo[a, a >> 6] = one << np.uint64(a & 63)
+    gpivot = np.full(n_null, -1, dtype=np.int64)
+    rad = np.zeros((n_null, wt), dtype=np.uint64)
+    n_rad = 0
+    for a in range(n_null):
+        while True:
+            low = -1
+            for w in range(wn):
+                if gram[a, w] != 0:
+                    v = gram[a, w]
+                    b = 0
+                    while (v >> np.uint64(b)) & one == 0:
+                        b += 1
+                    low = 64 * w + b
+                    break
+            if low < 0:
+                for b2 in range(n_null):
+                    if (gcombo[a, b2 >> 6] >> np.uint64(b2 & 63)) & one:
+                        for w in range(wt):
+                            rad[n_rad, w] ^= null[b2, w]
+                n_rad += 1
+                break
+            pr = gpivot[low]
+            if pr < 0:
+                gpivot[low] = a
+                break
+            for w in range(wn):
+                gram[a, w] ^= gram[pr, w]
+                gcombo[a, w] ^= gcombo[pr, w]
+    # 3. A reduced basis of the radical. Its vectors with |s| / 2 odd put their pivot in y. Each new
+    # row is reduced by every basis row, whose pivots it then lacks, and its own pivot is cleared
+    # from the basis rows, so the basis stays reduced.
+    rpiv = np.full(n_rad, -1, dtype=np.int64)
+    n_basis = 0
+    for a in range(n_rad):
+        for bb in range(n_basis):
+            pv = rpiv[bb]
+            if (rad[a, pv >> 6] >> np.uint64(pv & 63)) & one:
+                for w in range(wt):
+                    rad[a, w] ^= rad[bb, w]
+        low = -1
+        for w in range(wt):
+            if rad[a, w] != 0:
+                v = rad[a, w]
+                b = 0
+                while (v >> np.uint64(b)) & one == 0:
+                    b += 1
+                low = 64 * w + b
+                break
+        if low < 0:
+            continue
+        for bb in range(n_basis):
+            if (rad[bb, low >> 6] >> np.uint64(low & 63)) & one:
+                for w in range(wt):
+                    rad[bb, w] ^= rad[a, w]
+        for w in range(wt):
+            rad[n_basis, w] = rad[a, w]
+        rpiv[n_basis] = low
+        n_basis += 1
+    for bb in range(n_basis):
+        weight = 0
+        for w in range(wt):
+            v = rad[bb, w]
+            while v != 0:
+                v &= v - one
+                weight += 1
+        if (weight >> 1) & 1:
+            flip[keep[rpiv[bb]]] = True
+    return flip
+
+
+@njit()
+def _rotate_qubit(det, obs, shot, nd, tlist, nt, tval, chain, term_run, term_w, term_a, uval, ustamp, s0, s1, s2,
+                  s3):
+    """
+    `_rotate` at q = 2 (Theorem 19.1 and section 19.8 of `sdim/tableau/MAGIC.md`).
+
+    The terms (run, W) come from `_chain_terms` with W mod 4, and a term rotates by S_Q(eta),
+    eta = -W mod 4. A term with eta = 2 flips its row img. An odd term draws the coin of each gauge
+    column of its row kappa' that the shot has not drawn (one bit of a draw), and flips img when
+    h + b + kappa' . u is odd, with eta = 1 + 2 h. Then `_odd_term_flips` gives the odd terms whose
+    img the offset holds once more. Coins come from the stream in the order of the terms, as at odd
+    q. Returns the random state.
+    """
+    (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt, img_val,
+     kap_ptr, kap_col, kap_val) = chain
+    one = np.uint64(1)
+    n_terms = _chain_terms(tlist, nt, tval, 2, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live,
+                           term_run, term_w, term_a)
+    n_odd = 0
+    for i in range(n_terms):
+        r = term_run[i]
+        eta = (4 - term_w[i]) & 3
+        c = 1
+        if eta != 2:
+            c = (eta >> 1) ^ run_phase[r]
+            for e in range(kap_ptr[r], kap_ptr[r + 1]):
+                k = kap_col[e]
+                if ustamp[k] != shot:
+                    ustamp[k] = shot
+                    rnd, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                    uval[k] = np.int64((rnd >> np.uint64(63)) & one)
+                c ^= uval[k] & kap_val[e]
+            term_run[n_odd] = r
+            n_odd += 1
+        if c & 1:
+            for e in range(img_ptr[r], img_ptr[r + 1]):
+                t = img_tgt[e]
+                if t < nd:
+                    det[shot, t] ^= 1
+                else:
+                    obs[shot, t - nd] ^= 1
+    if n_odd >= 2:
+        flips = _odd_term_flips(term_run, n_odd, kap_ptr, kap_col)
+        for i in range(n_odd):
+            if flips[i]:
+                r = term_run[i]
+                for e in range(img_ptr[r], img_ptr[r + 1]):
+                    t = img_tgt[e]
+                    if t < nd:
+                        det[shot, t] ^= 1
+                    else:
+                        obs[shot, t - nd] ^= 1
+    return s0, s1, s2, s3
 
 
 @njit(inline="always")
@@ -8171,6 +8457,9 @@ def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, chain, term_ru
     and the test hook `_forced_shot` both call it; the second stamps every column with the shot
     first, so it draws nothing and reads the coins it is given.
     """
+    if d == 2:
+        return _rotate_qubit(det, obs, shot, nd, tlist, nt, tval, chain, term_run, term_w, term_a, uval, ustamp,
+                             s0, s1, s2, s3)
     (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt, img_val,
      kap_ptr, kap_col, kap_val) = chain
     d_u = np.uint64(d)
