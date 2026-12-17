@@ -3,8 +3,8 @@ Test support: run xtim (github.com/ikim-quantum/xtim) as the q = 2 reference. No
 
 xtim lives in its own virtual environment, so it runs in a subprocess: set `SDIM_XTIM_PYTHON` to that
 environment's python (for example `/root/venv-xtim/bin/python`). Stim and pymatching, which xtim's DEM and
-decoder calls need, can sit in a separate directory named by `SDIM_XTIM_PATH` (prepended to its
-PYTHONPATH). Without `SDIM_XTIM_PYTHON` every helper skips the calling test, so the live comparisons run
+decoder calls need, can sit in separate directories named by `SDIM_XTIM_PATH` (put at the front of
+the subprocess's sys.path). Without `SDIM_XTIM_PYTHON` every helper skips the calling test, so the live comparisons run
 only where xtim is installed. CI has no xtim: tests store what these helpers returned under
 `tests/testdata/xtim/` together with the script that made it.
 
@@ -21,7 +21,8 @@ import textwrap
 import pytest
 
 _PRELUDE = """
-import json, sys, math
+import json, os, sys, math
+sys.path[:0] = [p for p in os.environ.get("SDIM_XTIM_PATH", "").split(os.pathsep) if p]
 import numpy as np
 import xtim
 _args = json.loads(sys.stdin.read())
@@ -51,12 +52,10 @@ def run_xtim(code: str, **args):
     with xtim's stderr when the code fails.
     """
     python = require_xtim()
-    env = dict(os.environ)
-    extra = os.environ.get("SDIM_XTIM_PATH")
-    if extra:
-        env["PYTHONPATH"] = extra + os.pathsep + env.get("PYTHONPATH", "")
+    # -I keeps the caller's PYTHONPATH and working directory out of xtim's environment, so the
+    # prelude puts SDIM_XTIM_PATH on sys.path itself.
     result = subprocess.run([python, "-I", "-c", _PRELUDE + textwrap.dedent(code)], input=json.dumps(args),
-                            capture_output=True, text=True, env=env, check=False)
+                            capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"xtim failed:\n{result.stderr}")
     return json.loads(result.stdout) if result.stdout else None
