@@ -24,6 +24,11 @@ namespace output_pool {
 constexpr size_t kMinBytes = size_t{1} << 16;
 // The most bytes the pool keeps, by default.
 constexpr size_t kCapBytes = size_t{512} << 20;
+// The largest zero-filled array the pool serves.  A larger one comes from numpy.zeros: its fresh
+// pages are zeroed as they are first touched, just before the sampler writes them, while a reused
+// buffer larger than the caches would be cleared in a pass of its own and then read back from
+// memory (the DEM sampler's 256 MiB rows took 1.7 times as long that way).
+constexpr size_t kZeroedMaxBytes = size_t{32} << 20;
 
 // A new C-contiguous, aligned and writeable NumPy array of `dtype` (a NumPy dtype) and shape
 // dims[0 .. nd), zero-filled when `zeroed`, else of unspecified values: on a buffer of the pool

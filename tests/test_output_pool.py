@@ -78,6 +78,16 @@ def test_pooled_array_layout(pool):
         _backend.output_empty((2.5, 5), np.uint8)
 
 
+def test_large_zeros_come_from_numpy(pool):
+    limit = pool._output_pool_stats()["zeroed_max_bytes"]
+    big = _backend.output_zeros(limit + 1, np.uint8)
+    assert big.flags.owndata and big.base is None and not big[::4096].any()
+    at = _backend.output_zeros(limit, np.uint8)
+    assert not at.flags.owndata and not at[::4096].any()
+    empty = _backend.output_empty(limit + 1, np.uint8)
+    assert not empty.flags.owndata
+
+
 def test_pooled_zeros_after_reuse(pool):
     a = _backend.output_empty((MIN, 3), np.uint8)
     a.fill(0xEE)

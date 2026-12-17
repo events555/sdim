@@ -297,7 +297,12 @@ def output_empty(shape, dtype) -> np.ndarray:
 
 
 def output_zeros(shape, dtype) -> np.ndarray:
-    """np.zeros(shape, dtype) for an array a sampler returns, from the output pool as in `output_empty`."""
+    """
+    np.zeros(shape, dtype) for an array a sampler returns, from the output pool as in
+    `output_empty`, cleared with memset. Above 32 MiB it is np.zeros even with the pool on: fresh
+    pages zeroed as they are first touched beat clearing a buffer larger than the caches in a pass
+    of its own. A kernel that zeroes its rows block by block should take `output_empty` instead.
+    """
     module = _pool_module()
     if module is None:
         return np.zeros(shape, dtype)

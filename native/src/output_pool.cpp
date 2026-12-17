@@ -548,9 +548,11 @@ PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed
         bytes *= n;
     }
     if (!numeric) return numpy_alloc(np, dtype, nd, dims, zeroed);
-    // Below kMinBytes, and with the pool off, NumPy allocates the buffer as numpy.empty and
-    // numpy.zeros do (numpy.zeros itself for a large array, whose calloc may give lazily zeroed pages).
-    const int mode = bytes < kMinBytes ? kOff : current_mode();
+    // Below kMinBytes, with the pool off, and for zeros above kZeroedMaxBytes with the pool on,
+    // NumPy allocates the buffer as numpy.empty and numpy.zeros do (numpy.zeros itself for a large
+    // array, whose calloc may give lazily zeroed pages).
+    int mode = bytes < kMinBytes ? kOff : current_mode();
+    if (mode == kOn && zeroed && bytes > kZeroedMaxBytes) mode = kOff;
     if (mode == kOff) {
         if (zeroed && bytes >= kMinBytes) return numpy_alloc(np, dtype, nd, dims, true);
         Py_INCREF(dtype);   // stolen
@@ -624,6 +626,7 @@ void bind_output_pool_impl(nb::module_& m) {
         out["evicted"] = s.evicted;
         out["dropped"] = s.dropped;
         out["min_bytes"] = kMinBytes;
+        out["zeroed_max_bytes"] = kZeroedMaxBytes;
         return out;
     }, "The output pool's state and counters, for tests: mode, cap, retained bytes and buffers, ...");
 
