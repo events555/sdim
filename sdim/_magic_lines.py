@@ -1,0 +1,1069 @@
+"""
+Line forms for decoders of noisy Clifford+T circuits: Clifford records, pattern lines and erasure lines.
+
+A fault that reaches a T gate leaves a Clifford error. Twirled over the noiseless state, the law
+of one alternative of its channel (one Pauli of the channel) is uniform on a coset `c + W` over
+F_q (section 6 of `sdim/tableau/MAGIC.md`). This module writes such laws as lines that a decoder
+reads, as xtim does at q = 2 (`clifford_cutoff`, `erasure=True`), at every prime q. Section 21 of
+the note gives the definitions and their proofs.
+
+- A Clifford record is one alternative, or several alternatives of one channel with the same law,
+  whose coin space W is not zero.
+- Its pattern lines split the law into independent lines. Without an offset (c in W) the split
+  is exact: one line per one-dimensional subspace of W, each with probability
+  `1 - (1 - p) ** (q ** (1 - v))`. With an offset it is exact for the law whose offset direction
+  is spread over its non-zero multiples (the same law at q = 2), up to the omitted correction of
+  the lines of W, which is negative and of order p**2.
+- Its erasure line is the law itself: with probability p, the offset plus a uniform element of
+  the span of the v generators.
+- The other alternatives of a channel with a Clifford record are plain shifts. They are solved
+  together into independent lines when they factor, and written as first-order lines otherwise.
+
+The pattern form has (q**v - 1) / (q - 1) lines per alternative, and a mechanism of rank r has
+q**r - 1 alternatives, so its size grows with q. It has a line budget and refuses beyond it. The
+first-order generator lines (`to_generator_lines`) do not depend on q.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .dem import DetectorErrorModel, ErrorMechanism, line_probability, merge_subgroup_probabilities
+
+__all__ = ["CliffordRecord", "LineForm", "pattern_lines", "erasure_lines", "detector_error_model_text",
+           "detector_error_model", "DEFAULT_MAX_LINES"]
+
+DEFAULT_MAX_LINES = 1_000_000
+_CUTOFF_MAX = 2 ** 31 - 1
+# xtim's tolerances for an independent split: a Fourier coefficient at most this is over-mixing, and a
+# line probability between -_NEGLIGIBLE and 0 is dropped.
+_NEGLIGIBLE = 1e-12
+
+
+# ------------------------------------------------------------------------------ sparse helpers
+def _add(target: dict, source: dict, scale: int, d: int) -> None:
+    """target += scale * source over F_q, in place."""
+    scale %= d
+    if not scale:
+        return
+    for t, y in source.items():
+        y = (target.get(t, 0) + scale * y) % d
+        if y:
+            target[t] = y
+        else:
+            target.pop(t, None)
+
+
+def _rref(rows, d: int) -> list:
+    """The reduced row echelon form of sparse rows over F_q, pivots the smallest targets, ordered by pivot."""
+    basis: dict = {}
+    for row in rows:
+        row = {t: y % d for t, y in row.items() if y % d}
+        while row:
+            pivot = min(row)
+            vector = basis.get(pivot)
+            if vector is None:
+                inverse = pow(row[pivot], -1, d)
+                basis[pivot] = {t: y * inverse % d for t, y in row.items()}
+                break
+            _add(row, vector, -row[pivot], d)
+    for pivot in sorted(basis, reverse=True):
+        row = basis[pivot]
+        for t in [t for t in row if t != pivot and t in basis]:
+            _add(row, basis[t], -row[t], d)
+    return [dict(sorted(basis[p].items())) for p in sorted(basis)]
+
+
+def _reduce(vector: dict, basis: list, d: int) -> dict:
+    """vector reduced modulo a basis in reduced row echelon form: zero on every pivot."""
+    out = dict(vector)
+    for row in basis:
+        pivot = min(row)
+        if pivot in out:
+            _add(out, row, -out[pivot], d)
+    return out
+
+
+def _normalized(vector: dict, d: int) -> dict:
+    """The vector scaled so that its entry on its smallest target is 1."""
+    if not vector:
+        return {}
+    first = vector[min(vector)]
+    if first == 1:
+        return dict(sorted(vector.items()))
+    inverse = pow(first, -1, d)
+    return {t: y * inverse % d for t, y in sorted(vector.items())}
+
+
+def _key(vector: dict) -> tuple:
+    return tuple(sorted(vector.items()))
+
+
+# ------------------------------------------------------------------------------ probabilities
+def _log_keep(x: float) -> float:
+    """log(1 - x) for 0 <= x < 1, correctly rounded (sdim._class_math)."""
+    from . import _class_math
+
+    return _class_math.log1p(-x) if x <= 0.5 else _class_math.log(1.0 - x)
+
+
+def exact_line_probability(p: float, q: int, v: int) -> float:
+    """
+    The probability of each line of the exact split of `p` times the uniform law on a subspace of dimension v.
+
+    1 - (1 - p) ** (q ** (1 - v)): the law is the subgroup mechanism of rank v of `sdim.dem`, so
+    this is `sdim.dem.line_probability(p, q, v)`, correctly rounded.
+    """
+    return line_probability(p, q, v)
+
+
+def _spread(p: float, q: int) -> float:
+    """p q / (q - 1): the probability of a subgroup line whose non-zero mass is p."""
+    return p * 2.0 if q == 2 else p * q / (q - 1)
+
+
+def offset_line_probability(p: float, q: int, v: int) -> float:
+    """
+    The probability of each pattern line of a law with an offset: 1 - (1 - p q / (q - 1)) ** (q ** -v).
+
+    Equation (21.4) of `MAGIC.md`. At q = 2 the line flips its targets with half of it, xtim's
+    `(1 - 2 x) ** (2 ** v) = 1 - 2 p`.
+
+    Raises:
+        ValueError: If p q / (q - 1) >= 1 - 1e-12 (the law mixes its offset direction fully).
+    """
+    s = _spread(p, q)
+    if not 1.0 - s > _NEGLIGIBLE:
+        raise ValueError(f"p = {p!r} mixes the offset direction fully at q = {q}: p q / (q - 1) = {s!r} is not "
+                         "below 1, so the offset law has no split into lines")
+    if s == 0.0:
+        return 0.0
+    from . import _class_math
+
+    return _class_math.one_minus_exp(-(_log_keep(s) * (1 / q ** v)))
+
+
+def omitted_line_probability(p: float, q: int, v: int) -> float:
+    """
+    The probability of each line of W that the exact split of an offset law needs and the pattern form omits.
+
+    1 - ((1 - p) / (1 - p q / (q - 1)) ** ((q - 1) / q)) ** (q ** (1 - v)), equation (21.5) of
+    `MAGIC.md`. It is never positive, and its size is of order p**2 / q**(v - 1). At q = 2, half of
+    it is xtim's `qW`.
+    """
+    s = _spread(p, q)
+    rate = (math.log1p(-p) - (q - 1) / q * math.log1p(-s)) * (1 / q ** (v - 1))
+    return -math.expm1(rate)
+
+
+# ------------------------------------------------------------------------------ alternatives
+def _pauli_order_key(x: int, z: int) -> tuple:
+    """The order of the one-qudit Paulis X^x Z^z: I, then x != 0 by (x, z), then x = 0 by z. At q = 2: I, X, Y, Z."""
+    if x == 0 and z == 0:
+        return (0, 0, 0)
+    return (1, 0, x, z) if x else (1, 1, 0, z)
+
+
+def _pauli_name(coords: tuple, qudits: tuple, d: int) -> str:
+    """xtim's name of a Pauli on the qudits: X2*Y3 at q = 2, and X2^2*Z2*X3 with exponents at q > 2."""
+    parts = []
+    for k, nu in enumerate(qudits):
+        x, z = coords[2 * k] % d, coords[2 * k + 1] % d
+        if d == 2 and x and z:
+            parts.append(f"Y{nu}")
+            continue
+        if x:
+            parts.append(f"X{nu}" + (f"^{x}" if x != 1 else ""))
+        if z:
+            parts.append(f"Z{nu}" + (f"^{z}" if z != 1 else ""))
+    return "*".join(parts) or "I"
+
+
+@dataclass
+class _Alternative:
+    coefficients: tuple      # on the rows of the mechanism
+    probability: float
+    name: str
+
+
+def _gate_layout(model, m: int):
+    """
+    The qudits and the coordinate of each row of mechanism m: (qudits, coordinate per row), or None.
+
+    Available for a mechanism of one noise gate of a `MagicModel` (built with merge=False, or a gate
+    that was not merged): the coordinates are X then Z on each qudit of the gate.
+    """
+    if not hasattr(model, "fault_kind") or not hasattr(model, "source_ptr"):
+        return None
+    sp = model.source_ptr
+    if int(sp[m + 1]) - int(sp[m]) != 1:
+        return None
+    gate = int(model.source_gate[int(sp[m])])
+    q0, q1 = (int(x) for x in model.noise_qudits[gate])
+    qudits = (q0,) if q1 < 0 else (q0, q1)
+    coords = []
+    for r in model.rows(m):
+        nu, kind = int(model.fault_qudit[r]), int(model.fault_kind[r])
+        if nu not in qudits:
+            return None
+        coords.append(2 * qudits.index(nu) + kind)
+    return qudits, coords
+
+
+def count_alternatives(model, m: int) -> int:
+    """The number of alternatives of mechanism m: its table rows, or q**r - 1 for a subgroup mechanism of rank r."""
+    table = model.table(m)
+    if table is not None:
+        return len(table.probabilities)
+    return model.dimension ** len(model.rows(m)) - 1
+
+
+def alternatives(model, m: int) -> list:
+    """
+    The alternatives of mechanism m in xtim's order, as `_Alternative`s with distinct coefficients.
+
+    A table mechanism has one alternative per row of its table. A subgroup mechanism of rank r and
+    probability pi has q**r - 1 alternatives, each with probability pi / q**r: the Paulis of its gate
+    in the order of `_pauli_order_key` (qudit 0 first), each mapped to its coefficients on the
+    rows, the first Pauli of each coefficient vector naming it. The zero vector, a Pauli that only
+    acts on rows the model left out as gauge shifts, is not an alternative.
+    """
+    d = model.dimension
+    rows = model.rows(m)
+    r = len(rows)
+    table = model.table(m)
+    layout = _gate_layout(model, m)
+    if table is not None:
+        out = []
+        coefficients = table.coefficients.tolist()
+        for k, p in enumerate(table.probabilities.tolist()):
+            c = tuple(int(x) % d for x in coefficients[k])
+            if layout is not None and len(c) == 2 * len(layout[0]):
+                name = _pauli_name(c, layout[0], d)
+            else:
+                name = "row" + str(k)
+            out.append(_Alternative(c, float(p), name))
+        return out
+    p_each = float(model.probability[m]) / d ** r
+    if layout is None:
+        out = []
+        for c in itertools.product(range(d), repeat=r):
+            if any(c):
+                name = "*".join(f"r{i}" + (f"^{a}" if a != 1 else "") for i, a in enumerate(c) if a)
+                out.append(_Alternative(tuple(c), p_each, name))
+        return out
+    qudits, coord_of_row = layout
+    singles = sorted(((x, z) for x in range(d) for z in range(d)), key=lambda xz: _pauli_order_key(*xz))
+    seen = set()
+    out = []
+    for paulis in itertools.product(singles, repeat=len(qudits)):
+        coords = tuple(v for xz in paulis for v in xz)
+        c = tuple(coords[coord_of_row[i]] for i in range(r))
+        if not any(c) or c in seen:
+            continue
+        seen.add(c)
+        out.append(_Alternative(c, p_each, _pauli_name(coords, qudits, d)))
+    return out
+
+
+def _rotating(model) -> list:
+    """Whether each mechanism has a row that rotates an axis with a non-empty row img."""
+    try:
+        from .magic import _mechanism_rows
+
+        rows_of = _mechanism_rows(model)
+        return [rows_of(m)[1] for m in range(model.num_mechanisms)]
+    except Exception:  # a model whose axes are not in chain form: every row with a tau entry rotates
+        tau_ptr = np.asarray(model.tau_ptr)
+        gptr = np.asarray(model.generator_ptr)
+        out = []
+        for m in range(model.num_mechanisms):
+            a, b = int(gptr[m]), int(gptr[m + 1])
+            out.append(bool(tau_ptr[b] > tau_ptr[a]))
+        return out
+
+
+# ------------------------------------------------------------------------------ records
+@dataclass
+class CliffordRecord:
+    """
+    One Clifford record: the alternatives of one channel that share one law with a non-zero coin space.
+
+    The law is: with probability `probability`, the detectors and observables are shifted by a
+    point of `offset + span(basis)`, uniform on that coset, as residues mod q. `basis` is in
+    reduced row echelon form (each vector's smallest target is its pivot, with entry 1, and no
+    other vector has an entry there) and `offset` is zero on every pivot, so the law has one
+    form. `offset` is empty when the coset is the subspace itself (c in W).
+
+    Attributes:
+        index (int): The record's number, `f<index>` in the text.
+        mechanism (int): The mechanism of the model it came from.
+        probability (float): The total probability of its alternatives.
+        offset (dict): {target: value}, reduced modulo the basis.
+        basis (list): The coin space W as dicts {target: value}, ordered by pivot.
+        alternatives (tuple): The names of its alternatives, in xtim's order.
+        source (str): The noise gate of the mechanism, as `MagicModel.source` names it.
+    """
+
+    index: int
+    mechanism: int
+    probability: float
+    offset: dict
+    basis: list
+    alternatives: tuple
+    source: str
+
+    @property
+    def v(self) -> int:
+        """The dimension of the coin space W."""
+        return len(self.basis)
+
+    @property
+    def has_offset(self) -> bool:
+        """Whether the coset is not the subspace W (c not in W)."""
+        return bool(self.offset)
+
+    @property
+    def support(self) -> list:
+        """Every target the law can change: the targets of the offset and of the basis, in order."""
+        out = set(self.offset)
+        for row in self.basis:
+            out.update(row)
+        return sorted(out)
+
+
+@dataclass
+class _Split:
+    """A model split into Pauli mechanisms and Clifford records."""
+
+    dimension: int
+    num_detectors: int
+    num_observables: int
+    pauli: list               # ErrorMechanism (subgroup or table), in mechanism order
+    pauli_tables: list        # per Pauli mechanism from a rotating channel: (shift dict -> prob), else None
+    records: list             # CliffordRecord
+    detector_labels: list = field(default_factory=list)
+    observable_labels: list = field(default_factory=list)
+
+
+def _law(model, m: int, coefficients: tuple):
+    """The law of one fault of mechanism m (a `CosetLaw`)."""
+    return model.law([(m, coefficients)])
+
+
+def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split:
+    """
+    Splits the mechanisms of a model into Pauli mechanisms and Clifford records.
+
+    A mechanism that rotates no axis with a non-empty row img is a Pauli mechanism and is kept as
+    it is. The alternatives of every other mechanism are enumerated and their laws computed. An
+    alternative whose coin space is zero is a plain shift: these are collected per mechanism into
+    a table of disjoint shifts (its Pauli sub-channel). The others are Clifford records, one per
+    distinct law of the mechanism, with the probabilities of the alternatives added in order.
+
+    Raises:
+        ValueError: If the rotating mechanisms have more than `max_alternatives` alternatives in
+            all. The count is (q**r - 1) per subgroup mechanism of rank r, so the message names
+            it and the forms that do not grow with q.
+    """
+    d = model.dimension
+    an = model._axes
+    rotating = _rotating(model)
+    total = sum(count_alternatives(model, m) for m in range(model.num_mechanisms) if rotating[m])
+    if total > max_alternatives:
+        raise ValueError(f"the line forms of this model read {total} channel alternatives of its rotating mechanisms, "
+                         f"above the budget {max_alternatives}. A mechanism of rank r has q**r - 1 alternatives "
+                         f"(q = {d}), so this count grows with q. The first-order generator lines "
+                         "(to_generator_lines(approximate=True)) do not depend on q: use them, or raise the budget")
+    pauli, pauli_tables, records = [], [], []
+    for m in range(model.num_mechanisms):
+        source = model.source(m)
+        rows = model.rows(m)
+        if not rotating[m]:
+            table = model.table(m)
+            gens = [model.f(r) for r in rows]
+            if table is None:
+                gens = [g for g in gens if g]
+                if not gens:
+                    continue
+            pauli.append(ErrorMechanism(float(model.probability[m]), gens, source, table))
+            pauli_tables.append(None)
+            continue
+        shifts: dict = {}
+        laws: dict = {}
+        order = []
+        for alt in alternatives(model, m):
+            law = _law(model, m, alt.coefficients)
+            if not law.basis:
+                if law.offset:
+                    key = _key(law.offset)
+                    shifts[key] = shifts.get(key, 0.0) + alt.probability
+                continue
+            key = (_key(law.offset), tuple(_key(b) for b in law.basis))
+            entry = laws.get(key)
+            if entry is None:
+                laws[key] = entry = [0.0, [], law]
+                order.append(key)
+            entry[0] += alt.probability
+            entry[1].append(alt.name)
+        if shifts:
+            pauli.append(ErrorMechanism(sum(shifts.values()), [dict(k) for k in shifts], source, None))
+            pauli_tables.append(shifts)
+        for key in order:
+            p, names, law = laws[key]
+            records.append(CliffordRecord(len(records), m, p, dict(law.offset), [dict(b) for b in law.basis],
+                                          tuple(names), source))
+    return _Split(d, int(an.num_detectors), int(an.num_observables), pauli, pauli_tables, records,
+                  list(getattr(an, "detector_labels", [])), list(getattr(an, "observable_labels", [])))
+
+
+# ------------------------------------------------------------------------------ independent split of a channel
+def _coordinates(vectors: list, d: int) -> tuple:
+    """A basis of the span of the vectors (RREF) and the coordinates of each vector in it."""
+    basis = _rref(vectors, d)
+    coords = []
+    for v in vectors:
+        c = []
+        for row in basis:
+            c.append(v.get(min(row), 0) % d)
+        coords.append(tuple(c))
+    return basis, coords
+
+
+def _combine(basis: list, c, d: int) -> dict:
+    out: dict = {}
+    for a, row in zip(c, basis):
+        _add(out, row, int(a), d)
+    return out
+
+
+def solve_channel(shifts: dict, d: int, max_size: int = 1 << 16):
+    """
+    The exact independent split of a channel of disjoint shifts into lines, or None.
+
+    `shifts` maps a shift (a tuple of (target, value) items) to its probability, and the shift 0
+    has the rest. The result lists (vector, pi): independent lines, each adding a uniform multiple
+    of its vector with probability pi, whose product is the channel's law exactly (section 21.6 of
+    `MAGIC.md`). A channel uniform on the non-zero points of a subgroup gets the lines of
+    `sdim.dem.line_probability`. Any other channel is solved by the Fourier transform on the span
+    of its shifts, as xtim does at q = 2 by the Walsh-Hadamard transform. None when no split
+    exists: a characteristic value that is not a positive real, a solution that is not constant
+    on the lines, or a line probability below -1e-12, as in xtim. Lines with |pi| <= 1e-12 are
+    dropped. A span with more than `max_size` points is not solved (None).
+    """
+    items = [(dict(k), p) for k, p in shifts.items() if k and p > 0.0]
+    if not items:
+        return []
+    basis, coords = _coordinates([v for v, _ in items], d)
+    k = len(basis)
+    size = d ** k
+    total = sum(p for _, p in items)
+    nonzero = {}
+    for c, (_, p) in zip(coords, items):
+        nonzero[c] = nonzero.get(c, 0.0) + p
+    if len(nonzero) == size - 1 and len(set(nonzero.values())) == 1:
+        pi = next(iter(nonzero.values())) * size
+        if pi > 1.0:
+            return None
+        lp = line_probability(pi, d, k)
+        out = []
+        for c in _projective_points(k, d):
+            out.append((_combine(basis, c, d), lp))
+        return out
+    if size > max_size:
+        return None
+    P = np.zeros((d,) * k, dtype=np.float64)
+    P[(0,) * k] = 1.0 - total
+    for c, p in nonzero.items():
+        P[c] += p
+    # chi(J) = sum_s P(s) w^{J.s}; fftn has w^{-J.s}, so chi(J) = fftn(P)(-J).
+    F = np.fft.fftn(P)
+    if np.max(np.abs(F.imag)) > 1e-12 or np.min(F.real) <= _NEGLIGIBLE:
+        return None
+    L = np.log(F.real)
+    # The characteristic function at J is fftn(P)(-J); L is even (F real), so L(-J) = L(J).
+    Y = -(d ** (1 - k)) * np.fft.fftn(L)
+    if np.max(np.abs(Y.imag)) > 1e-12:
+        return None
+    Y = Y.real
+    out = []
+    for c in _projective_points(k, d):
+        y = Y[c]
+        for a in range(2, d):
+            if abs(Y[tuple(a * x % d for x in c)] - y) > 1e-12:
+                return None
+        pi = -math.expm1(y)
+        if pi < -_NEGLIGIBLE:
+            return None
+        if pi > _NEGLIGIBLE:
+            out.append((_combine(basis, c, d), pi))
+    return out
+
+
+def _projective_points(k: int, d: int):
+    """The points of F_q^k other than 0 with leading non-zero coordinate 1, in lexicographic order."""
+    for lead in range(k):
+        for rest in itertools.product(range(d), repeat=k - lead - 1):
+            yield (0,) * lead + (1,) + rest
+
+
+def first_order_lines(shifts: dict, d: int) -> list:
+    """
+    The first-order lines of a channel of disjoint shifts: `sdim.dem`'s rule for a table.
+
+    The shifts are grouped by the line they span. A group of total probability t becomes one line
+    with pi = min(1, t q / (q - 1)), which moves along its line with probability t. At q = 2 this is
+    the disjoint law with each shift an independent mechanism, as xtim and Stim write it.
+    """
+    groups: dict = {}
+    order = []
+    for k, p in shifts.items():
+        if not k or not p > 0.0:
+            continue
+        line = _key(_normalized(dict(k), d))
+        if line not in groups:
+            groups[line] = 0.0
+            order.append(line)
+        groups[line] += p
+    return [(dict(line), min(1.0, _spread(groups[line], d))) for line in order]
+
+
+# ------------------------------------------------------------------------------ pattern lines of a record
+def _pattern_candidates(record: CliffordRecord, num_detectors: int, d: int, cutoff) -> int:
+    """The number of candidate pattern lines of a record under the cutoff, in closed form."""
+    rg = sum(1 for b in record.basis if min(b) < num_detectors)
+    kh = record.v - rg
+    top = rg if cutoff is None else min(rg, cutoff)
+    total = sum(math.comb(rg, s) * (d - 1) ** s for s in range(top + 1)) * d ** kh
+    if record.has_offset:
+        return total
+    return (total - 1) // (d - 1)
+
+
+def _record_patterns(record: CliffordRecord, num_detectors: int, d: int, cutoff):
+    """
+    The pattern lines of a record of weight at most the cutoff, sorted, and the number of candidates dropped.
+
+    Without an offset the lines are the one-dimensional subspaces of W, each a vector scaled to a
+    leading 1. With an offset they are the q**v lines spanned by c + w, w in W. The weight of a
+    line is the number of detectors it touches. The basis vectors with a detector pivot set the
+    weight from below (each is the only one with an entry on its pivot), so the enumeration skips
+    every combination with more than `cutoff` of them.
+    """
+    g_rows = [b for b in record.basis if min(b) < num_detectors]
+    h_rows = [b for b in record.basis if min(b) >= num_detectors]
+    rg, kh = len(g_rows), len(h_rows)
+    top = rg if cutoff is None else min(rg, cutoff)
+    kept, dropped = [], 0
+    offset = record.offset
+    for s in range(top + 1):
+        for support in itertools.combinations(range(rg), s):
+            for a_vals in itertools.product(range(1, d), repeat=s):
+                for b_vals in itertools.product(range(d), repeat=kh):
+                    if not offset:
+                        coeffs = list(a_vals) + list(b_vals)
+                        lead = next((x for x in coeffs if x), 0)
+                        if lead != 1:
+                            continue  # not the projective representative, or zero
+                    vec = dict(offset)
+                    for i, a in zip(support, a_vals):
+                        _add(vec, g_rows[i], a, d)
+                    for row, b in zip(h_rows, b_vals):
+                        _add(vec, row, b, d)
+                    weight = sum(1 for t in vec if t < num_detectors)
+                    if cutoff is not None and weight > cutoff:
+                        dropped += 1
+                        continue
+                    kept.append(_normalized(vec, d))
+    kept.sort(key=lambda v: (tuple(v), tuple(v.values())))
+    total = (d ** record.v if offset else (d ** record.v - 1) // (d - 1))
+    return kept, total - len(kept)
+
+
+@dataclass
+class _RecordLines:
+    record: CliffordRecord
+    lines: list            # dicts
+    probability: float     # pi of each line (sdim's convention)
+    omitted: float         # pi_W of the omitted lines (offset only), else 0.0
+    kept: int
+    dropped: float         # first-order mass of the dropped lines
+
+
+@dataclass
+class LineForm:
+    """
+    A decoder model with Clifford records: Pauli lines plus the pattern or erasure lines of each record.
+
+    `dem` holds every line as a rank-1 mechanism of `sdim.dem` (each adds a uniform multiple of its
+    vector with its probability): first the lines of the Pauli mechanisms, merged by vector, then
+    the kept lines of each record in record order. `line_record[i]` is the record of line i, or -1
+    for a Pauli line. In the erasure form `dem` holds the Pauli lines only, and `records` the
+    erasure lines.
+
+    Attributes:
+        dem (DetectorErrorModel): The lines.
+        line_record (list): Per line of `dem`, its record or -1.
+        records (list): The `CliffordRecord`s.
+        cutoff (int or None): The detector weight cutoff, None for the exact split.
+        erasure (bool): Whether the records are erasure lines.
+        record_probability (list): Per record, the probability of each of its lines (sdim's pi).
+        record_omitted (list): Per record with an offset, pi_W of the omitted lines of W, else 0.
+        record_kept (list): Per record, the number of lines kept.
+        record_dropped (list): Per record, the first-order mass of the lines dropped by the cutoff.
+        approximate (bool): Whether some Pauli channel was written as first-order lines.
+        absorbed_faults (int or None): Alternatives of the circuit's channels that change nothing.
+        absorbed_mass (float or None): Their total probability.
+    """
+
+    dem: DetectorErrorModel
+    line_record: list
+    records: list
+    cutoff: object
+    erasure: bool
+    record_probability: list
+    record_omitted: list
+    record_kept: list
+    record_dropped: list
+    approximate: bool = False
+    absorbed_faults: int | None = None
+    absorbed_mass: float | None = None
+
+    @property
+    def dimension(self) -> int:
+        return self.dem.dimension
+
+    @property
+    def num_clifford_faults(self) -> int:
+        """The number of Clifford records (xtim's `clifford_faults`)."""
+        return len(self.records)
+
+    @property
+    def dropped_mass(self) -> float:
+        """The total first-order mass of the lines that the cutoff dropped (xtim's `clifford_dropped_mass`)."""
+        return math.fsum(self.record_dropped) if not self.erasure else 0.0
+
+    def text(self) -> str:
+        """The text: Stim's DEM syntax with xtim's record lines at q = 2, sdim's DEM syntax at q > 2."""
+        return _write_text(self)
+
+    def __str__(self) -> str:
+        return self.text()
+
+    def to_stim(self):
+        """The lines as a `stim.DetectorErrorModel` (q = 2, not the erasure form). Needs stim."""
+        if self.dimension != 2:
+            raise ValueError(f"a stim.DetectorErrorModel holds qubit models only, and this model has q = {self.dimension}")
+        if self.erasure:
+            raise ValueError("the erasure form is not a Stim DEM: stim does not read erasure lines")
+        import stim
+
+        return stim.DetectorErrorModel(self.text())
+
+
+def _pauli_lines(split: _Split, approximate: bool) -> tuple:
+    """
+    The lines of the Pauli mechanisms, merged by vector: (lines in first-appearance order, approximate).
+
+    A subgroup mechanism of rank k becomes its (q**k - 1) / (q - 1) exact lines. A table mechanism
+    of a channel without Clifford alternatives is solved exactly when it factors, and otherwise
+    refused unless `approximate` (Stim's `approximate_disjoint_errors`), which gives its first-order
+    lines. The Pauli sub-channel of a rotating channel is solved alone, and written as first-order
+    lines when it does not factor, as xtim does.
+    """
+    d = split.dimension
+    merged: dict = {}
+    order = []
+    used_first_order = False
+
+    def put(vec, pi):
+        vec = {t: y % d for t, y in vec.items() if y % d}
+        if not vec or not pi > 0.0:
+            return
+        key = _key(_normalized(vec, d))
+        if key in merged:
+            merged[key] = merge_subgroup_probabilities(merged[key], pi)
+        else:
+            merged[key] = pi
+            order.append(key)
+
+    for mech, shifts in zip(split.pauli, split.pauli_tables):
+        if shifts is not None:
+            lines = solve_channel(shifts, d)
+            if lines is None:
+                lines = first_order_lines(shifts, d)
+                used_first_order = True
+            for vec, pi in lines:
+                put(vec, pi)
+            continue
+        if mech.table is None:
+            gens = [g for g in mech.generators if g]
+            basis = _rref(gens, d)
+            k = len(basis)
+            if k == 0:
+                continue
+            # The pushforward of the uniform law on the coefficients is uniform on the span.
+            lp = line_probability(mech.probability, d, k)
+            for c in _projective_points(k, d):
+                put(_combine(basis, c, d), lp)
+            continue
+        shifts = {}
+        coeffs = mech.table.coefficients.tolist()
+        for row, p in zip(coeffs, mech.table.probabilities.tolist()):
+            vec: dict = {}
+            for g, c in zip(mech.generators, row):
+                _add(vec, g, int(c), d)
+            if vec:
+                key = _key(vec)
+                shifts[key] = shifts.get(key, 0.0) + float(p)
+        lines = solve_channel(shifts, d)
+        if lines is None:
+            if not approximate:
+                raise ValueError(f"the Pauli channel {mech.source or '(unnamed)'} has no exact split into independent "
+                                 "lines. Pass approximate_disjoint_errors=True for its first-order lines (each "
+                                 "shift an independent line with its disjoint probability), as in Stim")
+            lines = first_order_lines(shifts, d)
+            used_first_order = True
+        for vec, pi in lines:
+            put(vec, pi)
+    return [(dict(k), merged[k]) for k in order], used_first_order
+
+
+def _check_cutoff(cutoff):
+    """The cutoff as an int, or None for the exact split (None or math.inf)."""
+    if cutoff is None:
+        return None
+    if isinstance(cutoff, bool):
+        raise ValueError(f"clifford_cutoff must be None or math.inf (exact) or an int 0 <= t < 2**31, not {cutoff!r}")
+    if isinstance(cutoff, float) and cutoff == math.inf:
+        return None
+    try:
+        import operator
+
+        t = operator.index(cutoff)
+    except TypeError:
+        raise ValueError(f"clifford_cutoff must be None or math.inf (exact) or an int 0 <= t < 2**31, "
+                         f"not {cutoff!r}") from None
+    if not 0 <= t <= _CUTOFF_MAX:
+        raise ValueError(f"clifford_cutoff must be None or math.inf (exact) or an int 0 <= t < 2**31, not {cutoff!r}")
+    return int(t)
+
+
+def _build(split: _Split, *, cutoff, erasure: bool, max_lines: int, approximate: bool) -> LineForm:
+    d = split.dimension
+    nd = split.num_detectors
+    pauli_lines, used_first_order = _pauli_lines(split, approximate)
+    record_lines = []
+    if not erasure:
+        counts = [_pattern_candidates(rec, nd, d, cutoff) for rec in split.records]
+        total = sum(counts) + len(pauli_lines)
+        if total > max_lines:
+            worst = max(range(len(counts)), key=counts.__getitem__)
+            rec = split.records[worst]
+            raise ValueError(f"the pattern-line form needs {total} candidate lines, above max_lines = {max_lines}. "
+                             f"A record of dimension v has (q**v - 1) / (q - 1) lines, or q**v with an offset "
+                             f"(q = {d}); the largest, f{rec.index} ({rec.source}, v = {rec.v}), has {counts[worst]}. "
+                             "The first-order generator lines (to_generator_lines(approximate=True)) and the "
+                             "erasure form (erasure=True) do not enumerate W: use one of them, a finite "
+                             "clifford_cutoff, or a larger max_lines")
+        for rec in split.records:
+            lines, n_dropped = _record_patterns(rec, nd, d, cutoff)
+            if rec.has_offset:
+                pi = offset_line_probability(rec.probability, d, rec.v)
+                omitted = omitted_line_probability(rec.probability, d, rec.v)
+                mass_each = rec.probability / d ** rec.v
+            else:
+                pi = exact_line_probability(rec.probability, d, rec.v)
+                omitted = 0.0
+                mass_each = rec.probability * (d - 1) / d ** rec.v
+            record_lines.append(_RecordLines(rec, lines, pi, omitted, len(lines), mass_each * n_dropped))
+    mechanisms, line_record = [], []
+    for vec, pi in pauli_lines:
+        mechanisms.append(ErrorMechanism(pi, [vec], ""))
+        line_record.append(-1)
+    for rl in record_lines:
+        for vec in rl.lines:
+            mechanisms.append(ErrorMechanism(rl.probability, [vec], f"clifford:f{rl.record.index}"))
+            line_record.append(rl.record.index)
+    dem = DetectorErrorModel(d, nd, split.num_observables, mechanisms, list(split.detector_labels),
+                             list(split.observable_labels))
+    dem.approximate = bool(used_first_order)
+    if erasure:
+        n = len(split.records)
+        form = LineForm(dem, line_record, list(split.records), cutoff, True,
+                        [rec.probability for rec in split.records], [0.0] * n, [1] * n, [0.0] * n,
+                        approximate=bool(used_first_order))
+    else:
+        form = LineForm(dem, line_record, list(split.records), cutoff, False,
+                        [rl.probability for rl in record_lines], [rl.omitted for rl in record_lines],
+                        [rl.kept for rl in record_lines], [rl.dropped for rl in record_lines],
+                        approximate=bool(used_first_order))
+    return form
+
+
+# ------------------------------------------------------------------------------ text
+def _g17(x: float) -> str:
+    """xtim's number format, %.17g ("0" for zero)."""
+    if x == 0.0:
+        return "0"
+    return "%.17g" % x
+
+
+def _targets_stim(vec: dict, nd: int) -> str:
+    return " ".join(f"D{t}" if t < nd else f"L{t - nd}" for t in sorted(vec))
+
+
+def _targets_sdim(vec: dict, nd: int) -> str:
+    return " ".join((f"D{t}={y}" if t < nd else f"L{t - nd}={y}") for t, y in sorted(vec.items()))
+
+
+def _stim_sort_key(vec: dict):
+    return tuple(sorted(vec))
+
+
+def _write_text(form: LineForm) -> str:
+    d = form.dimension
+    nd = form.dem.num_detectors
+    no = form.dem.num_observables
+    out = []
+    stim = d == 2
+    if not stim:
+        out += [f"DIMENSION {d}", f"DETECTORS {nd}", f"OBSERVABLES {no}"]
+        if form.dem.approximate:
+            out.append("APPROXIMATE")
+    records = form.records
+    if records:
+        cut = "inf" if form.cutoff is None else str(form.cutoff)
+        mode = " mode=erasure" if form.erasure else ""
+        out.append(f"# clifford faults={len(records)} cutoff={cut} dropped_mass={_g17(form.dropped_mass)}{mode}")
+    touched = set()
+    pauli = [(m.generators[0], m.probability) for m, r in zip(form.dem.mechanisms, form.line_record) if r < 0]
+    if stim:
+        pauli.sort(key=lambda item: _stim_sort_key(item[0]))
+    for vec, pi in pauli:
+        touched.update(vec)
+        if stim:
+            out.append(f"error({_g17(pi / 2)}) {_targets_stim(vec, nd)}")
+        else:
+            out.append(f"ERROR({pi!r}) {_targets_sdim(vec, nd)}")
+    by_record: dict = {}
+    for m, r in zip(form.dem.mechanisms, form.line_record):
+        if r >= 0:
+            by_record.setdefault(r, []).append(m.generators[0])
+    for i, rec in enumerate(records):
+        support = ",".join(f"D{t}" if t < nd else f"L{t - nd}" for t in rec.support)
+        head = f"# clifford f{rec.index}: p={_g17(rec.probability)} v={rec.v} offset={int(rec.has_offset)}"
+        if rec.has_offset and not form.erasure:
+            omitted = form.record_omitted[i] / 2 if stim else form.record_omitted[i]
+            head += f" qW={_g17(omitted)}"
+        head += (f" support={support} loc={rec.source} alt={'|'.join(rec.alternatives)} "
+                 f"kept={form.record_kept[i]} dropped={_g17(0.0 if form.erasure else form.record_dropped[i])}")
+        out.append(head)
+        if form.erasure:
+            parts = [rec.offset] + list(rec.basis)
+            touched.update(rec.support)
+            if stim:
+                body = " | ".join(_targets_stim(p, nd) for p in parts)
+                out.append(f"erasure[clifford:f{rec.index}]({_g17(rec.probability)}) {body}")
+            else:
+                body = " | ".join(_targets_sdim(p, nd) for p in parts)
+                out.append(f"ERASURE({rec.probability!r}) {body} # clifford:f{rec.index}")
+            continue
+        pi = form.record_probability[i]
+        for vec in by_record.get(rec.index, []):
+            touched.update(vec)
+            if stim:
+                out.append(f"error[clifford:f{rec.index}]({_g17(pi / 2)}) {_targets_stim(vec, nd)}")
+            else:
+                out.append(f"ERROR({pi!r}) {_targets_sdim(vec, nd)} # clifford:f{rec.index}")
+    if stim:
+        for j in range(nd):
+            if j not in touched:
+                out.append(f"detector D{j}")
+        for k in range(no):
+            if nd + k not in touched:
+                out.append(f"logical_observable L{k}")
+    return "\n".join(out) + "\n"
+
+
+# ------------------------------------------------------------------------------ entry points
+def _model_of(source):
+    """The model and the circuit (or None) of a source: a circuit, a `MagicModel` or a `MagicDetectorErrorModel`."""
+    from .circuit import Circuit
+
+    if isinstance(source, Circuit):
+        from . import magic
+
+        try:
+            return magic.model(source, merge=False), source
+        except magic.MagicCircuitError as err:
+            if err.code != "UNSUPPORTED_DIMENSION" or source.dimension != 2 or _has_magic(source):
+                raise
+        return _CliffordModel(DetectorErrorModel.from_circuit(source, merge=False)), source
+    if isinstance(source, DetectorErrorModel):
+        return _CliffordModel(source), None
+    return source, None
+
+
+def _has_magic(circuit) -> bool:
+    from .gatedata import gate_name_to_id
+
+    ids = set()
+    for name in ("T", "T_INV"):
+        try:
+            ids.add(gate_name_to_id(name))
+        except (KeyError, ValueError):
+            pass
+    return any(op.gate_id in ids for op in circuit.operations)
+
+
+class _CliffordModel:
+    """A `DetectorErrorModel` seen as a model whose mechanisms rotate nothing."""
+
+    def __init__(self, dem: DetectorErrorModel):
+        self.dem = dem
+        self.dimension = dem.dimension
+        self.num_mechanisms = len(dem.mechanisms)
+        self._axes = self
+        self.num_detectors = dem.num_detectors
+        self.num_observables = dem.num_observables
+        self.detector_labels = list(dem.detector_labels)
+        self.observable_labels = list(dem.observable_labels)
+
+
+def _split_of(source, max_alternatives: int) -> tuple:
+    model, circuit = _model_of(source)
+    if isinstance(model, _CliffordModel):
+        dem = model.dem
+        split = _Split(dem.dimension, dem.num_detectors, dem.num_observables, list(dem.mechanisms),
+                       [None] * len(dem.mechanisms), [], list(dem.detector_labels), list(dem.observable_labels))
+        return split, model, circuit
+    return split_records(model, max_alternatives=max_alternatives), model, circuit
+
+
+def pattern_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LINES,
+                  approximate_disjoint_errors: bool = False) -> LineForm:
+    """
+    The pattern-line decoder model of a noisy circuit or model, xtim's `clifford_cutoff` form, at every prime q.
+
+    Every Clifford record (an alternative whose law has a non-zero coin space W, see
+    `CliffordRecord`) becomes independent lines at one closed-form probability (section 21 of
+    `MAGIC.md`):
+
+    - without an offset, one line per one-dimensional subspace of W, each with probability
+      `1 - (1 - p) ** (q ** (1 - v))`. This split is exact.
+    - with an offset c, one line per line spanned by c + w, w in W (q**v lines), each with
+      probability `1 - (1 - p q / (q - 1)) ** (q ** -v)`. It is exact for the law with its offset
+      direction spread over the non-zero multiples, which is the law itself at q = 2, up to the
+      omitted lines of W, whose probability (`record_omitted`) is negative and of order p**2. These
+      are xtim's lines and `qW` at q = 2.
+
+    A line is kept when it touches at most `clifford_cutoff` detectors (observables do not count).
+    The first-order mass of the dropped lines is reported (`dropped_mass`, and per record). The
+    Pauli mechanisms keep their exact lines, as `DetectorErrorModel.to_lines` gives them, and the
+    other alternatives of a channel with a Clifford record are solved alone (`solve_channel`).
+
+    The form has (q**v - 1) / (q - 1) lines per record, and a mechanism of rank r has q**r - 1
+    alternatives, so it grows with q. It refuses beyond `max_lines`, naming the count. The
+    first-order generator lines (`to_generator_lines`) and the erasure form do not enumerate W.
+
+    Args:
+        source: A noisy `Circuit`, a `MagicModel`, a `MagicDetectorErrorModel` or a
+            `DetectorErrorModel` (no records). A circuit is modelled with merge=False, one
+            mechanism per noise gate, so that each channel keeps its own records as in xtim.
+        clifford_cutoff: The largest detector weight of a kept line, an int >= 0, or None or
+            math.inf for every line (the exact split). Defaults to 2.
+        max_lines (int): The budget of alternatives read and of candidate lines.
+        approximate_disjoint_errors (bool): Write a Pauli channel with no exact split as
+            first-order lines instead of refusing, as in Stim.
+
+    Returns:
+        LineForm: The lines and the records.
+
+    Raises:
+        ValueError: For a cutoff that is not valid, over the budget, for a Pauli channel with no
+            exact split unless `approximate_disjoint_errors`, and for a record whose offset law
+            mixes fully (p q / (q - 1) >= 1).
+    """
+    cutoff = _check_cutoff(clifford_cutoff)
+    split, model, circuit = _split_of(source, max_lines)
+    form = _build(split, cutoff=cutoff, erasure=False, max_lines=max_lines, approximate=approximate_disjoint_errors)
+    _attach_absorbed(form, model, circuit)
+    return form
+
+
+def erasure_lines(source, *, max_lines: int = DEFAULT_MAX_LINES, approximate_disjoint_errors: bool = False) -> LineForm:
+    """
+    The erasure decoder model: one exact line per Clifford record, xtim's `erasure=True` form.
+
+    Each record is written as `erasure[clifford:f<id>](p) <offset> | <gen 1> | ... | <gen v>` at
+    q = 2: with probability p, the offset plus a uniform element of the span of the v generators.
+    Nothing is enumerated, so a record costs its v generators whatever q is. The Pauli lines are
+    those of `pattern_lines`. The number of records is at most the number of alternatives of the
+    rotating mechanisms, q**r - 1 for one of rank r, and `max_lines` bounds that count.
+    """
+    split, model, circuit = _split_of(source, max_lines)
+    form = _build(split, cutoff=None, erasure=True, max_lines=max_lines, approximate=approximate_disjoint_errors)
+    _attach_absorbed(form, model, circuit)
+    return form
+
+
+def _attach_absorbed(form: LineForm, model, circuit) -> None:
+    if circuit is None:
+        return
+    try:
+        from ._magic_reject import absorbed_faults
+    except ImportError:
+        return
+    form.absorbed_faults, form.absorbed_mass = absorbed_faults(circuit)
+
+
+def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = False,
+                              approximate_disjoint_errors: bool = False, max_lines: int = DEFAULT_MAX_LINES) -> str:
+    """
+    xtim's `detector_error_model_text` at every prime q: Stim's DEM text at q = 2, sdim's at q > 2.
+
+    At q = 2 the text is the one xtim writes: the summary `# clifford faults=N cutoff=t
+    dropped_mass=m` when the model has Clifford records, the Pauli lines as Stim prints them
+    (`error(p) D.. L..`, merged by targets and sorted), then per record a `# clifford f<id>: p=..
+    v=.. offset=.. [qW=..] support=.. loc=.. alt=.. kept=.. dropped=..` line and its
+    `error[clifford:f<id>](p)` lines, then a `detector D<j>` line for each detector and a
+    `logical_observable L<k>` line for each observable that no line touches. Probabilities are
+    printed with %.17g and are flip probabilities: half of sdim's line probability. Stim and
+    pymatching read it unless `erasure` is set.
+
+    At q > 2 the text is sdim's DEM syntax, which `DetectorErrorModel.read_from_file` reads: the
+    lines as `ERROR(pi) D0=1 ...` with sdim's line probability, the record headers as comments and
+    `# clifford:f<id>` as the source of a record's lines. Erasure lines are `ERASURE(p) ... | ...`.
+
+    See `pattern_lines` and `erasure_lines` for the arguments.
+    """
+    if not isinstance(erasure, bool):
+        raise ValueError(f"erasure must be a bool, not {erasure!r}")
+    if erasure:
+        return erasure_lines(source, max_lines=max_lines,
+                             approximate_disjoint_errors=approximate_disjoint_errors).text()
+    return pattern_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
+                         approximate_disjoint_errors=approximate_disjoint_errors).text()
+
+
+def detector_error_model(source, *, clifford_cutoff=2, approximate_disjoint_errors: bool = False,
+                         max_lines: int = DEFAULT_MAX_LINES):
+    """
+    xtim's `detector_error_model`: the text of `detector_error_model_text` as a `stim.DetectorErrorModel` (q = 2).
+
+    A stim object drops the `#` comments, so the dropped mass is read from `pattern_lines` or
+    `detector_error_model_with_reject`. At q > 2 use `pattern_lines(...).dem`, the same lines as
+    an sdim `DetectorErrorModel`.
+
+    Raises:
+        ValueError: At q > 2, and as `pattern_lines` raises.
+        ImportError: If stim is not installed.
+    """
+    form = pattern_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
+                         approximate_disjoint_errors=approximate_disjoint_errors)
+    return form.to_stim()
