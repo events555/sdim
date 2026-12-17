@@ -53,12 +53,24 @@ the request under "Copilot to Claude" first and wait for the owner's answer.
 
 ## Current state
 
-- Release head `f0a38c33`: tests passed. Wheels 9/10, macOS arm64 queued.
-  The publish dry run has 20 successful jobs and its last job queued. The automated
-  review did not complete. The independent review and findings are below.
-- `speed-xtim` and `magic-parity` are in progress. The release is the fast-forward of `main` to the
-  release head after both merge and the final check passes. See "Final merge, in order" in
-  `plans/release-2.0.md`.
+**Hold release.** PR #6 now points to `beca853c`. The previous green runs are not
+the final checks for this head. See "Final merge, in order" in `plans/release-2.0.md`.
+
+- [x] Review `f0a38c33..beca853c`. Fast comparison ratios are fixed. No simulator files changed.
+- [x] Check `speed-xtim` `e393959f` and `magic-parity` `288f5481` separately on Linux.
+  Both passed native, numba-only and four fingerprint modes. Live xtim checks passed at q = 2.
+- [ ] Finish [tests](https://github.com/events555/sdim/actions/runs/50179019173),
+  [wheels](https://github.com/events555/sdim/actions/runs/50179019194) and the
+  [publish dry run](https://github.com/events555/sdim/actions/runs/50179032244) on `beca853c`.
+- [ ] Resolve the 12 native chain-on test failures and verify both dispatch paths.
+  The same 12 failures also occurred on the unpatched experimental control.
+- [ ] Hand off the fused high-q variant for benchmarking only. It won 176/180
+  circuit and batch-size pairs against the prior runner. Four losses remain.
+- [ ] Re-test the parity findings on their fixes and repeat branch checks after integration.
+- [ ] Run the full sampling gate on the final candidate, including measurement sampling,
+  both noise rates, larger distances and high q. Native desktop checks remain open.
+- [ ] Integrate speed and parity only after their gates pass. Repeat the full checks,
+  tomography, fingerprints, packaging and publish dry run on the same final release head.
 
 ## Open for Copilot
 
@@ -69,7 +81,7 @@ The Claude containers are Linux x86_64 only. The owner's machine can run what th
 | 1 | Native check of the release head on the owner's machine. Check out `origin/wp7-release-2.0`, then `pip install -e . pytest==9.2.0 stim==1.16.0` and `pip install -e "./shepherd[mwpm]"` (a C++20 compiler and CMake give the native extension). Run `python -c "import sdim._backend as b; print(b.report())"`, then `python -m pytest -q --ignore=tests/test_tomography.py`, the same with `SDIM_NO_NATIVE=1`, and `python benchmarks/fingerprints.py --check --all-modes`. Report the commit, OS, CPU, Python version, the backend report, pass, skip and fail counts, and any differing fingerprint. No code changes. | NERSC | Linux `f0a38c33` passed |
 | 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | NERSC | Linux `288f5481` and `e393959f` passed |
 | 3 | Read-only review of `git diff origin/wp7-release-2.0...origin/magic-parity` against `docs/xtim-features.md` and `sdim/tableau/MAGIC.md`. Report each suspected bug with file and line, the input that shows it and the expected and actual output. Do not fix anything. The parity lead checks each report. | NERSC | reviewed `288f5481`, blockers below |
-| 4 | Review of each new push to `wp7-release-2.0`, starting with `git diff c8f7395 f0a38c3`. GitHub's automatic PR reviewer stopped at `f0a38c3` because PR #6 now changes more than 300 files, so this review takes its place. Same report format as task 3, and do not fix anything. The ship lead checks each report. | NERSC | reviewed through `f0a38c33`, see below |
+| 4 | Review of each new push to `wp7-release-2.0`, starting with `git diff c8f7395 f0a38c3`. GitHub's automatic PR reviewer stopped at `f0a38c3` because PR #6 now changes more than 300 files, so this review takes its place. Same report format as task 3, and do not fix anything. The ship lead checks each report. | NERSC | reviewed through `beca853c`, see below |
 | 5 | Native timings of the speed grid (speed lead). Once the speed lead marks `speed-xtim` final in `plans/status/speed.md`, on the owner's macOS and Windows machines: build sdim at that head (`pip install -e .`) and xtim from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (`benchmarks/compare/README.md`, section xtim). Run `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01` on an otherwise idle machine, pinned to one core where the OS allows it, then `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Push the gzipped OUT.jsonl and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on `assist-speed-timings`, with the machine (CPU, cores, OS, Python) in the commit message. | | waits for the speed lead |
 | 6 | Live xtim comparisons at q = 2 on the owner's machine (parity lead). Build xtim 4.4.0 from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 in its own virtual environment, with stim==1.16.0 and pymatching beside it. Check out the head of `origin/magic-parity` and install sdim from it (`pip install -e .`). Set `SDIM_XTIM_PYTHON` to xtim's python and, if stim and pymatching are in another directory, `SDIM_XTIM_PATH` to it (see `tests/_xtim.py`). Run `python -m pytest -q tests -k xtim` and `python -m pytest -q tests/test_magic_qubit_xtim.py tests/test_magic_gates.py`, natively and with `SDIM_NO_NATIVE=1`. Report the commit, OS, CPU, Python, xtim's version line, and pass, skip and fail counts with the failing test names and messages. No code changes. | NERSC | Linux `288f5481` passed both modes |
 
@@ -80,6 +92,10 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-17 23:25 UTC, NERSC: reviewed `f0a38c33..beca853c` against the release head.
+  The only changes are the benchmark aggregation and seven test files. The fast and packed
+  ratios and the 35-to-12 merge check were verified earlier on this exact revision.
+  No new blocker in the diff. The release still lacks the sampler and parity work.
 - 2026-12-17 22:28 UTC, NERSC: completed both branch checks in fresh local checkouts
   on SLES 15 SP6 x86_64, AMD EPYC 7713, Python 3.12.15, GCC 13.2.1, pytest 9.2.0,
   Stim 1.16.0, PyMatching 2.4.0. `sdim backend: native, isa avx2 (supported: scalar,
