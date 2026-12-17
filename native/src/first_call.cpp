@@ -248,11 +248,14 @@ struct IrKeys {
 // noise gate, params other than an exact dict, a probability other than an exact float or int, an
 // invalid noise channel or MUL scalar, or a dimension outside int64, and when params changes while it
 // is read (probability_mode is Python code).  It raises nothing of its own,
-// so the Python build then raises its errors in its order.
+// so the Python build then raises its errors in its order.  With `tables_unread` (a caller that
+// reads neither the noise columns nor the noise rows, and has checked the noise params itself:
+// sdim.dem's dem_compile_store), a pauli_probs noise gate gives its row with kind -1 and mode 0.
 }  // namespace
 
 bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* params, I64Span qudits, I64Span targets,
-                   int64_t num_qudits, nb::handle dimension, nb::handle probability_mode, StoreIr& out) {
+                   int64_t num_qudits, nb::handle dimension, nb::handle probability_mode, StoreIr& out,
+                   bool tables_unread) {
     static IrKeys* keys = new IrKeys();
     const size_t blocks = ends.n;
     const size_t count = blocks ? static_cast<size_t>(ends.p[blocks - 1]) : 0;
@@ -320,9 +323,11 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
         if (g == 17 || g == 18 || g == 22) {
             if (!PyDict_CheckExact(block_params)) return false;
         }
-        if (g == 17 || g == 18) {
-            PyObject* table = dict_get(block_params, keys->pauli_probs.ptr());
-            if (table != nullptr && table != Py_None) return false;
+        PyObject* table = (g == 17 || g == 18) ? dict_get(block_params, keys->pauli_probs.ptr()) : nullptr;
+        if (table != nullptr && table != Py_None) {
+            if (!tables_unread) return false;
+            row_kind = -1;
+        } else if (g == 17 || g == 18) {
             double probability = 0.0;
             if (g == 17) {
                 PyObject* channel = dict_get(block_params, keys->noise_channel.ptr());
