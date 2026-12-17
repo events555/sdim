@@ -1,0 +1,98 @@
+{
+ "circuits": {
+  "born": {
+   "classes": {
+    "decisions": {
+     "0": "born"
+    },
+    "detectors": {},
+    "observables": {}
+   },
+   "decision_counts": {
+    "0": 170943,
+    "1": 29057
+   },
+   "dem": "logical_observable L0\n",
+   "text": "R 0\nH 0\nT 0\nH 0\nM 0\nDECISION(0) rec[-1]\n"
+  },
+  "coin": {
+   "classes": {
+    "decisions": {
+     "0": "coin"
+    },
+    "detectors": {},
+    "observables": {}
+   },
+   "decision_counts": {
+    "0": 100339,
+    "1": 99661
+   },
+   "dem": "logical_observable L0\n",
+   "text": "R 0\nH 0\nM 0\nDECISION(0) rec[-1]\n"
+  },
+  "coin_and_copy": {
+   "classes": {
+    "decisions": {
+     "0": "coin",
+     "1": "coin"
+    },
+    "detectors": {},
+    "observables": {}
+   },
+   "decision_counts": {
+    "00": 100339,
+    "11": 99661
+   },
+   "dem": "logical_observable L0\nlogical_observable L1\n",
+   "text": "R 0 1\nH 0\nCX 0 1\nM 0 1\nDECISION(0) rec[-2]\nDECISION(1) rec[-1]\n"
+  },
+  "coin_reads_axis": {
+   "classes": {
+    "decisions": {
+     "0": "coin"
+    },
+    "detectors": {
+     "0": "deterministic"
+    },
+    "observables": {}
+   },
+   "decision_counts": {
+    "0": 99837,
+    "1": 100163
+   },
+   "dem": "error(0.20000000000000001) D0 L0\n",
+   "text": "R 0 1 2\nH 0\nCX 0 1\nT 0\nX_ERROR(0.2) 0\nH 2\nCZ 2 0\nT_DAG 0\nMX 2\nDECISION(0) rec[-1]\nCX 0 1\nM 1\nDETECTOR rec[-1]\n"
+  },
+  "expectations": {
+   "classes": {
+    "decisions": {},
+    "detectors": {},
+    "observables": {}
+   },
+   "dem": "error(0.10000000000000001) L0\nlogical_observable L1\n",
+   "text": "R 0 1\nH 0\nCX 0 1\nX_ERROR(0.1) 0\nZ_ERROR(0.2) 1\nM 1\nPAULI_EXPECTATION(0) Z0 rec[-1]\nPAULI_EXPECTATION(1) X0\n"
+  },
+  "noisy_coins": {
+   "classes": {
+    "decisions": {
+     "0": "coin",
+     "1": "coin"
+    },
+    "detectors": {
+     "0": "deterministic"
+    },
+    "observables": {}
+   },
+   "decision_counts": {
+    "00": 50054,
+    "01": 50260,
+    "10": 49800,
+    "11": 49886
+   },
+   "dem": "error(0.066666666666666666) D0\nerror(0.066666666666666666) D0 L0\nlogical_observable L1\n",
+   "text": "R 0 1 2\nH 0\nCX 0 1\nDEPOLARIZE1(0.1) 0 1\nM 0\nDECISION(0) rec[-1]\nH 2\nM 2\nDECISION(1) rec[-1]\nM 1\nDETECTOR rec[-1] rec[-3]\n"
+  }
+ },
+ "shots": 200000,
+ "xtim": "4.4.0 xtim-engine-19"
+}

@@ -5615,3 +5615,15 @@ __all__ += ["CliffordRecord", "DemWithReject", "LineForm", "PostselectFault", "a
             "detector_error_model", "detector_error_model_text", "detector_error_model_with_reject",
             "erasure_lines", "pattern_lines", "XdemLaw", "XdemModel", "read_provenance", "read_xdem",
             "xdem_from_circuit"]
+# Decisions, Pauli expectations, IF-partitioned circuits and carried states (section 24 of MAGIC.md).
+from ._magic_decisions import (DecisionModel, DecisionSampler, compile_decision_sampler,  # noqa: E402
+                               decision_model)
+from ._magic_expectations import ExpectationModel, ExpectationValue, expectation_model, parse_pauli  # noqa: E402
+from ._magic_branches import (BranchedCircuit, CarriedState, PartitionedSampler, bare_state_of,  # noqa: E402
+                              carried_model, compile_partitioned_sampler, compile_sampler_from_carried_state,
+                              input_state_of)
+
+__all__ += ["BranchedCircuit", "CarriedState", "DecisionModel", "DecisionSampler", "ExpectationModel",
+            "ExpectationValue", "PartitionedSampler", "bare_state_of", "carried_model", "compile_decision_sampler",
+            "compile_partitioned_sampler", "compile_sampler_from_carried_state", "decision_model",
+            "expectation_model", "input_state_of", "parse_pauli"]

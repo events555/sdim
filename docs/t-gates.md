@@ -706,3 +706,57 @@ print(int(result.applied.sum()), int(result.lossy.any(axis=1).sum()))  # 1026 0
 A shot in which neither the faults nor the hypothesis rotate an axis that reaches a detector or an observable is scored on arrays. The others run the per-shot code of section 20, whose cost follows the rotated axes and does not depend on q. shepherd runs the same loop: `Task(circuit, decoder, correction="r2b")` or `"optimal"` samples the operator model in its workers, decodes on its first-order lines (the genie takes the fired faults), and draws whether each kept shot fails from its pass (see [Circuits with T gates](shepherd.md#circuits-with-t-gates)).
 
 `MagicSampler.sample` also takes `return_fired=True` (the fired faults of each shot), `return_coins=True` (the coins each shot drew for its rotation terms, a `MagicCoins` of gauge columns in the coordinates of section 15.4 of `MAGIC.md` and their values, which with the fired faults give the shot's values exactly), `counts=True` with `postselect` (the dict of attempted, passed and discarded shots and those whose faults alone rejected them, xtim's `early`), `threads` (the rows do not depend on it) and, at q = 2, `bit_packed`. `law(faults, postselect=mask)` adds the acceptance of the mask, the probability that each observable is not 0 given acceptance and the probability that all are 0, as xtim's `XdemLaw`.
+
+## Decisions, expectations and partitioned circuits
+
+Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`. They work at every odd prime q. At q = 2 they serve decisions that commute with every T axis (and the IF partitions and carried states built on them), and Pauli expectations that are deterministic or read no T axis. They refuse decisions on a T axis (`QUBIT_ROTATED_DECISION`) and random expectations on a T axis (`QUBIT_ROTATED_EXPECTATION`) by name.
+
+### Decision records
+
+A decision is a record expression that may be random without noise, xtim's `DECISION(k) rec[-j]`. Pass the decisions as record indices or expressions. The sampler returns their raw values next to the detectors and observables:
+
+```python
+from sdim import Circuit
+from sdim._magic_decisions import compile_decision_sampler, decision_model
+
+c = Circuit(3, 5)
+c.add_gate("H", 0)
+c.add_gate("CNOT", 0, 1)        # the pair sum_k |k k>
+c.add_gate("T", 0)
+c.add_gate("N1", 0, prob=0.01)
+c.add_gate("H", 2)
+c.add_gate("CZ", 2, 0)          # qudit 2 reads the axis Z_0 of the T gate
+c.add_gate("T_INV", 0)
+c.add_gate("M_X", 2)            # record 0: a coin tied to that axis
+c.add_gate("CNOT_INV", 0, 1)
+c.add_gate("M", 1)              # record 1: deterministic
+c.add_gate("DETECTOR", expr="rec[1]")
+
+model = decision_model(c, ["rec[0]"])
+print(model.classes)            # ['coin']
+sampler = compile_decision_sampler(c, ["rec[0]"], seed=1)
+detectors, observables, decisions = sampler.sample(10_000)
+```
+
+What is accepted: everything `sdim.magic` accepts, plus decisions that pass condition (D1) of section 7. Their law with the detectors is uniform on a coset for every fault set (Theorem 24.1), so the sampler is exact. A decision that reads a T-rotated axis in a way that fails (D1), such as `H; T; H_INV; M`, has Born probabilities given by cubic exponential sums with no closed form, and is refused with `BORN_DECISION`. xtim samples the q = 2 case of such records as its `BORN` columns.
+
+With `compress=False` and no noise, a decision keeps its values at every shot index across circuits that share the text up to its records, for the same seed (Proposition 24.4). This is the qudit form of xtim's `NOISELESS_PREFIX_CONTRACT`, without its conditions on the classes of earlier records.
+
+### Pauli expectations
+
+`expectation_model(circuit, ["X0*Z1^2", ("Z3", "rec[-1]")])` declares Pauli products read at the end of the circuit, with an optional frame of records, xtim's `PAULI_EXPECTATION`. `value(k, faults)` is the exact expectation of declaration k for a fault set, a quadratic Gauss sum in closed form (equation (24.9)). Each declaration has a class: `deterministic` (an ordinary column), `gauge` (expectation 0 without noise) or `born` (it reads a rotated axis, for example `X0` on `T|+>`, of modulus q^(-1/2)). `to_dem()` exports the deterministic ones as observables of the extended detector error model, drops the gauge ones (xtim's `drop_gauge_observables`) and refuses the Born ones (`BORN_EXPECTATION`).
+
+### IF blocks and carried states
+
+A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of Z_q that the caller gives per shot (xtim's `IF b[i]` is `v = 1` at q = 2). `compile_partitioned_sampler(branched, seed=...)` samples each pattern of digits with the exact sampler of the circuit it selects and returns the detectors over all segments with a live mask, as xtim's `PartitionedTwirlSampler`.
+
+`input_state_of(producer, output_qudits)` is the noiseless state that a producer leaves on its output qudits, and `compile_sampler_from_carried_state(consumer, state, input_qudits)` samples a consumer that starts in it, xtim's `INPUT_QUBITS` with an ideal state. `sample(shots, input_frame=...)` adds a Pauli on the port per shot, the X powers of the port qudits and then their Z powers, the layout of xtim's `input_pauli`.
+
+| xtim | sdim |
+|---|---|
+| `DECISION(k) rec[-j]`, `compile_twirl_sampler(..., decisions=True)` | `decision_model`, `compile_decision_sampler(circuit, decisions)` |
+| `record_report()["classes"]` | `DecisionModel.classes` (`deterministic`, `coin`) and `ExpectationModel.classes` |
+| `NOISELESS_PREFIX_CONTRACT` | `compile_decision_sampler(..., compress=False)` on a noiseless circuit |
+| `PAULI_EXPECTATION`, `include_expectations`, `drop_gauge_observables`, `expectation_columns`, `num_expectations` | `expectation_model`, `ExpectationModel.to_dem(drop_gauge=True)` (the columns), `num_expectations`, `value` |
+| `IF` blocks, `PartitionedTwirlSampler`, `sampler_for_pattern` | `BranchedCircuit`, `compile_partitioned_sampler`, `PartitionedSampler.sampler_for_pattern` |
+| `INPUT_QUBITS`, `compile_twirl_sampler_from_ideal_state`, `input_state_of`, `bare_state_of`, `input_pauli` | `compile_sampler_from_carried_state`, `input_state_of`, `bare_state_of`, `sample(input_frame=)` |
