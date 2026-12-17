@@ -654,3 +654,49 @@ def test_live_canonical_report_is_xtims():
         got = _xtim.run_xtim("import xtim.xdem\n_out(list(xtim.xdem.canonical_report(_args['text'])))",
                              text=case["circuit"])
         assert magic.canonical_report(case["circuit"]) == tuple(got)
+
+
+# ------------------------------------------------------------------------------ q = 2 circuits with T gates
+def _q2_magic_available() -> bool:
+    from sdim.stim_io import from_stim
+
+    try:
+        magic.model(from_stim("RX 0\nT 0\nX_ERROR(0.01) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"))
+    except magic.MagicCircuitError as err:
+        if err.code == "UNSUPPORTED_DIMENSION":
+            return False
+        raise
+    return True
+
+
+def _circuit_cases():
+    path = TESTDATA / "dem_lines.json"
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text())
+    return [(c["name"], cut, c["circuit"], text) for c in data["synthetic"] + data["circuits"]
+            for cut, text in c["texts"].items()]
+
+
+@pytest.mark.parametrize("name, cutoff, circuit, want", _circuit_cases(), ids=lambda v: v if isinstance(v, str) and
+                         "\n" not in v else None)
+def test_circuit_text_is_xtims_at_q2(name, cutoff, circuit, want):
+    """
+    From the circuit itself at q = 2: the text at every cutoff and in the erasure form is xtim's,
+    byte for byte, apart from the names of the noise gate and of the alternative (`loc=`, `alt=`),
+    which follow sdim's circuit. This covers merged records, offsets, observables, and the Pauli part
+    of a DEPOLARIZE2 between T gates, solved alone.
+    """
+    import re
+
+    from sdim.stim_io import from_stim
+
+    if not _q2_magic_available():
+        pytest.skip("sdim.magic does not model T gates at q = 2 on this branch yet")
+    c = from_stim(circuit)
+    if cutoff == "erasure":
+        got = magic.detector_error_model_text(c, erasure=True)
+    else:
+        got = magic.detector_error_model_text(c, clifford_cutoff=None if cutoff == "inf" else int(cutoff))
+    masked = lambda t: re.sub(r" loc=\S+ alt=\S+", " loc=* alt=*", t)  # noqa: E731
+    assert masked(got) == masked(want)
