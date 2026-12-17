@@ -1404,7 +1404,7 @@ class EmptyWalk:
         self.num_detectors = num_detectors
         self.num_observables = num_observables
 
-    def draw(self, stream, first: int, det, obs, bit_packed: bool) -> int:
+    def draw(self, stream, first: int, det, obs, bit_packed: bool, warm: bool = False) -> int:
         det[...] = 0
         obs[...] = 0
         return first + blocks_for(first, det.shape[0])
