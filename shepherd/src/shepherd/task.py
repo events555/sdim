@@ -34,7 +34,7 @@ import numpy as np
 
 from sdim import Circuit
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
-from sdim.gatedata import NON_CLIFFORD_GATES
+from sdim.gatedata import MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATES
 
 # Prepend to strong_id to avoid diluting results from different versions
 STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
@@ -66,18 +66,25 @@ def _decoder_version(name: str) -> int | None:
         return None
 
 
+_MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
+
+
 def has_t_gates(circuit: Circuit) -> bool:
     """
-    Whether the circuit has a T or T_INV gate, so that `sdim.magic` samples it.
+    Whether the circuit has a gate that only `sdim.magic` runs, so that `sdim.magic` samples it.
+
+    These are the non-Clifford gates of `sdim.gatedata.NON_CLIFFORD_GATES` (`T`, `T_INV`, `CS`,
+    `CS_INV`, `CCZ`, `CH`, `TPP`, `TPP_INV`) and the Clifford gates of
+    `sdim.gatedata.MAGIC_ONLY_CLIFFORD_GATES` that `sdim.dem` refuses (`SPP`, `SPP_INV` and the
+    record-controlled `FEEDBACK`).
 
     Args:
         circuit: An sdim circuit.
 
     Returns:
-        bool: True if any instruction is in `sdim.gatedata.NON_CLIFFORD_GATES` (T and T_INV).
-        One pass over the instructions.
+        bool: True if any instruction is one of those gates. One pass over the instructions.
     """
-    return any(op.name in NON_CLIFFORD_GATES for op in circuit.operations)
+    return any(op.name in _MAGIC_GATES for op in circuit.operations)
 
 
 def circuit_model(circuit: Circuit) -> Any:

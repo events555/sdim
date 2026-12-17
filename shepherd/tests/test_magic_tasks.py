@@ -21,7 +21,9 @@ The checks:
   * fault-count sampling is refused for a task with T gates, whose exact sampler draws no shots of
     a fixed fault count, before anything is sampled; the "genie" and any decoder that `needs_fired`
     get the fired faults of the magic sampler and predict from their exact law; a Clifford task
-    keeps both, with its DEM as its decoder model.
+    keeps both, with its DEM as its decoder model,
+  * a task with SPP, a Clifford gate that only `sdim.magic` runs, builds the magic model too, and
+    samples the law of the same circuit written with the P gate.
 """
 
 from __future__ import annotations
@@ -135,6 +137,60 @@ def test_worker_batch_counts_the_rows_of_the_magic_sampler(q, decoder, monkeypat
     compiled = worker._get_compiled(i).decoder
     predictions = np.asarray(compiled.decode_shots(det[keep]))
     assert stats.errors == int(np.any((predictions - obs[keep]) % q != 0, axis=1).sum())
+
+
+def phase_verification(q: int, rounds: int, product: bool) -> Circuit:
+    """
+    The noisy verification circuit with P in place of T, with each P written as SPP about Z0 when
+    `product` is True. The noise is placed on the P circuit and copied, so both get the same noise.
+    """
+    c = Circuit(2, q)
+    c.add_gate("H", 0)
+    c.add_gate("P", 0)
+    c.add_gate("TICK")
+    for r in range(rounds):
+        c.add_gate("H", 1)
+        c.add_gate("P_INV", 0)
+        c.add_gate("TICK")
+        c.add_gate("CNOT", 1, 0)
+        c.add_gate("TICK")
+        c.add_gate("P", 0)
+        c.add_gate("M_X", 1)
+        c.add_gate("RESET", 1)
+        c.add_gate("TICK")
+        c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]" if r else "rec[-1]")
+    c.add_gate("P_INV", 0)
+    c.add_gate("M_X", 0)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    c = noise(q, 0.01).apply(c)
+    if not product:
+        return c
+    out = Circuit(2, q)
+    for op in c.operations:
+        if op.name in ("P", "P_INV"):
+            out.add_gate("SPP" if op.name == "P" else "SPP_INV", f"Z{op.qudit_index}")
+        else:
+            qudits = [op.qudit_index] if op.target_index is None else [op.qudit_index, op.target_index]
+            out.add_gate(op.name, *qudits, **op.params)
+    return out
+
+
+@pytest.mark.parametrize("q", [3, 1000003])
+def test_a_task_with_spp_runs_on_the_magic_model(q):
+    spp, plain = phase_verification(q, 3, True), phase_verification(q, 3, False)
+    assert has_t_gates(spp) and not has_t_gates(plain)
+    tasks = [Task(c, "none", {"q": q, "spp": product}, postselection=range(3))
+             for c, product in ((spp, True), (plain, False))]
+    assert isinstance(tasks[0].dem(), magic.MagicDetectorErrorModel)
+    assert type(tasks[1].dem()) is DetectorErrorModel
+    results = {s.json_metadata["spp"]: s for s in collect(tasks=tasks, num_workers=0, max_shots=40_000)}
+    a, b = results[True], results[False]
+    assert a.shots == b.shots == 40_000
+    # SPP about Z0 is the P gate, so the two tasks sample one law: the same discard and error rates.
+    for x, y, n, m in ((a.discards, b.discards, a.shots, b.shots),
+                       (a.errors, b.errors, a.shots - a.discards, b.shots - b.discards)):
+        pooled = (x + y) / (n + m)
+        assert abs(x / n - y / m) < 5 * np.sqrt(pooled * (1 - pooled) * (1 / n + 1 / m)) + 1e-4
 
 
 @pytest.mark.parametrize("q", [3, 5, 65537, 1000003])
