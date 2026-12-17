@@ -1,0 +1,214 @@
+"""
+Decompositions of the gates that only sdim.magic runs into sdim's Clifford gates and weighted T
+gates on single qudits (section 16 of `sdim/tableau/MAGIC.md`).
+
+The interface is one function per gate, registered in `DECOMPOSITIONS` under the gate's canonical
+name with the `decomposition` decorator.  Each function takes (qudits, params, d) and returns the
+ops of one gate in time order:
+
+    ("T", qudit, w)                      the rotation T^w on the qudit, w a signed residue mod W
+                                         (W = 8 at q = 2, 9 at q = 3, q otherwise)
+    (name, qudit, None, params)          a one-qudit Clifford gate of sdim (H, H_INV, P, P_INV, X,
+                                         X_INV, Z, Z_INV, MUL with params {"a": a})
+    (name, control, target, None)        a two-qudit Clifford gate (CNOT, CNOT_INV, CZ, CZ_INV)
+
+qudits is (control, target) for a two-qudit gate, the three qudits of a CCZ, and () for a gate
+whose qudits are in its parameters (TPP, SPP).  `decompose(name, qudits, params, d)` looks the
+function up.  Each list equals the gate as a unitary, up to a global phase, and has no noise
+inside.  Every count and every number is independent of q: powers of P, X, Z, CNOT and CZ are
+written with MUL (`shear`, `pauli_power`, `cz_power`), and every number is a residue below q
+reduced at once.
+"""
+
+from __future__ import annotations
+
+__all__ = ["DECOMPOSITIONS", "INVERSE", "decompose", "decomposition", "inverse", "rotation_weights"]
+
+# Canonical gate name -> function (qudits, params, d) -> ops.  See the module docstring.
+DECOMPOSITIONS: dict = {}
+
+
+def decomposition(*names):
+    """Registers a function as the decomposition of the gates `names`."""
+    def register(function):
+        for name in names:
+            DECOMPOSITIONS[name] = function
+        return function
+    return register
+
+# The inverse of each Clifford gate of the decompositions (MUL inverts its scalar).
+INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "X": "X_INV", "X_INV": "X", "Z": "Z_INV",
+           "Z_INV": "Z", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT", "CZ": "CZ_INV", "CZ_INV": "CZ", "MUL": "MUL"}
+
+
+def _modulus(d: int) -> int:
+    return 8 if d == 2 else 9 if d == 3 else d
+
+
+def signed_weight(w: int, d: int) -> int:
+    modulus = _modulus(d)
+    w %= modulus
+    return w - modulus if 2 * w > modulus else w
+
+
+def rotation_weights(name: str, d: int) -> dict:
+    """
+    The weights of the T gates of a decomposition, by role (section 16.3 of the note).
+
+    CCZ: "single" (on a, b, c), "pair" (on a + b, a + c, b + c) and "triple" (on a + b + c).
+    CS: "sum" (on j + k), "difference" (on j - k) and "control" (on j) at odd q, and "control",
+    "target" and "parity" (on j + k mod 2) at q = 2.
+
+    Returns:
+        dict: {role: signed weight}.
+    """
+    if name == "CCZ":
+        unit = 2 if d == 3 else 1
+        return {"single": unit, "pair": -unit, "triple": unit}
+    if name == "CS":
+        if d == 2:
+            return {"control": 1, "target": 1, "parity": -1}
+        if d == 3:
+            return {"sum": 1, "difference": 1, "control": -2}
+        half = (d + 1) // 2
+        return {"sum": signed_weight(half, d), "difference": signed_weight(half, d), "control": -1}
+    raise ValueError(f"no weights for {name}")
+
+
+def mul(qudit: int, a: int, d: int) -> list:
+    a %= d
+    return [] if a == 1 else [("MUL", qudit, None, {"a": a})]
+
+
+def pauli_power(letter: str, qudit: int, m: int, d: int) -> list:
+    """X^m or Z^m on one qudit, with MUL around a single X or Z: MUL(a)^-1 Z MUL(a) = Z^a, MUL(a) X MUL(a)^-1 = X^a."""
+    m %= d
+    if m == 0:
+        return []
+    if m == 1:
+        return [(letter, qudit, None, None)]
+    if m == d - 1:
+        return [(letter + "_INV", qudit, None, None)]
+    if letter == "Z":
+        return mul(qudit, m, d) + [("Z", qudit, None, None)] + mul(qudit, pow(m, -1, d), d)
+    return mul(qudit, pow(m, -1, d), d) + [("X", qudit, None, None)] + mul(qudit, m, d)
+
+
+def shear(qudit: int, k: int, d: int) -> list:
+    """
+    A Clifford that maps the label (x, z) of its qudit to (x, z + k x), up to a Pauli: P^k.
+
+    P^k costs O(1) gates at every q: MUL(a)^-1 P MUL(a) = P^(a^2) Z^((a^2 - a) / 2), and
+    k = A^2 - B^2 with A = (k + 1) / 2, B = (k - 1) / 2 at odd q.  The Pauli is left to the
+    phase fix of the caller.
+    """
+    k %= d
+    if k == 0:
+        return []
+    if k == 1:
+        return [("P", qudit, None, None)]
+    if k == d - 1:
+        return [("P_INV", qudit, None, None)]
+    inv2 = (d + 1) // 2
+    a, b = (k + 1) * inv2 % d, (k - 1) * inv2 % d
+    ops = []
+    for root, gate in ((a, "P"), (b, "P_INV")):
+        if root:
+            ops += mul(qudit, root, d) + [(gate, qudit, None, None)] + mul(qudit, pow(root, -1, d), d)
+    return ops
+
+
+def cz_power(control: int, target: int, m: int, d: int) -> list:
+    """CZ^m: MUL(m) on the control, CZ, MUL(1/m) on the control."""
+    m %= d
+    if m == 0:
+        return []
+    if m == 1:
+        return [("CZ", control, target, None)]
+    if m == d - 1:
+        return [("CZ_INV", control, target, None)]
+    return mul(control, m, d) + [("CZ", control, target, None)] + mul(control, pow(m, -1, d), d)
+
+
+def inverse(ops: list, d: int) -> list:
+    """
+    The inverse of a list of ops: reversed, each Clifford gate inverted (MUL inverts its scalar),
+    and each T op with its weight negated.
+    """
+    out = []
+    for op in reversed(ops):
+        if op[0] == "T":
+            out.append(("T", op[1], signed_weight(-op[2], d)))
+        elif op[0] == "MUL":
+            out.append(("MUL", op[1], None, {"a": pow(op[3]["a"], -1, d)}))
+        else:
+            out.append((INVERSE[op[0]], op[1], op[2], op[3]))
+    return out
+
+
+@decomposition("CCZ")
+def ccz(qudits: tuple, params: dict, d: int) -> list:
+    """
+    CCZ |a, b, c> = w^(a b c) |a, b, c> from T gates on the seven sums of a, b, c (section 16.3):
+    weight u on a, b and c, -u on a + b, a + c and b + c, u on a + b + c, with u = 2 at q = 3 and
+    u = 1 otherwise.  The sums are made on b and c with CNOT and undone.
+    """
+    a, b, c = qudits
+    w = rotation_weights("CCZ", d)
+    s, p, t = w["single"], w["pair"], w["triple"]
+    return [("T", a, s), ("T", b, s), ("T", c, s),
+            ("CNOT", a, b, None), ("T", b, p),              # b <- a + b
+            ("CNOT", c, b, None), ("T", b, t),              # b <- a + b + c
+            ("CNOT_INV", a, b, None), ("T", b, p),          # b <- b + c
+            ("CNOT_INV", c, b, None),                       # b <- b
+            ("CNOT", a, c, None), ("T", c, p),              # c <- a + c
+            ("CNOT_INV", a, c, None)]
+
+
+@decomposition("CS")
+def cs(qudits: tuple, params: dict, d: int) -> list:
+    """
+    CS |j, k> = |j> P^j |k> from T gates on linear forms in j and k (section 16.3).
+
+    At odd q: T^(1/2) on j + k and on j - k and T^-1 on j (weights 1, 1, -2 at q = 3), then
+    CZ^(-1/2).  At q = 2: T on j and k and T^-1 on j + k mod 2, the qubit controlled-S.
+    """
+    j, k = qudits
+    w = rotation_weights("CS", d)
+    if d == 2:
+        return [("T", j, w["control"]), ("T", k, w["target"]), ("CNOT", j, k, None), ("T", k, w["parity"]),
+                ("CNOT", j, k, None)]
+    minus = ("MUL", k, None, {"a": d - 1})
+    ops = [("CNOT", j, k, None), ("T", k, w["sum"]), ("CNOT_INV", j, k, None),                 # k <- j + k
+           minus, ("CNOT", j, k, None), ("T", k, w["difference"]), ("CNOT_INV", j, k, None), minus,  # k <- j - k
+           ("T", j, w["control"])]
+    # w^(-j k / 2): CZ^(-1/2).
+    return ops + cz_power(j, k, -(d + 1) // 2, d)
+
+
+@decomposition("CS_INV")
+def cs_inv(qudits: tuple, params: dict, d: int) -> list:
+    """The inverse of CS."""
+    return inverse(cs(qudits, params, d), d)
+
+
+def decompose(name: str, qudits: tuple, params: dict, d: int) -> list:
+    """
+    The ops of one gate (see the module docstring), from its registered function.
+
+    Args:
+        name (str): The canonical gate name.
+        qudits (tuple): (control, target) of a two-qudit gate, (a, b, c) of CCZ, () otherwise.
+        params (dict): The gate's parameters ("pauli" of TPP and SPP).
+        d (int): The dimension, a prime.
+
+    Returns:
+        list: The ops in time order.
+
+    Raises:
+        ValueError: If no decomposition of the gate is registered.
+    """
+    function = DECOMPOSITIONS.get(name)
+    if function is None:
+        raise ValueError(f"sdim.magic has no decomposition of {name}")
+    return function(qudits, params, d)
