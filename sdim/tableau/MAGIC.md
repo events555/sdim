@@ -381,13 +381,28 @@ Then for every finite set of Pauli faults (in any order) the joint law of the de
 
 Proof. The first claim is section 6.5. For the model, replace $Q_g$ by $\widehat Z_g$, the state by the model state, $O_j$ by $X^{-1}$ on readout qudit $j$ and each fault by (5.2). The symplectic products that enter 6.5 are the same: $[\hat v_g, \hat o_j] = -\mathrm{img}_{gj}$, the fault shifts $\widehat Z_g$ by $\tau_g$ and readout $j$ by $f_j$. So the composite has the same $(F, T)$ and the characteristic function has the same form, with $\langle S\rvert Q^{-e}\lvert S\rangle$ replaced by the expectation of $\widehat Z^{-e}$ in the model state. This is $\omega^{-b\cdot e}$ if $\sum_g e_g\kappa_g = 0$ and $\sum_g e_g\,\mathrm{img}_g = 0$, and 0 otherwise. The second condition follows from the first for $e_g = \eta_gs_g$, by the commutation argument of 6.5 applied to each $O_{j'}$.
 
-What is refused, by name:
+The theorem applies to the circuit that is left after the merge of section 17. When the axes of the gates as written do not commute, runs of gates about one axis whose product is a Clifford gate are replaced by that gate, and conditions 1 and 2 are tested on what is left. By Theorem 17.3 the merge changes no law of any fault set, so the law of the theorem is the law of the circuit as written. A circuit whose axes commute as written is not merged.
 
-- a `T` or `T_INV` gate pair whose axes do not commute, naming the two gates,
-- a detector or observable for which (D1) or (D2) fails, naming it,
-- $q = 2$ and composite $q$.
+What is refused, by name (the code of `MagicCircuitError` in brackets):
 
-The commutation test is pairwise on the gates as written, before any merging of gates. So the note refuses `T; H; T; T_INV` on one qudit at $q = 5$ and `T; H; T; T; T` at $q = 3$, where the last gates multiply to a Clifford ($T\,T^{-1} = 1$, $T^3 = Z$). xtim accepts the qubit analog `T; H; T; T` after merging the trailing pair. Refusing is the safe choice: a refused circuit never gets a wrong law, and merging would need a rule for faults that fall between the merged gates, which this note does not prove. A user can merge such gates by hand.
+- a `T` or `T_INV` gate pair whose axes do not commute after the merge, naming the two gates (`NONCOMMUTING_T_GATES`),
+- two gates about one axis whose merge would make the axes commute, kept apart by a noise gate between them that can fire a fault that does not commute with their axis, naming the two gates and the noise gate (`FAULT_BETWEEN_MERGED_GATES`, section 17.5),
+- a detector or observable for which (D1) or (D2) fails, naming it (`NONDETERMINISTIC_DETECTOR`),
+- $q = 2$ and composite $q$ (`UNSUPPORTED_DIMENSION`).
+
+So `T; H; T; T_INV` on one qudit is merged at every odd $q$, and so is `T; H; T; T; T` at $q = 3$, where $T^3 = Z$. xtim accepts the qubit analog `T; H; T; T` after the same merge. `T; H; T; T` stays refused at $q \ge 5$, because $T^2$ is not a Clifford gate there.
+
+xtim refuses circuits under the classes of its `XtimTwirlRefusal`. They map to `sdim.magic` as follows (`MagicCircuitError.twirl_class` holds the xtim class of each code):
+
+| xtim `twirl_class` | Circuits | `sdim.magic` |
+|---|---|---|
+| `OUTSIDE_T_DEPTH_1` | the axes do not commute after the merge without faults | refused, `NONCOMMUTING_T_GATES` |
+| `NONCOMMUTING_MAGIC` | the axes commute after the merge without faults, but not after the merge with the faults of the circuit | refused, `FAULT_BETWEEN_MERGED_GATES` |
+| `LAW_LIMITATION_PROPAGATION` | the merge rule accepts the circuit, and xtim's gate-by-gate propagation table meets a fault before two gates merge | accepted with the exact law (section 17.4) |
+| `LAW_LIMITATION_CARRIED_AXIS` | a carried producer state | not offered: sdim has no carried states |
+| `EXPECTATIONS_NOT_SERVED`, `RAW_RECORDS_NOT_SERVED` | expectations or raw records asked of the sampler | not offered: the sampler returns detectors and observables |
+
+xtim's twirl sampler samples a detector that is random without noise as a gauge detector, and its detector error model refuses it (`XtimDemError`). `sdim.magic` refuses it everywhere (`NONDETERMINISTIC_DETECTOR`).
 
 Condition 1 cannot be dropped. The control circuit of `test_s8_noncommuting_control` has deterministic detectors and an axis $X_0$ next to axes $Z_0$, and some of its fault sets give a law that is not uniform on a coset.
 
@@ -530,7 +545,7 @@ One larger sweep was run once with the same code (it is not part of the committe
 1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$, so a mechanism "offset plus uniform subgroup" describes one value of $c$ only. Section 6.6 writes each mechanism as the lines of the smallest span (6.6) of its outcomes. The lines keep the support and not the law. A decoder model that keeps more of the law, the weight of each line within $S$, is not worked out. Section 14 uses the exact law after decoding instead.
 2. The triangular change of gauge columns of section 5.5, for circuits with T layers at several rounds, is not implemented in the reference code of section 12. Section 15.4 gives one such change, per chain, and `sdim.magic` uses it for the law.
 3. Corrections that depend on measured detectors (Corollary 1 of the paper) are not treated. They need the operator model of 5.4.
-4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $q = 3$) are not merged before the commutation test (section 8). Section 15.3 gives the rule for faults between such gates in the law and shows that merging before the test would accept circuits whose laws are not uniform on a coset.
+4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $q = 3$) are merged before the commutation test by section 17, when no fault between them fails to commute with their axis. Section 15.3 shows that merging without that condition would accept circuits whose laws are not uniform on a coset.
 
 ### 14. Exact correction after decoding
 
@@ -672,7 +687,7 @@ A piece has at most two terms plus one per run inside it with a net sign. A sign
 
 Faults between the gates of a run (open point 4 of section 13). A fault between two gates of a run has its chain entry at the second gate. A piece then starts in the middle of the run, and items 1 and 2 cut the run there: its gates before the fault and its gates after the fault get different totals. This is the rule for faults between merged gates. Nothing is merged in the model. A run is a statement about a sum, and the pieces cut it wherever the summed chain row of the shot is not zero. So the `T` and the `T_INV` of a run cancel in a shot when the summed chain row has no non-zero entry at the second gate, in particular when no fault falls between them. A $Z$ fault on the qudit between them has a zero entry there, and so do an $X$ fault and an $X^{-1}$ fault together.
 
-The commutation test stays pairwise on the gates as written. Merging the gates of a run before the test would accept `T; H; T; T_INV` on one qudit. A fault $X^aZ^b$ with $a \ne 0$ between the last two gates rotates their axis, which does not commute with the axis of the first gate, and its law is not uniform on a coset. On the circuit `H; T; H; T; T_INV; H_INV; T_INV; H_INV; M` with the fault between the last two gates, exactly the Paulis with $a \ne 0$ give a law that is not uniform on a coset: 6 of the 8 non-identity Paulis at $q = 3$, 20 of 24 at $q = 5$ and 42 of 48 at $q = 7$ (`test_merging_gates_does_not_relax_the_commutation_test`). So the circuits that section 8 refuses stay refused.
+Section 17 merges the gates of a run before the commutation test only when no noise gate between them can fire a fault that fails to commute with their axis. Merging them without that condition would accept `T; H; T; T_INV` on one qudit with a fault between the last two gates. A fault $X^aZ^b$ with $a \ne 0$ between the last two gates rotates their axis, which does not commute with the axis of the first gate, and its law is not uniform on a coset. On the circuit `H; T; H; T; T_INV; H_INV; T_INV; H_INV; M` with the fault between the last two gates, exactly the Paulis with $a \ne 0$ give a law that is not uniform on a coset: 6 of the 8 non-identity Paulis at $q = 3$, 20 of 24 at $q = 5$ and 42 of 48 at $q = 7$ (`test_merging_gates_does_not_relax_the_commutation_test`). So these circuits stay refused, with the code `FAULT_BETWEEN_MERGED_GATES` of section 17.5.
 
 #### 15.4 Gauge coordinates
 
@@ -741,6 +756,134 @@ These tests use the reference code `tests/_magic_chains.py`, which builds the ch
 | The text form with `parent=A<h>` (qxdem v2), and v1 for a model without parents | `test_text_form_with_chain_parents`, `test_text_file_header_names_the_version` | 3, 5, 2147483629 |
 | The stored rows of the verification circuit grow linearly in the rounds | `test_model_and_sampler_are_linear_in_rounds` | 3, 2147483629 |
 | Seeded samples of the chain form | `test_seeded_samples_of_the_chain_form_are_frozen` | 3, 5, 7 and the three large primes |
+
+### 17. Merging rotations about one axis
+
+The theorem of section 8 needs the axes of all `T` and `T_INV` gates to commute. Some circuits fail this only because gates about one axis sit on both sides of a gate whose axis does not commute with theirs. In `T; H; T; T_INV` on one qudit the last two gates multiply to the identity, and the circuit is $T$ followed by $H$. xtim accepts such circuits after its static fixed-axis merge (point 4 of the contract in `docs/twirl_record_sampler.md`, and `TermResidual::merge_` in `cpp/src/term_residual.cpp` of [2]). This section gives the qudit version of that rule, proves that it is exact for every fault set, and says how the sweep finds it. `sdim/_magic_merge.py` implements it.
+
+We write $w_g$ for the weight of gate $g$, which applies $T^{w_g}$. For `T` and `T_INV` the weight is $\sigma_g$. Weights are taken mod the order of $T$: mod $q$ for $q \ge 5$, mod 9 at $q = 3$ and mod 8 at $q = 2$.
+
+#### 17.1 Folding with faults
+
+Equation (2.1) moves every T gate to the end of the circuit. We move the faults with them. Take a circuit in the normal form of section 1.4 with a set of Pauli faults, and write its operations in time order as $O_1, \dots, O_L$, the faults among them. Let $K_t$ be the product of the Clifford gates among $O_{t+1}, \dots, O_L$ and $K = K_0$. For a T gate or a fault $O_t$ let $\hat O_t = K_tO_tK_t^\dagger$. Then
+
+$$O_L\cdots O_1 = \Big(\prod_{t}^{\leftarrow}\hat O_t\Big)\,K, \tag{17.1}$$
+
+where the product runs over the T gates and the faults, the latest on the left.
+
+Proof. By induction on the number of T gates and faults. Let $O_t$ be the last of them. The operations after it are Clifford gates with product $K_t$, so $O_L\cdots O_1 = K_tO_t\,O_{t-1}\cdots O_1 = \hat O_t\,K_tO_{t-1}\cdots O_1$. The circuit $O_1, \dots, O_{t-1}$ followed by the Clifford gate $K_t$ has one T gate or fault less, and its products of later Clifford gates are the $K_s$ of the original circuit for every $s < t$.
+
+For a gate $g$ on qudit $\nu_g$ this gives $\hat O_g = T_{Q_g}^{w_g}$ with the axis $Q_g$ of section 2, and for a fault $\hat O_t = \omega^{c}W(p)$ with its pushed label $p$ of section 3.3.
+
+#### 17.2 Runs and their Clifford gates
+
+Two gates $g < h$ are linked when the following hold:
+
+1. $v_g = v_h$: the axes are the same Pauli up to a phase, $Q_h = \omega^{c}Q_g$.
+2. $[v_k, v_g] = 0$ for every gate $k$ with $g < k < h$.
+3. $[v_g, p] = 0$ for every fault $p$ that a noise gate between $g$ and $h$ applies with a non-zero probability.
+
+Take the gates whose axes have one label $v$, in circuit order. A run is a maximal sequence $g_1 < \dots < g_m$ of consecutive gates among them in which every pair $(g_i, g_{i+1})$ is linked. We define $c_i$ by $Q_{g_i} = \omega^{c_i}Q_{g_1}$, so $c_1 = 0$, and the diagonal of the run
+
+$$D(k) = \prod_{i=1}^m t(k + c_i)^{w_{g_i}}, \qquad k \in \mathbb{Z}_q. \tag{17.2}$$
+
+Proposition 17.1. The rotations of a run multiply to the function $D$ of the axis of its first gate:
+
+$$\prod_{i=1}^m T_{Q_{g_i}}^{w_{g_i}} = \sum_j D(j)\,\Pi^{Q}_j, \qquad Q = Q_{g_1}.$$
+
+Proof. $\Pi^{\omega^cQ}_j = \Pi^Q_{j-c}$, so $T_{\omega^cQ} = \sum_j t(j)\Pi^Q_{j-c} = \sum_j t(j + c)\Pi^Q_j$. All factors are functions of $Q$, so they commute.
+
+Proposition 17.2. Up to a global phase, $D$ is the diagonal of the Clifford gate $P^aZ^b$ exactly in the following cases, and $a$, $b$ are as given:
+
+1. $q \ge 5$, $W = \sum_i w_{g_i} = 0 \pmod q$: $a = \sum_i w_{g_i}c_i$ and $b = \frac12\big(\sum_i w_{g_i}c_i^2 + a\big)$.
+2. $q = 3$, $W = \sum_i w_{g_i} = 0 \pmod 3$ with the weights in $\mathbb{Z}_9$: with $s = W/3 \bmod 3$, $a = 2\sum_i w_{g_i}c_i$ and $b = s + \sum_i w_{g_i}c_i^2 + 2a$, all mod 3.
+3. $q = 2$, $e = \sum_i w_{g_i}(1 - 2c_i)$ even, with the weights in $\mathbb{Z}_8$ and $c_i \in \{0, 1\}$: $a = e/2 \bmod 4$ and $b = 0$. Here $P = S = \mathrm{diag}(1, i)$.
+
+Proof. A diagonal gate $D$ is a Clifford gate exactly when $DXD^\dagger = \mathrm{diag}\big(D(k+1)/D(k)\big)X$ is a Pauli up to a phase, that is when $D(k+1)/D(k) = e^{i\theta}\omega^{mk}$ for some $\theta$ and $m$. Then $D(k) = D(0)e^{i\theta k}\omega^{mk(k-1)/2}$. For odd $q$, $D(q) = D(0)$ gives $e^{iq\theta} = 1$, so $e^{i\theta} = \omega^n$ and $D$ is $P^mZ^n$ up to a phase. So $D$ is a Clifford gate exactly when $D(k)/D(0)$ is $\omega$ to a polynomial of degree at most 2 in $k$. For $q = 2$ the same argument gives $D$ as a power of $S$ up to a phase.
+
+For $q \ge 5$, $t(k) = \omega^{k^3/6}$ and
+
+$$\sum_i w_{g_i}\frac{(k + c_i)^3}{6} = \frac{W}{6}k^3 + \frac{\sum_i w_{g_i}c_i}{2}k^2 + \frac{\sum_i w_{g_i}c_i^2}{2}k + \text{const}.$$
+
+The functions $1, k, k^2, k^3$ on $\mathbb{Z}_q$ are linearly independent for $q \ge 5$, so $D$ is a Clifford gate exactly when $W = 0$. Then $P^aZ^b = \omega^{ak^2/2 + (b - a/2)k}$ matches the coefficients of $k^2$ and $k$ for the $a$ and $b$ of item 1.
+
+For $q = 3$, $t(k) = \xi^{k^3}$, and $(k + c_i)^3 = k^3 + 3c_ik^2 + 3c_i^2k + c_i^3$ holds in the integers. With $\xi^3 = \omega$,
+
+$$D(k) = \xi^{Wk^3}\,\omega^{(\sum_i w_{g_i}c_i)k^2 + (\sum_i w_{g_i}c_i^2)k}\,\xi^{\sum_i w_{g_i}c_i^3}.$$
+
+The first factor is the diagonal of $T^W$. $T^WXT^{-W} = \mathrm{diag}\big(\xi^{W(3k^2 + 3k + 1)}\big)X = \xi^W\mathrm{diag}\big(\omega^{W(k^2 + k)}\big)X$, which is a Pauli up to a phase exactly when $W = 0 \pmod 3$, since $k^2$ is not an affine function on $\mathbb{Z}_3$. The other factors are Clifford, so $D$ is a Clifford gate exactly when $W = 0 \pmod 3$. Then $\xi^{Wk^3} = \omega^{sk^3} = \omega^{sk}$, because $k^3 = k$ on $\mathbb{Z}_3$. With $1/2 = 2$ mod 3, $P^aZ^b = \omega^{2ak^2 + (b - 2a)k}$, which matches for the $a$ and $b$ of item 2.
+
+For $q = 2$, $t(k) = \zeta^k$ with $\zeta = e^{i\pi/4}$ and $k \in \{0, 1\}$, and $(k + c) \bmod 2 = k + c - 2kc$. So $D(1)/D(0) = \zeta^e$, and $D$ is $\mathrm{diag}(1, \zeta^e) = S^{e/2}$ up to a phase exactly when $e$ is even.
+
+At $q \ge 5$ with $c_i = 0$ for all $i$ the run is the identity, as $T^q = 1$. At $q = 3$ with $c_i = 0$ it is $Z^s$, as $T^3 = Z$. At $q = 2$ two gates with the same sign give $S$ and two with opposite signs give the identity, as in xtim.
+
+The merge pass is as follows:
+
+1. Compute the axes of the gates that are left.
+2. If they commute pairwise, stop.
+3. Find the runs. For every run whose diagonal is a Clifford gate (Proposition 17.2), replace its first gate by the gate $P^aZ^b$ on the qudit of that gate, and remove its other gates.
+4. If step 3 replaced no run, stop. Otherwise return to step 1.
+
+Sections 5 to 15 then run on the circuit that is left. `sdim.magic` runs the pass only when the axes of the gates as written do not commute, so every circuit that sections 5 to 15 accept as written keeps its model and its samples.
+
+#### 17.3 Exactness
+
+Theorem 17.3. Let $C'$ be the circuit after one execution of step 3 on a circuit $C$. For every set of faults that the noise gates of $C$ can apply, the noisy circuits $C$ and $C'$ are the same operator up to a global phase.
+
+So the pass changes no law of any fault set. If the circuit $C^\ast$ that the pass leaves satisfies the conditions of section 8, the law of every fault set of $C$ is the law (6.1), (6.2) computed on $C^\ast$.
+
+Proof. The noise gates of $C'$ are those of $C$, at the same places relative to the gates that are kept, so the fault sets of the two circuits are the same. Take one run $g_1 < \dots < g_m$, let $Q = Q_{g_1}$ and $\nu = \nu_{g_1}$, and write (17.1) for $C$. Every object $\hat O_t$ with $g_1 < t < g_m$ that does not belong to the run is a rotation $T^{w_k}_{Q_k}$ with $[v_k, v] = 0$ by condition 2, or a Pauli $\omega^cW(p)$ with $[v, p] = 0$ by condition 3. Both commute with every function of $Q$: a Pauli that commutes with $Q$ commutes with its spectral projectors, and $T_{Q_k}$ is a function of $Q_k$, which commutes with $Q$. So we can move every $\hat O_{g_i}$ to the place of $\hat O_{g_1}$ without changing the product, and by Proposition 17.1 the run contributes $R = \sum_jD(j)\Pi^Q_j$ there.
+
+Now write (17.1) for $C'$, where the gate $G = P^aZ^b$ on $\nu$ takes the place of $g_1$. For a place $t > g_1$ the Clifford gates after $t$ are those of $C$, so $\hat O'_t = \hat O_t$. For $t < g_1$ they include $G$, and $K'_t = K_{g_1}GK_{g_1}^\dagger\,K_t = \hat GK_t$ with $\hat G = K_{g_1}GK_{g_1}^\dagger$. Since $K_{g_1}Z_\nu K_{g_1}^\dagger = Q$, conjugation by $K_{g_1}$ maps the projector $\lvert k\rangle\langle k\rvert$ on qudit $\nu$ to $\Pi^Q_k$. By Proposition 17.2, $G = e^{i\phi}\sum_kD(k)\lvert k\rangle\langle k\rvert$, so $\hat G = e^{i\phi}R$. So $\hat O'_t = \hat G\hat O_t\hat G^\dagger$ for $t < g_1$, and $K' = \hat GK$. Inserting these into (17.1) gives
+
+$$\Big(\prod_{t > g_1}^{\leftarrow}\hat O_t\Big)\Big(\prod_{t < g_1}^{\leftarrow}\hat G\hat O_t\hat G^\dagger\Big)\hat GK = \Big(\prod_{t > g_1}^{\leftarrow}\hat O_t\Big)\,\hat G\,\Big(\prod_{t < g_1}^{\leftarrow}\hat O_t\Big)K,$$
+
+where the first product leaves out the gates of the run. Up to the phase $e^{i\phi}$ this is the product of $C$ with the run moved to the place of $g_1$.
+
+Step 3 replaces several runs at once. We replace them one at a time, and each run stays a run of the circuit in which the earlier ones are replaced. Replacing a run $r$ conjugates the axes and the faults before its first gate by $\hat G$, a function of the axis $Q$ of $r$. A run $r'$ that lies wholly before that gate has all its axes conjugated by one Clifford gate, which keeps equal labels equal, keeps their phase differences (conjugation changes the Weyl phase by an amount that depends only on the label, section 1.3) and keeps commutation. A run $r'$ with gates on both sides of that gate has the first gate of $r$ between two of its gates, so its axis commutes with $Q$ by condition 2, and $\hat G$ changes neither its axes nor the objects between its gates that commute with it. A run that lies wholly after it is not changed. Removing gates only removes the constraints of condition 2.
+
+#### 17.4 Faults before a run
+
+xtim refuses some circuits that its merge rule accepts, because its gate-by-gate propagation table meets a fault before two gates merge (`twirl_class` `LAW_LIMITATION_PROPAGATION`). Theorem 17.3 covers these faults. A fault before the first gate of a run is an object $\hat O_t$ with $t < g_1$, and in $C'$ it meets the Clifford gate $G$, which maps it to another Pauli. So `sdim.magic` accepts these circuits with the exact law. `test_merged_circuits_match_the_statevector` checks every Pauli at every noise place before, between and after the runs of its circuits against the statevector at $q = 3, 5, 7$, with the noise gates that would keep two gates apart left out.
+
+#### 17.5 Faults between the gates of a run
+
+Condition 3 cannot be dropped. On the circuit `H; T; H; T; T_INV; H_INV; T_INV; H_INV; M` of section 15.3, a fault $X^aZ^b$ with $a \ne 0$ between the two middle gates gives a law that is not uniform on a coset. So a noise gate between two gates whose faults fail to commute with their axis keeps the two gates apart. A fault that commutes with the axis does not, for example a $Z$ fault on the qudit of two gates about a $Z$ axis.
+
+If the pass then leaves axes that do not commute, and the same pass with condition 3 left out would leave axes that commute, the circuit is refused with `FAULT_BETWEEN_MERGED_GATES`, which names the two gates and the noise gate of the first such pair. This is xtim's `NONCOMMUTING_MAGIC`. Otherwise the refusal is `NONCOMMUTING_T_GATES`, xtim's `OUTSIDE_T_DEPTH_1`.
+
+The faults of a noise gate are the combinations of the unit faults that its channel uses (`sdim.dem._noise_probes`), and the pass tests the unit faults. This is exact for a channel whose faults include each of its unit faults (the channels `d`, `f`, `p` of `N1`, the depolarizing `N2` and the channels of class keys). For a table of Paulis (`pauli_probs`, `prob_dist`) it is conservative: a unit fault can fail to commute with an axis when no Pauli of the table does.
+
+#### 17.6 Finding the runs in the sweep
+
+Each round of the pass is one backward sweep of `_magic_kernel` with the axes as its only targets and no chains (section 5.1). It reads three things:
+
+1. The label of each axis in the normal form. These are the components of its target at the start of every qudit and at every `RESET` (both components, those of an original qudit and those of the fresh qudit of the `RESET`), and at every record (the component on the fresh qudit, the gauge entry of event 1 of section 5.1, and the record read of section 18). Pulling a Pauli back to the start of the normal form is a bijection, and every qudit of the normal form starts at one of these events, so two axes have the same label exactly when these rows are equal. Their phases at the start differ by the $c$ of condition 1, because each step of the table of section 5.1 changes the Weyl phase by an amount that depends only on the label.
+2. The axes that fail to commute with each gate. The probe of the $Z$ map right after gate $g$, the probe of $\mathrm{img}_g$ in section 5.1, holds the later axes with an $X$ component on $\nu_g$.
+3. The faults that fail to commute with each axis, from the unit-fault probes of event 3 of section 5.1 at every noise gate with a non-zero probability.
+
+Equal rows are found by a hash of each row and a check entry by entry. For each gate $h$, the latest gate before it that fails to commute with it and the latest noise gate before it whose fault fails to commute with it give conditions 2 and 3 for the pair of $h$ and the gate before it with the same label.
+
+Cost. A round costs one sweep without chains, $O(G + P_{\mathrm{ax}})$ as in section 11, and a sort of the entries of the axes at the gauge events. Every round that changes the circuit removes at least two gates, so there are at most $N/2$ rounds, and the circuits of the tests need one or two. The pass runs only for circuits whose axes do not commute as written. Nothing depends on $q$: weights and phases are residues, and Proposition 17.2 is a closed form with one modular inverse of 2.
+
+#### 17.7 The rule at q = 2 and xtim's rule
+
+At $q = 2$ two gates with the same sign have $e = 2$ and give $S$, and two with opposite signs have $e = 0$ and cancel. This is xtim's rule: same unsigned axis, nothing between them that anticommutes with it, no fault between them that flips the later one, equal signs fold into $S$, opposite signs cancel. xtim merges pairs, folds each $S$ at the earlier gate and recomputes the axes after each fold. The pass above merges whole runs and replaces only runs whose product is a Clifford gate. Both are exact by Theorem 17.3, so they give the same law whenever both accept. They also accept the same circuits. A run whose product is not a Clifford gate leaves a rotation about its axis in both, and no later merge removes it, since every gate that could link to it belongs to the run. A gate whose axis fails to commute with that axis then keeps the circuit refused in both. The Clifford gate that xtim folds from part of such a run is a function of its axis, so it changes no other axis that commutes with it.
+
+#### 17.8 Tests
+
+| What | Test | Dimensions |
+|---|---|---|
+| Proposition 17.2 against the dense product of the gates, every run of up to three gates and every phase | `test_fold_is_the_product_of_the_gates` | 2, 3, 5, 7 |
+| The closed form of Proposition 17.2 | `test_fold_closed_form_at_large_q` | the three large primes |
+| Theorem 17.3: verdicts, values and the law of every Pauli at every noise place, and random sets of 2 and 3, on accepted circuits with a random block $W W^{-1}$ inside, with the merge cascading from its middle | `test_merged_circuits_match_the_statevector` | 3, 5, 7 |
+| The circuit of section 15.3 with noise everywhere but between the merged gates, with a $Z$-only channel between them, and refused with a depolarizing or $X$-only channel there | `test_the_section_15_circuit_is_accepted_without_a_fault_between` | 3, 5, 7 |
+| A run whose axes differ by a phase, which leaves $P^aZ^b$ with $a \ne 0$ | `test_a_run_with_a_phase_leaves_a_diagonal_clifford` | 3, 5, 7 and the three large primes |
+| $T^3 = Z$ at $q = 3$, refused at $q = 5$ | `test_three_t_gates_merge_into_z_at_q3` | 3, 5 |
+| Gates about one axis on two qudits | `test_equal_axes_on_different_qudits_merge` | 3, 5, 7 |
+| Refusals after the merge, and circuits that commute as written are not merged | `test_noncommuting_after_merging_is_refused_by_name`, `test_accepted_circuits_are_not_merged` | 3, 5, 7 and the three large primes |
+
+All tests are in `tests/test_magic_merge.py`.
 
 ### References
 
