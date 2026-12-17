@@ -7,6 +7,8 @@ statevector oracle's own, the Cirq export, and the refusals of the stabilizer si
 DEM builders.
 """
 
+import random
+
 import cirq
 import numpy as np
 import pytest
@@ -739,3 +741,87 @@ def test_a_clifford_weight_is_not_an_axis():
         with pytest.raises(ValueError, match="axis_sign must hold the weight"):
             MagicDetectorErrorModel(d, 1, 0, 0, [weight], [0], [0, 0], [], [], [0, 0], [], [], [], [0], [], [], [0], [],
                                     [], [0], [], [])
+
+
+# --------------------------------------------------------------------------
+# OUTPUT_QUBITS and DECISION: annotations that every simulator skips
+
+
+def _annotated(d, annotate):
+    """A noisy circuit with OUTPUT_QUBITS and DECISION, or with TICK at their places (annotate=False)."""
+    c = Circuit(3, d)
+    c.add_gate("H", 0)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("N1", [0, 1], prob=0.1)
+    if annotate:
+        c.add_gate("OUTPUT_QUBITS", name="out", qudits=[2, -2])
+    else:
+        c.add_gate("TICK")
+    c.add_gate("M", [0, 1])
+    if annotate:
+        c.add_gate("DECISION", index=0, rec="rec[-1]")
+        c.add_gate("DECISION", index=3, rec=0)
+    else:
+        c.add_gate("TICK")
+        c.add_gate("TICK")
+    c.add_gate("DETECTOR", expr="rec[0] - rec[1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[1] - rec[0]")
+    return c
+
+
+def _same(a, b) -> bool:
+    """Equality of simulation results: tuples, lists, dicts and arrays entry by entry, other objects by repr."""
+    if isinstance(a, (tuple, list)):
+        return type(a) is type(b) and len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return type(b) is dict and a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, np.ndarray):
+        return isinstance(b, np.ndarray) and a.dtype == b.dtype and np.array_equal(a, b)
+    return repr(a) == repr(b)
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 2147483629))
+def test_annotations_change_no_output(d, tmp_path):
+    """Every simulator treats OUTPUT_QUBITS and DECISION as a TICK at the same place: the same samples, models and laws."""
+    from sdim import magic
+    plain, annotated = _annotated(d, False), _annotated(d, True)
+    assert _key(annotated)[4] == ("OUTPUT_QUBITS", None, None, {"name": "out", "qudits": (2, 1)})
+    assert _key(annotated)[7:9] == [("DECISION", None, None, {"index": 0, "rec": -1}),
+                                    ("DECISION", None, None, {"index": 3, "rec": 0})]
+    assert [op.gate_id for op in annotated.operations if op.name in ("OUTPUT_QUBITS", "DECISION")] == [34, 35, 35]
+    assert "\n34 out 2 1\n" in str(annotated) and "\n35 0 rec[-1]\n" in str(annotated)
+    for kwargs in ({"shots": 64}, {"shots": 8, "force_tableau": True}):
+        # Program draws random outcomes from Python's random and noise from NumPy's generator.
+        np.random.seed(7)
+        random.seed(7)
+        a = Program(plain).simulate(**kwargs)
+        np.random.seed(7)
+        random.seed(7)
+        b = Program(annotated).simulate(**kwargs)
+        assert _same(a, b), kwargs
+    assert str(DetectorErrorModel.from_circuit(plain)) == str(DetectorErrorModel.from_circuit(annotated))
+    if d > 2:
+        assert str(magic.to_dem(plain)) == str(magic.to_dem(annotated))
+    if d < 7:
+        assert record_law(plain) == record_law(annotated)
+    path = write_circuit(annotated, "annotated.chp", directory=str(tmp_path))
+    text = open(path, encoding="utf-8").read()
+    assert "\nOUTPUT_QUBITS out 2 1\n" in text and "\nDECISION 0 rec[-1]\nDECISION 3 rec[0]\n" in text
+    assert _key(read_circuit(path)) == _key(annotated)
+
+
+@pytest.mark.parametrize("call, message", [
+    (lambda c: c.add_gate("OUTPUT_QUBITS", 0, name="out", qudits=[0]), "without qudit arguments"),
+    (lambda c: c.add_gate("OUTPUT_QUBITS", qudits=[0]), "without qudit arguments"),
+    (lambda c: c.add_gate("OUTPUT_QUBITS", name="a b", qudits=[0]), "a word without spaces"),
+    (lambda c: c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 0]), "names a qudit twice"),
+    (lambda c: c.add_gate("OUTPUT_QUBITS", name="out", qudits=[5]), "qudits of the circuit's 3 qudits"),
+    (lambda c: c.add_gate("DECISION", index=-1, rec=0), "non-negative integer"),
+    (lambda c: c.add_gate("DECISION", index=0, rec="r[0]"), "record index or rec"),
+    (lambda c: c.add_gate("DECISION", index=0), "without qudit arguments"),
+])
+def test_annotation_refusals(call, message):
+    c = Circuit(3, 3)
+    with pytest.raises(ValueError, match=message):
+        call(c)
+    assert c.operations == []
