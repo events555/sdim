@@ -197,13 +197,13 @@ def _strict_circuits(d, seed, count, max_records=4):
 
 
 # -------------------------------------------------------------------------- Theorem 22.3
-@pytest.mark.parametrize("d,seed,count", [(3, 23, 8), (5, 21, 8), (7, 22, 4)])
+@pytest.mark.parametrize("d,seed,count", [(2, 24, 25), (3, 23, 8), (5, 21, 8), (7, 22, 4)])
 def test_fidelity_matches_the_statevector_for_every_single_fault(d, seed, count):
     for c, out, rng in _strict_circuits(d, seed, count):
         assert _check_fidelity_against_statevector(c, out, rng, pairs=False) > 0
 
 
-@pytest.mark.parametrize("d,seed,count", [(3, 31, 3), (5, 32, 3)])
+@pytest.mark.parametrize("d,seed,count", [(2, 33, 10), (3, 31, 3), (5, 32, 3)])
 def test_fidelity_matches_the_statevector_for_pairs_of_faults(d, seed, count):
     for c, out, rng in _strict_circuits(d, seed, count, max_records=3):
         assert _check_fidelity_against_statevector(c, out, rng, pairs=True) > 0
@@ -296,15 +296,16 @@ def test_reference_conditioned_on_every_record_matches_the_statevector(d, seed, 
 
 # ---------------------------------------------------------------------------- the helpers
 def _weyl_dense(d, label, n):
-    """W(x, z) = w^(x z / 2) X^x Z^z on each of n qudits, label {position: (x, z)}."""
-    half = pow(2, -1, d)
+    """W(x, z) = w^(x z / 2) X^x Z^z on each of n qudits (i^(x z) X^x Z^z at q = 2), label {position: (x, z)}."""
     mat = np.ones((1, 1))
     phase = 0
     for i in range(n):
         x, z = label.get(i, (0, 0))
         mat = np.kron(mat, sv.pauli_matrix(d, x, z))
-        phase += x * z * half
-    return np.exp(2j * np.pi * (phase % d) / d) * mat
+        phase += x * z
+    if d == 2:
+        return 1j ** (phase % 4) * mat
+    return np.exp(2j * np.pi * (phase * pow(2, -1, d) % d) / d) * mat
 
 
 def _label_of(text, qudits, d):
@@ -344,7 +345,7 @@ def _truth(c, out):
     return phi is not None, phi
 
 
-@pytest.mark.parametrize("d,seed", [(3, 41), (5, 42), (7, 43)])
+@pytest.mark.parametrize("d,seed", [(2, 44), (3, 41), (5, 42), (7, 43)])
 def test_helpers_match_the_statevector(d, seed):
     rng = random.Random(seed)
     seen = {True: 0, False: 0, None: 0}
@@ -381,7 +382,7 @@ def test_helpers_match_the_statevector(d, seed):
     assert seen[True] >= 4 and seen[False] >= 4
 
 
-@pytest.mark.parametrize("d,seed", [(3, 51), (5, 52)])
+@pytest.mark.parametrize("d,seed", [(2, 53), (3, 51), (5, 52)])
 def test_extract_frame_matches_the_statevector(d, seed):
     rng = random.Random(seed)
     checked = refused = 0
@@ -397,8 +398,11 @@ def test_extract_frame_matches_the_statevector(d, seed):
         except MagicCircuitError:
             continue
         q = rng.randrange(n)
-        x, z = rng.choice([(1, 0), (0, 1), (1, 1), (2, 1)])
-        text = f"X{q}^{x}*Z{q}^{z}" if x and z else (f"X{q}^{x}" if x else f"Z{q}^{z}")
+        x, z = rng.choice([(1, 0), (0, 1), (1, 1)] + ([(2, 1)] if d > 2 else []))
+        if d == 2:
+            text = {(1, 0): f"X{q}", (0, 1): f"Z{q}", (1, 1): f"Y{q}"}[(x, z)]       # Y = W(1, 1)
+        else:
+            text = f"X{q}^{x}*Z{q}^{z}" if x and z else (f"X{q}^{x}" if x else f"Z{q}^{z}")
         n_rec = sum(op.name in ("M", "M_X") for op in c.operations)
         w = _weyl_dense(d, {0: (x % d, z % d)}, 1)
         values = []

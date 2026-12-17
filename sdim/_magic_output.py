@@ -1276,11 +1276,10 @@ class OutputFidelity:
         m = _magic()
         d = self.dimension
         n_o = len(self.output)
-        det = np.concatenate((np.asarray(shots.detectors, dtype=np.int64),
-                              np.asarray(shots.observables, dtype=np.int64)), axis=1) % d
-        det = det[:, self._order]
+        dets = np.asarray(shots.detectors, dtype=np.int64)
+        obs = np.asarray(shots.observables, dtype=np.int64)
         ptr, row, coef = (np.asarray(a, dtype=np.int64) for a in shots.faults)
-        total = det.shape[0]
+        total = dets.shape[0]
         if correction is not None:
             corr = np.asarray(correction)
             if corr.ndim != 3 or corr.shape != (total, 2, n_o):
@@ -1289,28 +1288,42 @@ class OutputFidelity:
             corr = corr.astype(np.int64) % d
         scalar = shot_index is not None and np.ndim(shot_index) == 0
         index = np.arange(total) if shot_index is None else np.atleast_1d(np.asarray(shot_index, dtype=np.int64))
-        new_ptr = [0]
-        new_row, new_coef = [], []
-        corr_rows = self._correction_rows
-        for s in index.tolist():
-            a, b = int(ptr[s]), int(ptr[s + 1])
-            new_row += row[a:b].tolist()
-            new_coef += coef[a:b].tolist()
-            if correction is not None:
-                for i in range(n_o):
-                    for kind in range(2):
-                        c = int(corr[s, kind, i])
-                        if c and corr_rows[i, kind] >= 0:
-                            new_row.append(int(corr_rows[i, kind]))
-                            new_coef.append(c)
-            new_ptr.append(len(new_row))
-        if self._corrector is None:
-            self._corrector = m.ExactCorrector(self.model)
-        hyp = m.Hypothesis(np.array(new_ptr, dtype=np.int64), np.array(new_row, dtype=np.int64),
-                           np.array(new_coef, dtype=np.int64))
-        res = self._corrector.correct(det[index], hyp, np.zeros((len(index), n_o), dtype=np.int64))
-        hit = ~res.outside & ~res.predictions.any(axis=1)
-        f = np.where(hit, np.power(float(d), -res.rank.astype(np.float64)), 0.0)
+        n = len(index)
+        # The faults of the selected shots, and the correction as faults after the circuit.
+        if shot_index is None:
+            counts = np.diff(ptr)
+            new_row, new_coef = row[ptr[0]:ptr[-1]], coef[ptr[0]:ptr[-1]]
+        else:
+            starts, counts = ptr[index], ptr[index + 1] - ptr[index]
+            first = np.concatenate(([0], np.cumsum(counts)[:-1])) if n else np.zeros(0, dtype=np.int64)
+            gather = np.repeat(starts - first, counts) + np.arange(int(counts.sum()), dtype=np.int64)
+            new_row, new_coef = row[gather], coef[gather]
+        shot_of = np.repeat(np.arange(n, dtype=np.int64), counts)
+        if correction is not None:
+            rows_of = self._correction_rows                  # (n_O, 2): X and Z of each output qudit
+            c = np.transpose(corr[index], (0, 2, 1))         # (shots, n_O, 2)
+            c = np.where(rows_of[None, :, :] >= 0, c, 0)
+            s, i, kind = np.nonzero(c)
+            order = np.argsort(np.concatenate((shot_of, s)), kind="stable")
+            new_row = np.concatenate((new_row, rows_of[i, kind]))[order]
+            new_coef = np.concatenate((new_coef, c[s, i, kind]))[order]
+            shot_of = np.concatenate((shot_of, s))[order]
+        sizes = np.bincount(shot_of, minlength=n) if correction is not None else counts
+        if shot_index is not None:
+            dets, obs = dets[index], obs[index]
+        # A shot without faults and with the noiseless detector values leaves the noiseless output.
+        f = np.ones(n, dtype=np.float64)
+        rest = (sizes > 0) | dets.any(axis=1) | obs.any(axis=1)
+        if rest.any():
+            syndromes = np.concatenate((dets[rest], obs[rest]), axis=1)[:, self._order] % d
+            if self._corrector is None:
+                self._corrector = m.ExactCorrector(self.model)
+            new_ptr = np.concatenate(([0], np.cumsum(sizes[rest]))).astype(np.int64)
+            hyp = m.Hypothesis(new_ptr, np.asarray(new_row, dtype=np.int64),
+                               np.asarray(new_coef, dtype=np.int64) % d)
+            res = self._corrector.correct(syndromes, hyp, np.zeros((int(rest.sum()), n_o), dtype=np.int64))
+            hit = ~res.outside & ~res.predictions.any(axis=1)
+            f[rest] = np.where(hit, np.power(float(d), -res.rank.astype(np.float64)), 0.0)
         return float(f[0]) if scalar else f
 
 
