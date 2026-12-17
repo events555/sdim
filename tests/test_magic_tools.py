@@ -195,3 +195,12 @@ def test_spp_circuits_and_a_zero_chunk():
     with pytest.raises(ValueError, match="chunk"):
         postselected_logical_error_rate(c, p=None, shots=1, chunk=0)
 
+
+def test_copy_is_independent():
+    c = Circuit(2, 3)
+    c.add_gate("H", 0)
+    d = c.copy()
+    d.add_gate("CNOT", 0, 1)
+    assert [op.name for op in c.operations] == ["H"] and [op.name for op in d.operations] == ["H", "CNOT"]
+    assert (d.dimension, d.num_qudits) == (3, 2)
+
