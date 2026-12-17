@@ -343,7 +343,7 @@ def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray:
     are those of the int64 kernel: record i's shot s at bit s % 64 of word s // 64 of row i.
     """
     from . import frame_packed
-    from .program import _FramePlan, _FrameStream, _frame_block_size, _init_sampled_noise
+    from .program import _FramePlan, _FrameStream, _chain, _frame_block_size, _init_sampled_noise
     stream = object.__new__(_FrameStream)
     stream.__dict__.update(zip(_FrameStream._NOISE, noise))
     stream.modes = np.zeros_like(stream.modes)           # _NOISE_NEVER
@@ -356,8 +356,11 @@ def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray:
     stream.block = _frame_block_size(plan.n_qudits, bool(plan.zf.any() or plan.z_live0.any()))
     stream.rng = np.zeros(4, dtype=np.uint64)
     stream.seed = np.uint64(seed)
+    stream.chain = _chain()
     stream.next_hit = np.zeros(stream.modes.shape[0], dtype=np.int64)
     _init_sampled_noise(stream.rng, np.uint64(seed), stream.modes, stream.log_q, shots, stream.next_hit)
+    if stream.chain is not None:
+        stream.rng[0] = stream.seed
     rec_lo, _, _ = frame_packed.PackedFrameShots(stream, None).next(shots)
     return rec_lo
 

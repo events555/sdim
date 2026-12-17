@@ -1193,8 +1193,7 @@ class PackedFrameShots:
             hi = np.empty((self.num_records, nw) if self.dimension == 3 else (1, 1), dtype=np.uint64)
             self._buffers = (lo, hi)
         rec_lo, rec_hi = self._buffers
-        from .program import _chain
-        chain = _chain()
+        chain = getattr(stream, "chain", None)
         if chain is not None:
             if count:
                 drawer = self._chain_drawer(chain) if self.dimension == 2 else None

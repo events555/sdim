@@ -385,3 +385,93 @@ def test_event_samplers_match_the_frame_kernel(seed, shots, packed, chain, monke
         for a, b in zip(expected, got):
             assert a.dtype == b.dtype and a.shape == b.shape
             np.testing.assert_array_equal(a, b)
+
+
+def _fourier(q, px, pz, pxz):
+    """F(x), F(z), F(xz) of the one-qudit class channel, exactly: at q = 2 summed over the four Paulis
+    with signs (-1)**(u . P), at q > 2 from the class formula F(U) = sum_S p_S (-1/(q - 1))**|S and U|."""
+    px, pz, pxz = Fraction(px), Fraction(pz), Fraction(pxz)
+    if q == 2:
+        weights = {(0, 0): 1 - px - pz - pxz, (1, 0): px, (0, 1): pz, (1, 1): pxz}
+        # A character of support U on (x, z) is (-1)**(a x + b z) for the indicator (a, b) of U.
+        return tuple(sum(w * (-1) ** (a * x + b * z) for (x, z), w in weights.items())
+                     for a, b in ((1, 0), (0, 1), (1, 1)))
+    c = Fraction(-1, q - 1)
+    p0 = 1 - px - pz - pxz
+    return (p0 + pz + (px + pxz) * c, p0 + px + (pz + pxz) * c, p0 + (px + pz) * c + pxz * c * c)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 2147483629])
+@pytest.mark.parametrize("weights", [(0.01, 0.002, 0.03), (0.001 / 22, 10 * 0.001 / 11, 0.001 / 22),
+                                     (0.0, 0.2, 0.0), (0.02, 0.0, 0.07), (1e-300, 1e-12, 3e-5)])
+def test_split_rates_are_the_exact_rates_rounded_once(q, weights):
+    px, pz, pxz = weights
+    rows = [(1, 0, 0, 0), (0, 1, 0, 0), (1, 1, 0, 0)]
+    split = frame_chain.split_one_qudit(q, rows, [px, pz, pxz])
+    fx, fz, fxz = _fourier(q, px, pz, pxz)
+    pi = {0b01: 1 - fxz / fz, 0b10: 1 - fxz / fx, 0b11: 1 - fx * fz / fxz}
+    if min(pi.values()) < 0:
+        assert split is None
+        return
+    want = [(mask, float(pi[mask] * Fraction(q ** bin(mask).count("1") - 1, q ** bin(mask).count("1"))))
+            for mask in (0b01, 0b10, 0b11)]
+    assert split == [(mask, p) for mask, p in want if p > 0.0]
+    # The rates rounded once give the channel back within their rounding: each moves an entry by
+    # at most its rounding error, about 2**-53 of the rate.
+    got = _channel(q, split) if q < 100 else None
+    if got is not None:
+        bound = sum(Fraction(p) for _, p in split) * Fraction(1, 2 ** 52) + Fraction(1, 2 ** 1074)
+        for (a, b), w in got.items():
+            exact = (Fraction(pxz) / (q - 1) ** 2 if a and b else Fraction(px) / (q - 1) if a
+                     else Fraction(pz) / (q - 1) if b else 1 - Fraction(px) - Fraction(pz) - Fraction(pxz))
+            assert abs(w - exact) <= bound
+
+
+def test_a_zero_rate_drops_its_mechanism():
+    # pX = pXZ at q = 2 (the biased model): no mechanism on {x1} alone.
+    split = frame_chain.split_one_qudit(2, [(1, 0, 0, 0), (0, 1, 0, 0), (1, 1, 0, 0)], [0.001 / 22, 0.01 / 11, 0.001 / 22])
+    assert [mask for mask, _ in split] == [0b10, 0b11]
+
+
+def _native_isas():
+    from sdim import _backend
+    if _backend._native() is None:
+        return []
+    return list(_backend.native_supported_isas())
+
+
+@pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
+@pytest.mark.parametrize("q", [2, 3])
+def test_native_kernels_give_the_same_bytes_on_every_isa(q, chain, monkeypatch):
+    from sdim import _backend, frame_events
+    from tests.test_frame_events import _memory, _memory_q
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD_Q", 0)
+    circuit = _memory(3, 9, 0.05, seed=11) if q == 2 else _memory_q(3, 4, 5, seed=1)
+    runners = set()
+    original = frame_events.EventFrameShots._chain_setup
+
+    def setup(self):
+        original(self)
+        runners.add((_backend.native_isa(), id(self._runner)))
+
+    monkeypatch.setattr(frame_events.EventFrameShots, "_chain_setup", setup)
+    results = {}
+    for isa in _native_isas():
+        monkeypatch.setattr(_backend, "_default_isa", isa)
+        out = []
+        for method, kwargs in (("sample_detectors", dict(shots=5003, dtype=np.uint8)),
+                               ("sample_detectors", dict(shots=4111, bit_packed=q == 2)),
+                               ("sample_measurements", dict(shots=3001, dtype=np.uint8))):
+            random.seed(8)
+            np.random.seed(8)
+            got = getattr(Program(circuit), method)(**kwargs)
+            out.extend(got if isinstance(got, tuple) else (got,))
+        results[isa] = out
+    if q == 2:
+        # Each instruction set built its own runner.
+        assert len({isa for isa, _ in runners}) == len(_native_isas()) and len(runners) >= len(_native_isas())
+    first = results[_native_isas()[0]]
+    for isa, out in results.items():
+        for a, b in zip(first, out):
+            np.testing.assert_array_equal(a, b, err_msg=isa)
