@@ -202,21 +202,19 @@ class XdemModel:
         """
         if not isinstance(sampler_only, bool):
             raise TypeError(f"sampler_only must be a bool, got {type(sampler_only).__name__}")
-        with open(path, encoding="utf-8") as fh:
-            if sampler_only:
-                pending = []
+        if sampler_only:
+            with open(path, encoding="utf-8") as fh:
                 for no, raw in enumerate(fh, start=1):
-                    pending.append(raw)
-                    s = raw.strip()
-                    if s and not s.startswith("#"):
-                        if s.split()[0] == "xdem":
-                            rows = enumerate(fh, start=no + 1)
-                            return _read_extended(raw, no, rows, compact=True)
+                    body = _body(raw)
+                    if body:
+                        if _split(body)[0] == "xdem":
+                            try:
+                                return _read_one_pass(fh, no, body)
+                            except (_Restart, XdemError):
+                                pass   # a repeat block or a refusal: the full reader, with its own text
                         break
-                text = "".join(pending) + fh.read()
-            else:
-                text = fh.read()
-        return read_xdem(text)
+        with open(path, encoding="utf-8") as fh:
+            return read_xdem(fh.read())
 
     @property
     def sampler_only(self) -> bool:
@@ -707,18 +705,29 @@ def _g17(x: float) -> str:
 
 
 def _mask_of(postselect, num_detectors: int):
+    """A postselect argument as a bool mask over the detectors, or None, with xtim's rules and refusals."""
     if postselect is None:
         return None
     arr = np.asarray(postselect)
     if arr.dtype == bool:
-        if arr.shape != (num_detectors,):
-            raise ValueError(f"a bool postselect mask must have length {num_detectors}")
+        if arr.ndim != 1:
+            raise ValueError("postselect: expected a 1-D boolean mask of length num_detectors or a sequence of "
+                             "detector indices")
+        if arr.shape[0] != num_detectors:
+            raise ValueError(f"postselect: a boolean mask needs {num_detectors} entries (got {arr.shape[0]})")
         return arr
+    if arr.size == 0:
+        return np.zeros(num_detectors, dtype=bool)
+    if not np.issubdtype(arr.dtype, np.integer) or arr.ndim != 1:
+        raise ValueError("postselect: expected a boolean mask or integer detector indices")
     mask = np.zeros(num_detectors, dtype=bool)
-    idx = arr.astype(np.int64).ravel()
-    if np.any((idx < 0) | (idx >= num_detectors)):
-        raise ValueError("postselect names a detector out of range")
-    mask[idx] = True
+    hint = " (a non-bool array is read as detector indices; pass a 0/1 mask as dtype=bool)"
+    for i in arr.tolist():
+        if not 0 <= i < num_detectors:
+            raise ValueError(f"postselect: detector index {i} out of range [0, {num_detectors}){hint}")
+        if mask[i]:
+            raise ValueError(f"postselect: duplicate detector index {i}{hint}")
+        mask[i] = True
     return mask
 
 
@@ -784,34 +793,599 @@ def _half_weight_solution(kappas: list) -> int:
 
 
 # ------------------------------------------------------------------------------ reading
-_TARGET = re.compile(r"^([DL])(\d+)$")
-_FIELDS = frozenset(("x", "rot", "late"))
-_ERROR = re.compile(r"^error\(([^)]*)\)(.*)$")
+# The reader follows xtim's (`Reader` in cpp/src/xdem_file.cpp at 112136d): the same rules, in the same
+# order, and the same refusal texts, so a file that one refuses the other refuses with the same message.
+_INT_MAX = 2**31 - 1
+_WS = " \t"
+_LINE_FIELDS = ("x", "rot", "late")
+_AXIS_FIELDS = ("sign", "img", "gauge", "hidden")
+_HEAD = re.compile(r"([A-Za-z0-9_]+)(?:\[([^\]]*)\])?(?:\(([^)]*)\))?(?=[ \t]|$)")
+_NUMBER = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_ABSORBED = re.compile(r"^#\s*xdem absorbed faults=(\d+) mass=(\S+)$")
 
 
-def _parse_int(tok: str, what: str, no: int) -> int:
-    if not tok.isdigit() or (len(tok) > 1 and tok[0] == "0"):
-        raise XdemError(f"line {no}: {what} {tok!r} is not a canonical non-negative integer")
-    return int(tok)
+class _Restart(Exception):
+    """A one-pass read met what it does not take (a repeat block, a refusal): the full reader reads the file again."""
+
+
+def _refuse(no: int, msg: str):
+    raise XdemError(f"xdem: line {no}: {msg}")
+
+
+def _body(raw: str) -> str:
+    """One line as xtim reads it: no line end, indent or comment (a '#' outside a [tag]), and '' when blank."""
+    if raw.endswith("\n"):
+        raw = raw[:-1]
+    if raw.endswith("\r"):
+        raw = raw[:-1]
+    s = raw.lstrip(" \t")
+    if "#" in s:
+        in_tag = False
+        for i, ch in enumerate(s):
+            if ch == "[":
+                in_tag = True
+            elif ch == "]":
+                in_tag = False
+            elif ch == "#" and not in_tag:
+                s = s[:i].rstrip(" \t")
+                break
+    return s if s.strip(" \t") else ""
+
+
+def _split(s: str) -> list:
+    """The tokens of s, separated by spaces and tabs as xtim splits them."""
+    if s.isascii() and s.isprintable():   # no tab or other control character: str.split splits on spaces only
+        return s.split()
+    return [t for t in re.split(r"[ \t]+", s) if t]
+
+
+def _spacing(no: int, body: str) -> None:
+    """xtim's canonical spacing of the header, the axis lines and the error lines with fields."""
+    tab, double = body.find("\t"), body.find("  ")
+    if tab >= 0 and (double < 0 or tab < double):
+        _refuse(no, "tab (tokens are separated by single spaces)")
+    if double >= 0:
+        _refuse(no, "double space")
+    if body.endswith(" "):
+        _refuse(no, "trailing space")
+
+
+def _stim_args(args: str):
+    """The numbers of a parenthesized argument list by Stim's rule, or None if one is not a real number."""
+    if not args.strip(" \t"):
+        return []
+    out = []
+    for part in args.split(","):
+        t = part.strip(" \t")
+        if not _NUMBER.fullmatch(t):
+            return None
+        out.append(float(t))
+    return out
+
+
+def _dl(token: str) -> str:
+    """Stim's case-blind target prefix: 'D', 'L', or ''."""
+    c = token[:1]
+    return "D" if c in ("D", "d") else "L" if c in ("L", "l") else ""
+
+
+def _coordinate(v: float) -> str:
+    """A detector coordinate as Stim prints it."""
+    return "%.19g" % v
+
+
+class _Reader:
+    """
+    xtim's reader of an xdem file or a Stim DEM, on numbered lines.
+
+    `read(items)` takes every (number, body) of the file and unrolls repeat blocks. `start` and `handle`
+    take them one at a time for the one-pass `sampler_only` load, which gives up (`_Restart`) on a
+    repeat block. `finish` checks the file as a whole and returns the `XdemModel`.
+    """
+
+    def __init__(self, compact: bool = False):
+        self.compact = compact
+        self.ext = False
+        self.header_line = 0
+        self.nd = self.no = self.r = self.m = self.tc = 0
+        self.shift = 0
+        self.coord_shift: list = []
+        self.coords: dict = {}
+        self.seen_error = False
+        self.max_det = self.max_obs = -1
+        self.max_line = 0
+        self.axes: list = []
+        self.axis_line: list = []
+        self.absorbed = None
+        self.lines: list = []
+        if compact:
+            self.p, self.ptr, self.idx, self.special = array("d"), array("q", [0]), array("q"), {}
+        self.n_lines = 0
+        self.checks = None          # (refusal of the header rank, kernel of (kappa | sigma)), made once
+        self.good_tau: set = set()
+        self.bad_operator = None    # the first refusal of an x field, raised by `finish` as xtim's order has it
+
+    # -------------------------------------------------------------- numbers
+    def int_token(self, digits: str, no: int, what: str, whole: str) -> int:
+        if not digits or not (digits.isascii() and digits.isdigit()):
+            return -1
+        over = len(digits) > 10 or int(digits) > _INT_MAX
+        if self.ext and (over or (len(digits) > 1 and digits[0] == "0")):
+            _refuse(no, f"non-canonical integer '{digits}'")
+        if over:
+            _refuse(no, f"{what} '{whole}' exceeds 2^31 - 1")
+        return int(digits)
+
+    # -------------------------------------------------------------- the whole file
+    def read(self, items: list) -> "XdemModel":
+        first = 0
+        if items and _split(items[0][1])[0] == "xdem":
+            self.start(*items[0])
+            first = 1
+        # blocks: `repeat N {` opens (a line of its own, as Stim writes it), a line `}` closes
+        n = len(items)
+        count = [-1] * n
+        close = [0] * n
+        opened: list = []
+        for i in range(first, n):
+            no, b = items[i]
+            t = b.rstrip(" \t")
+            if t == "}":
+                if not opened:
+                    _refuse(no, "'}' closes no repeat block")
+                close[opened.pop()] = i
+                count[i] = -2
+                continue
+            if not t.endswith("{"):
+                if "{" in t or "}" in t:
+                    _refuse(no, "bad repeat block line (stim writes `repeat N {` and `}` on lines of their own)")
+                continue
+            head = _HEAD.match(t[:-1])
+            if head is None or head.group(1).lower() != "repeat" or head.group(3) is not None:
+                _refuse(no, f"bad repeat block header '{t}'")
+            if head.group(2) is not None and self.ext:
+                _refuse(no, "tags are not part of xdem 1")
+            tok = _split(t[:-1][head.end():])
+            reps = self.int_token(tok[0], no, "repeat count", tok[0]) if len(tok) == 1 else -1
+            if reps < 0:
+                _refuse(no, f"bad repeat block header '{t}'")
+            count[i] = reps
+            opened.append(i)
+        if opened:
+            _refuse(items[opened[-1]][0], "repeat block not closed")
+
+        def walk(b: int, e: int) -> None:
+            i = b
+            while i < e:
+                if count[i] == -1:
+                    self.handle(*items[i])
+                elif count[i] >= 0:
+                    for _ in range(count[i]):
+                        walk(i + 1, close[i])
+                    i = close[i]
+                i += 1
+
+        walk(first, n)
+        return self.finish()
+
+    # -------------------------------------------------------------- the header
+    def start(self, no: int, body: str) -> None:
+        self.ext = True
+        self.header_line = no
+        _spacing(no, body)
+        tok = _split(body)
+        if len(tok) < 2:
+            _refuse(no, "header field missing (expected the version after 'xdem')")
+        v = self.int_token(tok[1], no, "version", tok[1])
+        if v < 0:
+            _refuse(no, f"unknown xdem version {tok[1]}")
+        if v != 1:
+            _refuse(no, f"unknown xdem version {v}")
+        names = ("detectors", "observables", "gauge", "hidden", "tc")
+        val = []
+        for f, name in enumerate(names):
+            i = 2 + 2 * f
+            if i >= len(tok):
+                _refuse(no, f"header field missing (expected '{name}')")
+            if tok[i] != name:
+                _refuse(no, f"header field '{tok[i]}' (expected '{name}')")
+            if i + 1 >= len(tok):
+                _refuse(no, f"header field '{name}' has no value")
+            x = self.int_token(tok[i + 1], no, name, tok[i + 1])
+            if x < 0:
+                _refuse(no, f"header field '{name}' has a bad value '{tok[i + 1]}'")
+            val.append(x)
+        if len(tok) > 12:
+            _refuse(no, f"header field '{tok[12]}' (expected the end of the line)")
+        if val[0] + val[1] > _INT_MAX:
+            _refuse(no, f"{val[0] + val[1]} readout columns exceed 2^31 - 1")
+        self.nd, self.no, self.r, self.m, self.tc = val
+
+    # -------------------------------------------------------------- one line
+    def handle(self, no: int, body: str) -> None:
+        head = _HEAD.match(body)
+        if head is None:
+            _refuse(no, f"unparseable line '{body}'")
+        name, tag, args = head.group(1), head.group(2), head.group(3)
+        rest = body[head.end():]
+        if name == "xdem":
+            _refuse(no, "an xdem header is only valid as the first line")
+        low = name.lower()
+        if low == "error":
+            return self.error(no, body, name, tag, args, rest)
+        if low == "axis":
+            if name != "axis":
+                _refuse(no, f"instruction '{name}' (xdem spells it 'axis')")
+            return self.axis(no, body, tag, args, rest)
+        if tag is not None and self.ext:
+            _refuse(no, "tags are not part of xdem 1")
+        tok = _split(rest)
+        numbers = None
+        if args is not None:
+            numbers = _stim_args(args)
+            if numbers is None:
+                _refuse(no, f"bad argument '{args}' (not a real number)")
+        if low == "detector":
+            if len(tok) != 1:
+                _refuse(no, f"detector takes exactly 1 target, got {len(tok)}")
+            k = tok[0]
+            j = self.int_token(k[1:], no, "detector", k) if len(k) > 1 and _dl(k) == "D" else -1
+            if j < 0:
+                _refuse(no, f"bad detector target '{k}'")
+            d = j + self.shift
+            if self.ext and d >= self.nd:
+                _refuse(no, f"declares detector D{d} (header: {self.nd} detectors)")
+            if d > self.max_det:
+                self.max_det, self.max_line = d, no
+            if numbers and not self.ext:
+                shift = self.coord_shift
+                self.coords[d] = ", ".join(_coordinate(c + (shift[i] if i < len(shift) else 0.0))
+                                           for i, c in enumerate(numbers))
+        elif low == "logical_observable":
+            if args is not None:
+                _refuse(no, "logical_observable takes no arguments")
+            if len(tok) != 1:
+                _refuse(no, f"logical_observable takes exactly 1 target, got {len(tok)}")
+            k = tok[0]
+            j = self.int_token(k[1:], no, "observable", k) if len(k) > 1 and _dl(k) == "L" else -1
+            if j < 0:
+                _refuse(no, f"bad logical_observable target '{k}'")
+            if self.ext and j >= self.no:
+                _refuse(no, f"declares observable L{j} (header: {self.no} observables)")
+            if j > self.max_obs:
+                self.max_obs, self.max_line = j, no
+        elif low == "shift_detectors":
+            if len(tok) != 1:
+                _refuse(no, "shift_detectors needs exactly one target")
+            k = self.int_token(tok[0], no, "shift_detectors target", tok[0])
+            if k < 0:
+                _refuse(no, f"bad shift_detectors target '{tok[0]}'")
+            self.shift = min(self.shift + k, _INT_MAX)
+            for i, c in enumerate(numbers or []):
+                if i < len(self.coord_shift):
+                    self.coord_shift[i] += c
+                else:
+                    self.coord_shift.append(c)
+        else:
+            _refuse(no, f"unknown instruction '{name}'")
+
+    def axis(self, no: int, body: str, tag, args, rest: str) -> None:
+        if not self.ext:
+            _refuse(no, "axis line in a file with no xdem header")
+        if self.seen_error:
+            _refuse(no, "axis line after the first error line")
+        _spacing(no, body)
+        if tag is not None:
+            _refuse(no, "tags are not part of xdem 1")
+        if args is not None:
+            _refuse(no, "an axis line takes no arguments")
+        tok = _split(rest)
+        if not tok:
+            _refuse(no, "axis line without an axis id")
+        ident = tok[0]
+        a = self.int_token(ident[1:], no, "axis id", ident) if len(ident) > 1 and ident[0] == "Q" else -1
+        if a < 0:
+            _refuse(no, f"bad axis id '{ident}'")
+        if a != len(self.axes):
+            _refuse(no, f"axis Q{a} out of order (expected Q{len(self.axes)})")
+        sign, fields = 0, ([], [], [])
+        cur, nxt, cnt, prev = -1, 0, 0, -1
+
+        def close():
+            if cur == 0 and cnt == 0:
+                _refuse(no, "sign takes only '-'")
+            if cur > 0 and cnt == 0:
+                _refuse(no, f"empty {_AXIS_FIELDS[cur]} field")
+
+        for k in tok[1:]:
+            if k in _AXIS_FIELDS:
+                close()
+                kw = _AXIS_FIELDS.index(k)
+                if kw < nxt:
+                    _refuse(no, f"{k} field out of order (the fields are sign, img, gauge, hidden, each at most once)")
+                cur, nxt, cnt, prev = kw, kw + 1, 0, -1
+                continue
+            if cur < 0:
+                _refuse(no, f"unknown axis field '{k}'")
+            if cur == 0:
+                if k != "-" or cnt:
+                    _refuse(no, "sign takes only '-'")
+                sign = 1
+                cnt += 1
+                continue
+            if cur == 1:
+                j = self.int_token(k[1:], no, "img index", k) if len(k) > 1 and k[0] in ("D", "L") else -1
+                if j < 0:
+                    _refuse(no, f"img token '{k}'")
+                if k[0] == "D":
+                    if j + self.shift >= self.nd:
+                        _refuse(no, f"undeclared detector D{j + self.shift} (header: {self.nd} detectors)")
+                    col = j + self.shift
+                else:
+                    if j >= self.no:
+                        _refuse(no, f"undeclared observable L{j} (header: {self.no} observables)")
+                    col = self.nd + j
+            else:
+                want = "g" if cur == 2 else "h"
+                q = self.int_token(k[1:], no, _AXIS_FIELDS[cur], k) if len(k) > 1 and k[0] == want else -1
+                if q < 0:
+                    _refuse(no, f"{_AXIS_FIELDS[cur]} token '{k}'")
+                if cur == 2 and q >= self.r:
+                    _refuse(no, f"gauge qubit {k} out of range (header: gauge {self.r})")
+                if cur == 3 and q >= self.m:
+                    _refuse(no, f"hidden-syndrome qubit {k} out of range (header: hidden {self.m})")
+                col = q
+            if col == prev:
+                _refuse(no, f"duplicate {k} in {_AXIS_FIELDS[cur]} field")
+            if col < prev:
+                _refuse(no, f"unsorted {_AXIS_FIELDS[cur]} field")
+            prev = col
+            cnt += 1
+            fields[cur - 1].append(col)
+        close()
+        if not any(fields):
+            _refuse(no, f"axis Q{a} has no qubit")
+        self.axes.append(XdemAxis(sign, frozenset(fields[0]), frozenset(fields[1]), frozenset(fields[2])))
+        self.axis_line.append(no)
+
+    def error(self, no: int, body: str, name: str, tag, args, rest: str) -> None:
+        if tag is not None and self.ext:
+            _refuse(no, "tags are not part of xdem 1")
+        if args is None:
+            _refuse(no, "error instruction needs exactly one probability")
+        numbers = [float(args)] if _NUMBER.fullmatch(args) else _stim_args(args)
+        if numbers is None or len(numbers) != 1:
+            _refuse(no, f"bad error probability '{args}' (error instruction needs exactly one probability)")
+        p = numbers[0]
+        if not 0.0 <= p <= 1.0:
+            _refuse(no, f"error probability {args.strip(_WS)} outside [0, 1]")
+        tok = _split(rest)
+        nt = 0
+        for k in tok:
+            if k in _LINE_FIELDS:
+                break
+            nt += 1
+        if nt < len(tok):
+            if not self.ext:
+                _refuse(no, "x/rot/late field in a file with no xdem header")
+            if name != "error":
+                _refuse(no, f"instruction '{name}' (xdem spells it 'error')")
+            _spacing(no, body)
+        targets: set = set()
+        ext, shift, nd, n_obs = self.ext, self.shift, self.nd, self.no
+        for t in range(nt):
+            k = tok[t]
+            if k == "^":
+                if t == 0 or t + 1 == nt:
+                    _refuse(no, "a separator (^) is the first or last target of the error instruction")
+                if tok[t - 1] == "^":
+                    _refuse(no, "adjacent separators (^ ^) in the error instruction")
+                continue
+            c = k[0]
+            pre = "D" if c == "D" or c == "d" else "L" if c == "L" or c == "l" else ""
+            digits = k[1:]
+            if pre and 0 < len(digits) <= 9 and digits.isdigit() and digits.isascii() and \
+                    (digits[0] != "0" or len(digits) == 1):
+                j = int(digits)
+            else:
+                j = self.int_token(digits, no, "target", k) if len(k) > 1 and pre else -1
+                if j < 0:
+                    _refuse(no, f"bad error target '{k}'")
+            if pre == "D":
+                col = j + shift
+                if ext and col >= nd:
+                    _refuse(no, f"undeclared detector D{col} (header: {nd} detectors)")
+                if col > self.max_det:
+                    self.max_det, self.max_line = col, no
+            else:
+                if ext and j >= n_obs:
+                    _refuse(no, f"undeclared observable L{j} (header: {n_obs} observables)")
+                if j > self.max_obs:
+                    self.max_obs, self.max_line = j, no
+                col = nd + j if ext else -1 - j     # a plain file's observables wait for the number of detectors
+            if col in targets:
+                targets.remove(col)
+            else:
+                targets.add(col)
+        if nt == len(tok):   # no field: a plain line
+            self.seen_error = True
+            if self.compact:
+                self.p.append(p)
+                self.idx.extend(sorted(targets))
+                self.ptr.append(len(self.idx))
+            else:
+                self.lines.append(XdemLine(p, frozenset(targets)))
+            self.n_lines += 1
+            return
+        x: list = []
+        rot: dict = {}
+        late: dict = {}
+        cur, nxt, cnt, prev = -1, 0, 0, -1
+        n_axes = len(self.axes)
+        for t in range(nt, len(tok)):
+            k = tok[t]
+            if k in _LINE_FIELDS:
+                if cur >= 0 and cnt == 0:
+                    _refuse(no, f"empty {_LINE_FIELDS[cur]} field")
+                kw = _LINE_FIELDS.index(k)
+                if kw < nxt:
+                    _refuse(no, f"{k} field out of order (the fields are x, rot, late, each at most once)")
+                cur, nxt, cnt, prev = kw, kw + 1, 0, -1
+                continue
+            if cur == 0:
+                a = self.int_token(k[1:], no, "axis id", k) if len(k) > 1 and k[0] == "Q" else -1
+                if a < 0:
+                    _refuse(no, f"x token '{k}'")
+            else:
+                a = self.int_token(k[2:], no, "axis id", k) if len(k) > 2 and k[0] in "+-" and k[1] == "Q" else -1
+                if a < 0:
+                    _refuse(no, f"{_LINE_FIELDS[cur]} token '{k}'")
+            if a >= n_axes:
+                _refuse(no, f"undeclared axis Q{a}")
+            if a == prev:
+                _refuse(no, f"axis Q{a} repeated in {_LINE_FIELDS[cur]}")
+            if a < prev:
+                _refuse(no, f"unsorted {_LINE_FIELDS[cur]} field")
+            prev = a
+            cnt += 1
+            if cur == 0:
+                x.append(a)
+            else:
+                (rot if cur == 1 else late)[a] = 1 if k[0] == "+" else -1
+        if cur >= 0 and cnt == 0:
+            _refuse(no, f"empty {_LINE_FIELDS[cur]} field")
+        self.seen_error = True
+        if x and self.axes:
+            self.check_operator(no, x)
+        line = XdemLine(p, frozenset(targets), frozenset(x), rot, late)
+        if not self.compact:
+            self.lines.append(line)
+        else:
+            if x or rot or late:
+                self.special[len(self.p)] = line
+            self.p.append(p)
+            self.idx.extend(sorted(targets))
+            self.ptr.append(len(self.idx))
+        self.n_lines += 1
+
+    # -------------------------------------------------------------- the checks of the whole file
+    def make_checks(self) -> None:
+        """xtim's two checks on the axes (its check_header_rank and the kernel of check_operators)."""
+        r = self.r
+        rank_refusal = None
+        rows: dict = {}
+        for a, ax in enumerate(self.axes):
+            key, carried, comb = _bits(ax.gauge), _bits(ax.img), 1 << a
+            while key:
+                low = key & -key
+                row = rows.get(low)
+                if row is None:
+                    rows[low] = (key, carried, comb)
+                    break
+                key, carried, comb = key ^ row[0], carried ^ row[1], comb ^ row[2]
+            if not key and carried:
+                rank_refusal = (self.axis_line[a], "header: rank[img | kappa] != rank kappa (axes "
+                                f"{_axis_list(comb)}: kappa sums to 0, img does not)")
+                break
+        kernel = []
+        rows = {}
+        for a, ax in enumerate(self.axes):
+            key, comb = _bits(ax.gauge) | (_bits(ax.hidden) << r), 1 << a
+            while key:
+                low = key & -key
+                row = rows.get(low)
+                if row is None:
+                    rows[low] = (key, comb)
+                    break
+                key, comb = key ^ row[0], comb ^ row[1]
+            if not key:
+                kernel.append(comb)
+        self.checks = (rank_refusal, kernel)
+
+    def check_operator(self, no: int, x: list) -> None:
+        """Whether an x field solves (kappa | sigma) . chi = tau: tau is even on every relation of the rows."""
+        if self.bad_operator is not None:
+            return
+        tau = _bits(x)
+        if tau in self.good_tau:
+            return
+        if self.checks is None:
+            self.make_checks()
+        for comb in self.checks[1]:
+            if (comb & tau).bit_count() & 1:
+                self.bad_operator = (no, "x field is not an operator (it anticommutes with an odd number of the axes "
+                                         f"{_axis_list(comb)}, whose gauge and hidden-syndrome parts sum to 0)")
+                return
+        self.good_tau.add(tau)
+
+    def finish(self) -> "XdemModel":
+        n = self.n_lines
+        if self.ext:
+            if self.tc > n:
+                _refuse(self.header_line, f"tc {self.tc} out of range (the file has {n} error lines)")
+            if self.axes:
+                if self.checks is None:
+                    self.make_checks()
+                if self.checks[0] is not None:
+                    _refuse(*self.checks[0])
+                if self.bad_operator is not None:
+                    _refuse(*self.bad_operator)
+            model = XdemModel(self.nd, self.no, self.r, self.m, self.tc, self.axes, extended=True,
+                              absorbed=self.absorbed)
+            if self.compact:
+                model.lines = _LineTable(np.frombuffer(self.p, dtype=np.float64) if self.p else np.zeros(0),
+                                         np.frombuffer(self.ptr, dtype=np.int64).copy(),
+                                         np.frombuffer(self.idx, dtype=np.int64) if self.idx
+                                         else np.zeros(0, dtype=np.int64), self.special)
+            else:
+                model.lines = self.lines
+            return model
+        nd, no = self.max_det + 1, self.max_obs + 1
+        if nd + no > _INT_MAX:
+            _refuse(self.max_line, f"{nd + no} readout columns exceed 2^31 - 1")
+        lines = [XdemLine(line.p, frozenset(t if t >= 0 else nd - 1 - t for t in line.targets)) for line in self.lines]
+        return XdemModel(nd, no, tc=n, lines=lines, extended=False, detector_coords=self.coords)
+
+
+def _axis_list(comb: int) -> str:
+    return " ".join(f"Q{a}" for a in range(comb.bit_length()) if (comb >> a) & 1)
+
+
+def _items(lines, reader: _Reader) -> list:
+    """(number, body) of every line that is not blank, and the `# xdem absorbed` comment into the reader."""
+    out = []
+    for no, raw in enumerate(lines, start=1):
+        body = _body(raw)
+        if body:
+            out.append((no, body))
+        elif "xdem absorbed" in raw:
+            mm = _ABSORBED.match(raw.strip())
+            if mm:
+                reader.absorbed = (int(mm.group(1)), float(mm.group(2)))
+    return out
 
 
 def read_xdem(text) -> XdemModel:
     """
-    Reads an xdem file, or a plain Stim DEM, into an `XdemModel`.
+    Reads an xdem file, or a plain Stim DEM, into an `XdemModel`, by xtim's rules.
 
     An xdem file starts with `xdem 1 detectors D observables O gauge r hidden m tc t` (comments
     before it are allowed), then the axis lines, then the error lines with their optional `x`,
-    `rot` and `late` fields. A file without the header is read with Stim's DEM semantics: `error`
-    lines (`^` separators flip the XOR of their targets), `detector` and `logical_observable`
-    declarations, `shift_detectors` and `repeat` blocks. Comments are skipped, except the
-    `# xdem absorbed` line, which is kept.
+    `rot` and `late` fields, and Stim's `detector`, `logical_observable`, `shift_detectors` and
+    `repeat` lines anywhere after the header (xtim's `docs/xdem.md`, section 2). A file without the
+    header is read with Stim's DEM semantics, tags included. Comments are skipped, except the
+    `# xdem absorbed` line of an xdem file, which is kept. As xtim, the reader refuses non-canonical
+    spellings (fields out of order, unsorted or repeated axes and qubits, a tab or a double space),
+    a header whose gauge rows have a relation that does not cancel the readout images
+    (rank[img | kappa] != rank kappa), and an `x` field that is no operator. The refusals are xtim's
+    texts.
 
     Args:
         text (str or stim.DetectorErrorModel): The file's text, or a Stim DEM, read through `str`.
 
     Raises:
-        ValueError: For a file that is not in the format, with the line, and for sdim's own model
-            text, naming `MagicDetectorErrorModel.from_text`.
+        ValueError: For a file that xtim refuses, with xtim's text, and for sdim's own model text,
+            naming `MagicDetectorErrorModel.from_text`.
         TypeError: For anything but a str or a `stim.DetectorErrorModel`.
     """
     if type(text).__name__ == "DetectorErrorModel" and type(text).__module__.split(".")[0] == "stim":
@@ -819,271 +1393,32 @@ def read_xdem(text) -> XdemModel:
     if not isinstance(text, str):
         raise TypeError(f"read_xdem expects xdem or DEM text (str) or a stim.DetectorErrorModel, "
                         f"got {type(text).__name__}")
-    raw = text.splitlines()
-    first = next((i for i, s in enumerate(raw) if s.strip() and not s.lstrip().startswith("#")), None)
-    if first is not None and raw[first].split()[0] == "xdem":
-        return _read_extended(raw[first], first + 1, enumerate(raw[first + 1:], start=first + 2))
-    if first is not None and raw[first].split()[0] == "DIMENSION":
-        raise XdemError(f"line {first + 1}: this is sdim's own model text (qxdem), not an xdem file or a Stim DEM: "
+    reader = _Reader()
+    items = _items(text.split("\n"), reader)
+    if items and _split(items[0][1])[0] == "DIMENSION":
+        raise XdemError(f"line {items[0][0]}: this is sdim's own model text (qxdem), not an xdem file or a Stim DEM: "
                         "read it with MagicDetectorErrorModel.from_text or read_from_file")
-    return _read_plain(raw)
+    if not (items and _split(items[0][1])[0] == "xdem"):
+        reader.absorbed = None
+    return reader.read(items)
 
 
-def _read_extended(header: str, header_no: int, rows, compact: bool = False) -> XdemModel:
-    """
-    The model of an xdem file from its header line and the numbered lines after it, (number, text).
-
-    With `compact`, the error lines go to a `_LineTable` as they are read (see `XdemModel.from_file`).
-    """
-    head = header.split()
-    no = header_no
-    if len(head) < 2 or head[1] != "1":
-        raise XdemError(f"line {no}: unknown xdem version {' '.join(head[1:2])!r}: this reader reads xdem 1")
-    fields = head[2:]
-    if len(fields) != 10 or fields[0::2] != ["detectors", "observables", "gauge", "hidden", "tc"]:
-        raise XdemError(f"line {no}: the header must be 'xdem 1 detectors D observables O gauge r hidden m tc t'")
-    nd, no_obs, r, m, tc = (_parse_int(v, k, no) for k, v in zip(fields[0::2], fields[1::2]))
-    model = XdemModel(nd, no_obs, r, m, tc, extended=True)
-    seen_error = False
-    if compact:
-        p, ptr, idx, special = array("d"), array("q", [0]), array("q"), {}
-    for no, raw in rows:
-        s = raw.strip()
-        if not s:
+def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
+    """The `sampler_only` read of an xdem file whose header is (first_no, first_body), from the open file `fh`."""
+    reader = _Reader(compact=True)
+    reader.start(first_no, first_body)
+    for no, raw in enumerate(fh, start=first_no + 1):
+        body = _body(raw)
+        if not body:
+            if "xdem absorbed" in raw:
+                mm = _ABSORBED.match(raw.strip())
+                if mm:
+                    reader.absorbed = (int(mm.group(1)), float(mm.group(2)))
             continue
-        if s.startswith("#"):
-            mm = re.match(r"^#\s*xdem absorbed faults=(\d+) mass=(\S+)$", s)
-            if mm:
-                model.absorbed = (int(mm.group(1)), float(mm.group(2)))
-            continue
-        if "#" in s:
-            s = s.split("#", 1)[0].strip()
-        if s.startswith("error"):
-            seen_error = True
-            line = _read_line(s, no, nd, no_obs, len(model.axes))
-            if not compact:
-                model.lines.append(line)
-                continue
-            if line.x or line.rot or line.late:
-                special[len(p)] = line
-            p.append(line.p)
-            idx.extend(sorted(line.targets))
-            ptr.append(len(idx))
-            continue
-        toks = s.split()
-        if toks[0] == "axis":
-            if seen_error:
-                raise XdemError(f"line {no}: an axis line after the first error line")
-            model.axes.append(_read_axis(toks, no, len(model.axes), nd, no_obs, r, m))
-        else:
-            raise XdemError(f"line {no}: unexpected {toks[0]!r} in an xdem file (the writer emits axis and error lines)")
-    if compact:
-        model.lines = _LineTable(np.frombuffer(p, dtype=np.float64) if p else np.zeros(0),
-                                 np.frombuffer(ptr, dtype=np.int64).copy(),
-                                 np.frombuffer(idx, dtype=np.int64) if idx else np.zeros(0, dtype=np.int64), special)
-    if not 0 <= tc <= len(model.lines):
-        raise XdemError(f"tc {tc} is out of range: the file has {len(model.lines)} error lines")
-    for i, line in model._special_lines():
-        for a in line.x | set(line.rot) | set(line.late):
-            if a >= len(model.axes):
-                raise XdemError(f"error line {i} names axis Q{a}, but the file declares {len(model.axes)} axes")
-    return model
-
-
-def _read_axis(toks, no, expect, nd, no_obs, r, m) -> XdemAxis:
-    if toks[1] != f"Q{expect}":
-        raise XdemError(f"line {no}: expected axis Q{expect}, got {toks[1]!r} (axes are declared once, in order)")
-    sign, img, gauge, hidden = 0, set(), set(), set()
-    k = 2
-    order = ["sign", "img", "gauge", "hidden"]
-    last = -1
-    while k < len(toks):
-        key = toks[k]
-        if key not in order or order.index(key) <= last:
-            raise XdemError(f"line {no}: field {key!r} is unknown or out of order (sign img gauge hidden)")
-        last = order.index(key)
-        k += 1
-        vals = []
-        while k < len(toks) and toks[k] not in order:
-            vals.append(toks[k])
-            k += 1
-        if key == "sign":
-            if vals != ["-"]:
-                raise XdemError(f"line {no}: 'sign' takes '-' only")
-            sign = 1
-            continue
-        if not vals:
-            raise XdemError(f"line {no}: empty field {key!r}")
-        for v in vals:
-            if key == "img":
-                mt = _TARGET.match(v)
-                if not mt:
-                    raise XdemError(f"line {no}: bad readout qubit {v!r}")
-                j = int(mt.group(2))
-                if mt.group(1) == "D":
-                    if j >= nd:
-                        raise XdemError(f"line {no}: D{j} is out of range ({nd} detectors)")
-                    img.add(j)
-                else:
-                    if j >= no_obs:
-                        raise XdemError(f"line {no}: L{j} is out of range ({no_obs} observables)")
-                    img.add(nd + j)
-            else:
-                prefix, bound, dest = ("g", r, gauge) if key == "gauge" else ("h", m, hidden)
-                if not v.startswith(prefix) or not v[1:].isdigit() or int(v[1:]) >= bound:
-                    raise XdemError(f"line {no}: bad {key} qubit {v!r} (0 <= index < {bound})")
-                dest.add(int(v[1:]))
-    if not (img or gauge or hidden):
-        raise XdemError(f"line {no}: axis Q{expect} has no qubit")
-    return XdemAxis(sign, frozenset(img), frozenset(gauge), frozenset(hidden))
-
-
-def _read_line(s: str, no: int, nd: int, no_obs: int, n_axes: int) -> XdemLine:
-    mm = _ERROR.match(s)
-    if not mm:
-        raise XdemError(f"line {no}: bad error line {s!r}")
-    try:
-        p = float(mm.group(1))
-    except ValueError:
-        raise XdemError(f"line {no}: bad probability {mm.group(1)!r}") from None
-    if not 0.0 <= p <= 1.0:
-        raise XdemError(f"line {no}: probability {p} is not in [0, 1]")
-    toks = mm.group(2).split()
-    targets: set = set()
-    x, rot, late = set(), {}, {}
-    k = 0
-    n = len(toks)
-    while k < n:
-        t = toks[k]
-        if t in _FIELDS:
-            break
-        k += 1
-        if t == "^":
-            continue
-        digits = t[1:]
-        if not (digits.isdigit() and digits.isascii()):
-            raise XdemError(f"line {no}: bad target {t!r}")
-        j = int(digits)
-        if t[0] == "D":
-            if j >= nd:
-                raise XdemError(f"line {no}: D{j} is out of range ({nd} detectors)")
-        elif t[0] == "L":
-            if j >= no_obs:
-                raise XdemError(f"line {no}: L{j} is out of range ({no_obs} observables)")
-            j += nd
-        else:
-            raise XdemError(f"line {no}: bad target {t!r}")
-        if j in targets:
-            targets.remove(j)
-        else:
-            targets.add(j)
-    order = ["x", "rot", "late"]
-    last = -1
-    while k < len(toks):
-        key = toks[k]
-        if key not in order or order.index(key) <= last:
-            raise XdemError(f"line {no}: field {key!r} is unknown or out of order (x rot late)")
-        last = order.index(key)
-        k += 1
-        vals = []
-        while k < len(toks) and toks[k] not in order:
-            vals.append(toks[k])
-            k += 1
-        if not vals:
-            raise XdemError(f"line {no}: empty field {key!r}")
-        for v in vals:
-            if key == "x":
-                if not v.startswith("Q") or not v[1:].isdigit():
-                    raise XdemError(f"line {no}: bad axis {v!r}")
-                x.add(int(v[1:]))
-            else:
-                if v[:2] not in ("+Q", "-Q") or not v[2:].isdigit():
-                    raise XdemError(f"line {no}: bad rotation {v!r} (+Q<a> or -Q<a>)")
-                dest = rot if key == "rot" else late
-                a = int(v[2:])
-                if a in dest:
-                    raise XdemError(f"line {no}: axis Q{a} repeated in {key}")
-                dest[a] = 1 if v[0] == "+" else -1
-    return XdemLine(p, frozenset(targets), frozenset(x), rot, late)
-
-
-def _read_plain(raw: list) -> XdemModel:
-    """A plain Stim DEM: error lines, declarations, shift_detectors and repeat blocks, unrolled."""
-    lines: list = []
-    coords: dict = {}
-    max_det = -1
-    max_obs = -1
-
-    def run(block, shift):
-        nonlocal max_det, max_obs
-        i = 0
-        while i < len(block):
-            no, s = block[i]
-            i += 1
-            low = s.split("(")[0].split()[0].lower()
-            if low == "repeat":
-                count = int(s.split()[1])
-                depth, j = 1, i
-                while j < len(block) and depth:
-                    if block[j][1].endswith("{"):
-                        depth += 1
-                    elif block[j][1] == "}":
-                        depth -= 1
-                    j += 1
-                body = block[i:j - 1]
-                for _ in range(count):
-                    shift = run(body, shift)
-                i = j
-                continue
-            if low == "shift_detectors":
-                toks = s.split(")")[-1].split() if ")" in s else s.split()[1:]
-                shift += int(toks[-1]) if toks else 0
-                continue
-            if low in ("detector", "logical_observable"):
-                args = re.match(r"^[A-Za-z_]+\(([^)]*)\)", s)
-                for t in s.split(")")[-1].split() if ")" in s else s.split()[1:]:
-                    mt = _TARGET.match(t)
-                    if mt and mt.group(1) == "D":
-                        max_det = max(max_det, int(mt.group(2)) + shift)
-                        if args and low == "detector":
-                            coords[int(mt.group(2)) + shift] = args.group(1)
-                    elif mt:
-                        max_obs = max(max_obs, int(mt.group(2)))
-                continue
-            if low == "error":
-                mm = re.match(r"^error(?:\[[^\]]*\])?\(([^)]*)\)(.*)$", s)
-                if not mm:
-                    raise XdemError(f"line {no}: bad error line {s!r}")
-                targets: set = set()
-                for t in mm.group(2).split():
-                    if t == "^":
-                        continue
-                    mt = _TARGET.match(t)
-                    if not mt:
-                        raise XdemError(f"line {no}: bad target {t!r}")
-                    j = int(mt.group(2))
-                    if mt.group(1) == "D":
-                        max_det = max(max_det, j + shift)
-                        targets ^= {("D", j + shift)}
-                    else:
-                        max_obs = max(max_obs, j)
-                        targets ^= {("L", j)}
-                lines.append((float(mm.group(1)), targets))
-                continue
-            raise XdemError(f"line {no}: {low!r} is not a DEM instruction this reader takes")
-        return shift
-
-    block = []
-    for no, line in enumerate(raw, start=1):
-        s = line.split("#", 1)[0].strip()
-        if s:
-            block.append((no, s))
-    run(block, 0)
-    nd, no_obs = max_det + 1, max_obs + 1
-    model = XdemModel(nd, no_obs, tc=len(lines), extended=False, detector_coords=coords)
-    for p, targets in lines:
-        model.lines.append(XdemLine(p, frozenset(j if k == "D" else nd + j for k, j in targets)))
-    return model
+        if "{" in body or "}" in body:
+            raise _Restart
+        reader.handle(no, body)
+    return reader.finish()
 
 
 def read_provenance(text: str) -> dict:

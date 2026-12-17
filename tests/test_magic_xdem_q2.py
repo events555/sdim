@@ -32,10 +32,20 @@ def _bits(row) -> int:
     return sum(1 << j for j, b in enumerate(row) if b)
 
 
+def _int(v) -> int:
+    """A bitset from a 0/1 row or from the hex string of the stored data."""
+    return int(v, 16) if isinstance(v, str) else _bits(v)
+
+
 def canonical(offset, coins) -> tuple:
     """A law as (offset reduced modulo the coins, RREF basis), with lowest-bit pivots."""
-    basis = mx._rref_bits([_bits(c) for c in coins])
-    return mx._reduce_into({c & -c: c for c in basis}, _bits(offset)), basis
+    basis = mx._rref_bits([_int(c) for c in coins])
+    return mx._reduce_into({c & -c: c for c in basis}, _int(offset)), basis
+
+
+def _reader_cases():
+    path = TESTDATA / "xdem_reader.json"
+    return json.loads(path.read_text())["cases"] if path.exists() else []
 
 
 @pytest.mark.parametrize("name", sorted(LAWS))
@@ -91,26 +101,82 @@ def test_plain_dem_reads_as_lines():
     assert canonical(law.offset, law.coins) == (0b11, [])
 
 
-@pytest.mark.parametrize("bad, message", [
-    ("xdem 2 detectors 1 observables 0 gauge 0 hidden 0 tc 0\n", "version"),
-    ("xdem 1 detectors 1 observables 0 gauge 0 hidden 0\n", "header"),
-    ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 0\naxis Q1 img D0 gauge g0\n", "expected axis Q0"),
-    ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 0\naxis Q0 gauge g1\n", "gauge qubit"),
-    ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 0\naxis Q0\n", "no qubit"),
-    ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 2\naxis Q0 gauge g0\nerror(0.1) D0\n", "tc 2"),
-    ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\nerror(0.1) D0 x Q1\n", "Q1"),
-    ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\nerror(0.1) D0 rot Q0\n", "rotation"),
-    ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\nerror(0.1) D2\n", "D2"),
-])
-def test_reader_refuses_what_is_not_an_xdem_file(bad, message, tmp_path):
-    """The full loader and the `sampler_only` loader refuse a bad file with the same text."""
-    with pytest.raises(ValueError, match=message) as full:
-        mx.read_xdem(bad)
-    path = tmp_path / "bad.xdem"
-    path.write_text(bad)
-    with pytest.raises(ValueError, match=message) as streamed:
-        mx.XdemModel.from_file(path, sampler_only=True)
-    assert str(streamed.value) == str(full.value)
+@pytest.mark.parametrize("case", _reader_cases(), ids=lambda c: (c.get("refusal") or "accepted").split(": ")[-1][:40])
+def test_reader_is_xtims(case, tmp_path):
+    """
+    On the texts of make_xdem.py's READER_CASES, sdim's reader gives xtim's verdict: the same refusal
+    text, from the full loader and the `sampler_only` loader alike, or for a text xtim reads, the same
+    numbers of detectors, observables and lines, and the law of each line and of all lines. The cases
+    hold the header rank and the operator check, the canonical spellings, repeat blocks,
+    shift_detectors, declarations and tags.
+    """
+    path = tmp_path / "case.xdem"
+    path.write_text(case["text"])
+    if "refusal" in case:
+        for read in (lambda: mx.read_xdem(case["text"]), lambda: mx.XdemModel.from_file(path, sampler_only=True)):
+            with pytest.raises(ValueError) as err:
+                read()
+            assert str(err.value) == case["refusal"]
+        return
+    for model in (mx.read_xdem(case["text"]), mx.XdemModel.from_file(path, sampler_only=True)):
+        assert (model.num_detectors, model.num_observables, model.num_lines) == \
+            (case["detectors"], case["observables"], case["lines"])
+        for i, want in enumerate(case["laws"]):
+            law = model.law([i])
+            assert canonical(law.offset, law.coins) == canonical(want["offset"], want["coins"]), i
+        law = model.law(list(range(model.num_lines)))
+        assert canonical(law.offset, law.coins) == canonical(case["all"]["offset"], case["all"]["coins"])
+
+
+def test_sdims_own_text_and_bad_arguments_are_refused(tmp_path):
+    """sdim's qxdem text is refused by name, and a postselect with a repeated index as xtim refuses it."""
+    with pytest.raises(ValueError, match="MagicDetectorErrorModel.from_text"):
+        mx.read_xdem("# sdim\nDIMENSION 3\nDETECTORS 1\n")
+    model = mx.read_xdem((TESTDATA / "xdem" / "ex422_obs.xdem").read_text())
+    with pytest.raises(ValueError, match="postselect: duplicate detector index 0"):
+        model.law([0], postselect=[0, 1, 0])
+    with pytest.raises(ValueError, match="postselect: duplicate detector index 0"):
+        model.sample(10, seed=1, postselect=[0, 0])
+    with pytest.raises(ValueError, match=r"postselect: detector index 5 out of range \[0, 3\)"):
+        model.law([0], postselect=[5])
+    with pytest.raises(ValueError, match="a boolean mask needs 3 entries"):
+        model.law([0], postselect=np.zeros(2, dtype=bool))
+
+
+def test_tagged_dem_texts_read_as_stims_lines():
+    """
+    xtim's q = 2 DEM texts with Clifford records (tests/testdata/xtim/dem_lines.json, `error[clifford:f<id>]`
+    lines included) read as plain DEMs with Stim's lines: the same targets and probabilities in order.
+    """
+    stim = pytest.importorskip("stim")
+    data = json.loads((TESTDATA / "dem_lines.json").read_text())
+    checked = tagged = 0
+    for case in data["synthetic"] + data["circuits"]:
+        for cut, text in case["texts"].items():
+            if cut == "erasure":
+                continue
+            model = mx.read_xdem(text)
+            dem = stim.DetectorErrorModel(text).flattened()
+            want = [(inst.args_copy()[0], sorted(t.val if t.is_relative_detector_id() else dem.num_detectors + t.val
+                                                 for t in inst.targets_copy() if not t.is_separator()))
+                    for inst in dem if inst.type == "error"]
+            assert [(line.p, sorted(line.targets)) for line in model.lines] == want, (case["name"], cut)
+            checked += 1
+            tagged += "error[clifford" in text
+    assert checked >= 12 and tagged >= 6
+
+
+def test_plain_dem_coordinates_are_stims():
+    """The coordinates of a plain DEM's detectors, with the coordinate shifts of shift_detectors, as Stim flattens them."""
+    stim = pytest.importorskip("stim")
+    text = ("error(0.1) D0\nshift_detectors(0, 1) 1\ndetector(1, 0) D0\nrepeat 2 {\n error(0.2) D0\n"
+            " shift_detectors(0.5) 1\n detector(2, 2, 7) D0\n}\n")
+    model = mx.read_xdem(text)
+    want = {}
+    for inst in stim.DetectorErrorModel(text).flattened():
+        if inst.type == "detector":
+            want[inst.targets_copy()[0].val] = ", ".join(mx._coordinate(c) for c in inst.args_copy())
+    assert model.detector_coords == want == {1: "1, 1", 2: "2.5, 3, 7", 3: "3, 3, 7"}
 
 
 @pytest.mark.parametrize("name", sorted(LAWS))
