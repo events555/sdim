@@ -140,6 +140,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
     table_offsets_by_content = {}
     table_cdf_parts = []
     table_exponent_parts = []
+    table_prob_parts = []
     table_entries = 0
     # Gates usually carry equal tables in separate dicts.  A dict whose items (keys and
     # values, with their types and reprs, in order) match one checked before gets that one's
@@ -175,6 +176,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                 exponents[:, :sampler.exponents.shape[1]] = sampler.exponents
                 table_cdf_parts.append(sampler.conditional)
                 table_exponent_parts.append(exponents)
+                table_prob_parts.append(sampler.probabilities)
                 table_entries += len(sampler)
             entry[2] = offset
         return entry[2]
@@ -602,6 +604,8 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                        else np.zeros(0, dtype=np.float64)),
             table_exponents=(np.concatenate(table_exponent_parts) if table_exponent_parts
                              else np.zeros((0, 4), dtype=np.int64)),
+            table_probs=(np.concatenate(table_prob_parts) if table_prob_parts
+                         else np.zeros(0, dtype=np.float64)),
         )
         return ir_array, None, detection_info, noise_model
 
