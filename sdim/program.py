@@ -201,7 +201,9 @@ class NoiseModel:
     (kind 6) a row holds the class's support pattern instead, 1 on a starred coordinate and 0
     elsewhere, and the kernel draws each starred exponent uniformly from 1 .. q - 1.  Gates whose
     tables have equal content share one copy.  The table fields may be left out (None) when no
-    gate has kind 5 or 6.
+    gate has kind 5 or 6.  table_probs, when given, holds the probability of each entry of
+    table_cdf (the table's float probabilities), from which the chain stream of `sdim.frame_chain`
+    splits one-qudit tables into independent mechanisms; without it, tables are not split.
     """
     kind: np.ndarray
     mode: np.ndarray
@@ -212,6 +214,7 @@ class NoiseModel:
     table_size: np.ndarray | None = None
     table_cdf: np.ndarray | None = None
     table_exponents: np.ndarray | None = None
+    table_probs: np.ndarray | None = None
 
 
 # Noise kinds in NoiseModel.kind
@@ -866,6 +869,12 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
         col0 += width
 
 
+def _chain():
+    """sdim.frame_chain when the frame samplers draw its chain stream, else None."""
+    from . import frame_chain
+    return frame_chain if frame_chain.ENABLED else None
+
+
 def _frame_block_size(n_qudits: int, z_used: bool) -> int:
     """
     Shots per block in the sampled-noise kernel: keep the frame rows a block works on near 1 MiB
@@ -1136,10 +1145,12 @@ class _FrameStream:
         self.block = block
         # The frame rows of `run`, made on its first call: the packed and event samplers never use them.
         self.x = self.z = None
+        self.seed = seed
         if plan.shots:
             self.rng = np.zeros(4, dtype=np.uint64)
             self.next_hit = np.zeros(self.kinds.shape[0], dtype=np.int64)
-            _seed_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
+            if _chain() is None:
+                _seed_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
 
     @property
     def noise(self) -> tuple:
@@ -1170,6 +1181,11 @@ class _FrameStream:
             self.cdf_len = d ** 4 if self.cdf_data.shape[0] else 0
             self.table_offset, self.table_size, self.table_cdf, self.table_exponents = _table_arrays(
                 noise_model, self.kinds, self.modes, d)
+            probs = getattr(noise_model, "table_probs", None)
+            if probs is not None:
+                probs = np.ascontiguousarray(probs, dtype=np.float64)
+                if probs.shape == self.table_cdf.shape:
+                    self.memo["table_probs"] = probs
         else:
             self.kinds, self.modes, self.log_q = empty_i, empty_i, empty_f
             self.cdf_offset, self.cdf_data, self.cdf_len = empty_i, empty_f, 0
@@ -1197,11 +1213,15 @@ class _FrameStream:
                 z = np.zeros((plan.n_qudits, width), dtype=np.int64)
                 self.z = z
                 self.x = np.zeros((plan.n_qudits, width), dtype=np.int64)
-            _frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
-                       self.x, self.z, plan.z_live0, self.block, records, first, last, plan.shots,
-                       np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q, self.next_hit,
-                       self.cdf_offset, self.cdf_data, self.cdf_len, self.table_offset, self.table_size,
-                       self.table_cdf, self.table_exponents, self.rng, True)
+            chain = _chain()
+            if chain is not None:
+                chain.run_frame(self, first, last, records)
+            else:
+                _frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0],
+                           plan.dimension, self.x, self.z, plan.z_live0, self.block, records, first, last,
+                           plan.shots, np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q,
+                           self.next_hit, self.cdf_offset, self.cdf_data, self.cdf_len, self.table_offset,
+                           self.table_size, self.table_cdf, self.table_exponents, self.rng, True)
         self.position = last
         return records
 
