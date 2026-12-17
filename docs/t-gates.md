@@ -99,7 +99,7 @@ Every refusal is a `ValueError` (`MagicCircuitError` is a subclass whose message
 | `shepherd.debug.failed_shots` | a task with T gates, for the same reason | `ValueError` |
 | shepherd `Task` | `correction` other than `"first_order"`, `"exact"`, `"r2b"` or `"optimal"`, and a correction other than `"first_order"` for a circuit without T gates, whose first-order prediction is already exact | `ValueError` |
 | shepherd `collect` and worker | a correction other than `"first_order"` with a decoder that does not name the lines of its correction: every registered decoder but `union_find`, `pymatching` and `genie` (`none`, `pymatching_keppens`, ...), or a custom decoder without `decode_shots_with_lines` | `ValueError` |
-| `compile_corrector`, `MagicLoop.score`, shepherd `collect` | `correction="r2b"` on a circuit where it is not defined (a fault after t_c that shifts a detector or an axis, see `MagicOperatorModel.r2b_available`), and `"r2b"` or `"optimal"` from a model without its circuit | `ValueError` |
+| `compile_corrector`, `MagicLoop.score`, shepherd `collect` | `correction="r2b"` on a circuit where it is not defined (a fault after t_c that shifts a detector or rotates the T gates after t_c, see `MagicOperatorModel.r2b_available`), and `"r2b"` or `"optimal"` from a model without its circuit | `ValueError` |
 | shepherd `Task.dem()` | a circuit with T gates outside the accepted class, with the error of `sdim.magic` | `MagicCircuitError` |
 
 ```python
@@ -279,7 +279,7 @@ So exact correction is only as good as the decoder's hypothesis. It is exact and
 `compile_corrector(source, correction=...)` takes three rules (section 20 of `sdim/tableau/MAGIC.md`):
 
 - `"frame"`, the default (xtim's name `"none"` is accepted): the `ExactCorrector` above, a Pauli frame from the exact law of the decoder's hypothesis.
-- `"r2b"`: the hypothesis' rotation of the T gates after t_c, the point after the last detector record, is undone by one Pauli at t_c, and it is applied only when it does not leave an observable open that the hypothesis' law fixes (xtim's guard). It is defined when no fault after t_c shifts a detector or an axis.
+- `"r2b"`: the hypothesis' rotation of the T gates after t_c, the point after the last detector record, is undone by one Pauli at t_c, and it is applied only when it does not leave an observable open that the hypothesis' law fixes (xtim's guard). It is defined when no fault after t_c shifts a detector or rotates those T gates. A fault in front of a `T` and a `T_INV` that undo each other rotates nothing.
 - `"optimal"`: a diagonal Clifford before the readout that undoes the hypothesis' rotation of every observable readout that a combination of detectors can fix, with a Pauli frame. With the true hypothesis and no lossy readout, every shot passes. In the circuit it measures `O_L prod_g Q_g^(-e_g)` in place of each observable `O_L`, `Q_g` the axes and `e_g` the exponents it exports.
 
 The last two need the operator model of the circuit (`operator_model(circuit)`, section 5.4 of `MAGIC.md`): the reduced model of the paper with its gauge and hidden qudits, and per fault the X string that every axis sees, the axes of the earlier T gates included. Its `canonical` and `r2b_available` say whether the circuit has its detectors first and a noiseless non-Clifford readout after them, and whether `"r2b"` is defined. This magic state protocol has its noise before t_c:
@@ -317,13 +317,13 @@ The genie, whose hypothesis is the faults that fired, fails under `"frame"` wher
 loop = compile_loop(op, seed=1)
 det, obs, status = loop.sample(20_000)
 genie = {rule: loop.score(status, hypothesis=status.faults, correction=rule) for rule in ("frame", "r2b", "optimal")}
-print(round(1 - genie["frame"].mean(), 4))  # 0.0347
-print(round(1 - genie["r2b"].mean(), 4))  # 0.0053
+print(round(1 - genie["frame"].mean(), 4))  # 0.0339
+print(round(1 - genie["r2b"].mean(), 4))  # 0.0066
 print(round(1 - genie["optimal"].mean(), 4))  # 0.0
 zero = loop.infidelity(20_000, None, seed=2)
-print(round(zero.mean, 4))  # 0.1873
+print(round(zero.mean, 4))  # 0.1863
 result = compile_corrector(op, correction="optimal").correct(det, status.faults)
-print(int(result.applied.sum()), int(result.lossy.any(axis=1).sum()))  # 1051 0
+print(int(result.applied.sum()), int(result.lossy.any(axis=1).sum()))  # 1026 0
 ```
 
 A shot in which neither the faults nor the hypothesis rotate an axis that reaches a detector or an observable is scored on arrays. The others run the per-shot code of section 20, whose cost follows the rotated axes and does not depend on q. shepherd runs the same loop: `Task(circuit, decoder, correction="r2b")` or `"optimal"` samples the operator model in its workers, decodes on its first-order lines (the genie takes the fired faults), and draws whether each kept shot fails from its pass (see [Circuits with T gates](shepherd.md#circuits-with-t-gates)).

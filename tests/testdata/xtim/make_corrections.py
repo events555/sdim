@@ -6,7 +6,9 @@ tests/test_magic_corrections_xtim.py compares them with sdim.magic.MagicLoop at 
 For each circuit xtim writes its extended detector error model (format "xdem") and samples it with
 `XdemSampler`. The zero decoder is `infidelity(shots, None)`, with and without post-selection on
 every detector. The genie's hypothesis is the lines that fired in each shot, scored with
-`score(status, lines=status.fired, correction=rule)`. Each value is stored with its standard error.
+`score(status, lines=status.fired, correction=rule)`. Each value is stored with its standard error, and
+the counters of each genie score (shots where the r2b Pauli is applied or withheld, where an
+observable stays open, lossy shots) with it.
 
 Run with the environment of tests/_xtim.py set:
 
@@ -83,13 +85,18 @@ zero = s.infidelity(shots, None, seed=seed)
 kept = s.infidelity(shots, None, seed=seed, postselect=np.ones(s.num_detectors, dtype=bool))
 dets, status = s.sample(shots, seed=seed, fired=True)
 available = bool(s.r2b_available[0])
-genie = {}
+genie, counters = {}, {}
 for rule in ('none', 'r2b', 'optimal'):
     if rule == 'r2b' and not available:
         continue
+    before = s.counters()
     genie[rule] = mean_se(s.score(status, lines=status.fired, correction=rule))
+    after = s.counters()
+    counters[rule] = {k: int(after[k] - before[k]) for k in ('lines_shots', 'lines_applied', 'lines_withheld',
+                                                              'lines_coin_after', 'lines_lossy')}
 _out({'r2b_available': available, 'zero': [zero.mean, zero.stderr],
-      'zero_postselected': [kept.mean, kept.stderr, int(kept.accepted)], 'genie': genie})
+      'zero_postselected': [kept.mean, kept.stderr, int(kept.accepted)], 'genie': genie,
+      'genie_counters': counters})
 """
 
 

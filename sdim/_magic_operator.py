@@ -262,24 +262,39 @@ class MagicOperatorModel(NamedTuple):
     @property
     def r2b_available(self) -> tuple:
         """
-        (ok, reason): whether the "r2b" correction is defined (section 20 of `MAGIC.md`).
+        (ok, reason): whether the "r2b" correction is defined (section 20.5 of `MAGIC.md`).
 
-        It is when no mechanism after t_c shifts a detector or an axis, and no late axis has a
-        detector in its row img.
+        It is when no mechanism after t_c shifts a detector or rotates the late axes, and no late
+        axis has a detector in its row img. A row rotates the late axes when its exponents
+        lam w_g tau_g, summed over the late axes with the same operator (the same phi_g and
+        b'_g), are not all 0 mod q, or at q = 2 when such a sum of -w_g (tau_g mod 2) mod 4 is
+        odd: an even one is a Clifford rotation, and a `T` and a `T_INV` that undo each other
+        rotate nothing.
         """
         an = self.model.analysis
         nd = an.num_detectors
-        for g in self.late_axes:
+        d = int(an.dimension)
+        late = self.late_axes
+        for g in late:
             if any(j < nd for j in an.img(g)):
                 return False, (f"the late axis {g} (instruction {int(an.axis_instruction[g])}) has a detector in "
                                "its row img")
+        key = {g: (tuple(sorted(an.img(g).items())), tuple(sorted(self.kappa(g).items())),
+                   tuple(sorted(self.hidden(g).items())), int(self.phase[g]) % d) for g in late}
+        lam = 2 if d == 3 else 1
         model = self.model
         for m in np.flatnonzero(self.late_mechanism).tolist():
             for r in model.rows(m):
                 if any(j < nd for j in model.f(r)):
                     return False, f"mechanism {m} ({model.source(m)}) comes after t_c and shifts a detector"
-                if model._chain_row(r):
-                    return False, f"mechanism {m} ({model.source(m)}) comes after t_c and shifts an axis"
+                sums: dict = {}
+                for g, t in model.tau(r).items():
+                    w = int(an.axis_sign[g])
+                    e = (-w * (t % 2)) % 4 if d == 2 else lam * w % d * t % d
+                    k = key.get(g, ("axis", g))
+                    sums[k] = (sums.get(k, 0) + e) % (4 if d == 2 else d)
+                if any(v % 2 if d == 2 else v for v in sums.values()):
+                    return False, f"mechanism {m} ({model.source(m)}) comes after t_c and rotates the late axes"
         return True, None
 
     @property
@@ -354,7 +369,11 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
         by = np.lexsort((tgt, owner))
         aug_ptr = np.zeros(n_probes + 1, dtype=np.int64)
         np.cumsum(np.bincount(owner, minlength=n_probes), out=aug_ptr[1:])
-        full = _build_model(analysis, (parsed, aug_ptr, tgt[by], val[by], shift), merge)
+        # A fault whose X part is a stabilizer where it acts (an X right after a preparation in |+>, say)
+        # changes no outcome, and `sdim.magic.model` leaves it out. The operator model keeps it: a
+        # decoder's hypothesis can name it, and the Pauli of "r2b" and the Clifford of "optimal" read
+        # its shifts (xtim keeps such a fault as a line too).
+        full = _build_model(analysis, (parsed, aug_ptr, tgt[by], val[by], np.zeros_like(shift)), merge)
         # Split each row's tau into the chain rows of the later axes and the strict earlier part.
         n_rows = full.num_rows
         tau_row = np.repeat(np.arange(n_rows, dtype=np.int64), np.diff(full.tau_ptr))
