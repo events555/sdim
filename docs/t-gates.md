@@ -314,3 +314,74 @@ What it measured: the exact correction has not beaten first-order decoding on an
 - On one copy of the magic state verification protocol at p = 0.01 (50,000 shots at q = 3, 5 and 7), the hypothesis holds one rotating fault on 7.4% to 9.1% of the shots, and never two, and both decoders still predict exactly as first order. A single rotating fault has, on the circuits measured here, an offset equal to its first-order shift, so there a change needs two read faults on a common axis. Other circuits differ: on some random circuits of the tests one read fault already has a determined law whose observable part is not its first-order shift (section 14.4 of `MAGIC.md`). Union-find and matching explain a syndrome with as few lines as they can and do not name such pairs: on the 458 syndromes of pairs at q = 3 whose exact prediction differs from first order, neither named a rotating fault, while the exact correction of the true pair would have changed the prediction on about half of them.
 
 So exact correction is only as good as the decoder's hypothesis. It is exact and cheap. On the d = 7 surface memory it costs about 0.4 us plus 0.09 us per fired row per shot at both q = 3 and q = 2147483629, 1.3% to 31% on top of union-find decoding, the larger figure at the lowest noise. Where coins survive and the elimination runs (64 copies of the magic state protocol) it costs about 0.8 us plus 0.3 us per row. No search over hypotheses and no Clifford correction is made (section 14.6 of `MAGIC.md`).
+
+## Sampling until accept
+
+A protocol that prepares a magic state runs until one run passes all its checks. `sdim.attempts` samples this at every prime q, q = 2 included, as xtim's `xtim.attempts` does. Each detector gets a stage, or -1 when it is not checked. A stage rejects an attempt when one of its detectors is non-zero, that is when the detector differs from its noiseless value mod q. At q = 2 this is a fired detector. An attempt aborts at the smallest stage that rejects it, and it is accepted when no stage does.
+
+```python
+from sdim.attempts import compile_attempts, sample_until_accept
+from sdim.examples import example_stages, load_example
+
+circuit = load_example("magic_state_verification", dimension=5)
+program = compile_attempts(circuit, example_stages(circuit))     # [0, 1, 2]: one stage per check
+until = sample_until_accept(program, rows=4096, seed=7, min_round="auto")
+until.attempts      # int64[4096]: the attempts of each row, up to its first accept
+until.aborts        # int64[4096, 3]: the aborts of each row by stage
+```
+
+- `compile_attempts` reads a circuit with T gates through `sdim.magic` and any other circuit through `sdim.dem`, so a Clifford circuit runs at q = 2 too. Both are exact samplers. Both refuse a circuit with a detector that is random without noise, where xtim accepts it when the detector is not checked.
+- It proves that an attempt is accepted with positive probability, or refuses with `AttemptRefusal` `ATTEMPT_ACCEPT_NOT_PROVABLE` and names the mechanism. The proof counts, for each mechanism, the probability `h` of a harmless fault: one that changes no checked detector and rotates no T gate axis that a checked detector sees. Then `P(accept) >= prod h` (section 25 of `MAGIC.md`). A subgroup mechanism always has `h > 0`, since it adds zero with probability at least `q**-rank`. So only a table that fires with probability 1 and whose every row is harmful is refused. xtim's proof uses the probability that a mechanism does not fire, which is never larger, so every circuit that xtim accepts is accepted here. `program.accept_lower_bound` and `log10_accept_lower_bound` keep the bound.
+- The round rule is xtim's, with its constants (`min_round="auto"`: 24 and 4096). Each row reads its own shots of one stream up to its first accept, so the attempts of a row are geometric with parameter P(accept), the stages of its aborts follow the law of an abort, and rows are independent. The stream is that of `program.compile_sampler(seed)`, whose values do not depend on how its shots are split or on the number of threads. The result is a function of (program, seed, rows, `min_round`), and these rules are frozen: a different rule gets a new value of `min_round`.
+- `p_factor=` scales the noise of a circuit first, as xtim's does.
+
+The statistics agree with xtim's at q = 2 on the examples below, the magic forms and their Clifford twins (`tests/test_attempts.py`, with stored xtim data and a live comparison when `SDIM_XTIM_PYTHON` is set).
+
+## The segment port
+
+`sdim.port` is xtim's `xtim.port`: a consumer declares what it reads, and gets that and nothing else.
+
+```python
+from sdim.port import Consume, compile_segment
+
+segment = compile_segment(circuit, Consume(detectors=True, groups=True))
+run = segment.run(shots=10_000, seed=42)
+run.detectors, run.group_id, run.num_groups, run.group_keys
+run.group_law(0)          # the exact law of the shots of group 0 (a CosetLaw)
+run.group_totals(0)       # their totals (F, T)
+```
+
+`detectors` and `observables` come from the exact sampler. `groups` runs the record route: it draws the faults of each shot, adds their rows into the totals (F, T) of section 4 of `MAGIC.md`, and groups the shots by their totals. Shots with equal totals have one law, so the group key, the canonical bytes of the totals, is the sdim counterpart of xtim's record keys. The route draws each shot exactly from its group's law, a second exact stream of the same law, as xtim's record surface is. `model` puts the model on the segment. xtim's plan contents, layout-3 keys, `group_prefix`, `group_outcomes`, `signs` and plan read model describe its engine's stored output state, which sdim does not keep. Section 25.5 of `MAGIC.md` gives the sdim meaning of each.
+
+## Reports
+
+`sdim.reports.report(obj)` gives the sizes of a model, sampler, attempt program or port segment, and the counters of a port result: the axes, chains, runs and runs with a net sign of section 15, the gauge columns, the rows and entries of the fault table, the bytes the arrays hold, and for the record route the fired faults, the shots that rotate an axis, the terms of section 15.3 and the coins drawn. `engine_report(obj)` names the code that serves the object (`sdim.magic` or `sdim.dem`, native or numba). These are sdim's counterparts of xtim's `record_report()`, `engine_report()`, `live_state_bytes` and `state_budget_bytes`. sdim keeps no state vector, so its memory is the model's arrays and, per call, the output.
+
+## Examples
+
+`sdim.examples` bundles circuits with the package:
+
+```python
+from sdim.examples import example_path, example_stages, list_examples, load_example
+
+list_examples()
+circuit = load_example("surface_memory_t_layer", dimension=7)
+```
+
+| Example | What it is | Stages |
+|---|---|---|
+| `magic_state_verification` | T\|+> on one qudit, checked 3 times with an ancilla that controls T X T^-1, then rotated back and read in X | one per check |
+| `encoded_magic_state` | a distillation-like protocol: a magic state in a repetition code of 3 qudits, with 2 rounds of its logical X check (stage 0) and its Z checks (stage 1) | 0 and 1 |
+| `surface_memory_t_layer` | a distance-3 rotated surface code memory in the Z basis, 3 rounds, with `T` then `T_INV` on every data qudit after round 0 | one per round, and the final checks |
+
+Each has a Clifford twin with the suffix `_clifford`, with `P` for `T` and `P_INV` for `T_INV`, sampled by `sdim.dem`. Both forms run at every prime q, q = 2 included. Every gate has depolarizing noise of 1e-3, and every detector is labelled with its stage, which `example_stages` reads. The files are written at q = 3 and load at any prime q. The builders (`sdim.examples.magic_state_verification` and the others) take the size, the rounds and the noise as arguments.
+
+Speed against xtim at q = 2, on one core, for 200,000 rows or shots of the Clifford twins (`benchmarks/bench_attempts.py`, best of 5 alternating runs, noise 0.02, 0.01 and 0.002):
+
+| Example | `sample_until_accept` | port, detectors | port, groups |
+|---|---|---|---|
+| `magic_state_verification_clifford` | 0.76 | 0.52 | 2.18 |
+| `encoded_magic_state_clifford` | 0.90 | 0.74 | 2.33 |
+| `surface_memory_t_layer_clifford` | 0.90 | 1.19 | 1.58 |
+
+The numbers are sdim's time over xtim's, so below 1 means sdim is faster. The record route of the port is slower: most of its time is the list of fired mechanisms that the walk of `sdim.dem` returns, which costs about ten times the walk itself.

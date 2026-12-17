@@ -1,0 +1,114 @@
+encoded_magic_state_clifford: A magic state in a repetition code, checked in rounds: a distillation-like protocol. The Clifford twin: P in place of T. Written by sdim.examples._builders at q = 3; sdim.examples.load_example(name, dimension) loads it at any prime q.
+#
+d 3 qudits=6
+H 0
+N1 0 prob=0.001 noise_channel="d"
+CNOT 0 1
+N2 0 1 prob=0.001
+CNOT 0 2
+N2 0 2 prob=0.001
+P 0
+N1 0 prob=0.001 noise_channel="d"
+P 1
+N1 1 prob=0.001 noise_channel="d"
+P 2
+N1 2 prob=0.001 noise_channel="d"
+H 3
+N1 3 prob=0.001 noise_channel="d"
+P_INV 0
+N1 0 prob=0.001 noise_channel="d"
+P_INV 1
+N1 1 prob=0.001 noise_channel="d"
+P_INV 2
+N1 2 prob=0.001 noise_channel="d"
+CNOT 3 0
+N2 3 0 prob=0.001
+CNOT 3 1
+N2 3 1 prob=0.001
+CNOT 3 2
+N2 3 2 prob=0.001
+P 0
+N1 0 prob=0.001 noise_channel="d"
+P 1
+N1 1 prob=0.001 noise_channel="d"
+P 2
+N1 2 prob=0.001 noise_channel="d"
+N1 3 prob=0.001 noise_channel="d"
+M_X 3
+RESET 3
+N1 3 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-1]" label="stage=0"
+CNOT 0 4
+N2 0 4 prob=0.001
+CNOT_INV 1 4
+N2 1 4 prob=0.001
+N1 4 prob=0.001 noise_channel="d"
+M 4
+RESET 4
+N1 4 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-1]" label="stage=1"
+CNOT 1 5
+N2 1 5 prob=0.001
+CNOT_INV 2 5
+N2 2 5 prob=0.001
+N1 5 prob=0.001 noise_channel="d"
+M 5
+RESET 5
+N1 5 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-1]" label="stage=1"
+H 3
+N1 3 prob=0.001 noise_channel="d"
+P_INV 0
+N1 0 prob=0.001 noise_channel="d"
+P_INV 1
+N1 1 prob=0.001 noise_channel="d"
+P_INV 2
+N1 2 prob=0.001 noise_channel="d"
+CNOT 3 0
+N2 3 0 prob=0.001
+CNOT 3 1
+N2 3 1 prob=0.001
+CNOT 3 2
+N2 3 2 prob=0.001
+P 0
+N1 0 prob=0.001 noise_channel="d"
+P 1
+N1 1 prob=0.001 noise_channel="d"
+P 2
+N1 2 prob=0.001 noise_channel="d"
+N1 3 prob=0.001 noise_channel="d"
+M_X 3
+RESET 3
+N1 3 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-1]" label="stage=0"
+CNOT 0 4
+N2 0 4 prob=0.001
+CNOT_INV 1 4
+N2 1 4 prob=0.001
+N1 4 prob=0.001 noise_channel="d"
+M 4
+RESET 4
+N1 4 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-1]" label="stage=1"
+CNOT 1 5
+N2 1 5 prob=0.001
+CNOT_INV 2 5
+N2 2 5 prob=0.001
+N1 5 prob=0.001 noise_channel="d"
+M 5
+RESET 5
+N1 5 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-1]" label="stage=1"
+P_INV 0
+N1 0 prob=0.001 noise_channel="d"
+P_INV 1
+N1 1 prob=0.001 noise_channel="d"
+P_INV 2
+N1 2 prob=0.001 noise_channel="d"
+N1 0 prob=0.001 noise_channel="d"
+M_X 0
+N1 1 prob=0.001 noise_channel="d"
+M_X 1
+N1 2 prob=0.001 noise_channel="d"
+M_X 2
+LOGICAL_OBSERVABLE expr="rec[-3] + rec[-2] + rec[-1]"
