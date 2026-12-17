@@ -18,7 +18,7 @@ import numpy as np
 
 from .circuit import Circuit, _OperationStore, _run_lock_of, operations_of
 from .dem import _LINEAR_SOURCE, _linear_terms, _raise_random_targets
-from .pauli_channel import STAR, canonical_pauli_probs
+from .pauli_channel import STAR, _is_stored_form, canonical_pauli_probs
 
 
 _SCALE = 1 << 128
@@ -121,15 +121,23 @@ def _hits(rng, n, numerator, denominator, table):
             below ^= low
 
 
-def _channel(name, params, q):
+def _channel(name, params, q, tables):
     if params.get("prob_dist") is not None:
         raise ValueError("A dense prob_dist depends on the template dimension. Use prob or pauli_probs.")
     if "pauli_probs" in params:
-        entries = canonical_pauli_probs(params["pauli_probs"], q, 2 if name == "N2" else 1)
-        weights = [p.as_integer_ratio() for p in entries.values()]
-        denom = max((b for _, b in weights), default=1)
-        ends = tuple(accumulate(a * (denom // b) for a, b in weights))
-        return (ends[-1] if ends else 0), denom, ends, tuple(entries)
+        table = params["pauli_probs"]
+        arity = 2 if name == "N2" else 1
+        # Gates that share a table read it once per compile. A table in the stored form at q is
+        # read as it is, without listing it in the registry of pauli_channel, where it stays
+        # listed for the template's dimension.
+        law = tables.get((id(table), arity))
+        if law is None:
+            entries = table if _is_stored_form(table, q, arity) else canonical_pauli_probs(table, q, arity)
+            weights = [p.as_integer_ratio() for p in entries.values()]
+            denom = max((b for _, b in weights), default=1)
+            ends = tuple(accumulate(a * (denom // b) for a, b in weights))
+            law = tables[id(table), arity] = (ends[-1] if ends else 0), denom, ends, tuple(entries)
+        return law
     p = float(params["prob"])
     if not 0 <= p <= 1:
         raise ValueError(f"{name} needs a probability between 0 and 1")
@@ -214,10 +222,12 @@ def _record_incidence(ops, n, q, minus_one):
 
 
 def _backward_ops(ops, q):
+    # The circuit keeps the params, and so the tables, alive for the whole compile.
+    tables = {}
     for name, params, controls, targets in _blocks(ops, reverse=True):
         if name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE") or len(controls) == 0:
             continue
-        law = _channel(name, params, q) if name in ("N1", "N2") else None
+        law = _channel(name, params, q, tables) if name in ("N1", "N2") else None
         for a, b in zip(reversed(controls), reversed(targets) if targets is not None else repeat(None)):
             yield name, params, a, b, law
 

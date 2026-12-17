@@ -304,3 +304,31 @@ def test_full_mixing_bound_follows_the_target_dimension():
         wide.compile_sampler(c, dimension=2**30)
     for q in (2**45, 2**60):
         wide.compile_sampler(c, dimension=q)
+
+
+def test_compiles_check_a_shared_table_once_and_leave_the_registry_alone(monkeypatch):
+    from sdim import pauli_channel
+
+    table = pauli_channel.canonical_pauli_probs({"X": 0.01, "X2": 0.02}, 3, 1)
+    c = Circuit(1, 3)
+    for _ in range(200):
+        c.add_gate("N1", 0, pauli_probs=table)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    registered = pauli_channel._VALIDATED.get(id(table))
+    assert registered is not None and registered[1] == 3
+    checks = []
+    stored_form = pauli_channel._is_stored_form
+
+    def counted(*args):
+        checks.append(args[1:])
+        return stored_form(*args)
+
+    monkeypatch.setattr(pauli_channel, "_is_stored_form", counted)
+    monkeypatch.setattr(wide, "_is_stored_form", counted, raising=False)
+    q = 2**127 - 1
+    rows = [wide.compile_sampler(c, dimension=q, seed=4).sample(300) for _ in range(2)]
+    assert checks == [(q, 1)] * 2
+    assert pauli_channel._VALIDATED.get(id(table)) == registered
+    assert all((a == b).all() for a, b in zip(*rows))
+    assert (rows[0][0] == 0).sum() < 300
