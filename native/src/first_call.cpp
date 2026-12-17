@@ -255,6 +255,46 @@ struct IrKeys {
 // that table_row(table, 1 for N1 or 2 for N2) returns as (kind, mode, log_q, table offset, table
 // size); a result of another form (None where the Python build would raise) gives None.
 
+// Whether two pauli_probs tables are equal in the stored form's terms (see sdim.pauli_channel): exact
+// dicts of the same size whose items, in order, are exact tuples of the same length with entries
+// that are exact ints or exact strs, equal one by one, and exact floats with the same bits.  Then
+// table_row gives both the same row (sdim.program._TableRows keys its samplers by such items), so
+// store_ir reuses the row of the table before instead of calling it again.
+bool same_stored_table(PyObject* a, PyObject* b) {
+    if (a == nullptr || b == nullptr || !PyDict_CheckExact(a) || !PyDict_CheckExact(b) ||
+        PyDict_GET_SIZE(a) != PyDict_GET_SIZE(b))
+        return false;
+    Py_ssize_t pa = 0, pb = 0;
+    PyObject *ka, *va, *kb, *vb;
+    while (PyDict_Next(a, &pa, &ka, &va)) {
+        if (!PyDict_Next(b, &pb, &kb, &vb)) return false;
+        if (!PyFloat_CheckExact(va) || !PyFloat_CheckExact(vb)) return false;
+        const double x = PyFloat_AS_DOUBLE(va), y = PyFloat_AS_DOUBLE(vb);
+        if (std::memcmp(&x, &y, sizeof x) != 0) return false;
+        if (!PyTuple_CheckExact(ka) || !PyTuple_CheckExact(kb) || PyTuple_GET_SIZE(ka) != PyTuple_GET_SIZE(kb))
+            return false;
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(ka); ++i) {
+            PyObject* ea = PyTuple_GET_ITEM(ka, i);
+            PyObject* eb = PyTuple_GET_ITEM(kb, i);
+            if (PyLong_CheckExact(ea) && PyLong_CheckExact(eb)) {
+                const int c = PyObject_RichCompareBool(ea, eb, Py_EQ);
+                if (c != 1) {
+                    if (c < 0) PyErr_Clear();
+                    return false;
+                }
+            } else if (PyUnicode_CheckExact(ea) && PyUnicode_CheckExact(eb)) {
+                if (PyUnicode_Compare(ea, eb) != 0) {
+                    if (PyErr_Occurred()) PyErr_Clear();
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // One int64 of a table_row result; false for anything but an int in range.
 bool exact_int64(PyObject* value, int64_t& out) {
     if (!PyLong_CheckExact(value)) return false;
@@ -295,6 +335,11 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
     std::vector<int64_t>& noise_table_size = out.noise_table_size;
     noise_table_offset.clear(); noise_table_size.clear();
     const bool read_tables = table_row.is_valid() && !table_row.is_none() && !tables_unread;
+    // The table of the last table_row call, held, and the row it gave.
+    nb::object last_table;
+    int64_t last_kind = 0, last_mode = 0, last_offset = -1, last_size = 0;
+    double last_log_q = 0.0;
+    bool last_kind_n1 = false;
     ir.reserve(4 * count);
     // (mode, log_q) per probability, by bits, as the build's probability_modes does by value.
     std::vector<std::pair<uint64_t, std::pair<int64_t, double>>> modes;
@@ -345,6 +390,13 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
         if (table != nullptr && table != Py_None) {
             if (tables_unread) {
                 row_kind = -1;
+            } else if (read_tables && last_table.is_valid() && (g == 17) == (last_kind_n1) &&
+                       same_stored_table(table, last_table.ptr())) {
+                row_kind = last_kind;
+                row_mode = last_mode;
+                row_log_q = last_log_q;
+                row_offset = last_offset;
+                row_size = last_size;
             } else if (read_tables) {
                 // table_row is Python code: hold the table while it runs, then read params again.
                 nb::object hold_table = nb::borrow(table);
@@ -357,6 +409,13 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
                     !exact_int64(PyTuple_GET_ITEM(r, 4), row_size))
                     return false;
                 row_log_q = PyFloat_AS_DOUBLE(log_q);
+                last_table = hold_table;
+                last_kind_n1 = g == 17;
+                last_kind = row_kind;
+                last_mode = row_mode;
+                last_log_q = row_log_q;
+                last_offset = row_offset;
+                last_size = row_size;
             } else {
                 return false;
             }

@@ -1423,9 +1423,27 @@ _TABLE_SAMPLERS: dict = {}
 _MAX_TABLE_SAMPLERS = 1024
 
 
+def _sampler_content(table, num_qudits: int):
+    """
+    The content key of a table for _TABLE_SAMPLERS: (num_qudits, its items) for a dict of tuple keys
+    and float values, the stored form (see sdim.pauli_channel), else _table_content's key.  Two
+    such dicts with equal items have the same sampling form: equal tuples, and floats equal but for
+    0.0 and -0.0, which a table never applies (pauli_table_sampler leaves out zero entries).  Keys
+    of the two kinds never compare equal (their items are pairs and quadruples).
+    """
+    if type(table) is dict:
+        items = tuple(table.items())
+        for key, value in items:
+            if type(value) is not float or type(key) is not tuple:
+                break
+        else:
+            return num_qudits, items
+    return _table_content(table, num_qudits)
+
+
 def _cached_table_sampler(table, dimension: int, num_qudits: int, name: str):
     """`pauli_table_sampler(table, dimension, num_qudits, name)`, kept in _TABLE_SAMPLERS for a plain dict."""
-    content = _table_content(table, num_qudits)
+    content = _sampler_content(table, num_qudits)
     key = None if content is None else (dimension, content)
     if key is not None:
         sampler = _TABLE_SAMPLERS.get(key)
@@ -1450,7 +1468,7 @@ class _TableRows:
     error in its order.
     """
 
-    __slots__ = ("dimension", "offsets", "cdf_parts", "exponent_parts", "entries", "rows")
+    __slots__ = ("dimension", "offsets", "cdf_parts", "exponent_parts", "entries", "rows", "sampler_rows")
 
     def __init__(self, dimension: int):
         self.dimension = dimension
@@ -1459,6 +1477,7 @@ class _TableRows:
         self.exponent_parts = []
         self.entries = 0
         self.rows = {}              # (id(table), num_qudits) -> (table, row), the table held for its id
+        self.sampler_rows = {}      # id(sampler) -> (sampler, row): the tables of equal content share it
 
     def __call__(self, table, num_qudits: int):
         seen = self.rows.get((id(table), num_qudits))
@@ -1469,6 +1488,10 @@ class _TableRows:
                                             "N1 pauli_probs" if num_qudits == 1 else "N2 pauli_probs")
         except Exception:
             return None
+        known = self.sampler_rows.get(id(sampler))
+        if known is not None:
+            self.rows[(id(table), num_qudits)] = (table, known[1])
+            return known[1]
         content = (sampler.num_qudits, sampler.key)
         offset = self.offsets.get(content)
         if offset is None:
@@ -1481,6 +1504,7 @@ class _TableRows:
         mode, log_q = _event_probability_mode(sampler.total)
         row = (_NOISE_PAULI_CLASS if sampler.uniform else _NOISE_PAULI_TABLE, mode, float(log_q), offset, len(sampler))
         self.rows[(id(table), num_qudits)] = (table, row)
+        self.sampler_rows[id(sampler)] = (sampler, row)
         return row
 
     def arrays(self) -> tuple:
