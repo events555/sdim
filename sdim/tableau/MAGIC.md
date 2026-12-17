@@ -888,7 +888,7 @@ be the noiseless state at the end of the normal form, before the deferred measur
 
 $$F = \langle\varphi\rvert\,P_c\,\rho_O\,P_c^{\dagger}\,\lvert\varphi\rangle .$$
 
-At $q = 2$ this is xtim's register fidelity, with one difference. xtim conditions on every measurement record, and we condition on the faults, the detectors and the observables. Section 22.6 gives the version that conditions on every record, and shows that the two have the same mean under any post-selection on the detectors and observables.
+At $q = 2$ this is xtim's register fidelity, with one difference. xtim conditions on every measurement record, and we condition on the faults, the detectors and the observables. Section 22.6 gives the version that conditions on every record, and Proposition 22.5 shows that the two have the same mean under any post-selection on the detectors and observables.
 
 #### 22.2 The Pauli stabilizers of the output
 
@@ -921,11 +921,11 @@ where $\lvert S_O\rangle$ is the stabilizer state on $O$ of the Paulis $V_k = \w
 The proposition holds for any undo, however it was found. `sdim.magic` builds one as follows, and checks the hypothesis of the proposition afterwards.
 
 1. If the circuit alone has $s_O = n_O$, the undo is empty.
-2. Otherwise we take the rotations through their action on $\lvert S\rangle$. By section 5.2 they multiply the component of $\lvert S\rangle$ with gauge values $u$ by $\prod_gt(b_g + \kappa_g\cdot u)^{w_g}$, whose cubic part is $C(u) = \frac{\lambda}{6}\sum_gw_g(\kappa_g\cdot u)^3$. $C$ does not change under the translations $n$ with $\sum_gw_g(\kappa_g\cdot n)\kappa_g\kappa_g^{\mathsf T} = 0$, and we call their space $N_C$. A deterministic record that reads the axes puts its own gauge column into $N_C$ by its (D1). We project every row $\kappa_g$ along $N_C$, with pivots first on the columns that no output target reads, group the axes by their projected rows and add up their weights within each group.
+2. Otherwise we take the rotations through their action on $\lvert S\rangle$. By section 5.2 they multiply the component of $\lvert S\rangle$ with gauge values $u$ by $\prod_gt(b_g + \kappa_g\cdot u)^{w_g}$, whose cubic part is $C(u) = \frac{\lambda}{6}\sum_gw_g(\kappa_g\cdot u)^3$. The difference $C(u + n) - C(u)$ is affine in $u$ exactly when $\sum_gw_g(\kappa_g\cdot n)\kappa_g\kappa_g^{\mathsf T} = 0$, and we call the space of these translations $N_C$. We project every row $\kappa_g$ along $N_C$, with pivots first on the columns that no output target reads, group the axes by their projected rows and add up their weights within each group.
 3. A group whose weight $w$ has $\lambda w \equiv 0 \pmod q$ adds no cubic phase and needs no undo. For each other group we look for an output label that commutes with every axis and whose projected gauge row is the projected row of the group. It becomes an undo axis with the weight of the group. A group without such a label is left alone: its rotation may act on the rest only.
 4. We check that the undo axes commute with each other and that the extended circuit has $s_O = n_O$.
 
-The projection of item 2 is where an undo can differ from the rotations as the circuit writes them. In a cultivation circuit the `T_INV` layer before a check and the `T` layer after it have different axes in the normal form, because the axes of the first layer anticommute with the record of the check. The check is deterministic, so its record column lies in $N_C$, the two layers project to the same rows with opposite weights, and the undo keeps only the rotation that the injection left on the output. This is the T-count reduction that xtim performs before it localizes its axes.
+The projection of item 2 is where an undo can differ from the rotations as the circuit writes them. In a cultivation circuit the `T_INV` layer before a check and the `T` layer after it have different gauge rows in the normal form, which differ in the gauge columns of the check. When these columns lie in $N_C$, the two layers project to the same rows with opposite weights, and the undo keeps only the rotation that the injection left on the output. This is the T-count reduction that xtim performs before it localizes its axes. The construction is a search, and only the check of item 4 decides whether an undo is accepted.
 
 #### 22.4 The strict contract
 
@@ -967,7 +967,17 @@ with $x^0_j = r_j + F_j + \lambda\sum_gw_gT_g(T_g/2 + b_g)\,\mathrm{img}_{gj}$ a
 
 Given the faults and the values of all records, the $V_k$ are then uniform on an affine space, whose dimension and point follow from (22.2) by linear algebra in the gauge values of the rotated axes, and the fidelity is again $q^{-\rho}$ or 0. This needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it, and conditioning on such a record would need sums of cubic phases.
 
-The two fidelities have the same mean under any post-selection that reads only detectors and observables. If $A$ is such an event, $\mathbb{E}[F_{\text{records}}\mid A] = \mathbb{E}\big[\mathbb{E}[F_{\text{records}}\mid\mathcal F, x_D]\mid A\big] = \mathbb{E}[F\mid A]$, because $F$ of Theorem 22.3 is the conditional expectation of the record fidelity given the faults and $x_D$. They differ shot by shot when a random record carries information about the gauge value of a rotated axis that the output sees. The reference code `tests/_magic_output_reference.py` evaluates the version of this section and checks it against the statevector per record outcome.
+**Proposition 22.5.** Let the correction $P_c$ be a function of $x_D$, and let $A$ be an event that reads only $x_D$. Then the fidelity of Definition 22.2 and the fidelity given every record have the same mean given $A$.
+
+*Proof.* Write $m$ for the values of all records and $F_{\text{records}}(\mathcal F, m)$ for the fidelity of the output state given the faults and $m$, with the same $P_c$. Given $\mathcal F$, the records determine $x_D$, so the state of the output given $\mathcal F$ and $x_D$ is the mixture
+
+$$\rho_O = \sum_m p(m\mid\mathcal F, x_D)\,\rho_O(\mathcal F, m)$$
+
+over the record values compatible with $x_D$. The fidelity $\langle\varphi\rvert P_c\,\rho\,P_c^{\dagger}\lvert\varphi\rangle$ is linear in $\rho$ and $P_c$ is the same for every term, so $F = \sum_mp(m\mid\mathcal F, x_D)\,F_{\text{records}}(\mathcal F, m) = \mathbb{E}[F_{\text{records}}\mid\mathcal F, x_D]$. The event $A$ is a function of $x_D$, so the tower property gives
+
+$$\mathbb{E}[F_{\text{records}}\mid A] = \mathbb{E}\big[\mathbb{E}[F_{\text{records}}\mid\mathcal F, x_D]\mid A\big] = \mathbb{E}[F\mid A]. \qquad\square$$
+
+The proof uses only that both fidelities are evaluated on shots drawn from the same joint law of faults and records, with the same correction. A correction that reads a record outside the detectors and observables breaks it, because then $P_c$ differs between the terms of the mixture. The two fidelities differ shot by shot when a random record carries information about the gauge value of a rotated axis that the output sees. The reference code `tests/_magic_output_reference.py` evaluates the version of this section and checks it against the statevector per record outcome.
 
 #### 22.7 The output state
 
@@ -985,7 +995,21 @@ The frame of a Pauli $\widehat W(\mu)$ at the end is a combination $\sum_i\alpha
 
 #### 22.9 The qubit case
 
-At $q = 2$ the definitions are xtim's. Definition 22.2 is the register fidelity of `RecordFidelity` with the conditioning of section 22.6 replaced by the faults, detectors and observables. The rotations $T_P$ of `output_state` are xtim's $\exp(-i\pi/8\,P)$ up to a global phase, with the eigenspace $-1$ of the Hermitian Weyl operator $P$ receiving $e^{i\pi/4}$ (section 16.2). Propositions 22.2 and Theorem 22.3 use only that the extended circuit is accepted, that its law is uniform on a coset and Proposition 14.1, so they hold at $q = 2$ with the determinism test and the law of section 19 in place of sections 7 and 6. The kernel (22.1) is replaced by the qubit determinism test of Theorem 19.2, which is linear in the target in the same way.
+At $q = 2$ the definitions are xtim's. Definition 22.2 is the register fidelity of `RecordFidelity` with the conditioning of section 22.6 replaced by the faults, detectors and observables. The rotations $T_P$ of `output_state` are xtim's $\exp(-i\pi/8\,P)$ up to a global phase, with the eigenspace $-1$ of the Hermitian Weyl operator $P$ receiving $e^{i\pi/4}$ (section 16.2). Propositions 22.2 and Theorem 22.3 use only that the extended circuit is accepted, that its law is uniform on a coset and Proposition 14.1, so they hold at $q = 2$ with the determinism test and the law of section 19 in place of sections 7 and 6.
+
+The kernel (22.1) changes. At $q = 2$ a label $\mu$ is read mod 2, and we write $A_\mu = \{g : \mathrm{img}_g(\mu) = 1\}$ for the axes that $\widehat W(\mu)$ does not commute with. By Theorem 19.2, $\widehat W(\mu)$ has $\lvert\Psi\rangle$ as an eigenvector exactly when (D1) and (D2) of that theorem hold for $\mu$. (D1) is linear in $\mu$, because $A_{\mu + \mu'}$ is the symmetric difference of $A_\mu$ and $A_{\mu'}$ and the matrix is counted mod 2. (D2) is not linear on all labels. Its term $\frac12\sum_{g\in A_\mu\ \text{odd}}w_g\kappa_g$ is taken over the integers, and under the symmetric difference it changes by the cross term $\sum_{g\in A_\mu\cap A_{\mu'},\ w_g\ \text{odd}}\kappa_g$ mod 2.
+
+**Proposition 22.6.** At $q = 2$ let $K'$ be the labels $\mu$ on $O$ for which (D1) holds and $\zeta_\mu$ is a combination of the rows $\kappa_g$. $K'$ is a subspace, (D2) is linear on it, and the Pauli stabilizers of $\lvert\Psi\rangle$ on $O$ are the kernel of (D2) on $K'$.
+
+*Proof.* $K'$ is the intersection of the kernel of (D1) with the preimage of a subspace under the linear map $\mu \mapsto \zeta_\mu$. Take $\mu, \mu' \in K'$. As in the proof of Proposition 22.1, $\widehat W(\mu')$ times a product of axes is a stabilizer of $\lvert S\rangle$ up to a phase, with exponents $\delta'$ over the gauge generators, and the axes commute, so $\mathrm{img}_g(\mu') = \kappa_g\cdot\delta'$. The cross term is then
+
+$$\sum_{g\ \text{odd}}\mathrm{img}_g(\mu)\,\mathrm{img}_g(\mu')\,\kappa_g = \Big(\sum_{g\in A_\mu\ \text{odd}}\kappa_g\kappa_g^{\mathsf T}\Big)\delta' = 0$$
+
+by (D1) for $\mu$. The other terms of (D2) are linear in $\mu$. Every label with $\lvert\Psi\rangle$ as an eigenvector satisfies (D1) and (D2), and (D2) puts $\zeta_\mu$ in the span of the rows, so it lies in $K'$. $\square$
+
+So we compute a basis of $K'$ by elimination, evaluate (D2) on each basis vector and take the kernel of the resulting matrix. The values (19.14) are not linear in the label, since $c'_\mu$ is a residue mod 4 and products of commuting qubit Paulis carry signs (19.1). We read the value of each generator as the noiseless value of an observable that measures it at the end of the extended circuit.
+
+The undo of section 22.3 uses the cubic part of the phases of the axes. At $q = 2$ the weight $w_g$ enters the phase $\zeta^{w_g[b_g\oplus\kappa_g\cdot u]}$, and the expansion $[a_1\oplus\cdots\oplus a_m] = \sum_ia_i - 2\sum_{i<i'}a_ia_{i'} + 4\sum_{i<i'<i''}a_ia_{i'}a_{i''} - \cdots$ shows that the cubic part is $4\sum_{g\ \text{odd}}e_3(\kappa_g\circ u)$ mod 8, with $e_3$ the third elementary symmetric polynomial of the entries. Only the parity of each weight enters it, through the cubic form $\sum_{g\ \text{odd}}e_3(\kappa_g\circ u)$ over $\mathbb{F}_2$. Its derivative in the direction $n$ has the coefficient $\sum_{g\ \text{odd}}\kappa_{gi}\kappa_{gl}\sum_{k\notin\{i, l\}}\kappa_{gk}n_k$ on $u_iu_l$, since $u_k^2 = u_k$ for bits. We take $N_C$ to be the space of $n$ for which every such coefficient with $i < l$ vanishes, so that the derivative of the cubic form is affine, as at odd $q$. The groups add their weights mod 8, and a group of even weight is a Clifford rotation and needs no undo. The check of item 4 decides as before.
 
 #### 22.10 Cost
 
