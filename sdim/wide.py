@@ -364,45 +364,49 @@ class WideSampler:
 
     def iter_sparse(self, shots: int):
         """Yield (detector dict, observable dict) per shot. Missing entries are zero."""
-        return self._rows(_shot_count(shots), self._lock)
+        return self._locked(self._rows(_shot_count(shots)))
 
-    def _rows(self, shots: int, lock=None):
-        """The rows of the next shots, each drawn with lock held (None: the caller holds it)."""
+    def _locked(self, rows):
+        """The rows of a `_rows` iterator, each drawn with the sampler's lock held, which no yield holds."""
+        lock = self._lock
+        while True:
+            with lock:
+                row = next(rows, None)
+            if row is None:
+                return
+            yield row
+
+    def _rows(self, shots: int):
+        """The rows of the next shots. The caller holds the lock while it draws them (see `_locked`)."""
         q, rng, nd = self.dimension, self._rng, self.num_detectors
         minus_one = q - 1
         bits = minus_one.bit_length()
         draw = rng.getrandbits
         for _ in range(shots):
-            if lock is not None:
-                lock.acquire()
-            try:
-                row = {}
-                for (num, denom, ends, keys), sites, table in self._draws:
-                    for i in _hits(rng, len(sites), num, denom, table):
-                        maps = sites[i]
-                        if ends:
-                            key = keys[bisect_right(ends, rng.randrange(num))]
-                            for k, response in zip(key, maps):
-                                if k and response:
-                                    if k == STAR:
-                                        k = rng.randrange(1, q)
-                                    _add(row, response, k, q, minus_one)
-                            continue
-                        # Reject the all-zero tuple, not each zero component.
-                        # A nonzero component counts even if its response is empty.
-                        nonzero = False
-                        while not nonzero:
-                            for response in maps:
+            row = {}
+            for (num, denom, ends, keys), sites, table in self._draws:
+                for i in _hits(rng, len(sites), num, denom, table):
+                    maps = sites[i]
+                    if ends:
+                        key = keys[bisect_right(ends, rng.randrange(num))]
+                        for k, response in zip(key, maps):
+                            if k and response:
+                                if k == STAR:
+                                    k = rng.randrange(1, q)
+                                _add(row, response, k, q, minus_one)
+                        continue
+                    # Reject the all-zero tuple, not each zero component.
+                    # A nonzero component counts even if its response is empty.
+                    nonzero = False
+                    while not nonzero:
+                        for response in maps:
+                            k = draw(bits)
+                            while k >= q:
                                 k = draw(bits)
-                                while k >= q:
-                                    k = draw(bits)
-                                if k:
-                                    nonzero = True
-                                    if response:
-                                        _add(row, response, k, q, minus_one)
-            finally:
-                if lock is not None:
-                    lock.release()
+                            if k:
+                                nonzero = True
+                                if response:
+                                    _add(row, response, k, q, minus_one)
             yield ({t: v for t, v in row.items() if t < nd},
                    {t - nd: v for t, v in row.items() if t >= nd})
 
