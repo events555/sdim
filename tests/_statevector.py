@@ -41,6 +41,7 @@ contraction.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import re
 from collections import namedtuple
@@ -179,7 +180,7 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
         return np.diag(phase if name == "CS" else phase.conj())
     if name == "CH":
         # T_Y CZ T_Y^dag with T_Y the T gate about Y = W(1, 1) on the target.
-        t_y = np.kron(np.eye(d), rotation_matrix(d, [(0, 1, 1)], 1, t_phases(d)))
+        t_y = np.kron(np.eye(d), _product_rotation("TPP", "Y0", d))
         return t_y @ gate_matrix("CZ", d) @ t_y.conj().T
     raise ValueError(f"the statevector oracle has no matrix for gate {name}")
 
@@ -216,6 +217,18 @@ def rotation_matrix(d: int, factors, n: int, phases, negated: bool = False) -> n
         projector = sum(omega ** (-j * m % d) * powers[m] for m in range(d)) / d
         out += phases[j] * projector
     return out
+
+
+@functools.lru_cache(maxsize=256)
+def _product_rotation(name: str, text: str, d: int) -> np.ndarray:
+    """The matrix of TPP, TPP_INV, SPP or SPP_INV about the stored product, on its own qudits in their order."""
+    factors, negated = pauli_product(text, d)
+    local = [(position, x, z) for position, (_, x, z) in enumerate(factors)]
+    phases = t_phases(d) if name.startswith("TPP") else p_phases(d)
+    u = rotation_matrix(d, local, len(local), phases, negated)
+    u = u if name in ("TPP", "SPP") else u.conj().T
+    u.flags.writeable = False
+    return u
 
 
 _FACTOR = re.compile(r"(!?)([XYZ])([0-9]+)(?:\^([+-]?[0-9]+))?")
@@ -382,12 +395,9 @@ def _steps(circuit, faults, with_noise: bool) -> list:
     for i, instruction in enumerate(circuit.operations):
         name = instruction.name
         if name in _PAULI_PRODUCT:
-            factors, negated = pauli_product(instruction.params["pauli"], d)
+            factors, _ = pauli_product(instruction.params["pauli"], d)
             qudits = [_qudit(qudit, n) for qudit, _, _ in factors]
-            local = [(position, x, z) for position, (_, x, z) in enumerate(factors)]
-            phases = t_phases(d) if name.startswith("TPP") else p_phases(d)
-            u = rotation_matrix(d, local, len(local), phases, negated)
-            steps.append(("UK", qudits, u if name in ("TPP", "SPP") else u.conj().T))
+            steps.append(("UK", qudits, _product_rotation(name, instruction.params["pauli"], d)))
         elif name == "CCZ":
             qudits = [_qudit(qudit, n) for qudit in instruction.params["qudits"]]
             a, rest = np.divmod(np.arange(d ** 3), d * d)

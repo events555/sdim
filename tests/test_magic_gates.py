@@ -502,3 +502,240 @@ def test_oracle_pauli_products_read_the_stored_text():
     assert pauli_product("X0*Z0^2*Y3", 5) == ([(0, 1, 2), (3, 1, 1)], False)
     assert pauli_product("!X0*Z1", 2) == ([(0, 1, 0), (1, 0, 1)], True)
     assert np.allclose(pauli_matrix(3, 1, 0), gate_matrix("X", 3))
+
+
+# --------------------------------------------------------------------------
+# Decompositions (section 16.3 of the note): each gate as Clifford gates and weighted T gates
+
+
+def _embed(m, qudits, d, n):
+    """The q^k x q^k matrix m on the given qudits of n, as a q^n x q^n matrix (qudit 0 first)."""
+    k = len(qudits)
+    t = m.reshape((d,) * (2 * k))
+    eye = np.eye(d ** n, dtype=complex).reshape((d,) * n + (d ** n,))
+    out = np.moveaxis(np.tensordot(t, eye, axes=(list(range(k, 2 * k)), list(qudits))), list(range(k)), list(qudits))
+    return out.reshape(d ** n, d ** n)
+
+
+def _ops_matrix(ops, d, n):
+    """The unitary of the ops of sdim._magic_gates.decompose, from the oracle's own gate matrices."""
+    u = np.eye(d ** n, dtype=complex)
+    for op in ops:
+        if op[0] == "T":
+            g = _embed(np.diag(t_phases(d) ** op[2]), [op[1]], d, n)
+        elif op[2] is None:
+            g = _embed(gate_matrix(op[0], d, op[3]), [op[1]], d, n)
+        else:
+            g = _embed(gate_matrix(op[0], d), [op[1], op[2]], d, n)
+        u = g @ u
+    return u
+
+
+def _decomposition_cases(d):
+    from sdim.unitary import generate_ccz_matrix as ccz
+    cases = [("CS", (0, 1), {}, _embed(generate_cs_matrix(d), [0, 1], d, 3)),
+             ("CS_INV", (2, 0), {}, _embed(generate_cs_matrix(d, inverse=True), [2, 0], d, 3)),
+             ("CCZ", (1, 2, 0), {}, _embed(ccz(d), [1, 2, 0], d, 3)),
+             ("CH", (2, 1), {}, _embed(generate_ch_matrix(d), [2, 1], d, 3))]
+    texts = ["X0*Y1*Z2", "Z1", "Y2*X0", "X1"] + (["!X0*Z1", "Y0*!Y2"] if d == 2 else
+                                                 ["X0^2*Z0*Z2^-1", "Y1^2*X2^2", "X0*Z0^2", "X2^3*Z2^-2"])
+    for text in texts:
+        for name in ("TPP", "TPP_INV", "SPP", "SPP_INV"):
+            if d == 3 and "^3" in text:
+                continue
+            cases.append((name, (), {"pauli": text}, generate_pauli_rotation_matrix(d, text, 3, name)))
+    return cases
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_decompositions_are_the_gates(d):
+    from sdim._magic_gates import decompose
+    for name, qudits, params, reference in _decomposition_cases(d):
+        ops = decompose(name, qudits, params, d)
+        assert _proportional(_ops_matrix(ops, d, 3), reference, tol=1e-8), (name, params)
+        assert all(op[0] != "T" or op[2] % (8 if d == 2 else 9 if d == 3 else d) for op in ops)
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 65537, 2147483629))
+def test_decompositions_cost_nothing_in_q(d):
+    """The number of ops of every decomposition is bounded independently of q, and its numbers are residues."""
+    from sdim._magic_gates import decompose
+    limit = {"CS": 16, "CS_INV": 16, "CCZ": 13, "CH": 30, "TPP": 60, "SPP": 60}
+    for name, qudits, params in (("CS", (0, 1), {}), ("CS_INV", (0, 1), {}), ("CCZ", (0, 1, 2), {}), ("CH", (0, 1), {}),
+                                 ("TPP", (), {"pauli": "X0*Y1*Z2*X3^5*Z4^7" if d > 7 else "X0*Y1*Z2*X3*Z4"}),
+                                 ("SPP", (), {"pauli": "Y0^12*X1^3" if d > 13 else "Y0*X1"})):
+        ops = decompose(name, qudits, params, d)
+        assert len(ops) <= limit[name], (name, len(ops))
+        for op in ops:
+            if op[0] == "MUL":
+                assert 1 < op[3]["a"] < d
+            if op[0] == "T":
+                assert -d < op[2] <= d
+
+
+def test_weights_of_the_decompositions():
+    from sdim._magic_gates import rotation_weights
+    assert rotation_weights("CCZ", 2) == {"single": 1, "pair": -1, "triple": 1}
+    assert rotation_weights("CCZ", 3) == {"single": 2, "pair": -2, "triple": 2}
+    assert rotation_weights("CCZ", 7) == {"single": 1, "pair": -1, "triple": 1}
+    assert rotation_weights("CS", 2) == {"control": 1, "target": 1, "parity": -1}
+    assert rotation_weights("CS", 3) == {"sum": 1, "difference": 1, "control": -2}
+    assert rotation_weights("CS", 7) == {"sum": -3, "difference": -3, "control": -1}      # 1/2 = 4 = -3 mod 7
+
+
+# --------------------------------------------------------------------------
+# sdim.magic on circuits with the new gates: the law of every fault against the statevector
+
+
+def _magic_cases(d):
+    """Small accepted circuits with each new gate and noise inside, as (name, circuit)."""
+    cases = []
+    c = Circuit(3, d)
+    c.add_gate("H", [0, 1, 2])
+    c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("N1", [0, 1], prob=0.01)
+    for _ in range(d - 1):
+        c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("H_INV", [0, 1, 2])
+    c.add_gate("M", [0, 1, 2])
+    for k in range(3):
+        c.add_gate("DETECTOR", expr=f"rec[{k}]")
+    cases.append(("CCZ", c))
+    c = Circuit(2, d)
+    c.add_gate("H", [0, 1])
+    c.add_gate("CS", 0, 1)
+    c.add_gate("N1", [0, 1], prob=0.01)
+    c.add_gate("CS_DAG", 0, 1)
+    c.add_gate("H_INV", [0, 1])
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[1]")
+    cases.append(("CS", c))
+    c = Circuit(2, d)
+    c.add_gate("H", 0)
+    for k in range(d):
+        c.add_gate("CH", 0, 1)
+        if k == 0:
+            c.add_gate("N1", [0, 1], prob=0.01)
+    c.add_gate("H_INV", 0)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    cases.append(("CH", c))
+    c = Circuit(3, d)
+    c.add_gate("H", [0, 2])
+    c.add_gate("TPP", "X0*Z1*Y2" if d > 2 else "X0*Z1")
+    c.add_gate("N1", [0, 1, 2], prob=0.01)
+    c.add_gate("TPP_DAG", "X0*Z1*Y2" if d > 2 else "X0*Z1")
+    c.add_gate("SPP", "X0*X2")
+    c.add_gate("N1", 2, prob=0.01)
+    c.add_gate("SPP_DAG", "X0*X2")
+    c.add_gate("H_INV", [0, 2])
+    c.add_gate("M", [0, 1, 2])
+    for k in range(3):
+        c.add_gate("DETECTOR", expr=f"rec[{k}]")
+    cases.append(("TPP", c))
+    return cases
+
+
+def _fault_points(model, rows, gate, pauli):
+    from tests.test_magic_model import fault_totals, points
+    F, T = fault_totals(model, rows, gate, pauli)
+    return points(model, model.analysis.law(F, T))
+
+
+@pytest.mark.parametrize("d", (3, 5, 7))
+def test_magic_laws_of_the_new_gates_match_the_statevector(d):
+    from sdim import magic
+    from tests.test_magic_model import oracle_points, unit_rows
+    rng = np.random.default_rng(d)
+    for name, circuit in _magic_cases(d):
+        model = magic.model(circuit, merge=False)
+        rows = unit_rows(model)
+        places = [(g, int(model.noise_qudits[g, 0])) for g in range(len(model.noise_instruction))]
+        rotating = 0
+        for g, q in places:
+            for x in range(d):
+                for z in range(d):
+                    if x or z:
+                        pauli = ((q, x, z),)
+                        assert _fault_points(model, rows, g, pauli) == oracle_points(circuit, model, [(g, pauli)]), \
+                            (name, g, pauli)
+            rotating += any(model.tau(r) for (gate, _, _), r in rows.items() if gate == g)
+        assert rotating, name
+        for _ in range(6):
+            picks = rng.choice(len(places), size=2, replace=False)
+            faults = [(places[i][0], ((places[i][1], int(rng.integers(1, d)), int(rng.integers(d))),))
+                      for i in picks.tolist()]
+            from tests.test_magic_model import fault_totals, points
+            F, T = {}, {}
+            from tests import _magic_sparse as sparse
+            for gate, pauli in faults:
+                f, t = fault_totals(model, rows, gate, pauli)
+                sparse.dict_add(F, f, 1, d)
+                sparse.dict_add(T, t, 1, d)
+            assert points(model, model.analysis.law(F, T)) == oracle_points(circuit, model, faults), (name, faults)
+
+
+# --------------------------------------------------------------------------
+# Weighted rotations (section 16.1 of the note) and the text form qxdem v3
+
+
+@pytest.mark.parametrize("d", (3, 5, 7, 65537, 2147483629))
+def test_weights_of_the_axes_and_the_text_form(d, tmp_path):
+    from sdim import magic
+    from sdim.magic import MagicDetectorErrorModel
+    c = Circuit(2, d)
+    c.add_gate("H", [0, 1])
+    c.add_gate("CS", 0, 1)
+    c.add_gate("N1", [0, 1], prob=0.01)
+    c.add_gate("CS_DAG", 0, 1)
+    c.add_gate("T", 0)
+    c.add_gate("T_DAG", 0)
+    c.add_gate("H_INV", [0, 1])
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    analysis = magic.analyze(c)
+    modulus = 9 if d == 3 else d
+    half = (d + 1) // 2
+    expected = [1, 1, -2] if d == 3 else [half, half, -1]
+    signed = [w - modulus if 2 * (w % modulus) > modulus else w for w in (e % modulus for e in expected)]
+    assert analysis.axis_sign.tolist() == signed + [-w for w in signed][::-1] + [1, -1]
+    assert analysis.axis_weight.tolist() == [w % modulus for w in analysis.axis_sign.tolist()]
+    assert analysis.axis_instruction.tolist() == [2, 2, 2, 5, 5, 5, 6, 7]
+    dem = magic.to_dem(c)
+    text = str(dem)
+    for w in signed:
+        if abs(w) != 1:
+            assert f"T^{w % modulus} " in text
+    assert MagicDetectorErrorModel.from_text(text) == dem
+    path = tmp_path / "weighted.qxdem"
+    dem.write_to_file(path)
+    assert path.read_text(encoding="utf-8").startswith("# sdim extended qudit detector error model (format: qxdem v3)")
+    assert MagicDetectorErrorModel.read_from_file(path) == dem
+    # T^w lines read any integer power; T^1 is T.
+    assert MagicDetectorErrorModel.from_text(text.replace(" T ", " T^1 ", 1)) == dem
+
+
+def test_texts_without_weights_keep_their_version(tmp_path):
+    from sdim import magic
+    c = Circuit(1, 5)
+    for gate in ("H", "T", "N1", "T_INV", "M_X"):
+        c.add_gate(gate, 0)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    path = tmp_path / "plain.qxdem"
+    magic.to_dem(c).write_to_file(path)
+    assert "qxdem v2" in path.read_text(encoding="utf-8").splitlines()[0]
+    assert "T^" not in str(magic.to_dem(c))
+
+
+def test_a_clifford_weight_is_not_an_axis():
+    from sdim.magic import MagicDetectorErrorModel
+    dem = MagicDetectorErrorModel(5, 1, 0, 0, [2], [0], [0, 0], [], [], [0, 0], [], [], [], [0], [], [], [0], [], [],
+                                  [0], [], [])
+    assert dem.axis_weight.tolist() == [2]
+    for weight, d in ((5, 5), (3, 5), (-3, 5), (3, 3), (6, 3), (5, 3)):
+        with pytest.raises(ValueError, match="axis_sign must hold the weight"):
+            MagicDetectorErrorModel(d, 1, 0, 0, [weight], [0], [0, 0], [], [], [0, 0], [], [], [], [0], [], [], [0], [],
+                                    [], [0], [], [])
