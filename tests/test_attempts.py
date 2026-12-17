@@ -482,8 +482,11 @@ def test_bound_never_exceeds_one_or_the_exact_acceptance():
 @pytest.mark.parametrize("d", [2, 3])
 def test_magic_only_clifford_gates_go_to_sdim_magic(d):
     """SPP is a Clifford gate that sdim.dem refuses: the program samples it with sdim.magic."""
-    from sdim.stim_io import from_stim
-    c = from_stim("SPP Z0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n", dimension=d)
+    c = Circuit(1, d)
+    c.add_gate("SPP", "Z0")
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
     prog = compile_attempts(c, [0])
     assert prog.backend == "magic"
     assert sample_until_accept(prog, 10, seed=1).attempts.tolist() == [1] * 10

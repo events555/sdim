@@ -25,7 +25,7 @@ result.counters            # shots, fired faults, rotating shots, terms, groups,
 
 | `Consume` field | `Result` or `Segment` output | route |
 |---|---|---|
-| `detectors`, `observables` | per-shot values, residues mod q | the exact sampler of the circuit (`sdim.magic.compile_sampler`, or `sdim.dem` for a circuit without non-Clifford gates) |
+| `detectors`, `observables` | per-shot values, residues mod q | the exact sampler of the circuit (`sdim.magic.compile_sampler`, or `sdim.dem` for a circuit without a gate that only `sdim.magic` runs) |
 | `groups` | `group_id`, `num_groups`, `group_keys`, `group_first_shot`, `group_detectors`, `group_observables`, `group_law`, `group_totals`, `counters` | the record route below |
 | `model` | `Segment.model`, `Segment.analysis` | read once when the segment is compiled |
 
@@ -595,7 +595,8 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
 
     Args:
         source (Circuit, MagicModel, MagicDetectorErrorModel or DetectorErrorModel): The circuit or
-            its exact model. A circuit with a non-Clifford gate is read by `sdim.magic.model`, any
+            its exact model. A circuit with a gate that only `sdim.magic` runs (a non-Clifford gate,
+            `SPP`, `SPP_INV` or a Pauli controlled by a record) is read by `sdim.magic.model`, any
             other by `DetectorErrorModel.from_circuit`.
         consume (Consume): The declaration.
         merge (bool): For a circuit, whether the model merges mechanisms on one line. Defaults to True.

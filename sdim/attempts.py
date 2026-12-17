@@ -23,8 +23,10 @@ result.drawn, result.calls
 ## The samplers
 
 `compile_attempts` reads a `Circuit`, a `sdim.magic.MagicModel`, a `MagicDetectorErrorModel` or a
-`sdim.dem.DetectorErrorModel`. A circuit with a non-Clifford gate (`sdim.gatedata.NON_CLIFFORD_GATES`)
-is read by `sdim.magic.model` and sampled by `sdim.magic.compile_sampler`. A circuit without one is
+`sdim.dem.DetectorErrorModel`. A circuit with a gate that only `sdim.magic` runs (the non-Clifford gates
+of `sdim.gatedata.NON_CLIFFORD_GATES`, and `SPP`, `SPP_INV` and Paulis controlled by records, the
+Clifford gates of `MAGIC_ONLY_CLIFFORD_GATES` that `sdim.dem` refuses) is read by `sdim.magic.model`
+and sampled by `sdim.magic.compile_sampler`. A circuit without one is
 read by `DetectorErrorModel.from_circuit` and sampled by its compiled sampler, at every prime q,
 q = 2 included. Both samplers are exact, and both refuse a circuit with a detector that is random
 without noise (`MagicCircuitError` `NONDETERMINISTIC_DETECTOR`, or the `ValueError` of `sdim.dem`).
@@ -113,13 +115,17 @@ import numpy as np
 
 from ._lazy_jit import _kernel
 from .circuit import Circuit
-from .gatedata import NON_CLIFFORD_GATES
+from .gatedata import MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATES
 
 # `compile` is public, as xtim.attempts.compile, but not in __all__, so a star import does not shadow the builtin.
 __all__ = ["ACCEPT", "AttemptProgram", "AttemptRefusal", "UntilAccept", "compile_attempts", "sample_until_accept"]
 
 #: The stage code of an accepted attempt: no checked detector is non-zero.
 ACCEPT = 255
+
+# The gates that only sdim.magic runs: the non-Clifford gates and the Clifford gates that sdim.dem
+# refuses (SPP, SPP_INV and Paulis controlled by records).
+_MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
 
 _AUTO_K = 24        # "auto": m_j is about 24 / P(accept), from the counts so far ...
 _AUTO_CAP = 4096    # ... at most 4096 shots
@@ -448,7 +454,7 @@ def _model_of(source, merge: bool):
                              "sampled; compile the attempts from the circuit or from the exact model")
         return source, "dem"
     if isinstance(source, Circuit):
-        if any(op.name in NON_CLIFFORD_GATES for op in source.operations):
+        if any(op.name in _MAGIC_GATES for op in source.operations):
             return model(source, merge=merge), "magic"
         return DetectorErrorModel.from_circuit(source, merge=merge), "dem"
     raise TypeError(f"compile_attempts takes a Circuit, a MagicModel, a MagicDetectorErrorModel or a "
@@ -462,7 +468,8 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
 
     Args:
         source (Circuit, MagicModel, MagicDetectorErrorModel or DetectorErrorModel): The attempt
-            circuit, or its exact model. A circuit with a non-Clifford gate is read by
+            circuit, or its exact model. A circuit with a gate that only `sdim.magic` runs (a
+            non-Clifford gate, `SPP`, `SPP_INV` or a Pauli controlled by a record) is read by
             `sdim.magic.model`, any other by `DetectorErrorModel.from_circuit`.
         stage_of_detector: One integer per detector, its stage in [0, num_stages), or -1 for a
             detector that is not checked and never rejects.
