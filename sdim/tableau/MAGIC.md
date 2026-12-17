@@ -1285,7 +1285,8 @@ diagonal included. This is the condition of item 2 with the weights read mod 2. 
 
 1. Rows. Two sweeps of section 5.1 with the $2n_O$ output targets added. An output target lives from the end back to the preparations it reaches, so it costs the pairs it meets, as a detector does.
 2. Stabilizers and undo. The kernel (22.1) is an elimination on $2n_O$ columns over the gauge columns of the axes that the output sees, with (D1) written on pairs of columns as in section 11. $N_C$ is a null space over the gauge columns of the runs with a net weight. Nothing depends on $q$.
-3. Per shot. The cost of section 14.5 for the extended model, with the faults of the shot as the hypothesis and at most $2n_O$ more entries for the correction.
+3. Per shot. The cost of section 14.5 for the extended model, with the faults of the shot as the hypothesis and at most $2n_O$ more entries for the correction. A shot without faults, without a correction and with the noiseless detector values has $F = 1$ and costs nothing.
+4. At $q = 2$. Two more sweeps: one of the circuit with the undo appended, for the check of item 4 of section 22.3, and one of the extended circuit, which has $n_O$ more ancillas, one per $V_k$.
 
 Every number is a residue below $q < 2^{31}$, and every inverse is a modular inverse.
 

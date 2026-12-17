@@ -28,6 +28,12 @@ detectors and observables of the circuit as detectors and the V_k as observables
 fidelity of a shot by Proposition 14.1: `ExactCorrector` with the faults of the shot as the
 hypothesis and the reference prediction 0.
 
+At q = 2 (section 22.9) the stabilizers are the kernel of (D2) on the (D1) kernel intersected with
+the span of the gauge rows (Proposition 22.6). The signs of the axes are one sign function over all
+of them, so the undo is appended to a copy of the circuit as TPP and SPP gates, the V_k are measured
+with fresh ancillas and read as observables, and the sweep of section 19 builds the extended model
+and the values.
+
 Cost. The sweeps cost what the sweep of `sdim.magic` costs, with 2 n_O more targets. The kernel and
 the undo are eliminations over 2 n_O unknowns and the gauge columns of the axes that the output
 sees. A shot costs what `ExactCorrector.correct` costs for its faults. Nothing depends on q: every
