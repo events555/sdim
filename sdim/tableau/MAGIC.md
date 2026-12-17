@@ -742,6 +742,135 @@ These tests use the reference code `tests/_magic_chains.py`, which builds the ch
 | The stored rows of the verification circuit grow linearly in the rounds | `test_model_and_sampler_are_linear_in_rounds` | 3, 2147483629 |
 | Seeded samples of the chain form | `test_seeded_samples_of_the_chain_form_are_frozen` | 3, 5, 7 and the three large primes |
 
+### 21. Line forms for decoders
+
+A decoder that reads independent lines needs each mechanism as lines. Section 6.6 gives the first-order generator lines, which hold the support of each mechanism but not its law. This section gives the two forms of xtim for faults with a Clifford residue (`docs/usage.md` of [2], "Clifford faults in the DEM" and "Erasure output"), at every prime $q$: the pattern lines, which split the law of each fault into independent lines, and the erasure lines, which write the law itself. It also gives the exact split of the Pauli part of a channel, and the cost of each form. `sdim._magic_lines` implements it.
+
+#### 21.1 Lines, alternatives and records
+
+A line is a pair $(u, \pi)$ of a vector $u \in \mathbb{F}_q^n$ over the detectors and observables and a probability $\pi$. It fires with probability $\pi$ and then adds $a u$ with $a$ uniform on $\mathbb{F}_q$, zero included. This is a rank-1 mechanism of `sdim.dem`. Its characteristic function is
+
+$$\mathbb{E}\,\omega^{J\cdot x} = 1 - \pi\,[J\cdot u \ne 0], \qquad J \in \mathbb{F}_q^n, \tag{21.1}$$
+
+because $\frac{1}{q}\sum_a\omega^{aJ\cdot u}$ is 1 when $J\cdot u = 0$ and 0 otherwise. The law of a line only depends on the line $\mathbb{F}_qu$, so we scale $u$ to a leading 1. At $q = 2$ a line flips $u$ with probability $\pi/2$, which is Stim's `error(\pi/2)`.
+
+The alternatives of a mechanism are the faults it can fire. A subgroup mechanism of rank $r$ and probability $\pi$ fires the coefficients $c \in \mathbb{F}_q^r$ with probability $\pi/q^r$ each. Its alternatives are the $q^r - 1$ vectors $c \ne 0$. A table mechanism has one alternative per row of its table, with the row's probability. By section 6.2 the law of the detectors and observables when alternative $c$ fires alone is uniform on a coset $o(c) + W(c)$. We write $v = \dim W(c)$.
+
+An alternative with $W(c) = 0$ is a plain shift. We call it a Pauli alternative. An alternative with $W(c) \ne 0$ has a Clifford residue that randomizes outcomes. Alternatives of one mechanism with the same coset form one Clifford record, whose probability $p$ is the sum of theirs. This is exact: the alternatives are disjoint, and a mixture of equal laws is that law. A record has the law
+
+$$(1 - p)\,\delta_0 + p\,U(c + W),$$
+
+with $c = o$ reduced modulo $W$, so $c = 0$ when $o \in W$. We list the alternatives of a gate in the order I, then $X^xZ^z$ with $x \ne 0$ by $(x, z)$, then $Z^z$, qudit by qudit. At $q = 2$ this is Stim's order X, Y, Z, and xtim names a record by the same Paulis. A mechanism that rotates no live axis has only Pauli alternatives and keeps its lines from `sdim.dem`. Records are never merged with each other or with Pauli lines, as in xtim.
+
+#### 21.2 The exact split without an offset
+
+**Proposition 21.1.** Let $c \in W$. The $(q^v - 1)/(q - 1)$ lines of $W$, each with probability
+
+$$\pi = 1 - (1 - p)^{q^{1 - v}}, \tag{21.2}$$
+
+have the law $(1-p)\,\delta_0 + p\,U(W)$ together.
+
+*Proof.* The target has the characteristic function $1 - p + p\,[J \perp W]$. For $J \perp W$ every line has $J\cdot u = 0$, so the product of (21.1) over the lines is 1. For $J$ not orthogonal to $W$, $\ker J \cap W$ has dimension $v - 1$ and holds $(q^{v-1} - 1)/(q - 1)$ lines. So $J\cdot u \ne 0$ on $(q^v - q^{v-1})/(q-1) = q^{v-1}$ lines, and the product is $(1 - \pi)^{q^{v-1}} = 1 - p$. Equal characteristic functions give equal laws. $\square$
+
+The law is a subgroup mechanism of rank $v$ and probability $p$, so (21.2) is `sdim.dem.line_probability(p, q, v)`, computed with correct rounding. At $q = 2$ half of it is xtim's $(1 - 2x)^{2^{v-1}} = 1 - p$.
+
+#### 21.3 The split with an offset
+
+A product of lines has a law that is invariant under $x \mapsto ax$ for every unit $a$, since each line's law is. $U(c + W)$ with $c \notin W$ is not, for $q > 2$. So no set of lines has the law of a record with an offset when $q > 2$. The closest law that lines can hold is the offset spread over its non-zero multiples,
+
+$$U(\mathbb{F}_q^{*}c + W) = U(V \setminus W), \qquad V = \mathbb{F}_qc + W, \tag{21.3}$$
+
+which is $U(c + W)$ at $q = 2$. It puts mass $p/(q^v(q-1))$ on each point $ac + w$, $a \ne 0$, where the record puts $p/q^v$ on $c + w$ only. Both give the line $\mathbb{F}_q(c + w)$ the mass $p/q^v$, so they agree on which lines carry the fault, and they differ only in which multiple of a line occurs. A line form cannot tell the multiples of a line apart, so the spread law is all that any line form can hold.
+
+**Proposition 21.2.** Let $c \notin W$ and $p\,q/(q-1) < 1$. The $q^v$ lines $\mathbb{F}_q(c + w)$, $w \in W$, each with probability
+
+$$\pi_c = 1 - \Big(1 - \frac{pq}{q-1}\Big)^{q^{-v}}, \tag{21.4}$$
+
+together with the $(q^v - 1)/(q - 1)$ lines of $W$, each with probability
+
+$$\pi_W = 1 - \bigg(\frac{1 - p}{(1 - pq/(q-1))^{(q-1)/q}}\bigg)^{q^{1 - v}} \le 0, \tag{21.5}$$
+
+have the law $(1 - p)\,\delta_0 + p\,U(V \setminus W)$ of (21.3) exactly, as a product of signed measures. The pattern form keeps the lines (21.4) and omits the lines of $W$. Its law differs from the spread law by $O(p^2)$, and $\lvert\pi_W\rvert \le p^2/q^{v-1}$ to leading order.
+
+*Proof.* The lines $\mathbb{F}_q(c + w)$ are the $q^v$ lines of $V$ that are not in $W$: $V$ has $(q^{v+1} - 1)/(q - 1)$ lines and $W$ has $(q^v - 1)/(q-1)$. The spread law has the characteristic function $1 - p + p\,\frac{1}{q^v(q-1)}\sum_{a \ne 0}\sum_{w}\omega^{J\cdot(ac + w)}$. This is 1 for $J \perp V$, it is $1 - pq/(q-1)$ for $J \perp W$ with $J\cdot c \ne 0$ (the sum over $a$ of $\omega^{aJ\cdot c}$ is $-1$), and it is $1 - p$ for $J$ not orthogonal to $W$ (the sum over $w$ vanishes). For $J \perp W$ with $J\cdot c \ne 0$ every line through $c + w$ has $J\cdot(c + w) = J\cdot c \ne 0$ and no line of $W$ is seen, so the product of (21.1) is $(1 - \pi_c)^{q^v}$, and (21.4) makes it $1 - pq/(q-1)$. For $J$ not orthogonal to $W$, $J\cdot w$ takes each value of $\mathbb{F}_q$ on $q^{v-1}$ points of $W$, so $J\cdot(c+w) = 0$ on $q^{v-1}$ of the $q^v$ lines through $c + w$. The lines of $W$ with $J\cdot u \ne 0$ are $q^{v-1}$ in number (21.2). The product is $(1 - \pi_c)^{q^v - q^{v-1}}(1 - \pi_W)^{q^{v-1}}$, and (21.4) with (21.5) make it $1 - p$. For $J \perp V$ the product is 1. So the characteristic functions agree everywhere.
+
+$\pi_W \le 0$ is $(1 - p)^{q/(q-1)} \ge 1 - pq/(q-1)$, Bernoulli's inequality with the exponent $q/(q - 1) \ge 1$. Expanding the logarithms, $\log(1 - \pi_W) = q^{1-v}\big(\log(1-p) - \frac{q-1}{q}\log(1 - \frac{pq}{q-1})\big) = q^{1-v}\,\frac{p^2}{2(q-1)} + O(p^3)$, so $\lvert\pi_W\rvert = \frac{p^2}{2(q-1)q^{v-1}} + O(p^3)$. Leaving out lines of total probability $O(p^2)$ changes the law by $O(p^2)$ in total variation. $\square$
+
+At $q = 2$, (21.4) is $1 - (1 - 2p)^{2^{-v}}$ and half of it is xtim's $x$ with $(1 - 2x)^{2^v} = 1 - 2p$. Half of (21.5) is xtim's $q_W = -\mathrm{expm1}\big((2\log(1-p) - \log(1-2p))\,2^{-v}\big)/2$, which xtim reports as `qW` and omits for the same reason (`erasure_q` in `cpp/src/dem_solve_channel.cpp` of [2]). The pattern form reports $\pi_W$ per record (half of it, `qW`, at $q = 2$).
+
+#### 21.4 The cutoff and the dropped mass
+
+The weight of a line is the number of detectors on which $u$ is not zero. Observables do not count. All multiples of $u$ have the same weight. A cutoff $t \ge 0$ keeps the lines of weight at most $t$, and $t = \infty$ keeps every line. Observable-only lines have weight 0 and are always kept.
+
+The enumeration only visits lines that can pass. Write the basis of $W$ in reduced row echelon form with the smallest target as pivot, the targets ordered detectors first. The rows whose pivot is a detector are $g_1, \dots, g_s$ and the others $h_1, \dots, h_{v-s}$, which are zero on every detector. Every vector of $c + W$ is $c + \sum_ia_ig_i + \sum_jb_jh_j$ with $c$ reduced, so it has the entry $a_i$ on the pivot of $g_i$ and its weight is at least $\lvert\{i : a_i \ne 0\}\rvert$. A line of weight at most $t$ therefore has at most $t$ non-zero $a_i$. The candidates are
+
+$$N_t = \sum_{k \le \min(t, s)}\binom{s}{k}(q-1)^kq^{v-s} \quad (c \notin W), \qquad \frac{N_t - 1}{q - 1} \quad (c \in W),$$
+
+and each candidate is kept when its weight is at most $t$.
+
+The dropped mass is the first-order probability of the dropped lines: the mass that the record's law puts on them. A line of $W$ holds $q - 1$ points of $U(W)$, each with mass $p/q^v$, and a line through $c + w$ holds one point of $c + W$. So a record drops $p(q-1)/q^v$ per dropped line without an offset and $p/q^v$ with one. At $q = 2$ both are xtim's $p/2^v$ per dropped pattern. The form reports the dropped mass per record and in total, and the number of kept lines per record.
+
+A cutoff can lower the order of suppression. A dropped line of weight $w$ is still the sum of about $\lceil w/t\rceil$ kept lines, so the decoder sees it as a fault of that weight, as xtim states.
+
+#### 21.5 The erasure lines
+
+The erasure line of a record is its law: with probability $p$, the offset $c$ plus a uniform element of the span of the reduced basis $g_1, \dots, h_{v-s}$ of $W$. It is exact by definition, and it costs the $v$ basis vectors whatever $q$ is. At $q = 2$ it is xtim's `erasure[clifford:f<id>](p) c | g_1 | ... | g_v`, with the same canonical basis (xtim's `canonical_rref`) and the same reduced offset, empty when $c \in W$. Stim and decoders do not read erasure lines. The text at $q > 2$ writes them as `ERASURE(p) c | g_1 | ...` in the syntax of `sdim.dem`.
+
+#### 21.6 The Pauli part of a channel
+
+The Pauli alternatives of a mechanism are disjoint shifts $s$ with probabilities $P(s)$, and $P(0)$ is the rest. We split them into lines exactly when we can, as Stim and xtim do.
+
+**Proposition 21.3.** Let $G$ be the span of the shifts, with coordinates in $\mathbb{F}_q^k$, and let $\chi(J) = \sum_sP(s)\,\omega^{J\cdot s}$ for $J \in \mathbb{F}_q^k$. There are lines $(u, \pi_u)$ on the lines $u$ of $G$ whose product has the law $P$ if and only if $\chi$ is real and positive and the function
+
+$$Y(x) = -q^{1-k}\sum_J\omega^{-J\cdot x}\log\chi(J), \qquad x \ne 0, \tag{21.6}$$
+
+is constant on each line, $Y(ax) = Y(x)$ for $a \ne 0$. Then $\pi_u = 1 - e^{Y(u)}$, and these are the only such lines.
+
+*Proof.* Let lines with probabilities $\pi_u$ have the law $P$. By (21.1), $\log\chi(J) = \sum_u[J\cdot u \ne 0]\,y_u$ with $y_u = \log(1 - \pi_u)$. Let $Y(x) = y_{\mathbb{F}_qx}$ for $x \ne 0$ and $Y(0) = 0$, and $\hat Y(J) = \sum_x\omega^{J\cdot x}Y(x)$. Since $Y$ is constant on lines, $\hat Y(aJ) = \hat Y(J)$ for $a \ne 0$, and $\sum_{x\cdot J = 0}Y(x) = \frac{1}{q}\big(\hat Y(0) + (q - 1)\hat Y(J)\big)$. Each line holds $q - 1$ points $x \ne 0$, so
+
+$$(q-1)\log\chi(J) = \sum_{x}[J\cdot x \ne 0]\,Y(x) = \frac{q-1}{q}\big(\hat Y(0) - \hat Y(J)\big).$$
+
+So $\hat Y(J) = \hat Y(0) - q\log\chi(J)$, and the inverse transform gives (21.6) for $x \ne 0$. The lines are unique, and they exist only if $\chi$ is a positive real and (21.6) is constant on lines. Conversely, if both hold, define $y_u$ by (21.6). The computation runs backwards: $\hat Y(J) - \hat Y(0) = -q\log\chi(J)$ holds because $\log\chi(0) = 0$ and $Y(0) = 0$ fix the constant, so the product of the lines has the characteristic function $\chi$. $\square$
+
+A probability $\pi_u$ that is negative is not a line, so the split exists only when every $\pi_u \ge 0$. As in xtim we allow $-10^{-12} \le \pi_u \le 0$ and drop such lines, and we call $\chi(J) \le 10^{-12}$ over-mixing. At $q = 2$ the transform is the Walsh-Hadamard transform, $\omega^{J\cdot x} = (-1)^{J\cdot x}$, and (21.6) is the solve of Stim and xtim. When $P$ is uniform on $G\setminus\{0\}$ the lines are those of Proposition 21.1, and we take their probability from `line_probability` so that it is correctly rounded.
+
+Without an exact split we write first-order lines, the rule of `sdim.dem` for a table: the shifts are grouped by line, and a group of total $t$ becomes the line with $\pi = \min(1, tq/(q - 1))$, which moves along its line with probability $t$. At $q = 2$ this writes each shift as an independent `error(t)`, the disjoint law that xtim writes for a Pauli part that does not factor. A table mechanism of a channel with no Clifford alternative is refused in that case unless `approximate_disjoint_errors=True`, as in Stim.
+
+The Pauli part and the records of one channel are disjoint in the circuit and independent in the model. Two faults of one channel fire together with probability $O(p^2)$, so this changes the law by $O(p^2)$, as in xtim.
+
+#### 21.7 Stim text at q = 2
+
+At $q = 2$ the text is Stim's DEM with xtim's records. The Pauli lines of all mechanisms are merged by vector with $1 - \prod(1 - \pi)$, which is the XOR rule of Stim for the flip probabilities $\pi/2$. They are written as `error(\pi/2)` with %.17g and sorted by their targets, detectors before observables. Then come the records, each with its header line and its kept lines `error[clifford:f<id>](\pi/2)`, sorted the same way. Last, every detector and observable that no line touches is declared, as Stim does. On Clifford circuits this is Stim's own DEM line for line. The probabilities differ from Stim's in the last digits because ours are correctly rounded: Stim's value for `DEPOLARIZE2(0.001)` is off by a relative $3.5\cdot10^{-13}$ and ours by $10^{-17}$.
+
+#### 21.8 Cost
+
+| Form | Lines per record | Cost in $q$ |
+|---|---|---|
+| First-order generator lines (6.6) | at most $r + r(r+1)/2 + rK$ per mechanism | none |
+| Erasure lines (21.5) | 1, with $v$ generators | the number of records, at most $q^r - 1$ per mechanism of rank $r$ |
+| Pattern lines (21.2 to 21.4), $t = \infty$ | $(q^v - 1)/(q - 1)$, or $q^v$ with an offset | $q^{v-1}$ per record, times the records |
+| Pattern lines with a cutoff $t$ | at most $N_t$ | $q^{v-s+\min(t,s)}$ per record |
+| Exact split of a Pauli part (21.6) | the lines of $G$ | $q^k\log q^k$ for a span of dimension $k$ |
+
+The pattern form and the erasure form both read every alternative of a rotating mechanism, $q^r - 1$ of them, and the pattern form enumerates $W$. They cannot be flat in $q$. Both forms count what they would read before they read it, in closed form, and refuse above a budget (`max_lines`, $10^6$ by default), with an error that names the count and points to the first-order generator lines of section 6.6, the one line form whose cost does not depend on $q$. A record costs its own law (section 6.2) and its lines. Every residue is below $q$ and every product is reduced at once, as everywhere in `sdim.magic`.
+
+#### 21.9 Tests
+
+| Formula | Test | Dimensions |
+|---|---|---|
+| The record laws against the statevector | `test_record_laws_are_the_statevector_laws` | 3, 5, 7 |
+| Proposition 21.1, on random subspaces and on the records of circuits | `test_split_without_offset_is_exact`, `test_pattern_lines_of_circuits_are_exact_per_record` | 2, 3, 5, 7 |
+| Proposition 21.2 with and without the omitted lines | `test_split_with_offset_and_its_omitted_lines`, `test_pattern_lines_of_circuits_are_exact_per_record` | 2, 3, 5, 7 |
+| (21.4), (21.5) reduce to xtim's `erasure_q` | `test_offset_probability_reduces_to_xtim_at_q2` | 2 |
+| Closed forms of (21.2), (21.4), (21.5) | `test_closed_forms_at_large_q` | the three large primes |
+| Section 21.4: the kept lines and the dropped mass | `test_cutoff_keeps_the_light_lines_and_reports_the_rest` | 2, 3, 5 |
+| The budget and its refusal | `test_budget_refuses_by_count_at_large_q`, `test_budget_on_candidate_lines_names_the_count` | 7 and the three large primes |
+| Section 21.5 | `test_erasure_lines_are_the_records` | 3, 5, 7 |
+| Proposition 21.3 | `test_solve_channel_recovers_independent_lines` | 2, 3, 5 |
+| Section 21.7 against Stim, and the record text against xtim's | `test_stim_text_of_clifford_circuits_is_stims_dem`, `test_record_text_is_xtims_at_q2` | 2 |
+
+All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arrays over the span of the record, not by sampling.
+
 ### References
 
 1. I. H. Kim, "Extended detector error model", arXiv 2612.09313.
