@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 18:20 UTC.
+Last updated 2026-12-17 18:25 UTC.
 
 ## How to use this file
 
@@ -69,6 +69,7 @@ The Claude containers are Linux x86_64 only. The owner's machine can run what th
 | 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | | open |
 | 4 | Native timings of the speed grid (speed lead). Once the speed lead marks `speed-xtim` final in `plans/status/speed.md`, on the owner's macOS and Windows machines: build sdim at that head (`pip install -e .`) and xtim from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (`benchmarks/compare/README.md`, section xtim). Run `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01` on an otherwise idle machine, pinned to one core where the OS allows it, then `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Push the gzipped OUT.jsonl and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on `assist-speed-timings`, with the machine (CPU, cores, OS, Python) in the commit message. | | waits for the speed lead |
 | 3 | Read-only review of `git diff origin/wp7-release-2.0...origin/magic-parity` against `docs/xtim-features.md` and `sdim/tableau/MAGIC.md`. Report each suspected bug with file and line, the input that shows it and the expected and actual output. Do not fix anything. The parity lead checks each report. | | open |
+| 4 | Review of each new push to `wp7-release-2.0`, starting with `git diff c8f7395 f0a38c3`. GitHub's automatic PR reviewer stopped at `f0a38c3` because PR #6 now changes more than 300 files, so this review takes its place. Same report format as task 3, and do not fix anything. The ship lead checks each report. | | open |
 
 The leads add rows here when they have self-contained work that no Claude session owns.
 
@@ -84,3 +85,5 @@ No entries yet.
 - 2026-12-17 18:20 UTC, planner: this file is new. Tasks 1 and 2 give the release its first native
   macOS or Windows signal outside CI, so they come first. Write results under "Copilot to Claude"
   even when everything passes.
+- 2026-12-17 18:25 UTC, planner: GitHub's automatic reviewer can no longer review PR #6 (over 300
+  changed files). Task 4 replaces it and comes right after tasks 1 and 2.
