@@ -33,9 +33,9 @@ the parts of Stim's language that xtim inherits.
 
 | # | xtim | gating | before | now | sdim name | qudit definition and notes |
 |---|---|---|---|---|---|---|
-| 1.1 | `T q`, `T_DAG q` | yes | partial | | `T`, `T_INV` (alias `T_DAG`) | Odd q: `T = diag(w^(k^3/6))` (q >= 5), `diag(1, xi, xi^-1)` with `xi = exp(2 pi i/9)` (q = 3). Missing at q = 2, where `Circuit.add_gate` and `sdim.magic` refuse T. Planned q = 2 definition: `T = diag(1, exp(i pi/4))`, xtim's gate |
-| 1.2 | `CS a b`, `CS_DAG a b` (controlled-S, symmetric) | yes | missing | | `CS`, `CS_INV` (alias `CS_DAG`) | Controlled phase gate: `CS \|j,k> = \|j> P^j \|k>`, the phase `w^(j k (k-1)/2)` at odd q, with sdim's `P`. At q = 2, `P = S = diag(1, i)` and `CS = diag(1, 1, 1, i)`, xtim's gate |
-| 1.3 | `CCZ a b c` | yes | missing | | `CCZ` | `CCZ \|a,b,c> = w^(abc) \|a,b,c>`. At q = 2 this is `diag(1,...,1,-1)` |
+| 1.1 | `T q`, `T_DAG q` | yes | partial | has | `T`, `T_INV` (alias `T_DAG`) | `T = diag(w^(k^3/6))` (q >= 5), `diag(1, xi, xi^-1)` with `xi = exp(2 pi i/9)` (q = 3), and xtim's `T = diag(1, exp(i pi/4))` at q = 2 (`T^2 = P = S`). `sdim.magic` analyzes and samples them at every prime q: phases mod q, mod 9 at q = 3 and mod 8 at q = 2 (section 19 of `MAGIC.md`). Its q = 2 laws equal xtim's on the stored line sets and live |
+| 1.2 | `CS a b`, `CS_DAG a b` (controlled-S, symmetric) | yes | missing | has | `CS`, `CS_INV` (alias `CS_DAG`) | Controlled phase gate: `CS \|j,k> = \|j> P^j \|k>`, the phase `w^(j k (k-1)/2)` at odd q, with sdim's `P`. At q = 2, `P = S = diag(1, i)` and `CS = diag(1, 1, 1, i)`, xtim's gate. `sdim.magic` runs it as three weighted T rotations (section 16.3 of `MAGIC.md`) |
+| 1.3 | `CCZ a b c` | yes | missing | has | `CCZ` | `CCZ \|a,b,c> = w^(abc) \|a,b,c>`. At q = 2 this is `diag(1,...,1,-1)`. `sdim.magic` runs it as seven weighted T rotations on sums of its qudits (section 16.3 of `MAGIC.md`) |
 | 1.4 | `CH c t` (controlled-Hadamard) | yes | missing | | `CH` | xtim writes `CH(c,t) = T_Y CZ(c,t) T_Y^-1` on `t`, with `T_Y = W T W^dag`, `W = S H`, the T gate about `Y = W Z W^dag`. The qudit gate is the same product with the T gate about the Weyl operator `Y = w^(1/2) X Z` (`i X Z` at q = 2). It is the controlled power `\|j> U^j` of the Clifford `U = T_Y Z T_Y^dag`, which is `H` at q = 2. The controlled Fourier gate `\|j> H^j` is not used at odd q: `H^q != I` there, so it is not in the third level of the Clifford hierarchy (MAGIC.md gives the argument) |
 | 1.5 | `TPP P`, `TPP_DAG P` (Pauli-product pi/8 rotation) | yes | missing | | `TPP`, `TPP_INV` (alias `TPP_DAG`) | The T gate about a Pauli product: `T_P = sum_j t(j) Pi_j`, `Pi_j` the projector on `P = w^j`, with `P` in Weyl form (`X0*Z1^2*Y3`, powers allowed). `TPP Z0` is `T 0`. At q = 2 xtim's convention: the `-1` eigenspace of `P` gets `exp(i pi/4)`, and `!` negates a factor |
 | 1.6 | `SPP P`, `SPP_DAG P` (Stim's Pauli-product S rotation) | yes | missing | | `SPP`, `SPP_INV` (alias `SPP_DAG`) | The P gate about a Pauli product: `sum_j p(j) Pi_j` with `p` the phase of sdim's `P`. At q = 2 this is Stim's `SPP`, and `TPP P` twice is `SPP P` |
@@ -44,14 +44,14 @@ the parts of Stim's language that xtim inherits.
 | 1.9 | `DECISION(k) rec[-j]` | no | missing | | | Marks a record as decision bit k, returned per shot next to detectors and observables |
 | 1.10 | `PAULI_EXPECTATION` | no | missing | | | Declares a Pauli whose per-shot expectation becomes a DEM column |
 | 1.11 | `IF` blocks, `INPUT_QUBITS` | no | missing | | | Circuits partitioned by decision bits (`PartitionedTwirlSampler`) and circuits that start from a given state |
-| 1.12 | Stim Clifford gates (`H`, `S`, `S_DAG`, `CX`, `CZ`, `SWAP`, `SQRT_X`, `C_XYZ`, ...) | no | partial | | `H`, `H_INV`, `P`, `P_INV`, `CNOT`, `CNOT_INV`, `CZ`, `CZ_INV`, `SWAP`, `X`, `Z`, `MUL` and aliases | Every qubit Clifford is a product of sdim's gates at q = 2. Missing: the Stim names other than the aliases sdim already has (`S`, `CX`, `MX`, `H_DAG`, ...) |
-| 1.13 | `M`, `MX`, `MY`, `MR`, `MPP`, `MXX`/`MYY`/`MZZ`, `M(p)`, `!` targets | no | partial | | `M`, `M_X` | Missing: `MY`, Pauli-product measurements, noisy measurement arguments and inverted targets. Note: sdim's alias `MR` means `RESET`, not Stim's measure-and-reset |
-| 1.14 | `R`, `RX`, `RY` | no | partial | | `RESET` | Only the Z-basis reset. The others are `RESET` followed by a basis change |
-| 1.15 | Noise channels: `X_ERROR`, `Y_ERROR`, `Z_ERROR`, `DEPOLARIZE1`, `DEPOLARIZE2`, `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2`, `E`/`ELSE_CORRELATED_ERROR` | no | partial | | `N1`, `N2` with `noise_channel`, `prob`, `pauli_probs`, `prob_dist` | One- and two-qudit Pauli channels of any shape. Missing: correlated errors on more than two qudits and `ELSE` chains |
-| 1.16 | `DETECTOR`, `OBSERVABLE_INCLUDE(k)` | no | has | | `DETECTOR`, `LOGICAL_OBSERVABLE` with `expr=` | sdim takes a linear expression in the records mod q. Stim's accumulation of several `OBSERVABLE_INCLUDE(k)` lines into one observable is a matter of the reader |
-| 1.17 | `REPEAT N { ... }` | no | missing | | | sdim circuits are flat lists |
-| 1.18 | `QUBIT_COORDS`, `SHIFT_COORDS`, detector coordinates, `TICK` | no | partial | | `TICK` | Coordinates are missing |
-| 1.19 | Stim circuit text as input | no | missing | | | sdim reads `.chp` files only |
+| 1.12 | Stim Clifford gates (`H`, `S`, `S_DAG`, `CX`, `CZ`, `SWAP`, `SQRT_X`, `C_XYZ`, ...) | no | partial | has | `sdim.stim_io.from_stim`, `read_stim`, `to_stim` | Every Stim one- and two-qubit Clifford gate (`S`, `SQRT_X`, `C_XYZ`, `H_YZ`, `ISWAP`, `SQRT_XX`, `XCZ`, `CXSWAP`, ...) is read at q = 2 as a product of sdim's gates, each checked against Stim's unitary. At odd q the gates with a qudit meaning (`H`, `S`, `CX`, `CZ`, `SWAP`, `X`, `Z`). `to_stim` writes an sdim circuit at q = 2 back as Stim text |
+| 1.13 | `M`, `MX`, `MY`, `MR`, `MPP`, `MXX`/`MYY`/`MZZ`, `M(p)`, `!` targets | no | partial | has | `from_stim`: `M`, `M_X`, ancilla | `MY` is `M` between basis changes. `M(p)`, `MPP`, `MXX`, `MYY`, `MZZ` go through one ancilla (copy the Pauli, flip it with `N1(f, p)`, measure), which gives the same record and post-measurement state. `!` targets by Pauli conjugation. `MR`, `MRX`, `MRY` measure then reset. sdim's own alias `MR` still means `RESET` |
+| 1.14 | `R`, `RX`, `RY` | no | partial | has | `from_stim`: `RESET` and a basis change | `R`, `RX`, `RY` are `RESET` followed by a basis change |
+| 1.15 | Noise channels: `X_ERROR`, `Y_ERROR`, `Z_ERROR`, `DEPOLARIZE1`, `DEPOLARIZE2`, `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2`, `E`/`ELSE_CORRELATED_ERROR` | no | partial | has | `from_stim`: `N1`, `N2` | `X_ERROR`, `Z_ERROR`, `DEPOLARIZE1`, `DEPOLARIZE2` are `N1`/`N2` channels, `Y_ERROR` a flip between `P_INV` and `P`, `PAULI_CHANNEL_1`/`_2` `pauli_probs` tables. An `E`/`ELSE_CORRELATED_ERROR` chain on at most two qubits is a table with the disjoint probabilities `p_k prod_{j<k}(1 - p_j)`, and a lone `E` on more qubits a flip of the ancilla with controlled Paulis. Refused by name: a chain of several alternatives on three or more qubits (no exact sdim noise gate) and heralded noise. Laws checked against Stim's DEM exactly and its sampler |
+| 1.16 | `DETECTOR`, `OBSERVABLE_INCLUDE(k)` | no | has | has | `DETECTOR`, `LOGICAL_OBSERVABLE` with `expr=` | sdim takes a linear expression in the records mod q. `from_stim` writes observable k as the sum of every record its `OBSERVABLE_INCLUDE(k)` lines list |
+| 1.17 | `REPEAT N { ... }` | no | missing | has | `from_stim` unrolls it | sdim circuits are flat lists, so `REPEAT` blocks are unrolled. Cost linear in the unrolled instructions |
+| 1.18 | `QUBIT_COORDS`, `SHIFT_COORDS`, detector coordinates, `TICK` | no | partial | has | `StimInfo.qubit_coords`, `detector_coords`; `TICK` | `from_stim(..., return_info=True)` returns the coordinates with `SHIFT_COORDS` applied, as Stim flattens them |
+| 1.19 | Stim circuit text as input | no | missing | has | `sdim.stim_io.from_stim(text, dimension=2)`, `read_stim(path)` | Stim circuit text at q = 2, and the subset with a qudit meaning at odd q |
 
 ## 2. Circuit object
 
@@ -59,7 +59,7 @@ the parts of Stim's language that xtim inherits.
 |---|---|---|---|---|---|---|
 | 2.1 | `xtim.Circuit(text)`, `Circuit.from_file`, `to_file`, `text` | no | partial | | `Circuit`, `circuit_io.read_circuit`, `write_circuit` | Different text format (section 1.19) |
 | 2.2 | `append(name, targets, arg)`, `copy`, `+`, `*` | no | partial | | `Circuit.add_gate`, `add_gates` | `+` and `*` (repetition) missing |
-| 2.3 | `without_noise()` | no | missing | | | |
+| 2.3 | `without_noise()` | no | missing | has | `Circuit.without_noise()`, `sdim.magic.without_noise` | Removes every `N1` and `N2` gate and keeps the other instructions in order |
 | 2.4 | `num_qubits`, `num_measurements`, `num_detectors`, `num_observables`, `num_expectations`, `expectation_columns` | no | partial | | `Circuit.num_qudits` and the model sizes | |
 | 2.5 | `get_detector_coordinates`, `get_final_qubit_coordinates` | no | missing | | | Needs coordinates (1.18) |
 | 2.6 | `extract_frame(operator, minimal=True)` | yes | missing | | | The records whose parity fixes a Pauli's frame |
@@ -134,8 +134,8 @@ the parts of Stim's language that xtim inherits.
 
 | # | xtim | gating | before | now | sdim name | qudit definition and notes |
 |---|---|---|---|---|---|---|
-| 8.1 | `postselected_logical_error_rate(circuit, p, shots, seed, p0)` (`PostselectedLER`: value, sem, upper_bound, acceptance, kept, warnings) | no | missing | | | Discards every shot in which a deterministic detector fired |
-| 8.2 | `scale_noise(text, p, p0)`, `p_factor=` | no | missing | | | Rescales every noise probability |
+| 8.1 | `postselected_logical_error_rate(circuit, p, shots, seed, p0)` (`PostselectedLER`: value, sem, upper_bound, acceptance, kept, warnings) | no | missing | has | `sdim.magic.postselected_logical_error_rate`, `PostselectedLER` | Discards every shot in which a detector fired and counts observable flips among the kept shots, with `sdim.magic`'s exact sampler for circuits with T gates and `sdim.dem`'s otherwise. Fields value, sem, upper_bound (rule of three when no error), acceptance, kept, shots, errors, warnings. Checked against exact statevector rates at q = 2, 3, 5 |
+| 8.2 | `scale_noise(text, p, p0)`, `p_factor=` | no | missing | has | `sdim.magic.scale_noise(circuit, p, p0=1e-3)` | Multiplies every noise probability (`prob`, `pauli_probs` entries, the non-identity part of `prob_dist`) by `p / p0` |
 | 8.3 | `load_example`, `list_examples`, `example_path` | no | partial | | `examples/` notebooks, `circuits/` | No loader of bundled circuits |
 | 8.4 | Merging: rotations that commute only after folding, and same-axis pairs that multiply to a Clifford (`T; H; T; T` accepted) | yes | missing | | | sdim tests commutation pairwise on the gates as written and refuses `T; H; T; T_INV` (MAGIC.md 8, 15.3) |
 | 8.5 | The simulable class: one commuting layer of pi/8 rotations after folding, χ = 2^rank | yes | partial | | `sdim.magic.analyze` | Odd q, T gates only |
@@ -145,9 +145,9 @@ the parts of Stim's language that xtim inherits.
 
 | # | xtim | gating | before | now | sdim name | qudit definition and notes |
 |---|---|---|---|---|---|---|
-| 9.1 | `python -m xtim detect --in C.stim --shots N [--seed] [--out] [--out_format 01\|b8\|dets\|r8] [--obs_out]` | no | missing | | | |
+| 9.1 | `python -m xtim detect --in C.stim --shots N [--seed] [--out] [--out_format 01\|b8\|dets\|r8] [--obs_out]` | no | missing | has | `python -m sdim detect --in C [--stim] [--dimension Q] --shots N [--seed] [--out] [--out_format 01\|b8\|dets\|r8\|txt] [--obs_out]` | At q = 2 the 01, b8, dets and r8 files equal Stim's `write_shot_data_file` byte for byte. At q > 2 the residues are written as text |
 | 9.2 | `python -m xtim analyze_errors --in C.stim [--out] [--no-expectations] [--clifford-cutoff T\|inf] [--erasure]` | no | missing | | | |
-| 9.3 | Exit codes 0, 1, 2 (parse), 3 (reject), 4 (no DEM) | no | missing | | | |
+| 9.3 | Exit codes 0, 1, 2 (parse), 3 (reject), 4 (no DEM) | no | missing | has | `python -m sdim` exit codes | 0 success, 1 other error, 2 parse error, 3 circuit refused, 4 no detector error model, as xtim |
 
 ## 10. Known gaps from sdim's own documents
 
