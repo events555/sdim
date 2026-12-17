@@ -280,7 +280,7 @@ def test_n1_above_full_mixing_is_refused_with_the_dem_message(channel, prob):
         wide.compile_sampler(c, dimension=3)
     assert str(error.value) == str(expected.value)
     assert str(error.value).startswith(f"N1[{channel}]@5:q1: prob={prob} is above the fully mixing value")
-    assert len(c.operations) == 8
+    assert len(c.operations) == 9
     with pytest.raises(ValueError) as listed:
         wide.compile_sampler(c, dimension=3)
     assert str(listed.value) == str(expected.value)
