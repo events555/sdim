@@ -229,6 +229,9 @@ _CS, _CS_INV, _CCZ, _CH, _TPP, _TPP_INV, _SPP, _SPP_INV, _FEEDBACK = range(25, 3
 # The gates that `_Sweep` turns into Clifford gates and weighted T gates (sdim._magic_gates).
 _DECOMPOSED = frozenset((_CS, _CS_INV, _CCZ, _CH, _TPP, _TPP_INV, _SPP, _SPP_INV))
 _TWO_QUDIT_MAGIC = (_CS, _CS_INV, _CH)
+# Op codes of the sweep that no instruction has: the Clifford P^a Z^b left by a merged run of T
+# gates, and the Paulis X^(c m), Z^(c m) controlled by a record m (see `_magic_kernel`).
+_DIAG, _FEEDBACK_X, _FEEDBACK_Z = 1000, 1001, 1002
 # Kinds of gauge events, the values of `MagicAnalysis.gauge_kind`.
 GAUGE_START, GAUGE_RESET, GAUGE_RECORD = 0, 1, 2
 _GAUGE_NAMES = ("start", "reset", "record")
@@ -725,6 +728,22 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
         CZ a b       Xa <- Xa + Zb,   Xb <- Xb + Za
         CZ_INV a b   Xa <- Xa - Zb,   Xb <- Xb - Za
         SWAP a b     swap the maps of a and b
+        DIAG a b     X <- X + a Z              phase <- phase + (b - a / 2) Z
+
+    DIAG (op code `_DIAG`, a = mul_a, b = mul_inv) is P^a Z^b, the Clifford that a merged run of T
+    gates leaves (section 17 of `MAGIC.md`).
+
+    Paulis controlled by records (section 18 of `MAGIC.md`). Op code `_FEEDBACK_X` applies
+    X^(c m) to qudit qa, and `_FEEDBACK_Z` applies Z^(c m), with c = mul_a and m the value of the
+    record whose slot is qb. Each slot s has a map of its own, 2 n_qudits + s, the record read of
+    every target that the feedback adds. An M or M_X op with qb >= 0 adds the map of slot qb to the
+    targets reading its record:
+
+        FEEDBACK_X   S <- S + c X(qa)
+        FEEDBACK_Z   S <- S + c Z(qa)
+        M            X <- X + R + S        M_X      Z <- Z + R + S
+
+    A probe (op, n_qudits + s // 2, s % 2) reads the map of slot s.
 
     Unlike the kernel of `sdim.dem`, a measurement keeps the map of the faults it cannot see. The
     caller reads that map as a gauge column. The phase of a target is the phase of its Pauli in
@@ -749,7 +768,12 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     """
     n_ops = gid.shape[0]
     n_probes = visit.shape[0]
-    n_maps = 2 * n_qudits
+    # The maps of the qudits, then one map per record slot of the feedback ops.
+    n_dyn = 0
+    for op in range(gid.shape[0]):
+        if (gid[op] == 1001 or gid[op] == 1002) and qb[op] + 1 > n_dyn:
+            n_dyn = qb[op] + 1
+    n_maps = 2 * n_qudits + n_dyn
     inv2 = (d + 1) // 2
     phase = np.zeros(n_targets, dtype=np.int64)
     mstart = np.zeros(n_maps, dtype=np.int64)
@@ -893,6 +917,24 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
             for i in range(mstart[m], mstart[m] + mlen[m]):
                 t = pool_t[i]
                 phase[t] = (phase[t] + f * pool_v[i]) % d
+        elif g == 1000:  # DIAG: P^a Z^b with a = mul_a, b = mul_inv
+            x = 2 * qa[op]
+            z = x + 1
+            f = (mul_inv[op] + (d - inv2) * mul_a[op]) % d
+            if f != 0:
+                for i in range(mstart[z], mstart[z] + mlen[z]):
+                    t = pool_t[i]
+                    phase[t] = (phase[t] + f * pool_v[i]) % d
+            if mul_a[op] != 0:
+                n_act = 1
+                act[0, 0] = x
+                act[0, 1] = z
+                act[0, 2] = mul_a[op]
+        elif g == 1001 or g == 1002:  # FEEDBACK_X, FEEDBACK_Z: the slot qb reads c X or c Z of qudit qa
+            n_act = 1
+            act[0, 0] = 2 * n_qudits + qb[op]
+            act[0, 1] = 2 * qa[op] + (0 if g == 1001 else 1)
+            act[0, 2] = mul_a[op]
         elif g >= 5 and g <= 8 or g == 22 or g >= 14 and g <= 16 or g == 23 or g == 24:
             x = 2 * qa[op]
             z = x + 1
@@ -928,6 +970,11 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
                 act[0, 0] = z if g == 15 else x
                 act[0, 1] = -1 - rec_of_op[op]
                 act[0, 2] = 1
+                if g != 16 and qb[op] >= 0:  # the reads that feedback ops added to this record
+                    n_act = 2
+                    act[1, 0] = act[0, 0]
+                    act[1, 1] = 2 * n_qudits + qb[op]
+                    act[1, 2] = 1
             if neg >= 0:
                 for i in range(mstart[neg], mstart[neg] + mlen[neg]):
                     pool_v[i] = d - pool_v[i]
