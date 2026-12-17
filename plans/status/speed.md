@@ -1,6 +1,6 @@
 # Speed lead status
 
-Last updated 2026-12-17 13:05 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
+Last updated 2026-12-17 18:20 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
 
 ## Goal
 
@@ -84,16 +84,21 @@ measure_sample 28; worst ratio 0.45). Data in `benchmarks/compare/results/speed/
   report strings changed; generated sections regenerated from the committed summaries, numbers
   unchanged; fairness_lint clean).
 - d0aca29: release head de217c5 merged. fe4b532, 079a949: Stim and QuickQudits baselines.
+- 789c69a: baselines for larger circuits (rotated d=21..25, repetition d=121, 161) and q > 2.
+- d8ad376: release head f0a38c3 merged.
 - `speed_grid_report.py --first` counts first calls (commit after fe4b532).
 
 ## In progress
 
-| Worker | Session | Branch | Scope |
+All four workers stopped at each usage limit (03:55-07:20, 07:58-12:20, 14:00-17:50 UTC) and were
+restarted at 18:15.
+
+| Worker | Session | Branch | State at 18:15 |
 |---|---|---|---|
-| DEM sampler | session_012n4FDvMEggK4YmMgADyJE1 | speed-dem-sampler | new default DEM stream: mechanism-major walk (sdim/dem_chain.py and C++), exact-p chains, all CompiledDemSampler features on it; dem_compile |
-| Frame sampler | session_012n4FDv9QY65agRQkdcHfvG | speed-frame-sampler | EventRunner (native/src/frame_events.cpp) on the same stream; early result rotated d=19 biased packed 3172 -> 2190 ns |
-| First calls | session_012n4FDvbWfHYniEzpRfUpgh | speed-first-calls | first calls of all six steps, warm frame_compile losses, EventModel.build |
-| Output pool | session_012n4FDxbzk82fgWrU5XGqjJ | speed-output-pool | planner-approved pool for sampler outputs: `_backend.output_empty/zeros/empty_warm`, `numpy_output<T>`; SDIM_OUTPUT_POOL=0 plain numpy, =fresh for measurement |
+| DEM sampler | session_012n4FDvMEggK4YmMgADyJE1 | speed-dem-sampler | 20d936e. The chain walk is THE DEM stream (sample, compile_sampler fast or not, sample_detectors(method="dem")), all CompiledDemSampler features on it, C++ byte-identical to numba on every ISA; MagicSampler moved onto it (_draw, _rotate_rows). Its numbers: rotated d=9 biased p=0.001 packed 35 ns / dense 62 (xtim 104); rotated d=19 dep p=0.01 packed 3540 (xtim 7576). Next: full suites, q > 2 regression fix, tuning at both p, pool adoption (zero per block in the walk), fast return_fired (parity lead's hot spot), merge plan with magic-parity's dem.py/magic.py changes. |
+| Frame sampler | session_012n4FDv9QY65agRQkdcHfvG | speed-frame-sampler | 7fd4710 measured here: packed wins 36/38 (p=0.001) and 35/38 (p=0.01) against clang xtim (baseline 22, 25); dense 5/38, 27/38. Packed losses left: biased repetition d=27/81 (2x; 10/11 of the events are Z flips no detector sees, and the frame stream must draw them). Now building a new frame stream (per-group chains over gate x shot, keyed per block, as the DEM walk) behind a flag; expected about 5 ns/event against 20 now. 2da04b0: streaming stores on warm pages. Must revert 7a2bc9e. Its merge commit c42b7e5 must not reach speed-xtim: take its work by cherry-pick. |
+| First calls | session_012n4FDvbWfHYniEzpRfUpgh | speed-first-calls | d49ca46. d4b7a08 (biased frame setup on the native store path, repetition d=3 frame_compile 595 -> 165 us), cheaper detector parse, lazy imports, hand-written dataclass methods (first build 5.2 -> 3.1-4.0 ms). Next: native EventModel.build. |
+| Output pool | session_012n4FDxbzk82fgWrU5XGqjJ | speed-output-pool | 916eda9. SDIM_OUTPUT_POOL=0 plain numpy, =fresh fresh mmap per call; docs/installation.md and CHANGELOG line; frame rep81 biased dense 3183 -> 2508 ns pool on; output_zeros pools only up to 32 MiB (a memset of a reused 256 MiB buffer made the DEM walk 1.7x slower). Next: final suites, ASan, CI, then independent memory review and merge. |
 
 ## Next steps, in order
 
@@ -118,10 +123,20 @@ measure_sample 28; worst ratio 0.45). Data in `benchmarks/compare/results/speed/
 - No moving work out of the harness's timer (eager imports, GC pauses that only defer a
   collection, adapter changes). frame_sample first calls include sdim's lazy frame setup, which
   xtim does before the timer; that stays and is written down.
-- Don't merge wp7-release-2.0 into speed-xtim while its CI is red (planner, 12:56).
+- Don't merge wp7-release-2.0 into speed-xtim while its CI is red (planner, 12:56). Release head
+  f0a38c3 merged at 18:15 (d8ad376) once green.
+- Biased frame setup: keep d4b7a08 (first calls) over 7a2bc9e (frame worker, to be reverted).
+- Frame stream redesign approved (18:15): the old stream can't beat xtim on biased repetition codes.
+- Merge commits with default messages (c42b7e5 on speed-frame-sampler) must not reach speed-xtim;
+  eef3646 on speed-xtim predates the rule and stays.
+
+## Copilot
+
+`plans/status/copilot.md` lists one open task from this lead: native macOS and Windows timings of
+the speed grid at the final head.
 
 ## Open questions
 
-- Frame sampler: whether the current stream can reach xtim on the repetition codes and the large
-  surface codes, or a per-group chain stream is needed (asked the frame worker).
+- The magic sampler: speed-dem-sampler moved it onto the new DEM walk while magic-parity changed
+  the old magic walk in dem.py; the DEM worker proposes how the two merge (asked 18:15).
 - Workers' containers mostly cannot clone xtim; the lead measures their branches.
