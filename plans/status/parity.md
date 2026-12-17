@@ -1,6 +1,6 @@
 # Parity lead status
 
-Last updated 2026-12-17 04:15 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
+Last updated 2026-12-17 07:45 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
 
 Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inventory is
 `docs/xtim-features.md` on branch `magic-parity`. Rows that gate the release are listed below.
@@ -13,6 +13,11 @@ Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inv
 | bef08e2 | `sdim/stim_io.py`: Stim circuit text in (`from_stim`, `read_stim`) and out (`to_stim`) at q = 2, subset at odd q. Rows 1.12 to 1.19. Tests `tests/test_stim_io.py` (exact DEM laws against Stim) |
 | e0f7b3a | `sdim/_magic_tools.py`: `scale_noise`, `without_noise`, `postselected_logical_error_rate`. Rows 2.3, 8.1, 8.2. Tests `tests/test_magic_tools.py`. Not yet exported from `sdim.magic` (done at integration) |
 | 7c27ab4 | Merge of the release branch at a595a02 |
+| 8c9dfa6 | `python -m sdim detect` / `analyze_errors` (`sdim/__main__.py`): Stim's 01, b8, dets, r8 at q = 2 byte for byte, residues at q > 2, xtim's exit codes. Rows 9.1 to 9.3 (cutoff and erasure flags wait for parity-decoder-model). Tests `tests/test_cli.py` |
+| f92e10a | `tests/_xtim.py`: runs xtim in its venv (SDIM_XTIM_PYTHON, SDIM_XTIM_PATH) for live q = 2 comparisons |
+| 7ce294c | Merge of parity-gates' front end (851bf56): gate ids CS 25, CS_INV 26, CCZ 27, CH 28, TPP 29, TPP_INV 30, SPP 31, SPP_INV 32, FEEDBACK 33; T at q = 2; .chp, unitary.py, Cirq, statevector oracle. Fingerprints at q = 2, 3, 5 unchanged |
+| 8728c45 | stim_io: CCZ as one gate, xtim gates and feedback written back to Stim text |
+| 2240ba2 | Merge of the release branch at de217c5 |
 
 xtim reference build: `/root/venv-xtim` (4.4.0, commit 112136d), stim and pymatching in `/root/xtim-extra`
 (`PYTHONPATH=/root/xtim-extra`). Build steps: `benchmarks/compare/README.md`, section "xtim".
@@ -45,12 +50,20 @@ Row 6.11 (GPU) is out of this release. Every other row ships if it is merged in 
 
 ## In progress
 
-- Lead: the CLI (`python -m sdim detect` / `analyze_errors`), then integration of worker branches.
+A 5-hour usage limit paused every session from about 04:20 to 07:20 UTC. All nine worker containers
+survived. Pushed so far: parity-gates 851bf56 (front end, merged), parity-qubit-t 8f8c6c2 (q = 2 reference
+code and statevector tests, 755 circuits, 0 mismatches), parity-corrections b974290 (operator model of
+MAGIC.md 5.4), parity-decoder-model 5323379 (`sdim/_magic_lines.py`: Clifford records, pattern and erasure
+lines), parity-attempts 9ebf6c5 (`sdim.attempts`, `sdim.examples`, MAGIC.md 25).
+
+Waiting on: parity-gates weights (blocks parity-qubit-t's hooks), the `_magic_gates.py` interface (blocks
+parity-ch-tpp), the OUTPUT_QUBITS and DECISION registrations (block parity-output-state and parity-columns).
+
+- Lead: full test suite on magic-parity 2240ba2; review of parity-attempts section 25 (non-gating).
 
 ## Next steps, in order
 
-1. When `parity-gates` pushes the front end: tell `parity-ch-tpp`, `parity-accepted-class`,
-   `parity-output-state` and `parity-columns`; update `sdim/stim_io.py` for the CCZ and feedback forms.
+1. (done) Front end merged and forwarded to the dependent workers.
 2. When `parity-gates` pushes weights: merge it into `magic-parity`, tell `parity-qubit-t`.
 3. Start a reviewer for each theory section as it is pushed.
 4. Merge each reviewed branch into `magic-parity`, gating rows first. Export the tools from `sdim.magic`.
