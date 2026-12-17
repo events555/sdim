@@ -297,6 +297,9 @@ def _stage_array(stage_of_detector, n_det: int, num_stages) -> tuple:
         raise AttemptRefusal("ATTEMPT_STAGE_MAP", f"stage_of_detector must be one-dimensional, got shape {a.shape}")
     if a.size and (a.dtype == np.bool_ or not np.issubdtype(a.dtype, np.integer)):
         raise AttemptRefusal("ATTEMPT_STAGE_MAP", f"stage_of_detector must hold integers, got dtype {a.dtype}")
+    # An unsigned stage above 2**63 - 1 would wrap to a negative int64: check the range before the cast.
+    if a.size and a.dtype.kind == "u" and int(a.max()) >= ACCEPT:
+        raise AttemptRefusal("ATTEMPT_STAGE_MAP", f"at most 255 stages (stage <= 254), got {int(a.max())}")
     stage = a.astype(np.int64)
     if stage.size != n_det:
         raise AttemptRefusal("ATTEMPT_STAGE_MAP", f"stage_of_detector has {stage.size} entries, the circuit has "
