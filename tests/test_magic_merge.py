@@ -471,3 +471,22 @@ def test_merging_keeps_the_model_size_of_the_circuit_without_the_blocks(d):
     model = magic.model(checked_qudit(d, 64))
     assert len(model.analysis.merged_gates) >= 64
     assert model.analysis.num_axes <= 2 * 64 + 2
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE)
+def test_decomposed_gates_merge_with_their_weights(d):
+    """
+    CS; CS_INV between T and T_INV on an axis X: the weighted rotations of the two gates cancel
+    run by run, and the circuit is the identity. At q = 3, 5, 7 the law of every Pauli at every
+    noise place outside the runs is the statevector law.
+    """
+    ops = [("H", 0), ("H", 1), ("T", 0), ("H", 0), ("CS", 0, 1), ("CS_INV", 0, 1), ("H_INV", 0), ("T_INV", 0),
+           ("H_INV", 0), ("H_INV", 1), ("M", 0), ("M", 1)]
+    circ = ref.Circuit(d, 2, ops, [{0: 1}, {1: 1}], name="cs pair") if d in SMALL else None
+    circuit = noisy_merged(circ) if d in SMALL else build(d, 2, ops, [{0: 1}, {1: 1}])
+    an = magic.analyze(circuit)
+    assert an.merged_gates and an.reference.tolist() == [0, 0]
+    assert any(len(set(run)) == 2 for run in an.merged_gates)     # a run with rotations of CS and CS_INV
+    if d in SMALL:
+        assert verdicts(circuit) == [(True, 0), (True, 0)]
+        check_laws(circuit, np.random.default_rng(d), singles=d < 7)
