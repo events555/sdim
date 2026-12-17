@@ -169,6 +169,50 @@ def test_native_refuses_an_unknown_or_unsupported_isa():
             _backend.axpy_mod(good.copy(), good, 1, 7, backend="native", isa=isa)
 
 
+# The CPUID bits of every feature the x86-64 kernels are compiled for: target("avx2") also enables
+# SSE3, SSSE3, SSE4.1, SSE4.2 and POPCNT (GCC), target("avx512f") also FMA and F16C (Clang), and
+# the AVX-512 DEM walk names BMI1, BMI2 and LZCNT.  (word, bit), with OSXSAVE and AVX for the state.
+_X86_BITS = {"sse3": ("leaf1_ecx", 0), "ssse3": ("leaf1_ecx", 9), "fma": ("leaf1_ecx", 12),
+             "sse4.1": ("leaf1_ecx", 19), "sse4.2": ("leaf1_ecx", 20), "popcnt": ("leaf1_ecx", 23),
+             "osxsave": ("leaf1_ecx", 27), "avx": ("leaf1_ecx", 28), "f16c": ("leaf1_ecx", 29),
+             "bmi1": ("leaf7_ebx", 3), "avx2": ("leaf7_ebx", 5), "bmi2": ("leaf7_ebx", 8),
+             "avx512f": ("leaf7_ebx", 16), "avx512dq": ("leaf7_ebx", 17), "avx512cd": ("leaf7_ebx", 28),
+             "avx512bw": ("leaf7_ebx", 30), "avx512vl": ("leaf7_ebx", 31), "lzcnt": ("ext1_ecx", 5)}
+_AVX2_NEEDS = {"sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "osxsave", "avx", "avx2"}
+
+
+def _x86_isas(drop=(), xcr0=0xE7, max_leaf=13, max_ext_leaf=0x80000008, os_zmm=False):
+    """The x86-64 sets of a CPU with every feature above but `drop`, from mocked CPUID words."""
+    from sdim import _native
+    words = {"leaf1_ecx": 0, "leaf7_ebx": 0, "ext1_ecx": 0}
+    for feature, (word, bit) in _X86_BITS.items():
+        if feature not in drop:
+            words[word] |= 1 << bit
+    return list(_native.x86_isas_from_cpuid(max_leaf, words["leaf1_ecx"], 1 << 26, words["leaf7_ebx"],
+                                            max_ext_leaf, words["ext1_ecx"], xcr0, os_zmm))
+
+
+def test_x86_isas_need_every_feature_their_kernels_are_compiled_for():
+    """
+    The dispatcher picks avx2 or avx512 only for a CPU that has every feature their kernels' target
+    attributes enable: one that hides any of them (a virtual machine can) gets the next set down.
+    """
+    _require_native()
+    assert _x86_isas() == ["sse2", "avx2", "avx512"]
+    for feature in _X86_BITS:
+        assert _x86_isas(drop={feature}) == (["sse2"] if feature in _AVX2_NEEDS else ["sse2", "avx2"]), feature
+    # Without the leaf of LZCNT, or leaf 7, the sets that need them go.
+    assert _x86_isas(max_ext_leaf=0x80000000) == ["sse2", "avx2"]
+    assert _x86_isas(max_leaf=6) == ["sse2"]
+    # The register state the operating system saves: no AVX-512 state unless it reports AVX-512
+    # (macOS turns that state on at first use), and no AVX state.
+    assert _x86_isas(xcr0=0x7) == ["sse2", "avx2"]
+    assert _x86_isas(xcr0=0x7, os_zmm=True) == ["sse2", "avx2", "avx512"]
+    assert _x86_isas(xcr0=0x3) == ["sse2"]
+    assert _x86_isas(xcr0=0x3, os_zmm=True) == ["sse2"]
+    assert list(_backend._native().x86_isas_from_cpuid(0, 0, 0, 0, 0, 0, 0, False)) == []
+
+
 def test_the_extension_module_checks_its_own_arguments():
     _require_native()
     from sdim import _native

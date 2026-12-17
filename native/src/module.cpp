@@ -399,6 +399,16 @@ NB_MODULE(_native, m) {
         return out;
     }, "Every instruction set this build and this CPU support, scalar first.");
 
+    m.def("x86_isas_from_cpuid", [](uint32_t max_leaf, uint32_t leaf1_ecx, uint32_t leaf1_edx, uint32_t leaf7_ebx,
+                                    uint32_t max_ext_leaf, uint32_t ext1_ecx, uint64_t xcr0, bool os_zmm) {
+        const sdim_native::X86Words w{max_leaf, leaf1_ecx, leaf1_edx, leaf7_ebx, max_ext_leaf, ext1_ecx, xcr0, os_zmm};
+        std::vector<std::string> out;
+        for (auto isa : sdim_native::x86_isas(w)) out.emplace_back(sdim_native::isa_name(isa));
+        return out;
+    }, "max_leaf"_a, "leaf1_ecx"_a, "leaf1_edx"_a, "leaf7_ebx"_a, "max_ext_leaf"_a, "ext1_ecx"_a, "xcr0"_a, "os_zmm"_a,
+       "The x86-64 instruction sets that supported_isas() would list (after scalar) for a CPU with these CPUID "
+       "words and XCR0, on any machine. For tests.");
+
     m.def("axpy_mod", [](Int64Vector y, ConstInt64Vector x, int64_t c, int64_t q, const std::string& isa) {
         if (q < 2 || q >= (int64_t{1} << 31)) {
             throw nb::value_error("q must be in 2 .. 2**31 - 1");
