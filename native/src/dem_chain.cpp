@@ -926,13 +926,15 @@ int64_t pack_at(const void* pack, int64_t k) {
 
 // The q = 2 entries of a plan (Plan::codes, gen_*) from `pack`.
 template <typename T>
-bool fill_q2(Plan& P, const T* pack, const int64_t* rec_off, int64_t n_rec) {
+bool fill_q2(Plan& P, const T* pack, int64_t pack_len, const int64_t* rec_off, int64_t n_rec) {
     const int64_t nd = P.nd;
     const int64_t obs_bit = 64 * P.dw;
     const uint32_t junk = static_cast<uint32_t>(64 * (P.dw + P.ow));
     if (64 * P.width >= (int64_t{1} << 27)) return false;
     P.gen_ptr.assign(static_cast<size_t>(n_rec) + 1, 0);
     P.rec_table.assign(static_cast<size_t>(n_rec), -1);
+    P.gen_b.reserve(static_cast<size_t>(pack_len / 2 + 1));
+    P.gen_g.reserve(static_cast<size_t>(pack_len / 2 + 1));
     // The general entries of every record (also those of slotted chains, which the slots copy).
     for (int64_t j = 0; j < n_rec; ++j) {
         const int64_t off = rec_off[j];
@@ -1066,10 +1068,10 @@ std::unique_ptr<ChainWalkPlan> make_plan(int64_t q, int64_t nd, int64_t no, size
     bool ok;
     if (int32_pack) {
         const auto* pk = static_cast<const int32_t*>(pack);
-        ok = q == 2 ? fill_q2(P, pk, rec_off, n_rec) : fill_q(P, pk, rec_off, n_rec);
+        ok = q == 2 ? fill_q2(P, pk, pack_len, rec_off, n_rec) : fill_q(P, pk, rec_off, n_rec);
     } else {
         const auto* pk = static_cast<const int64_t*>(pack);
-        ok = q == 2 ? fill_q2(P, pk, rec_off, n_rec) : fill_q(P, pk, rec_off, n_rec);
+        ok = q == 2 ? fill_q2(P, pk, pack_len, rec_off, n_rec) : fill_q(P, pk, rec_off, n_rec);
     }
     if (!ok) return nullptr;
     return plan;
@@ -1238,89 +1240,174 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
                   const int64_t* order, const void* pack, bool int32_pack, size_t pack_len,
                   const std::function<double(double)>& log_keep, ChainArrays& out) {
     const size_t n = n_live + n_always;
-    std::vector<int64_t> off(n), kind(n), rank(n), pbits(n);
-    std::vector<double> prime(n);
+    // The groups of one (rank, p), which fix the kind: each record's group, found by a hash of the
+    // key, looked up only where the key changes from the record before.
+    struct Group {
+        int64_t kind, rank, pbits, count, chain;
+        double prime;
+        bool exact;
+    };
+    std::vector<Group> groups;
+    std::vector<int32_t> group_of(n);
+    std::vector<int64_t> off(n);
+    // An open-addressing table of the groups by key (size a power of 2, kept at most half full).
+    std::vector<int32_t> table(64, -1);
     std::vector<std::pair<int64_t, double>> factors;  // (rank, keep factor)
+    int64_t last_rank = -1, last_pbits = 0;
+    int32_t last = -1;
     for (size_t i = 0; i < n; ++i) {
         const int64_t o = i < n_live ? info[2 * i] : always_off[i - n_live];
         if (o < 0 || static_cast<size_t>(o) >= pack_len) return false;
         const int64_t head = int32_pack ? static_cast<const int32_t*>(pack)[o] : static_cast<const int64_t*>(pack)[o];
         if (head < 1) return false;  // tables (and empty blocks) are not taken
         const double pe = i < n_live ? std::bit_cast<double>(info[2 * i + 1]) : 1.0;
+        const int64_t pbits = std::bit_cast<int64_t>(pe);
         off[i] = o;
-        rank[i] = head;
-        kind[i] = q == 2 ? (head == 1 ? kLine : head <= 11 ? kBits : kWide) : (head == 1 ? kOne : kMany);
-        pbits[i] = std::bit_cast<int64_t>(pe);
-        double f = -1.0;
-        for (auto& rf : factors)
-            if (rf.first == head) f = rf.second;
-        if (f < 0.0) {
-            f = keep_factor(q, head);
-            factors.emplace_back(head, f);
+        if (head != last_rank || pbits != last_pbits) {
+            const uint64_t hash = (static_cast<uint64_t>(pbits) ^ (static_cast<uint64_t>(head) << 52)) * 0x9E3779B97F4A7C15ULL;
+            size_t mask = table.size() - 1, slot = static_cast<size_t>(hash >> 40) & mask;
+            int32_t g = -1;
+            while (table[slot] >= 0) {
+                const Group& G = groups[static_cast<size_t>(table[slot])];
+                if (G.rank == head && G.pbits == pbits) {
+                    g = table[slot];
+                    break;
+                }
+                slot = (slot + 1) & mask;
+            }
+            if (g < 0) {
+                double f = -1.0;
+                for (auto& rf : factors)
+                    if (rf.first == head) f = rf.second;
+                if (f < 0.0) {
+                    f = keep_factor(q, head);
+                    factors.emplace_back(head, f);
+                }
+                g = static_cast<int32_t>(groups.size());
+                const int64_t kind = q == 2 ? (head == 1 ? kLine : head <= 11 ? kBits : kWide) : (head == 1 ? kOne : kMany);
+                groups.push_back(Group{kind, head, pbits, 0, 0, pe * f, true});
+                table[slot] = g;
+                if (2 * groups.size() > table.size()) {
+                    std::vector<int32_t> grown(2 * table.size(), -1);
+                    mask = grown.size() - 1;
+                    for (size_t x = 0; x < groups.size(); ++x) {
+                        const uint64_t h = (static_cast<uint64_t>(groups[x].pbits)
+                                            ^ (static_cast<uint64_t>(groups[x].rank) << 52)) * 0x9E3779B97F4A7C15ULL;
+                        size_t at = static_cast<size_t>(h >> 40) & mask;
+                        while (grown[at] >= 0) at = (at + 1) & mask;
+                        grown[at] = static_cast<int32_t>(x);
+                    }
+                    table.swap(grown);
+                }
+            }
+            last = g;
+            last_rank = head;
+            last_pbits = pbits;
         }
-        prime[i] = pe * f;
+        group_of[i] = last;
+        ++groups[static_cast<size_t>(last)].count;
     }
-    // Groups of one (kind, rank, p).
-    std::vector<int64_t> by(n);
-    for (size_t i = 0; i < n; ++i) by[i] = static_cast<int64_t>(i);
-    std::stable_sort(by.begin(), by.end(), [&](int64_t a, int64_t b) {
-        if (kind[a] != kind[b]) return kind[a] < kind[b];
-        if (rank[a] != rank[b]) return rank[a] < rank[b];
-        return pbits[a] < pbits[b];
-    });
-    std::vector<uint8_t> exact(n, 1);
-    {
-        std::vector<std::pair<size_t, size_t>> groups;
-        for (size_t s = 0; s < n;) {
-            size_t e = s + 1;
-            while (e < n && kind[by[e]] == kind[by[s]] && rank[by[e]] == rank[by[s]] && pbits[by[e]] == pbits[by[s]]) ++e;
-            groups.emplace_back(s, e);
-            s = e;
+    if (groups.size() > 32)
+        for (Group& g : groups) g.exact = static_cast<double>(g.count) * g.prime >= 1.0 / 64.0;
+    // The chains: one per exact group, and one per (kind, rank, p' >> 49) of the binned groups, in
+    // the order (exact first, kind, rank, key).
+    struct ChainKey {
+        int64_t flag, kind, rank, key;
+        bool operator<(const ChainKey& o) const {
+            if (flag != o.flag) return flag < o.flag;
+            if (kind != o.kind) return kind < o.kind;
+            if (rank != o.rank) return rank < o.rank;
+            return key < o.key;
         }
-        if (groups.size() > 32) {
-            for (auto& g : groups) {
-                const double rate = static_cast<double>(g.second - g.first) * prime[by[g.first]];
-                if (!(rate >= 1.0 / 64.0))
-                    for (size_t k = g.first; k < g.second; ++k) exact[by[k]] = 0;
+        bool operator==(const ChainKey& o) const = default;
+    };
+    std::vector<ChainKey> keys(groups.size());
+    for (size_t g = 0; g < groups.size(); ++g) {
+        const Group& G = groups[g];
+        keys[g] = ChainKey{G.exact ? 0 : 1, G.kind, G.rank,
+                           G.exact ? G.pbits : (std::bit_cast<int64_t>(G.prime) >> 49)};
+    }
+    std::vector<ChainKey> chain_keys(keys);
+    std::sort(chain_keys.begin(), chain_keys.end());
+    chain_keys.erase(std::unique(chain_keys.begin(), chain_keys.end()), chain_keys.end());
+    const size_t n_chains = chain_keys.size();
+    std::vector<int64_t> ch_count(n_chains, 0);
+    std::vector<double> ch_pmax(n_chains, 0.0);
+    std::vector<bool> ch_seen(n_chains, false);
+    for (size_t g = 0; g < groups.size(); ++g) {
+        Group& G = groups[g];
+        G.chain = std::lower_bound(chain_keys.begin(), chain_keys.end(), keys[g]) - chain_keys.begin();
+        const auto c = static_cast<size_t>(G.chain);
+        ch_count[c] += G.count;
+        ch_pmax[c] = ch_seen[c] ? std::max(ch_pmax[c], G.prime) : G.prime;
+        ch_seen[c] = true;
+    }
+    out = ChainArrays();
+    out.ch_first.resize(n_chains);
+    int64_t first = 0;
+    for (size_t c = 0; c < n_chains; ++c) {
+        out.ch_first[c] = first;
+        first += ch_count[c];
+    }
+    out.ch_n = ch_count;
+    out.ch_kind.resize(n_chains);
+    out.ch_rank.resize(n_chains);
+    out.ch_binned.resize(n_chains);
+    out.ch_p = ch_pmax;
+    out.ch_lk.resize(n_chains);
+    for (size_t c = 0; c < n_chains; ++c) {
+        const double pmax = ch_pmax[c];
+        out.ch_kind[c] = chain_keys[c].kind;
+        out.ch_rank[c] = chain_keys[c].rank;
+        out.ch_binned[c] = chain_keys[c].flag;
+        out.ch_lk[c] = pmax > 0.0 && pmax < 1.0 ? log_keep(pmax)
+                                                 : (pmax >= 1.0 ? -std::numeric_limits<double>::infinity() : 0.0);
+    }
+    std::vector<int64_t> thr(groups.size(), static_cast<int64_t>(kFull));
+    for (size_t g = 0; g < groups.size(); ++g)
+        if (!groups[g].exact) thr[g] = threshold_of(groups[g].prime, ch_pmax[static_cast<size_t>(groups[g].chain)]);
+    // The records of each chain by mechanism: the records taken in mechanism order, each put at
+    // the next place of its chain.
+    std::vector<int64_t> by_mech;
+    bool sorted = true;
+    for (size_t i = 1; i < n && sorted; ++i) sorted = order[i - 1] < order[i];
+    if (!sorted) {
+        int64_t lo = 0, hi = -1;
+        for (size_t i = 0; i < n; ++i) {
+            lo = i ? std::min(lo, order[i]) : order[i];
+            hi = i ? std::max(hi, order[i]) : order[i];
+        }
+        if (hi - lo + 1 <= static_cast<int64_t>(4 * n + 64)) {
+            std::vector<int64_t> at(static_cast<size_t>(hi - lo + 1), -1);
+            bool distinct = true;
+            for (size_t i = 0; i < n && distinct; ++i) {
+                int64_t& slot = at[static_cast<size_t>(order[i] - lo)];
+                distinct = slot < 0;
+                slot = static_cast<int64_t>(i);
+            }
+            if (distinct) {
+                by_mech.reserve(n);
+                for (const int64_t i : at)
+                    if (i >= 0) by_mech.push_back(i);
             }
         }
+        if (by_mech.size() != n) {
+            by_mech.resize(n);
+            for (size_t i = 0; i < n; ++i) by_mech[i] = static_cast<int64_t>(i);
+            std::stable_sort(by_mech.begin(), by_mech.end(), [&](int64_t a, int64_t b) { return order[a] < order[b]; });
+        }
     }
-    std::vector<int64_t> key3(n);
-    for (size_t i = 0; i < n; ++i) key3[i] = exact[i] ? pbits[i] : (std::bit_cast<int64_t>(prime[i]) >> 49);
-    std::stable_sort(by.begin(), by.end(), [&](int64_t a, int64_t b) {
-        if (exact[a] != exact[b]) return exact[a] > exact[b];
-        if (kind[a] != kind[b]) return kind[a] < kind[b];
-        if (rank[a] != rank[b]) return rank[a] < rank[b];
-        if (key3[a] != key3[b]) return key3[a] < key3[b];
-        return order[a] < order[b];
-    });
-    out = ChainArrays();
     out.rec_off.resize(n);
     out.rec_mech.resize(n);
-    out.rec_thr.assign(n, static_cast<int64_t>(kFull));
+    out.rec_thr.resize(n);
+    std::vector<int64_t> place(out.ch_first);
     for (size_t k = 0; k < n; ++k) {
-        out.rec_off[k] = off[by[k]];
-        out.rec_mech[k] = order[by[k]];
-    }
-    for (size_t s = 0; s < n;) {
-        const int64_t a = by[s];
-        size_t e = s + 1;
-        while (e < n && exact[by[e]] == exact[a] && kind[by[e]] == kind[a] && rank[by[e]] == rank[a]
-               && key3[by[e]] == key3[a])
-            ++e;
-        double pmax = prime[a];
-        for (size_t k = s; k < e; ++k) pmax = std::max(pmax, prime[by[k]]);
-        out.ch_first.push_back(static_cast<int64_t>(s));
-        out.ch_n.push_back(static_cast<int64_t>(e - s));
-        out.ch_kind.push_back(kind[a]);
-        out.ch_rank.push_back(rank[a]);
-        out.ch_binned.push_back(exact[a] ? 0 : 1);
-        out.ch_p.push_back(pmax);
-        out.ch_lk.push_back(pmax > 0.0 && pmax < 1.0 ? log_keep(pmax)
-                                                      : (pmax >= 1.0 ? -std::numeric_limits<double>::infinity() : 0.0));
-        if (!exact[a])
-            for (size_t k = s; k < e; ++k) out.rec_thr[k] = threshold_of(prime[by[k]], pmax);
-        s = e;
+        const size_t i = sorted ? k : static_cast<size_t>(by_mech[k]);
+        const auto g = static_cast<size_t>(group_of[i]);
+        const auto at = static_cast<size_t>(place[static_cast<size_t>(groups[g].chain)]++);
+        out.rec_off[at] = off[i];
+        out.rec_mech[at] = order[i];
+        out.rec_thr[at] = thr[g];
     }
     return true;
 }
