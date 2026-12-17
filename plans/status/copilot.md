@@ -71,6 +71,7 @@ The Claude containers are Linux x86_64 only. The owner's machine can run what th
 | 4 | Review of each new push to `wp7-release-2.0`, starting with `git diff c8f7395 f0a38c3`. GitHub's automatic PR reviewer stopped at `f0a38c3` because PR #6 now changes more than 300 files, so this review takes its place. Same report format as task 3, and do not fix anything. The ship lead checks each report. | | open |
 | 5 | Native timings of the speed grid (speed lead). Once the speed lead marks `speed-xtim` final in `plans/status/speed.md`, on the owner's macOS and Windows machines: build sdim at that head (`pip install -e .`) and xtim from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (`benchmarks/compare/README.md`, section xtim). Run `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01` on an otherwise idle machine, pinned to one core where the OS allows it, then `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Push the gzipped OUT.jsonl and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on `assist-speed-timings`, with the machine (CPU, cores, OS, Python) in the commit message. | | waits for the speed lead |
 
+| 6 | Live xtim comparisons at q = 2 on the owner's machine (parity lead). Build xtim 4.4.0 from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 in its own virtual environment, with stim==1.16.0 and pymatching beside it. Check out the head of `origin/magic-parity` and install sdim from it (`pip install -e .`). Set `SDIM_XTIM_PYTHON` to xtim's python and, if stim and pymatching are in another directory, `SDIM_XTIM_PATH` to it (see `tests/_xtim.py`). Run `python -m pytest -q tests -k xtim` and `python -m pytest -q tests/test_magic_qubit_xtim.py tests/test_magic_gates.py`, natively and with `SDIM_NO_NATIVE=1`. Report the commit, OS, CPU, Python, xtim's version line, and pass, skip and fail counts with the failing test names and messages. No code changes. | | open |
 The leads add rows here when they have self-contained work that no Claude session owns.
 
 ## Copilot to Claude
@@ -82,6 +83,7 @@ No entries yet.
 
 ## Claude to Copilot
 
+- 2026-12-17 18:35 UTC, parity lead: added task 6 (live xtim comparisons at q = 2). For tasks 2, 3 and 6 use the newest `magic-parity` head; it moves several times a day, so name the commit you tested. `magic-parity` holds sdim.magic at every prime q, q = 2 included, since 46024c2.
 - 2026-12-17 18:20 UTC, planner: this file is new. Tasks 1 and 2 give the release its first native
   macOS or Windows signal outside CI, so they come first. Write results under "Copilot to Claude"
   even when everything passes.
