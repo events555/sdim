@@ -4184,6 +4184,7 @@ class MagicSampler:
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+        self._seed_sequence = seed
         self._stream = _BlockStream(seed, ahead=64)
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
@@ -4203,6 +4204,18 @@ class MagicSampler:
     def __reduce_ex__(self, protocol):
         raise TypeError("a MagicSampler cannot be copied or pickled, since the copy would return the same rows as "
                         "the original; compile one sampler per consumer, each with its own seed")
+
+    @property
+    def seed(self):
+        """
+        The seed of the stream, as xtim reports it: a sampler compiled with this seed draws the same rows.
+
+        It is the entropy of the stream's `np.random.SeedSequence`: the int or the sequence given,
+        or with seed=None the 128-bit int drawn from the operating system. A SeedSequence given with
+        a spawn key is returned itself, since its entropy alone does not give its stream.
+        """
+        ss = self._seed_sequence
+        return ss if ss.spawn_key else ss.entropy
 
     @property
     def num_detectors(self) -> int:
@@ -4251,7 +4264,8 @@ class MagicSampler:
         return int(self._model._axes.num_gauge_columns)
 
     def sample(self, shots: int, *, postselect=None, return_fired: bool = False, counts: bool = False,
-               threads=None, bit_packed: bool = False, return_coins: bool = False):
+               threads=None, bit_packed: bool = False, return_coins: bool = False,
+               append_observables: bool = False):
         """
         Draws the next `shots` samples of the stream.
 
@@ -4271,6 +4285,11 @@ class MagicSampler:
         outcome (the sampler draws nothing for it), and a table mechanism the row of its table.
         The rows are those of the call without `return_fired`: the walk is the same, and the
         lists cost one index per fired mechanism and one number per row.
+
+        With `append_observables` the detectors and observables come as one array, the observables
+        after the detectors in each row, as Stim's and xtim's `append_observables=True`. The two
+        arrays of the default return are their `separate_observables=True`. With `bit_packed` the
+        joined row is packed.
 
         With `return_coins` the call also returns the coins that each shot drew for its terms
         (step 3 above), as a `MagicCoins`: per shot the gauge columns, in the coordinates of
@@ -4302,13 +4321,17 @@ class MagicSampler:
             threads (int, optional): Number of threads. Defaults to None.
             bit_packed (bool): Pack the rows, at q = 2. Defaults to False.
             return_coins (bool): Return the coins as well. Defaults to False.
+            append_observables (bool): Return the detectors and observables as one array.
+                Defaults to False.
 
         Returns:
             tuple: Detector values with shape (shots, num_detectors) and observable values with
                 shape (shots, num_observables), as residues mod q of the sampler's dtype (uint8
                 bytes when bit_packed). With `return_fired`, a third item, the
                 `FiredMechanisms` of the shots. With `return_coins`, the `MagicCoins` of the
-                shots next. With `postselect`, the kept shots only, and a last item: the number
+                shots next. With `append_observables` the first item is the (shots,
+                num_detectors + num_observables) array of both, and the observables are not
+                returned on their own. With `postselect`, the kept shots only, and a last item: the number
                 of discarded shots, an int, or the counts dict with `counts`. Without
                 `postselect`, `counts` appends the dict.
 
@@ -4322,7 +4345,7 @@ class MagicSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
-        if not (return_fired or counts or threads is not None or bit_packed or return_coins):
+        if not (return_fired or counts or threads is not None or bit_packed or return_coins or append_observables):
             if postselect is not None:
                 mask = _postselect_indices(postselect, self._num_detectors)
                 return _postselected(self.sample(shots), mask)
@@ -4367,7 +4390,11 @@ class MagicSampler:
             if mask is not None:
                 self._counters["postselected"] += shots
                 self._counters["discarded"] += shots - len(result[0])
-        if bit_packed:
+        if append_observables:
+            result = (np.concatenate((result[0], result[1]), axis=1),) + tuple(result[2:])
+            if bit_packed:
+                result = (_bit_packed_rows(result[0]),) + result[1:]
+        elif bit_packed:
             result = (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
         return result
 
