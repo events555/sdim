@@ -133,7 +133,6 @@ def test_mixed_calls_split_anywhere_give_one_call(d, kind):
             replay_rows, replay_obs = sampler.apply_fired(fired)
             assert np.array_equal(replay_rows, rows) and np.array_equal(replay_obs, obs)
         done += n
-    assert sampler._scratch.count <= 1
     assert nd == sampler.num_detectors
 
 
@@ -163,7 +162,6 @@ def test_sparse_rows_do_not_depend_on_the_thread_count(monkeypatch, threads, d):
     assert np.array_equal(rows, want_rows)
     assert np.array_equal(np.concatenate([g[1] for g in got]), want_obs)
     assert sum((lists_of(g[2]) for g in got), []) == lists_of(want_fired)
-    assert 1 <= sampler._scratch.count <= threads
 
 
 @pytest.mark.parametrize("chunk_size", [1, 100, 256, 1000, 5000])

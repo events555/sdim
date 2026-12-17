@@ -5269,7 +5269,7 @@ class Program:
             IndexError: If a gate acts on a qudit outside the program.
         """
         from .dem import DetectorErrorModel
-        from .dem_fast import FastWalk
+        from .dem_chain import ChainWalk
         num_qudits, dimension = size
         circuits = self.circuits
         if len(circuits) == 1 and (circuits[0].num_qudits, circuits[0].dimension) == (num_qudits, dimension):
@@ -5280,7 +5280,7 @@ class Program:
             circuit.operations = [instruction for c in circuits for instruction in c.operations]
         try:
             dem = DetectorErrorModel.from_circuit(circuit)
-            arrays = FastWalk(dem)
+            arrays = ChainWalk.of_model(dem)
         except (ValueError, IndexError) as error:
             kind = IndexError if isinstance(error, IndexError) else ValueError
             raise kind(f'method="dem" cannot sample this program: {error}') from error

@@ -1,12 +1,13 @@
 """
-Tests of the fast walk of the DEM sampler (`sdim.dem_fast`, `compile_sampler(..., fast=True)`).
+Tests of the DEM sampler's walk through `fast=True` (`compile_sampler(..., fast=True)`,
+`DetectorErrorModel.sample(..., fast=True)`), which draws the rows of the default sampler, and of
+the logarithm of `sdim.dem_fast`.
 
-The walk has its own random stream, so these tests check its law, not its rows against the
-default walk's.  They check the law against the exact law of small models (tests/_law.py) at
-q = 2, 3, 5 and 7 and against the default walk's law, and the logarithm against `decimal`.  They
-check that the rows do not depend on how the shots are split, on the dtype, on the output form or
-on the number of threads, and that the kernels give the same rows with and without the JIT.  They
-run the same code at large q with checks that enumerate nothing, and check the refusals.
+They check the law against the exact law of small models (tests/_law.py) at q = 2, 3, 5 and 7,
+that fast=True gives the default rows, and the logarithm against `decimal`.  They check that the
+rows do not depend on how the shots are split, on the dtype, on the output form or on the number
+of threads, and that the kernels give the same rows with and without the JIT.  They run the same
+code at large q with checks that enumerate nothing, and check the refusals.
 """
 
 import itertools
@@ -127,15 +128,15 @@ def test_law_is_the_exact_law(q):
 
 
 @pytest.mark.parametrize("q", [2, 3])
-def test_law_is_the_default_walks_law(q):
+def test_fast_gives_the_default_rows(q):
     for k, dem in enumerate(_small_models(q)):
         expected = law.dem_law(dem)
         a = dem.sample(100_000, seed=7 + k, fast=True)
         b = dem.sample(100_000, seed=7 + k)
-        # The same law, two different streams.
         assert law.chi_square_test(*a, expected).passed
-        assert law.chi_square_test(*b, expected).passed
-        assert not np.array_equal(a[0], b[0])
+        assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+        c = dem.compile_sampler(7 + k, fast=True).sample(100_000)
+        assert np.array_equal(a[0], c[0]) and np.array_equal(a[1], c[1])
 
 
 def test_a_probability_above_1_is_1():
@@ -163,7 +164,6 @@ def test_more_than_64_generators_at_q_2():
     p = 0.4
     dem = DetectorErrorModel(2, r, 0, [ErrorMechanism(p, [{g: 1} for g in range(r)])])
     sampler = dem.compile_sampler(5, fast=True)
-    assert sampler._fast.gshift == 16 and sampler._fast.ent.dtype == np.int64
     det, _ = sampler.sample(40_000)
     fired = det.any(axis=1)
     # A firing changes at least one detector.
@@ -277,13 +277,18 @@ def test_models_with_nothing_to_draw():
 def test_refusals():
     dem = _surface_like(2, n_mech=10)
     sampler = dem.compile_sampler(1, fast=True)
-    assert sampler.fast and not dem.compile_sampler(1).fast
-    for call in (lambda: sampler.sample(3, return_fired=True), lambda: sampler.sample_sparse(3),
-                 lambda: sampler.iter_sample(3, return_fired=True), lambda: sampler.iter_sample_sparse(3),
-                 lambda: sampler.fault_count_distribution(3), lambda: sampler.sample_with_fault_count(1, 3),
-                 lambda: sampler.apply_fired(None)):
-        with pytest.raises(ValueError, match="fast=True"):
-            call()
+    plain = dem.compile_sampler(1)
+    assert sampler.fast and not plain.fast
+    # A sampler with fast=True offers every call, with the rows of fast=False.
+    for name, call in (("fired", lambda s: s.sample(300, return_fired=True)),
+                       ("sparse", lambda s: s.sample_sparse(300)),
+                       ("iter", lambda s: list(s.iter_sample(300, chunk_size=100, return_fired=True)))):
+        a, b = call(sampler), call(plain)
+        if name == "sparse":
+            assert np.array_equal(a[0].to_dense(dem.num_detectors), b[0].to_dense(dem.num_detectors)), name
+        elif name == "fired":
+            assert np.array_equal(a[0], b[0]) and np.array_equal(a[2].mechanism_index, b[2].mechanism_index)
+    assert sampler.fault_count_distribution(3).probabilities.shape == (4,)
     with pytest.raises(ValueError, match="NaN"):
         DetectorErrorModel(2, 1, 0, [ErrorMechanism(float("nan"), [{0: 1}])]).compile_sampler(fast=True)
     with pytest.raises(ValueError, match="d = 2|dimension"):

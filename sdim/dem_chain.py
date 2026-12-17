@@ -580,7 +580,7 @@ def _walk_bits(c_lo, c_hi, states, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk
     dmaxs = np.empty(n_chains, dtype=np.float64)
     for k in range(n_chains):
         totals[k] = np.float64(ch_n[k] * BLOCK)
-        invs[k] = 1.0 / ch_lk[k]
+        invs[k] = 1.0 / ch_lk[k] if ch_lk[k] != 0.0 else 0.0
         dmaxs[k] = (totals[k] - invs[k]) * _MARGIN
     for c in range(c_lo, c_hi):
         _start_block(states[c], lanes, aux)
@@ -619,28 +619,28 @@ def _walk_bits(c_lo, c_hi, states, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk
 
 
 @_kernel
-def _q2_counts(pack, rec_off, tab_info, counts):
-    """The entries with coefficient 1 of each record's block (`q2_entries`), into counts[j + 1]."""
-    for j in range(rec_off.shape[0]):
+def _q2_arrays(pack, rec_off, tab_info, nd, obs_bit):
+    """The arrays of `q2_entries` (with the bits and generators apart), in two passes over the records' blocks."""
+    n = rec_off.shape[0]
+    ent_ptr = np.zeros(n + 1, dtype=np.int64)
+    for j in range(n):
         off = rec_off[j]
         head = pack[off]
         ng = head if head >= 0 else tab_info[-head - 1, 3]
         p = off + 1
-        n = 0
+        c = 0
         for g in range(ng):
             size = pack[p]
             p += 1
             for e in range(size):
                 if pack[p + 1] & 1:
-                    n += 1
+                    c += 1
                 p += 2
-        counts[j + 1] = n
-
-
-@_kernel
-def _q2_fill(pack, rec_off, tab_info, nd, obs_bit, ent_ptr, ent_bit, ent_gen, rec_table):
-    """The entries of `q2_entries`, laid out by ent_ptr."""
-    for j in range(rec_off.shape[0]):
+        ent_ptr[j + 1] = ent_ptr[j] + c
+    ent_bit = np.empty(ent_ptr[n], dtype=np.int64)
+    ent_gen = np.empty(ent_ptr[n], dtype=np.int64)
+    rec_table = np.empty(n, dtype=np.int64)
+    for j in range(n):
         off = rec_off[j]
         head = pack[off]
         rec_table[j] = -head - 1 if head < 0 else -1
@@ -657,6 +657,7 @@ def _q2_fill(pack, rec_off, tab_info, nd, obs_bit, ent_ptr, ent_bit, ent_gen, re
                     ent_gen[k] = g
                     k += 1
                 p += 2
+    return ent_ptr, ent_bit, ent_gen, rec_table
 
 
 def q2_entries(pack, rec_off, tab_info, nd: int) -> tuple:
@@ -666,15 +667,7 @@ def q2_entries(pack, rec_off, tab_info, nd: int) -> tuple:
     from bit 8 * ceil(nd / 8)) plus g % 64 for its generator g, and g // 64, and the table of each
     record (-1 for none).
     """
-    n = len(rec_off)
-    ent_ptr = np.zeros(n + 1, dtype=np.int64)
-    _q2_counts(pack, rec_off, tab_info, ent_ptr)
-    np.cumsum(ent_ptr, out=ent_ptr)
-    total = int(ent_ptr[-1])
-    ent_bit = np.empty(total, dtype=np.int64)
-    ent_gen = np.empty(total, dtype=np.int64)
-    rec_table = np.empty(n, dtype=np.int64)
-    _q2_fill(pack, rec_off, tab_info, nd, 8 * ((nd + 7) >> 3), ent_ptr, ent_bit, ent_gen, rec_table)
+    ent_ptr, ent_bit, ent_gen, rec_table = _q2_arrays(pack, rec_off, tab_info, nd, 8 * ((nd + 7) >> 3))
     code = ((ent_bit << 6) | (ent_gen & 63)).astype(np.uint64)
     return ent_ptr, code, ent_gen >> 6, rec_table
 
@@ -806,27 +799,28 @@ def _add_gens(rec_gen, gen_ent, ent_tgt, ent_val, j, coef, qu, nprime, flat, row
 
 
 @_kernel
-def _qn_counts(pack, rec_off, tab_info, rec_gen, gen_count):
-    """The generators of each record (`qn_entries`) into rec_gen[j + 1], and the entries of each, in order."""
-    k = 0
-    for j in range(rec_off.shape[0]):
+def _qn_arrays(pack, rec_off, tab_info):
+    """The arrays of `qn_entries`, in two passes over the records' blocks."""
+    n = rec_off.shape[0]
+    rec_gen = np.zeros(n + 1, dtype=np.int64)
+    n_ent = 0
+    for j in range(n):
         off = rec_off[j]
         head = pack[off]
         ng = head if head >= 0 else tab_info[-head - 1, 3]
-        rec_gen[j + 1] = ng
+        rec_gen[j + 1] = rec_gen[j] + ng
         p = off + 1
         for g in range(ng):
             size = pack[p]
-            gen_count[k + 1] = size
-            k += 1
+            n_ent += size
             p += 1 + 2 * size
-
-
-@_kernel
-def _qn_fill(pack, rec_off, tab_info, gen_ent, ent_tgt, ent_val, rec_table):
-    """The entries of `qn_entries`."""
+    gen_ent = np.zeros(rec_gen[n] + 1, dtype=np.int64)
+    ent_tgt = np.empty(n_ent, dtype=np.int64)
+    ent_val = np.empty(n_ent, dtype=np.uint64)
+    rec_table = np.empty(n, dtype=np.int64)
     k = 0
-    for j in range(rec_off.shape[0]):
+    e = 0
+    for j in range(n):
         off = rec_off[j]
         head = pack[off]
         rec_table[j] = -head - 1 if head < 0 else -1
@@ -835,12 +829,14 @@ def _qn_fill(pack, rec_off, tab_info, gen_ent, ent_tgt, ent_val, rec_table):
         for g in range(ng):
             size = pack[p]
             p += 1
-            e = gen_ent[k]
             for i in range(size):
-                ent_tgt[e + i] = pack[p]
-                ent_val[e + i] = np.uint64(pack[p + 1])
+                ent_tgt[e] = pack[p]
+                ent_val[e] = np.uint64(pack[p + 1])
+                e += 1
                 p += 2
             k += 1
+            gen_ent[k] = e
+    return rec_gen, gen_ent, ent_tgt, ent_val, rec_table
 
 
 def qn_entries(pack, rec_off, tab_info) -> tuple:
@@ -850,20 +846,7 @@ def qn_entries(pack, rec_off, tab_info) -> tuple:
     gen_ent[g + 1] - 1, each a target (a column: detectors, then observables) and its value as in
     `pack`, and rec_table[j] is the table of record j, or -1.
     """
-    n = len(rec_off)
-    rec_gen = np.zeros(n + 1, dtype=np.int64)
-    head = pack[rec_off].astype(np.int64) if n else np.zeros(0, np.int64)
-    n_gen_total = int(np.where(head >= 0, head, tab_info[np.maximum(-head - 1, 0), 3] if len(tab_info) else 0).sum())
-    gen_count = np.zeros(n_gen_total + 1, dtype=np.int64)
-    _qn_counts(pack, rec_off, tab_info, rec_gen, gen_count)
-    np.cumsum(rec_gen, out=rec_gen)
-    gen_ent = np.cumsum(gen_count)
-    total = int(gen_ent[-1])
-    ent_tgt = np.empty(total, dtype=np.int64)
-    ent_val = np.empty(total, dtype=np.uint64)
-    rec_table = np.empty(n, dtype=np.int64)
-    _qn_fill(pack, rec_off, tab_info, gen_ent, ent_tgt, ent_val, rec_table)
-    return rec_gen, gen_ent, ent_tgt, ent_val, rec_table
+    return _qn_arrays(pack, rec_off, tab_info)
 
 
 @_kernel(inline="always")
@@ -874,8 +857,8 @@ def _listed(ev_c, rec_gen, ev_j, e):
     return 1 if n > ng else n
 
 
-def _make_walk_residues(record: bool):
-    """The residue walk (any q), and with `record` the walk that also lists every firing."""
+def _make_walk_residues(name: str, record: bool):
+    """The residue walk (any q), and with `record` the walk that also lists every firing, named `name`."""
 
     def walk(c_lo, c_hi, states, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk, ch_binned, rec_off, rec_thr,
              rec_gen, gen_ent, ent_tgt, ent_val, rec_table, tab_info, tab_keep, tab_alias, tab_coef, q, nprime, nd,
@@ -903,7 +886,7 @@ def _make_walk_residues(record: bool):
         dmaxs = np.empty(n_chains, dtype=np.float64)
         for k in range(n_chains):
             totals[k] = np.float64(ch_n[k] * BLOCK)
-            invs[k] = 1.0 / ch_lk[k]
+            invs[k] = 1.0 / ch_lk[k] if ch_lk[k] != 0.0 else 0.0
             dmaxs[k] = (totals[k] - invs[k]) * _MARGIN
         # The lists: per block the events (record, shot, position in the chain, first coefficient),
         # then per task the shots' counts, mechanisms and coefficients.
@@ -1076,11 +1059,12 @@ def _make_walk_residues(record: bool):
                 _copy_residues(buf, out_det, out_obs, row0, n_rows, nd)
         return counts, out_m[:n_out], out_c[:n_outc]
 
+    walk.__name__ = walk.__qualname__ = name
     return walk
 
 
-_walk_residues = _kernel(nogil=True)(_make_walk_residues(False))
-_walk_fired = _kernel(nogil=True)(_make_walk_residues(True))
+_walk_residues = _kernel(nogil=True)(_make_walk_residues("_walk_residues", False))
+_walk_fired = _kernel(nogil=True)(_make_walk_residues("_walk_fired", True))
 
 
 _native_module = None
@@ -1115,28 +1099,88 @@ class ChainWalk:
         num_detectors, num_observables (int): Of the model.
     """
 
-    def __init__(self, arrays, mech, num_detectors: int, num_observables: int):
-        from .dem import _cached_log_keep
-        self.cost, args = arrays
-        (_, _, _, info, _, always_off, pack, d, _, nprime, tab_info, tab_keep, tab_alias, tab_coef) = args
-        self.q = int(d)
-        self.nprime = np.uint64(nprime)
-        self.pack = pack
-        self.tables = (tab_info, tab_keep, tab_alias, tab_coef)
+    @classmethod
+    def of_model(cls, dem):
+        """
+        The walk of a model (an `EmptyWalk` for one without mechanisms), packed by
+        `sdim.dem._sampler_arrays`.
+
+        Raises:
+            ValueError: As `DetectorErrorModel.sample`.
+        """
+        from .dem import _MAX_SAMPLE_DIMENSION, _sampler_arrays
+        nd, no = int(dem.num_detectors), int(dem.num_observables)
+        if not dem.mechanisms:
+            return EmptyWalk(nd, no)
+        q = int(dem.dimension)
+        if not 1 <= q <= _MAX_SAMPLE_DIMENSION:
+            raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {q}")
+        flat = []
+        arrays = _sampler_arrays(dem, flat)
+        info_mech, always_mech, num_coefficients = flat[1]
+        return cls(arrays, np.concatenate((info_mech, always_mech)), nd, no, num_coefficients)
+
+    def __init__(self, arrays, mech, num_detectors: int, num_observables: int, num_coefficients=None):
+        self.num_coefficients = num_coefficients
         self.num_detectors = int(num_detectors)
         self.num_observables = int(num_observables)
-        self.plan = ChainPlan(self.q, mech, info, always_off, pack, tab_info, _cached_log_keep)
-        p = self.plan
-        self.chain_args = (p.ch_first, p.ch_n, p.ch_kind, p.ch_rank, p.ch_p, p.ch_lk, p.ch_binned, p.rec_off,
-                           p.rec_thr)
-        self.work_dtype = (np.uint8 if self.q <= 1 << 8 else np.uint16 if self.q <= 1 << 16 else np.uint32)
+        self.cost = arrays[0]
+        self.q = int(arrays[1][7])
+        self._source = lambda: (arrays, mech)
+        self._unpacked = None
         self._q2 = None
         self._qn = None
         native = _native()
-        self.native_plan = None if native is None else native.chain_walk_plan(
-            self.q, self.num_detectors, self.num_observables, p.ch_first, p.ch_n, p.ch_kind, p.ch_rank, p.ch_p,
-            p.ch_lk, p.ch_binned, p.rec_off, p.rec_thr, pack, tab_info, tab_keep, tab_alias, tab_coef,
-            int(self.nprime))
+        self.native_plan = None
+        if native is not None:
+            p = self.plan
+            tab_info, tab_keep, tab_alias, tab_coef = self.tables
+            self.native_plan = native.chain_walk_plan(
+                self.q, self.num_detectors, self.num_observables, p.ch_first, p.ch_n, p.ch_kind, p.ch_rank, p.ch_p,
+                p.ch_lk, p.ch_binned, p.rec_off, p.rec_thr, self.pack, tab_info, tab_keep, tab_alias, tab_coef,
+                int(self.nprime))
+
+    @classmethod
+    def from_core(cls, core, q: int, num_detectors: int, num_observables: int, num_coefficients, source):
+        """
+        The walk of a sampler whose model sdim._native's DemSamplerCore packed: its ChainWalkPlan
+        draws the rows, and the Python arrays are made from source() = (arrays, mech) only when a
+        numba kernel needs them (the fired lists, or a plan the native walk refused).
+        """
+        self = object.__new__(cls)
+        self.num_coefficients = num_coefficients
+        self.num_detectors = int(num_detectors)
+        self.num_observables = int(num_observables)
+        self.cost = core.cost
+        self._source = source
+        self._unpacked = None
+        self._q2 = None
+        self._qn = None
+        self.q = int(q)
+        self.native_plan = core.chain() if _native() is not None else None
+        return self
+
+    def _unpack(self):
+        """The Python side of the walk: (plan, pack, tables, nprime, chain_args, work_dtype), made once."""
+        made = self._unpacked
+        if made is None:
+            from .dem import _cached_log_keep
+            arrays, mech = self._source()
+            (_, _, _, info, _, always_off, pack, d, _, nprime, tab_info, tab_keep, tab_alias, tab_coef) = arrays[1]
+            plan = ChainPlan(self.q, mech, info, always_off, pack, tab_info, _cached_log_keep)
+            chain_args = (plan.ch_first, plan.ch_n, plan.ch_kind, plan.ch_rank, plan.ch_p, plan.ch_lk, plan.ch_binned,
+                          plan.rec_off, plan.rec_thr)
+            work_dtype = np.uint8 if self.q <= 1 << 8 else np.uint16 if self.q <= 1 << 16 else np.uint32
+            made = (plan, pack, (tab_info, tab_keep, tab_alias, tab_coef), np.uint64(nprime), chain_args, work_dtype)
+            self._unpacked = made
+        return made
+
+    plan = property(lambda self: self._unpack()[0], doc="The `ChainPlan` of the model.")
+    pack = property(lambda self: self._unpack()[1], doc="The `pack` of sdim.dem._sampler_arrays.")
+    tables = property(lambda self: self._unpack()[2], doc="(tab_info, tab_keep, tab_alias, tab_coef).")
+    nprime = property(lambda self: self._unpack()[3], doc="-q**-1 mod 2**32 for odd q, else 0.")
+    chain_args = property(lambda self: self._unpack()[4], doc="The plan's arrays the kernels take.")
+    work_dtype = property(lambda self: self._unpack()[5], doc="The dtype of the residue buffer.")
 
     @property
     def q2(self):
@@ -1173,7 +1217,6 @@ class ChainWalk:
             return first + n_blocks
         states = stream.states(first, n_blocks)
         nd, no = self.num_detectors, self.num_observables
-        tab_info, tab_keep, tab_alias, tab_coef = self.tables
         plan = self.native_plan
         if plan is not None:
             from . import _backend
@@ -1193,6 +1236,7 @@ class ChainWalk:
                     _run_tasks(task, n_tasks, n_threads)
                     if all(done):
                         return first + n_blocks
+        tab_info, tab_keep, tab_alias, tab_coef = self.tables
         if self.q == 2:
             little = sys.byteorder == "little"
             if bit_packed:
@@ -1216,8 +1260,12 @@ class ChainWalk:
         _run_tasks(task, n_tasks, n_threads)
         return first + n_blocks
 
-    def draw_fired(self, stream, first: int, det, obs, num_coefficients) -> tuple:
+    def draw_fired(self, stream, first: int, det, obs, num_coefficients=None) -> tuple:
         """`draw` of dense rows that also lists every firing: (block after the last, FiredMechanisms)."""
+        if num_coefficients is None:
+            num_coefficients = self.num_coefficients
+            if callable(num_coefficients):
+                num_coefficients = num_coefficients()
         from .dem import _cached_log_keep, _fired_from_counts, _fired_in_index_order, _run_tasks
         shots = det.shape[0]
         n_blocks, n_threads, n_tasks, bounds = self._tasks(shots)
@@ -1241,6 +1289,21 @@ class ChainWalk:
         if n_tasks > 1:
             parts = [tuple(np.concatenate(column) for column in zip(*parts))]
         return first + n_blocks, _fired_from_counts(*parts[0], num_coefficients)
+
+
+class EmptyWalk:
+    """The walk of a model without mechanisms: every row is 0."""
+
+    cost = 0.0
+
+    def __init__(self, num_detectors: int, num_observables: int):
+        self.num_detectors = num_detectors
+        self.num_observables = num_observables
+
+    def draw(self, stream, first: int, det, obs, bit_packed: bool) -> int:
+        det[...] = 0
+        obs[...] = 0
+        return first + -(-det.shape[0] // BLOCK)
 
 
 _NO_I64 = np.zeros(0, dtype=np.int64)

@@ -26,13 +26,17 @@ from sdim.tableau.tableau_optimized import JIT_ENABLED
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _SDIM_DIR = os.path.dirname(os.path.abspath(sdim.__file__))
 
-# The constructed example of the bug: with this p and seed the first u of the DEM sampler's walk has
-# fl(ln u) / fl(ln(1 - p)) = 2 exactly.  glibc's default log gives the correctly rounded ln(u)
-# (first firing in row 2); its non-FMA variant and NumPy's SIMD log are one unit lower in
-# magnitude, which gave 1.9999999999999996 and a first firing in row 1.
+# The constructed example of the bug: fl(ln _U) / fl(ln(1 - _P)) = 2 exactly.  glibc's default log
+# gives the correctly rounded ln(u) (a skip of 2); its non-FMA variant and NumPy's SIMD log are one
+# unit lower in magnitude, which gave 1.9999999999999996 and a skip of 1.
 _P = 0.12948431274539846
-_SEED = 19100
 _U = float.fromhex("0x1.83fe0ac176d1cp-1")
+# The DEM sampler's example: at q = 2 a mechanism of one generator fires with p' = p / 2, and the
+# first draw of the skip stream of seed 1 (sdim.dem_chain) gives u = _EXAMPLE_U, for which
+# fl(ln u) / fl(ln(1 - p')) = 2 exactly, so the first row that the mechanism flips is row 2.
+_EXAMPLE_P = 0.7040265276115554
+_EXAMPLE_U = float.fromhex("0x1.adf6ced8c28d9p-2")
+_SEED = 1
 
 # (u, p, skip), skip = floor(fl(ln u) / fl(ln(1 - p))) with both logarithms correctly rounded.
 _GOLDEN = [
@@ -52,6 +56,7 @@ _GOLDEN = [
     (1.0, 0.3, 0.0),
     (0.9, 0.1, 0.0),
     (0.3, 0.01, 119.0),
+    (_EXAMPLE_U, _EXAMPLE_P / 2, 2.0),
 ]
 
 
@@ -155,19 +160,19 @@ def test_skips_past_the_limit_only_need_to_be_past_it():
 
 
 def _single_mechanism_rows(p, seed, shots=16):
-    sampler = DetectorErrorModel(3, 1, 0, [ErrorMechanism(p, [{0: 1}])]).compile_sampler(seed=seed)
-    _, _, fired = sampler.sample(shots, return_fired=True)
-    return np.diff(fired.offsets)
+    sampler = DetectorErrorModel(2, 1, 0, [ErrorMechanism(p, [{0: 1}])]).compile_sampler(seed=seed)
+    det, _ = sampler.sample(shots)
+    return det[:, 0]
 
 
 def test_constructed_example_fires_first_in_row_2():
-    assert np.flatnonzero(_single_mechanism_rows(_P, _SEED))[0] == 2
+    assert np.flatnonzero(_single_mechanism_rows(_EXAMPLE_P, _SEED))[0] == 2
 
 
 def _seeded_draws():
     """Seeded output of every sampler with geometric skips, and the golden skips, for the subprocess test."""
     out = {"golden": _golden_skips().tolist()}
-    out["example_first_row"] = int(np.flatnonzero(_single_mechanism_rows(_P, _SEED))[0])
+    out["example_first_row"] = int(np.flatnonzero(_single_mechanism_rows(_EXAMPLE_P, _SEED))[0])
     mechanisms = [ErrorMechanism(p, [{i % 5: 1 + i % 2}]) for i, p in
                   enumerate([_P, 0.01, 0.3, 1e-4, 0.9, 1.0, 0.5, 2e-3, 2e-3 * (1 + 2.0 ** -40)])]
     dem = DetectorErrorModel(3, 5, 0, mechanisms)

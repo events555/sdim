@@ -676,9 +676,16 @@ def test_large_dimension_dem_sample_has_the_class_frequencies(q):
     for key, p in stored.items():
         expected[sum(1 << j for j in range(4) if key[j] == STAR)] = p
     assert (counts[expected == 0] == 0).all()
-    used = expected > 0
+    # The chi-square takes the cells expected 5 times or more. The others (supports that need a sum
+    # of uniform draws to vanish, about 1/q of the time) are pooled, and their count is checked
+    # against the Poisson tail of their total.
+    used = shots * expected >= 5
     statistic = float(((counts[used] - shots * expected[used]) ** 2 / (shots * expected[used])).sum())
     assert law.chi_square_survival(statistic, int(used.sum()) - 1) > 1e-6, counts
+    rare = shots * float(expected[~used & (expected > 0)].sum())
+    seen = int(counts[~used].sum())
+    below = math.fsum(math.exp(-rare) * rare ** i / math.factorial(i) for i in range(seen))
+    assert 1.0 - below > 1e-6, (seen, rare)
     starred = detectors[detectors != 0].astype(np.int64)
     bins = np.bincount((starred - 1) * 10 // (q - 1), minlength=10)
     statistic = float(((bins - starred.size / 10) ** 2 / (starred.size / 10)).sum())

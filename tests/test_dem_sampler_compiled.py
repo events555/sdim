@@ -59,13 +59,13 @@ def _reference_models():
 _SHOTS = (1, 255, 256, 257, 1000, 3000)
 _SEEDS = (0, 1, 2 ** 64 + 3)
 _DIGESTS = {
-    "readme": "6a8233ed1ed6c3d3",
-    "d2": "548f18f2d33b5469",
-    "d3": "976dc13ec543637b",
-    "d4": "00571fb05437b9b2",
-    "d5_many_bins": "bcac8101de81725d",
-    "d7": "150364e655692773",
-    "d2147483647": "41254b468e00dc40",
+    "readme": "b7608ef402d79019",
+    "d2": "c14cc00158d2dc84",
+    "d3": "381d60e17d20b8b3",
+    "d4": "ee251e60ed723bab",
+    "d5_many_bins": "1612bcdbe3f5cf58",
+    "d7": "34f0637a76ea3f64",
+    "d2147483647": "5b751a87d8e946e2",
 }
 
 
@@ -163,8 +163,8 @@ def _walk_models():
 
 
 def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
-    from sdim import _backend
-    native = dem_module._native_walk()
+    from sdim import _backend, dem_chain
+    native = dem_chain._native()
     if native is None:
         pytest.skip("no native extension")
     calls = [0]
@@ -173,8 +173,8 @@ def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
         def __getattr__(self, name):
             return getattr(native, name)
 
-        def dem_walk(self, *args):
-            took = native.dem_walk(*args)
+        def chain_walk(self, *args):
+            took = native.chain_walk(*args)
             calls[0] += took
             return took
 
@@ -187,9 +187,9 @@ def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
     cases = [(name, dem, shots, seed, packed) for name, dem in _walk_models().items()
              for shots in (0, 1, 63, 64, 65, 700) for seed in (0, 5)
              for packed in ((False, True) if dem.dimension == 2 else (False,))]
-    monkeypatch.setattr(dem_module, "_native_walk", lambda: None)
+    monkeypatch.setattr(dem_chain, "_native", lambda: None)
     expected = [rows(dem, shots, seed, packed) for _, dem, shots, seed, packed in cases]
-    monkeypatch.setattr(dem_module, "_native_walk", lambda: Counted())
+    monkeypatch.setattr(dem_chain, "_native", lambda: Counted())
     for isa in _backend.native_supported_isas():
         monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
         calls[0] = 0
@@ -318,20 +318,21 @@ def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
     det, obs = dem.sample(1000, seed=5)
     sampler = dem.compile_sampler(5)
     first = sampler.sample(100)
-    draw_blocks = dem_module._draw_blocks
+    from sdim.dem_chain import ChainWalk
+    draw = ChainWalk.draw
     calls = []
 
-    def interrupted(*args, **kwargs):
+    def interrupted(self, *args, **kwargs):
         # The call below draws one whole block, then fails on its last, partly returned block.
         calls.append(args)
         if len(calls) == 2:
             raise RuntimeError("interrupted")
-        return draw_blocks(*args, **kwargs)
+        return draw(self, *args, **kwargs)
 
-    monkeypatch.setattr(dem_module, "_draw_blocks", interrupted)
+    monkeypatch.setattr(ChainWalk, "draw", interrupted)
     with pytest.raises(RuntimeError, match="interrupted"):
         sampler.sample(600)
-    monkeypatch.setattr(dem_module, "_draw_blocks", draw_blocks)
+    monkeypatch.setattr(ChainWalk, "draw", draw)
     rest = sampler.sample(900)
     np.testing.assert_array_equal(np.concatenate([first[0], rest[0]]), det)
     np.testing.assert_array_equal(np.concatenate([first[1], rest[1]]), obs)

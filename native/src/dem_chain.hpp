@@ -3,5 +3,33 @@
 
 #include <nanobind/nanobind.h>
 
-// Adds chain_walk_tables, chain_walk_plan and chain_walk to the module.
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+// Adds chain_walk_tables, chain_walk_plan, chain_walk and ChainWalkPlan to the module.
 void register_dem_chain(nanobind::module_& m);
+
+namespace sdim_chain {
+
+// The arrays of sdim.dem_chain.ChainPlan: per chain its first record, records, kind, rank, p',
+// ln(1 - p'), whether it is binned; per record its block of `pack`, mechanism and threshold.
+struct ChainArrays {
+    std::vector<int64_t> ch_first, ch_n, ch_kind, ch_rank, ch_binned, rec_off, rec_mech, rec_thr;
+    std::vector<double> ch_p, ch_lk;
+};
+
+// sdim.dem_chain.ChainPlan of a model without tables from the arrays of sdim.dem._sampler_arrays:
+// info (n_live rows of block offset and probability bits), always_off (n_always blocks), order
+// (the mechanism of every block, binned then always-on) and pack (int32 or int64 values). log_keep
+// gives ln(1 - p) rounded correctly for 0 < p < 1. False for anything it does not take.
+bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* always_off, size_t n_always,
+                  const int64_t* order, const void* pack, bool int32_pack, size_t pack_len,
+                  const std::function<double(double)>& log_keep, ChainArrays& out);
+
+// A ChainWalkPlan object (as chain_walk_plan makes) of chain arrays and a pack without tables, or None.
+nanobind::object walk_plan_of(int64_t q, int64_t nd, int64_t no, const ChainArrays& a, const void* pack, bool int32_pack,
+                              size_t pack_len, uint64_t nprime);
+
+}  // namespace sdim_chain

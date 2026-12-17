@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -1018,16 +1019,16 @@ bool fill_q(Plan& P, const T* pack, const int64_t* rec_off, int64_t n_rec) {
     return true;
 }
 
-nb::object chain_walk_plan(int64_t q, int64_t nd, int64_t no, CI64 ch_first, CI64 ch_n, CI64 ch_kind, CI64 ch_rank,
-                           CF64 ch_p, CF64 ch_lk, CI64 ch_binned, CI64 rec_off, CI64 rec_thr, AnyPack pack,
-                           CI64_2 tab_info, CU64 tab_keep, CI64 tab_alias, CU64 tab_coef, uint64_t nprime) {
-    if (std::endian::native != std::endian::little || q < 1 || q > 2147483647 || nd < 0 || no < 0) return nb::none();
-    const size_t n_chains = ch_first.shape(0);
-    const int64_t n_rec = static_cast<int64_t>(rec_off.shape(0));
-    if (ch_n.shape(0) != n_chains || ch_kind.shape(0) != n_chains || ch_rank.shape(0) != n_chains
-        || ch_p.shape(0) != n_chains || ch_lk.shape(0) != n_chains || ch_binned.shape(0) != n_chains
-        || rec_thr.shape(0) != static_cast<size_t>(n_rec) || (tab_info.shape(0) && tab_info.shape(1) != 5))
-        return nb::none();
+// The walk plan of chain arrays (pointers as in ChainArrays) and a pack, or null.
+std::unique_ptr<ChainWalkPlan> make_plan(int64_t q, int64_t nd, int64_t no, size_t n_chains, const int64_t* ch_first,
+                                         const int64_t* ch_n, const int64_t* ch_kind, const int64_t* ch_rank,
+                                         const double* ch_p, const double* ch_lk, const int64_t* ch_binned,
+                                         int64_t n_rec, const int64_t* rec_off, const int64_t* rec_thr,
+                                         const void* pack, bool int32_pack, int64_t pack_len, const int64_t* tab_info,
+                                         size_t n_tab, const uint64_t* tab_keep, size_t n_keep,
+                                         const int64_t* tab_alias, size_t n_alias, const uint64_t* tab_coef,
+                                         size_t n_coef, uint64_t nprime) {
+    if (std::endian::native != std::endian::little || q < 1 || q > 2147483647 || nd < 0 || no < 0) return nullptr;
     auto plan = std::make_unique<ChainWalkPlan>();
     Plan& P = plan->p;
     P.q = q;
@@ -1039,47 +1040,64 @@ nb::object chain_walk_plan(int64_t q, int64_t nd, int64_t no, CI64 ch_first, CI6
     P.nprime = nprime;
     P.t_q = (uint64_t{1} << 32) % static_cast<uint64_t>(q);
     P.t_q1 = q > 2 ? (uint64_t{1} << 32) % static_cast<uint64_t>(q - 1) : 0;
-    P.tab_info.assign(tab_info.data(), tab_info.data() + tab_info.shape(0) * 5);
-    P.tab_keep.assign(tab_keep.data(), tab_keep.data() + tab_keep.shape(0));
-    P.tab_alias.assign(tab_alias.data(), tab_alias.data() + tab_alias.shape(0));
-    P.tab_coef.assign(tab_coef.data(), tab_coef.data() + tab_coef.shape(0));
+    P.tab_info.assign(tab_info, tab_info + n_tab * 5);
+    P.tab_keep.assign(tab_keep, tab_keep + n_keep);
+    P.tab_alias.assign(tab_alias, tab_alias + n_alias);
+    P.tab_coef.assign(tab_coef, tab_coef + n_coef);
     P.thr.resize(static_cast<size_t>(n_rec));
-    for (int64_t j = 0; j < n_rec; ++j) P.thr[static_cast<size_t>(j)] = static_cast<uint64_t>(rec_thr.data()[j]);
+    for (int64_t j = 0; j < n_rec; ++j) P.thr[static_cast<size_t>(j)] = static_cast<uint64_t>(rec_thr[j]);
+    P.chains.reserve(n_chains);
     for (size_t k = 0; k < n_chains; ++k) {
         Chain c;
-        c.first = ch_first.data()[k];
-        c.n = ch_n.data()[k];
-        c.kind = static_cast<int>(ch_kind.data()[k]);
-        c.rank = static_cast<int>(ch_rank.data()[k]);
-        c.p = ch_p.data()[k];
-        c.lk = ch_lk.data()[k];
+        c.first = ch_first[k];
+        c.n = ch_n[k];
+        c.kind = static_cast<int>(ch_kind[k]);
+        c.rank = static_cast<int>(ch_rank[k]);
+        c.p = ch_p[k];
+        c.lk = ch_lk[k];
         c.inv = 1.0 / c.lk;
         c.total_i = c.n * kBlock;
         c.total = static_cast<double>(c.total_i);
         c.dmax = (c.total - c.inv) * sdim_geo::kMargin;
-        c.binned = ch_binned.data()[k] != 0;
-        if (c.first < 0 || c.n < 0 || c.first + c.n > n_rec || c.kind < 0 || c.kind > kMany) return nb::none();
+        c.binned = ch_binned[k] != 0;
+        if (c.first < 0 || c.n < 0 || c.first + c.n > n_rec || c.kind < 0 || c.kind > kMany) return nullptr;
         if (q == 2 ? (c.kind == kOne || c.kind == kMany) : (c.kind == kLine || c.kind == kBits || c.kind == kWide))
-            return nb::none();
-        if (c.kind == kBits && (c.rank < 2 || c.rank > 11)) return nb::none();
+            return nullptr;
+        if (c.kind == kBits && (c.rank < 2 || c.rank > 11)) return nullptr;
         P.chains.push_back(c);
     }
-    const int64_t* off = rec_off.data();
-    const int64_t pack_len = static_cast<int64_t>(pack.shape(0));
     for (int64_t j = 0; j < n_rec; ++j)
-        if (off[j] < 0 || off[j] >= pack_len) return nb::none();
+        if (rec_off[j] < 0 || rec_off[j] >= pack_len) return nullptr;
     bool ok;
-    const auto dt = pack.dtype();
-    if (dt == nb::dtype<int32_t>()) {
-        const auto* pk = static_cast<const int32_t*>(pack.data());
-        ok = q == 2 ? fill_q2(P, pk, off, n_rec) : fill_q(P, pk, off, n_rec);
-    } else if (dt == nb::dtype<int64_t>()) {
-        const auto* pk = static_cast<const int64_t*>(pack.data());
-        ok = q == 2 ? fill_q2(P, pk, off, n_rec) : fill_q(P, pk, off, n_rec);
+    if (int32_pack) {
+        const auto* pk = static_cast<const int32_t*>(pack);
+        ok = q == 2 ? fill_q2(P, pk, rec_off, n_rec) : fill_q(P, pk, rec_off, n_rec);
     } else {
-        return nb::none();
+        const auto* pk = static_cast<const int64_t*>(pack);
+        ok = q == 2 ? fill_q2(P, pk, rec_off, n_rec) : fill_q(P, pk, rec_off, n_rec);
     }
-    if (!ok) return nb::none();
+    if (!ok) return nullptr;
+    return plan;
+}
+
+nb::object chain_walk_plan(int64_t q, int64_t nd, int64_t no, CI64 ch_first, CI64 ch_n, CI64 ch_kind, CI64 ch_rank,
+                           CF64 ch_p, CF64 ch_lk, CI64 ch_binned, CI64 rec_off, CI64 rec_thr, AnyPack pack,
+                           CI64_2 tab_info, CU64 tab_keep, CI64 tab_alias, CU64 tab_coef, uint64_t nprime) {
+    const size_t n_chains = ch_first.shape(0);
+    const int64_t n_rec = static_cast<int64_t>(rec_off.shape(0));
+    if (ch_n.shape(0) != n_chains || ch_kind.shape(0) != n_chains || ch_rank.shape(0) != n_chains
+        || ch_p.shape(0) != n_chains || ch_lk.shape(0) != n_chains || ch_binned.shape(0) != n_chains
+        || rec_thr.shape(0) != static_cast<size_t>(n_rec) || (tab_info.shape(0) && tab_info.shape(1) != 5))
+        return nb::none();
+    const auto dt = pack.dtype();
+    const bool int32 = dt == nb::dtype<int32_t>();
+    if (!int32 && !(dt == nb::dtype<int64_t>())) return nb::none();
+    auto plan = make_plan(q, nd, no, n_chains, ch_first.data(), ch_n.data(), ch_kind.data(), ch_rank.data(), ch_p.data(),
+                          ch_lk.data(), ch_binned.data(), n_rec, rec_off.data(), rec_thr.data(), pack.data(), int32,
+                          static_cast<int64_t>(pack.shape(0)), tab_info.data(), tab_info.shape(0), tab_keep.data(),
+                          tab_keep.shape(0), tab_alias.data(), tab_alias.shape(0), tab_coef.data(), tab_coef.shape(0),
+                          nprime);
+    if (!plan) return nb::none();
     return nb::cast(plan.release(), nb::rv_policy::take_ownership);
 }
 
@@ -1153,6 +1171,177 @@ void chain_walk_tables(CF64 ln_c, CF64 ln_c_lo, CF64 inv_c, CF64 inv_k_hi, CF64 
 }
 
 }  // namespace
+
+// 1 - q**-r rounded correctly (sdim.dem_chain.keep_factor): (N - 1) / N for N = q**r <= 2**53, an
+// IEEE division of exact numbers; above, 1 - 2**-53 for N < 2**54 and 1 for N >= 2**54 (2**54 is a
+// tie, which rounds to the even 1).
+double keep_factor(int64_t q, int64_t r) {
+    const uint64_t two53 = uint64_t{1} << 53;
+    uint64_t n = 1;
+    for (int64_t k = 0; k < r; ++k) {
+        if (n > (uint64_t{1} << 54) / static_cast<uint64_t>(q)) return 1.0;
+        n *= static_cast<uint64_t>(q);
+    }
+    if (n <= two53) return static_cast<double>(n - 1) / static_cast<double>(n);
+    return n < (uint64_t{1} << 54) ? 1.0 - 0x1p-53 : 1.0;
+}
+
+// floor(p * 2**53 / pmax) for 0 < p < pmax, both finite doubles: from their integer mantissas and
+// exponents, by long division (sdim.dem_chain.threshold).
+int64_t threshold_of(double p, double pmax) {
+    if (!(pmax > 0.0) || p >= pmax) return static_cast<int64_t>(kFull);
+    if (!(p > 0.0)) return 0;
+    auto split = [](double x, uint64_t& m, int& e) {
+        const uint64_t bits = std::bit_cast<uint64_t>(x);
+        const int ex = static_cast<int>((bits >> 52) & 2047);
+        m = bits & ((uint64_t{1} << 52) - 1);
+        if (ex) {
+            m |= uint64_t{1} << 52;
+            e = ex - 1075;
+        } else {
+            e = -1074;
+        }
+    };
+    uint64_t mp, mm;
+    int ep, em;
+    split(p, mp, ep);
+    split(pmax, mm, em);
+    // p / pmax = mp / mm * 2**(ep - em), so T = floor(mp * 2**(53 + ep - em) / mm).
+    int shift = 53 + ep - em;
+    if (shift < 0) {
+        if (shift <= -64) return 0;
+        // mp * 2**shift < 1 * mm only partly: divide mp by 2**-shift, keeping the fraction.
+        // floor(mp / (mm * 2**-shift)): mm * 2**-shift may overflow; mp < 2**53 so the quotient is 0
+        // once mm * 2**-shift > mp.
+        const int down = -shift;
+        if (down >= 11 || (mm << down) > mp) return 0;
+        return static_cast<int64_t>(mp / (mm << down));
+    }
+    // Long division of mp * 2**shift by mm, one bit at a time (the quotient is below 2**54).
+    uint64_t rem = 0, quo = 0;
+    // Bring in the bits of mp from the top, then shift zeros.
+    for (int b = 63; b >= 0; --b) {
+        rem = (rem << 1) | ((mp >> b) & 1);
+        quo <<= 1;
+        if (rem >= mm) {
+            rem -= mm;
+            quo |= 1;
+        }
+    }
+    for (int k = 0; k < shift; ++k) {
+        rem <<= 1;
+        quo <<= 1;
+        if (rem >= mm) {
+            rem -= mm;
+            quo |= 1;
+        }
+    }
+    return static_cast<int64_t>(quo);
+}
+
+bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* always_off, size_t n_always,
+                  const int64_t* order, const void* pack, bool int32_pack, size_t pack_len,
+                  const std::function<double(double)>& log_keep, ChainArrays& out) {
+    const size_t n = n_live + n_always;
+    std::vector<int64_t> off(n), kind(n), rank(n), pbits(n);
+    std::vector<double> prime(n);
+    std::vector<std::pair<int64_t, double>> factors;  // (rank, keep factor)
+    for (size_t i = 0; i < n; ++i) {
+        const int64_t o = i < n_live ? info[2 * i] : always_off[i - n_live];
+        if (o < 0 || static_cast<size_t>(o) >= pack_len) return false;
+        const int64_t head = int32_pack ? static_cast<const int32_t*>(pack)[o] : static_cast<const int64_t*>(pack)[o];
+        if (head < 1) return false;  // tables (and empty blocks) are not taken
+        const double pe = i < n_live ? std::bit_cast<double>(info[2 * i + 1]) : 1.0;
+        off[i] = o;
+        rank[i] = head;
+        kind[i] = q == 2 ? (head == 1 ? kLine : head <= 11 ? kBits : kWide) : (head == 1 ? kOne : kMany);
+        pbits[i] = std::bit_cast<int64_t>(pe);
+        double f = -1.0;
+        for (auto& rf : factors)
+            if (rf.first == head) f = rf.second;
+        if (f < 0.0) {
+            f = keep_factor(q, head);
+            factors.emplace_back(head, f);
+        }
+        prime[i] = pe * f;
+    }
+    // Groups of one (kind, rank, p).
+    std::vector<int64_t> by(n);
+    for (size_t i = 0; i < n; ++i) by[i] = static_cast<int64_t>(i);
+    std::stable_sort(by.begin(), by.end(), [&](int64_t a, int64_t b) {
+        if (kind[a] != kind[b]) return kind[a] < kind[b];
+        if (rank[a] != rank[b]) return rank[a] < rank[b];
+        return pbits[a] < pbits[b];
+    });
+    std::vector<uint8_t> exact(n, 1);
+    {
+        std::vector<std::pair<size_t, size_t>> groups;
+        for (size_t s = 0; s < n;) {
+            size_t e = s + 1;
+            while (e < n && kind[by[e]] == kind[by[s]] && rank[by[e]] == rank[by[s]] && pbits[by[e]] == pbits[by[s]]) ++e;
+            groups.emplace_back(s, e);
+            s = e;
+        }
+        if (groups.size() > 32) {
+            for (auto& g : groups) {
+                const double rate = static_cast<double>(g.second - g.first) * prime[by[g.first]];
+                if (!(rate >= 1.0 / 64.0))
+                    for (size_t k = g.first; k < g.second; ++k) exact[by[k]] = 0;
+            }
+        }
+    }
+    std::vector<int64_t> key3(n);
+    for (size_t i = 0; i < n; ++i) key3[i] = exact[i] ? pbits[i] : (std::bit_cast<int64_t>(prime[i]) >> 49);
+    std::stable_sort(by.begin(), by.end(), [&](int64_t a, int64_t b) {
+        if (exact[a] != exact[b]) return exact[a] > exact[b];
+        if (kind[a] != kind[b]) return kind[a] < kind[b];
+        if (rank[a] != rank[b]) return rank[a] < rank[b];
+        if (key3[a] != key3[b]) return key3[a] < key3[b];
+        return order[a] < order[b];
+    });
+    out = ChainArrays();
+    out.rec_off.resize(n);
+    out.rec_mech.resize(n);
+    out.rec_thr.assign(n, static_cast<int64_t>(kFull));
+    for (size_t k = 0; k < n; ++k) {
+        out.rec_off[k] = off[by[k]];
+        out.rec_mech[k] = order[by[k]];
+    }
+    for (size_t s = 0; s < n;) {
+        const int64_t a = by[s];
+        size_t e = s + 1;
+        while (e < n && exact[by[e]] == exact[a] && kind[by[e]] == kind[a] && rank[by[e]] == rank[a]
+               && key3[by[e]] == key3[a])
+            ++e;
+        double pmax = prime[a];
+        for (size_t k = s; k < e; ++k) pmax = std::max(pmax, prime[by[k]]);
+        out.ch_first.push_back(static_cast<int64_t>(s));
+        out.ch_n.push_back(static_cast<int64_t>(e - s));
+        out.ch_kind.push_back(kind[a]);
+        out.ch_rank.push_back(rank[a]);
+        out.ch_binned.push_back(exact[a] ? 0 : 1);
+        out.ch_p.push_back(pmax);
+        out.ch_lk.push_back(pmax > 0.0 && pmax < 1.0 ? log_keep(pmax)
+                                                      : (pmax >= 1.0 ? -std::numeric_limits<double>::infinity() : 0.0));
+        if (!exact[a])
+            for (size_t k = s; k < e; ++k) out.rec_thr[k] = threshold_of(prime[by[k]], pmax);
+        s = e;
+    }
+    return true;
+}
+
+nb::object walk_plan_of(int64_t q, int64_t nd, int64_t no, const ChainArrays& a, const void* pack, bool int32_pack,
+                        size_t pack_len, uint64_t nprime) {
+    static const int64_t no_i64[1] = {0};
+    static const uint64_t no_u64[1] = {0};
+    auto plan = make_plan(q, nd, no, a.ch_first.size(), a.ch_first.data(), a.ch_n.data(), a.ch_kind.data(),
+                          a.ch_rank.data(), a.ch_p.data(), a.ch_lk.data(), a.ch_binned.data(),
+                          static_cast<int64_t>(a.rec_off.size()), a.rec_off.data(), a.rec_thr.data(), pack, int32_pack,
+                          static_cast<int64_t>(pack_len), no_i64, 0, no_u64, 0, no_i64, 0, no_u64, 0, nprime);
+    if (!plan) return nb::none();
+    return nb::cast(plan.release(), nb::rv_policy::take_ownership);
+}
+
 }  // namespace sdim_chain
 
 void register_dem_chain(nb::module_& m) {

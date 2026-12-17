@@ -215,8 +215,8 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _BlockStream, _canonical_line, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
                   _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate,
-                  _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _scale_lines,
-                  _segments)
+                  _postselect_indices, _postselected, _read_probability, _rotate, _sample_dtype, _sample_plan,
+                  _scale_lines, _segments)
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
@@ -3706,6 +3706,8 @@ class _SamplerArrays(NamedTuple):
     row_ptr: np.ndarray
     row_tgt: np.ndarray
     row_val: np.ndarray
+    # The mechanism of every block of the pack, binned ones then always-on ones (`sdim.dem._sample_plan`'s order).
+    order: np.ndarray | None = None
 
 
 def _pack_tables(model: MagicModel, d: int) -> tuple:
@@ -3854,7 +3856,7 @@ def _sampler_arrays(model) -> _SamplerArrays:
     ent_tgt, ent_val = row_tgt[ents], row_val[ents]
     tables = model.table_index if len(model.tables) else None
     pack_dtype = np.int32 if n_real + n_pos <= np.iinfo(np.int32).max else np.int64
-    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, _ = _sample_plan(
+    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order = _sample_plan(
         np.asarray(model.probability, dtype=np.float64), n_gens, sizes, ent_tgt, ent_val, d, True, pack_dtype, tables)
     tab = _pack_tables(model, d) if len(model.tables) else _NO_TABLES
 
@@ -3872,7 +3874,63 @@ def _sampler_arrays(model) -> _SamplerArrays:
     thresh = np.uint64((1 << 32) % d)
     walk = (pack, d, thresh, nprime) + tuple(tab)
     return _SamplerArrays(cost, (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off), walk,
-                          axes, row_ptr, row_tgt, row_val)
+                          axes, row_ptr, row_tgt, row_val, np.ascontiguousarray(order[:len(info) + len(always_off)]))
+
+
+# `MagicSampler._draw` draws this many blocks of fault rows at a time.
+_ROTATE_BLOCKS = 64
+# The generator of a block whose draws are the rotation coins (see `sdim.dem_chain`).
+_ROTATE_GENERATOR = 7
+
+
+@_kernel(nogil=True)
+def _rotate_rows(states, real, tau, det, obs, nd, d, thresh, inv2, chain, n_cols):
+    """
+    Rows 256 c onwards of det and obs from the fault rows of block c (states[c] its state): the
+    detector and observable values real[s] and the chain totals tau[s] of each shot, then for a
+    shot whose totals are not all 0 the rotation term of `sdim.dem._rotate`, with the coins drawn
+    from generator 7 of the block (sdim.dem_chain) and the chain positions of non-zero total in
+    increasing order. chain is the tuple of `_chain_arrays` from lam on.
+    """
+    rows = det.shape[0]
+    n_pos = tau.shape[1]
+    n_real = real.shape[1]
+    lam, ch_end, run_of, run_start = chain[0], chain[1], chain[2], chain[3]
+    n_ax = ch_end.shape[0]
+    term_run = np.empty(2 * n_ax + run_start.shape[0] + 1, dtype=np.int64)
+    term_w = np.empty_like(term_run)
+    term_a = np.empty_like(term_run)
+    tval = np.zeros(max(n_pos, 1), dtype=np.int64)
+    tlist = np.empty(max(n_pos, 1), dtype=np.int64)
+    uval = np.zeros(max(n_cols, 1), dtype=np.int64)
+    ustamp = np.full(max(n_cols, 1), -1, dtype=np.int64)
+    g = np.zeros(4, dtype=np.uint64)
+    for c in range(states.shape[0]):
+        k = np.uint64(_ROTATE_GENERATOR) * np.uint64(0x9E3779B97F4A7C15)
+        for j in range(4):
+            z = states[c, j] + k
+            z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+            z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+            g[j] = z ^ (z >> np.uint64(31))
+        s0, s1, s2, s3 = g[0], g[1], g[2], g[3]
+        for s in range(_SAMPLE_CHUNK):
+            shot = c * _SAMPLE_CHUNK + s
+            if shot >= rows:
+                break
+            for t in range(nd):
+                det[shot, t] = real[shot, t]
+            for t in range(nd, n_real):
+                obs[shot, t - nd] = real[shot, t]
+            nt = 0
+            for p in range(n_pos):
+                v = tau[shot, p]
+                if v != 0:
+                    tval[p] = v
+                    tlist[nt] = p
+                    nt += 1
+            if nt != 0:
+                s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, chain, term_run, term_w,
+                                         term_a, uval, ustamp, s0, s1, s2, s3)
 
 
 class MagicSampler:
@@ -3959,6 +4017,8 @@ class MagicSampler:
         self._num_detectors = an.num_detectors
         self._num_observables = an.num_observables
         self._arrays = _sampler_arrays(model)
+        # The chain walk of the faults (sdim.dem_chain.ChainWalk), made on the first draw.
+        self._walk = None
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -4047,22 +4107,48 @@ class MagicSampler:
                 obs[:done] = rest_obs[used:used + done]
                 rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            a = self._arrays
-            walk = (a.cost, a.bins + a.walk)
             if whole:
-                block = _draw_blocks(walk, self._stream, block, det[done:done + whole], obs[done:done + whole],
-                                     a.axes)
+                block = self._draw(block, det[done:done + whole], obs[done:done + whole])
                 done += whole
             if done < shots:
                 rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                block = _draw_blocks(walk, self._stream, block, rest_det, rest_obs, a.axes)
+                block = self._draw(block, rest_det, rest_obs)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
                 rest = (rest_det, rest_obs, shots - done)
             # The stream moves on only here, so a call that raised above left it as it was.
             self._next_block, self._rest = block, rest
         return det, obs
+
+    def _draw(self, block: int, det, obs) -> int:
+        """
+        Writes the rows of blocks block, block + 1, ... into det and obs. The faults of a shot come from
+        the chain walk of `sdim.dem.CompiledDemSampler` (`sdim.dem_chain`), which gives the rows f of
+        the detectors and observables and the totals of the chain positions; `_rotate_rows` then adds
+        the rotation term of each shot whose totals are not all 0, with the coins of generator 7 of
+        its block (see `sdim.dem_chain`). Returns the block after the last one used.
+        """
+        from .dem_chain import ChainWalk
+        a = self._arrays
+        n_real = int(a.axes[0])
+        n_pos = len(a.axes[3])
+        walk = self._walk
+        if walk is None:
+            walk = self._walk = ChainWalk((a.cost, a.bins + a.walk), a.order, n_real, n_pos)
+        shots = det.shape[0]
+        n_blocks = -(-shots // _SAMPLE_CHUNK)
+        nd = self._num_detectors
+        for lo in range(0, n_blocks, _ROTATE_BLOCKS):
+            hi = min(n_blocks, lo + _ROTATE_BLOCKS)
+            r0, r1 = lo * _SAMPLE_CHUNK, min(shots, hi * _SAMPLE_CHUNK)
+            real = np.empty((r1 - r0, n_real), dtype=np.int64)
+            tau = np.empty((r1 - r0, n_pos), dtype=np.int64)
+            walk.draw(self._stream, block + lo, real, tau, False)
+            states = self._stream.states(block + lo, hi - lo)
+            _rotate_rows(states, real, tau, det[r0:r1], obs[r0:r1], nd, self._dimension, a.walk[2], a.axes[1],
+                         a.axes[2:-1], a.axes[-1])
+        return block + n_blocks
 
     def _fault_rows(self, faults) -> tuple:
         """The rows and coefficients of fault pairs (mechanism, coefficients), as `MagicModel.fault` reads them."""

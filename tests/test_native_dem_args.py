@@ -81,12 +81,13 @@ def test_dem_walk_refuses_rows_narrower_than_the_targets(det_cols, obs_cols, bit
 
 
 def test_dem_sampler_core_refuses_rows_narrower_than_the_targets():
-    _walk()
+    from sdim import dem_chain
+    native = dem_chain._native()
     core = _model().compile_sampler(5)._core
-    if core is None:
+    if native is None or core is None or core.chain() is None:
         pytest.skip("no native sampler core")
     buf, det, obs = _rows(10, 0)
-    assert core.draw(det, obs, D._BlockStream(5).states(0, 1), 1, -1, "avx2") is False
+    assert native.chain_walk(core.chain(), 0, 1, D._BlockStream(5).states(0, 1), det, obs, False, "avx2") is False
     assert _outside(buf, det, obs) == 0
 
 
@@ -112,21 +113,24 @@ def test_dem_walk_refuses_bins_sampler_arrays_does_not_make(log_keep):
     assert _call(native, a, det, obs) is False
 
 
-def test_dem_walk_takes_what_sampler_arrays_makes(monkeypatch):
-    """The checks above refuse nothing the sampler passes: tables, a table no mechanism uses (one of
-    no rows), bits and dense rows, q = 2 and q > 2."""
-    native = _walk()
+def test_chain_walk_takes_what_sampler_arrays_makes(monkeypatch):
+    """The chain walk's checks refuse nothing the sampler passes: tables, a table no mechanism uses
+    (one of no rows), bits and dense rows, q = 2 and q > 2."""
+    from sdim import dem_chain
+    native = dem_chain._native()
+    if native is None:
+        pytest.skip("no native extension")
     took = []
 
     class Counted:
         def __getattr__(self, name):
             return getattr(native, name)
 
-        def dem_walk(self, *args):
-            took.append(native.dem_walk(*args))
+        def chain_walk(self, *args):
+            took.append(native.chain_walk(*args))
             return took[-1]
 
-    monkeypatch.setattr(D, "_native_walk", lambda: Counted())
+    monkeypatch.setattr(dem_chain, "_native", lambda: Counted())
     table = PauliTable(2, [[1, 0], [0, 1], [1, 1]], [0.2, 0.3, 0.1])
     empty = ErrorMechanism(0.0, [{0: 1}, {}], table=PauliTable(2, [], []))
     for d in (2, 3, 5):

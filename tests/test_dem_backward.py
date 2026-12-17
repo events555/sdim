@@ -464,6 +464,7 @@ def test_compile_time_is_linear_in_rounds_with_idle_qudits():
 _COMPILED_KERNELS_SCRIPT = r"""
 import numba
 import sdim.dem as dm
+import sdim.dem_chain as dc
 from sdim.circuit import Circuit
 c = Circuit(4, 3)
 c.add_gate("RESET", [0, 1, 2, 3])
@@ -478,7 +479,7 @@ dem = dm.DetectorErrorModel.from_circuit(c)
 dm.DetectorErrorModel.from_circuit(c, merge=False)
 dm.compile_unit_responses(c)
 dem.sample(1000, seed=1)
-used = sorted(name for name, obj in vars(dm).items()
+used = sorted(name for module in (dm, dc) for name, obj in vars(module).items()
               if isinstance(obj, numba.core.registry.CPUDispatcher) and obj.signatures)
 print("compiled:", ",".join(used))
 """
@@ -486,9 +487,10 @@ print("compiled:", ",".join(used))
 
 @pytest.mark.parametrize("no_native", [False, True])
 def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
-    """Cold start: building and sampling a model needs only the backward sweep and the sampler compiled
-    (each numba function costs seconds to compile on first use with an empty cache).  With sdim._native
-    the backward sweep is dem_core.cpp and the sampler its DEM walk (dem_walk.cpp), so no kernel is."""
+    """Cold start: building and sampling a model needs only the backward sweep, the sampler's entries
+    and its walk compiled (each numba function costs seconds to compile on first use with an empty
+    cache).  With sdim._native the backward sweep is dem_core.cpp and the walk dem_chain.cpp, so no
+    kernel is."""
     from sdim._backend import _native
     if not no_native and _native() is None:
         pytest.skip("sdim._native is not available")
@@ -503,7 +505,7 @@ def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
     proc = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     native = not no_native and _native() is not None
-    expected = "compiled:" if native else "compiled: _backward_kernel,_sample_chunks"
+    expected = "compiled:" if native else "compiled: _backward_kernel,_qn_arrays,_walk_residues"
     assert proc.stdout.strip() == expected, proc.stdout
 
 

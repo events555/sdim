@@ -1853,30 +1853,24 @@ class DetectorErrorModel:
                 as in `CompiledDemSampler.sample`.
         """
         self._refuse_sampling("sample")
-        if fast:
-            sampler = CompiledDemSampler(self, seed, dtype, fast=True)
-            return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
         dtype = _sample_dtype(dtype, self.dimension)
         if bit_packed:
             _check_bit_packed(self.dimension)
             if postselect is not None:
                 det, obs, discarded = self.sample(shots, seed, dtype, postselect=postselect)
                 return _bit_packed_rows(det), _bit_packed_rows(obs), discarded
-            nd = self.num_detectors
-            det = np.zeros((shots, (nd + 7) // 8), dtype=np.uint8)
-            obs = np.zeros((shots, (self.num_observables + 7) // 8), dtype=np.uint8)
-            if self.mechanisms and shots:
-                _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs, bits=nd)
-            return det, obs
-        if postselect is not None:
-            mask = _postselect_indices(postselect, self.num_detectors)
-            return _postselected(self.sample(shots, seed, dtype), mask)
-        nd = self.num_detectors
-        det = np.zeros((shots, nd), dtype=dtype)
-        obs = np.zeros((shots, self.num_observables), dtype=dtype)
-        if not self.mechanisms or shots == 0:
-            return det, obs
-        _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
+            det = np.empty((shots, (self.num_detectors + 7) // 8), dtype=np.uint8)
+            obs = np.empty((shots, (self.num_observables + 7) // 8), dtype=np.uint8)
+        else:
+            if postselect is not None:
+                mask = _postselect_indices(postselect, self.num_detectors)
+                return _postselected(self.sample(shots, seed, dtype), mask)
+            det = np.empty((shots, self.num_detectors), dtype=dtype)
+            obs = np.empty((shots, self.num_observables), dtype=dtype)
+        from .dem_chain import ChainWalk
+        walk = ChainWalk.of_model(self)
+        if shots:
+            walk.draw(_BlockStream(seed), 0, det, obs, bit_packed)
         return det, obs
 
     def apply_fired(self, fired, dtype=np.int64):
@@ -2047,9 +2041,11 @@ class DetectorErrorModel:
                 cannot be sampled.
         """
         self._refuse_sampling("compile_sampler")
-        if not fast and type(seed) is int and 0 <= seed < 1 << 64:
+        if type(seed) is int and 0 <= seed < 1 << 64:
             sampler = _native_compiled_sampler(self, seed, dtype)
             if sampler is not None:
+                if fast:
+                    sampler._fast = True
                 return sampler
         return CompiledDemSampler(self, seed, dtype, fast=fast)
 
@@ -2796,24 +2792,6 @@ def _postselected_sparse(result: tuple, masked) -> tuple:
     return kept + (discarded,)
 
 
-class _Undrawn(NamedTuple):
-    """
-    A block of which a sampler has returned the first `used` rows, drawn only up to them.
-
-    `CompiledDemSampler._kept` draws the whole block again, the same rows, when a call needs more, and
-    keeps it as the call that drew the first rows would have: bit-packed if `packed` (the number of
-    detectors) is not None.
-    """
-
-    block: int
-    used: int
-    packed: int | None
-
-
-# A `sample` call that ends within this many rows of a new block draws only those rows (`_Undrawn`).
-_PARTIAL_ROWS = 32
-
-
 class _Rest(NamedTuple):
     """
     The last block a sampler drew, while the calls have returned only its first `used` rows.
@@ -2839,7 +2817,7 @@ class _Rest(NamedTuple):
         return self._replace(used=used) if used < self.obs.shape[0] else None
 
     def take_dense(self, det, obs) -> None:
-        """Writes the next len(det) rows into det and obs, zero arrays of that many rows."""
+        """Writes the next len(det) rows into det and obs, arrays of that many rows."""
         lo, hi = self.used, self.used + det.shape[0]
         if self.packed is not None:
             obs[:] = _unpacked_rows(self.obs[lo:hi], obs.shape[1])
@@ -2849,6 +2827,7 @@ class _Rest(NamedTuple):
         if self.det is not None:
             det[:] = self.det[lo:hi]
         else:
+            det[:] = 0
             _densify(_sparse_rows(self.sparse, lo, hi), det)
 
     def take_bit_packed(self, det, obs) -> None:
@@ -2878,6 +2857,10 @@ class _Rest(NamedTuple):
         if self.sparse is not None:
             return _sparse_rows(self.sparse, lo, hi)
         return _sparsify(self.det[lo:hi])
+
+
+# `CompiledDemSampler._draw_sparse` draws dense detector rows of at most this many bytes at a time.
+_SPARSE_PIECE_BYTES = 1 << 22
 
 
 class _ScratchRows:
@@ -3001,8 +2984,8 @@ class CompiledDemSampler:
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors
         self._num_observables = dem.num_observables
-        # The model packed for the fast walk (sdim.dem_fast), or None for the default walk.
-        self._fast = None
+        # True when the sampler was compiled with fast=True, which draws the same rows (else None).
+        self._fast = True if fast else None
         # The sampler's packed model: sdim._native's DemSamplerCore, which keeps the arrays of
         # `_sampler_arrays` with its walk plan and makes them as Python arrays only when asked (see
         # `_arrays`), or None, the arrays then being made here, in `_arrays_made`, and the items
@@ -3010,19 +2993,16 @@ class CompiledDemSampler:
         self._core = None
         self._arrays_made = None
         self._flat_made = None
-        # Whether the sampler draws anything: the fast walk, or a model with mechanisms.
-        self._live = bool(fast or dem.mechanisms)
-        if fast:
-            from .dem_fast import FastWalk
-            self._fast = FastWalk(dem)
-        elif dem.mechanisms:
+        # Whether the sampler draws anything: a model with mechanisms.
+        self._live = bool(dem.mechanisms)
+        if dem.mechanisms:
             self._core = _native_sampler_core(dem, seed)
             if self._core is None:
                 flat = self._flat_made = []
                 self._arrays_made = _sampler_arrays(dem, flat)
         else:
             self._flat_made = []
-        # The DemWalkPlan of `_arrays` (False where dem_walk does not take them), made on the first draw.
+        # The chain walk of the model (sdim.dem_chain.ChainWalk), made on the first draw (see `_chain`).
         self._walk = [None]
         # An int seed gives the same SeedSequence whenever it is made: the stream takes its key from
         # sdim._native and the fault-count draws make it on first use. Any other seed is made into one
@@ -3040,8 +3020,7 @@ class CompiledDemSampler:
         else:
             self._stream = _BlockStream._keyed(key, 64)
         # The arguments of the fault-count draws (`_fault_count`), made on first use with the items of `_flat`.
-        self._fault_count_args = None if fast else (
-            dem.dimension, dem.num_detectors, dem.num_observables, seed, self._dtype)
+        self._fault_count_args = (dem.dimension, dem.num_detectors, dem.num_observables, seed, self._dtype)
         self._fault_count_made = None
         # What `apply_fired` reads on its first call, which builds `_replay` from `_loose`, `_fired_arrays`
         # and the packed model.
@@ -3060,7 +3039,7 @@ class CompiledDemSampler:
 
     @property
     def _fault_count(self):
-        """The `_FaultCountDraws` of the sampler (None with fast=True), made on first use."""
+        """The `_FaultCountDraws` of the sampler, made on first use."""
         draws = self._fault_count_made
         if draws is None:
             with self._made_lock:
@@ -3086,13 +3065,13 @@ class CompiledDemSampler:
         return draws
 
     def _flat(self):
-        """The items `_sampler_arrays` appends to its `flat` list for the sampler's model: [] without mechanisms, None with fast=True."""
+        """The items `_sampler_arrays` appends to its `flat` list for the sampler's model: [] without mechanisms."""
         core = self._core
         return core.flat() if core is not None else self._flat_made
 
     @property
     def _arrays(self):
-        """What `_sampler_arrays` returns for the sampler's model, or None with fast=True or no mechanisms."""
+        """What `_sampler_arrays` returns for the sampler's model, or None without mechanisms."""
         core = self._core
         return core.arrays() if core is not None else self._arrays_made
 
@@ -3142,37 +3121,44 @@ class CompiledDemSampler:
 
     @property
     def fast(self) -> bool:
-        """Whether the sampler draws with the fast walk (see `DetectorErrorModel.compile_sampler`)."""
+        """Whether the sampler was compiled with fast=True, which draws the same rows as fast=False."""
         return self._fast is not None
 
-    def _refuse_fast(self, what: str) -> None:
-        """Raises ValueError if the sampler draws with the fast walk, which does not offer `what`."""
-        if self._fast is not None:
-            raise ValueError(f"a sampler with fast=True draws dense or bit-packed rows only, not {what}. "
-                             f"Compile a sampler with fast=False for that")
+    def _chain(self):
+        """The sampler's `sdim.dem_chain.ChainWalk`, made on first use. Call only for a model with mechanisms."""
+        walk = self._walk[0]
+        if walk is None:
+            with self._made_lock:
+                walk = self._walk[0]
+                if walk is None:
+                    from .dem_chain import ChainWalk
+
+                    def source():
+                        info_mech, always_mech, _ = self._flat()[1]
+                        return self._arrays, np.concatenate((info_mech, always_mech))
+
+                    core = self._core
+                    if core is not None and core.chain() is not None:
+                        walk = ChainWalk.from_core(core, self._dimension, self._num_detectors, self._num_observables,
+                                                   lambda: self._flat()[1][2], source)
+                    else:
+                        arrays, mech = source()
+                        walk = ChainWalk(arrays, mech, self._num_detectors, self._num_observables,
+                                         self._flat()[1][2])
+                    # Made whole, then published: another thread sees None or the walk.
+                    self._walk[0] = walk
+        return walk
 
     def _kept(self):
-        """The `_Rest` of the last block (drawn whole now if it is `_Undrawn`), or None. Call with the lock."""
-        rest = self._rest
-        if type(rest) is not _Undrawn:
-            return rest
-        if rest.packed is not None:
-            det = np.zeros((_SAMPLE_CHUNK, (self._num_detectors + 7) // 8), dtype=np.uint8)
-            obs = np.zeros((_SAMPLE_CHUNK, (self._num_observables + 7) // 8), dtype=np.uint8)
-        else:
-            det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-            obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-        self._draw(rest.block, det, obs, rest.packed)
-        return _Rest(det, None, obs, rest.used, rest.packed)
+        """The `_Rest` of the last block, or None. Call with the lock."""
+        return self._rest
 
     def _draw(self, block: int, det, obs, packed) -> int:
-        """Fills det and obs from blocks block, block + 1, ... of the stream (see `_draw_blocks`), with this sampler's walk."""
-        if self._fast is not None:
-            return self._fast.draw(self._stream, block, det, obs, packed is not None)
-        core = self._core
-        if core is not None:
-            return _draw_blocks(None, self._stream, block, det, obs, bits=packed, walk=self._walk, core=core)
-        return _draw_blocks(self._arrays, self._stream, block, det, obs, bits=packed, walk=self._walk)
+        """
+        Writes every row of det and obs from blocks block, block + 1, ... of the stream with the
+        sampler's chain walk (bit-packed rows when `packed` is not None). Returns the next block.
+        """
+        return self._chain().draw(self._stream, block, det, obs, packed is not None)
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
         """
@@ -3252,28 +3238,6 @@ class CompiledDemSampler:
                 outside 0 .. num_detectors - 1 or an index twice.
         """
         shots = operator.index(shots)
-        if (0 < shots <= _PARTIAL_ROWS and not (bit_packed or return_fired) and postselect is None
-                and self._rest is None and self._fast is None and self._live):
-            # The steps below for a few dense rows with no rows kept: the rows of a new block, drawn
-            # only up to them (`_Undrawn`).
-            core = self._core
-            if core is not None:
-                isa = _backend.native_isa()
-                with self._lock:
-                    if self._rest is None:
-                        block = self._next_block
-                        rows = core.sample_small(shots, self._dtype, block, isa)
-                        if rows is not None:
-                            self._next_block, self._rest = block + 1, _Undrawn(block, shots, None)
-                            return rows
-            det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-            obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
-            with self._lock:
-                if self._rest is None:
-                    block = self._next_block
-                    after = _draw_blocks(self._arrays, self._stream, block, det, obs, walk=self._walk)
-                    self._next_block, self._rest = after, _Undrawn(block, shots, None)
-                    return det, obs
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
         if bit_packed:
@@ -3281,8 +3245,6 @@ class CompiledDemSampler:
             if postselect is not None or return_fired:
                 result = self.sample(shots, return_fired, postselect=postselect)
                 return (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
-        if return_fired:
-            self._refuse_fast("fired lists (return_fired)")
         if postselect is not None:
             mask = _postselect_indices(postselect, self._num_detectors)
             return _postselected(self.sample(shots, return_fired), mask)
@@ -3293,8 +3255,11 @@ class CompiledDemSampler:
         dtype = np.dtype(np.uint8) if bit_packed else self._dtype
         nd = (self._num_detectors + 7) // 8 if bit_packed else self._num_detectors
         no = (self._num_observables + 7) // 8 if bit_packed else self._num_observables
-        det = np.zeros((shots, nd), dtype=dtype)
-        obs = np.zeros((shots, no), dtype=dtype)
+        if not self._live:
+            return np.zeros((shots, nd), dtype=dtype), np.zeros((shots, no), dtype=dtype)
+        # The walk writes every row.
+        det = np.empty((shots, nd), dtype=dtype)
+        obs = np.empty((shots, no), dtype=dtype)
         self._sample_rows(det, obs, packed)
         return det, obs
 
@@ -3340,13 +3305,9 @@ class CompiledDemSampler:
             if whole:
                 block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed)
                 done += whole
-            if done < shots and shots - done <= _PARTIAL_ROWS and self._fast is None:
-                # The walk draws a block's rows one shot after the other, so these are its first rows.
-                rest = _Undrawn(block, shots - done, packed)
-                block = self._draw(block, det[done:], obs[done:], packed)
-            elif done < shots:
-                rest_det = np.zeros((_SAMPLE_CHUNK, det.shape[1]), dtype=det.dtype)
-                rest_obs = np.zeros((_SAMPLE_CHUNK, obs.shape[1]), dtype=obs.dtype)
+            if done < shots:
+                rest_det = np.empty((_SAMPLE_CHUNK, det.shape[1]), dtype=det.dtype)
+                rest_obs = np.empty((_SAMPLE_CHUNK, obs.shape[1]), dtype=obs.dtype)
                 block = self._draw(block, rest_det, rest_obs, packed)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
@@ -3366,9 +3327,9 @@ class CompiledDemSampler:
         """
         det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
         obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
-        if self._arrays is None or shots == 0:
+        if not self._live or shots == 0:
             return det, obs, _no_fired(shots)
-        arrays, fired_arrays = self._arrays, self._fired_arrays
+        walk = self._chain()
         parts = []
         with self._lock:
             block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
@@ -3378,22 +3339,20 @@ class CompiledDemSampler:
                 if rest_fired is None or rest_fired[0] != block - 1:
                     again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                     again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                    rest_fired = (block - 1, _draw_blocks_fired(arrays, fired_arrays, self._stream, block - 1,
-                                                                again_det, again_obs)[1])
+                    rest_fired = (block - 1, walk.draw_fired(self._stream, block - 1, again_det, again_obs)[1])
                 done = min(shots, _SAMPLE_CHUNK - used)
                 rest.take_dense(det[:done], obs[:done])
                 parts.append(_fired_rows(rest_fired[1], used, used + done))
                 rest = rest.advanced(done)
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
-                block, fired = _draw_blocks_fired(arrays, fired_arrays, self._stream, block, det[done:done + whole],
-                                                  obs[done:done + whole])
+                block, fired = walk.draw_fired(self._stream, block, det[done:done + whole], obs[done:done + whole])
                 parts.append(fired)
                 done += whole
             if done < shots:
                 rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                block, fired = _draw_blocks_fired(arrays, fired_arrays, self._stream, block, rest_det, rest_obs)
+                block, fired = walk.draw_fired(self._stream, block, rest_det, rest_obs)
                 rest_fired = (block - 1, fired)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
@@ -3472,7 +3431,6 @@ class CompiledDemSampler:
             ValueError: If shots is negative, or `postselect` is not a
                 valid mask, as for `sample`.
         """
-        self._refuse_fast("sparse rows (sample_sparse)")
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
@@ -3500,11 +3458,10 @@ class CompiledDemSampler:
         again.
         """
         obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
-        if self._arrays is None or shots == 0:
+        if not self._live or shots == 0:
             sparse = _no_sparse(shots, self._dtype)
             return (sparse, obs, _no_fired(shots)) if return_fired else (sparse, obs)
-        arrays, fired_arrays = self._arrays, self._fired_arrays
-        dtype, scratch = self._dtype, self._scratch
+        dtype = self._dtype
         parts = []
         fired_parts = []
         with self._lock:
@@ -3514,8 +3471,7 @@ class CompiledDemSampler:
                 used = rest.used
                 if return_fired and (rest_fired is None or rest_fired[0] != block - 1):
                     again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
-                    rest_fired = (block - 1, _draw_blocks_sparse(arrays, fired_arrays, self._stream, block - 1,
-                                                                 again_obs, scratch, True)[2])
+                    rest_fired = (block - 1, self._draw_sparse(block - 1, again_obs, True)[2])
                 done = min(shots, _SAMPLE_CHUNK - used)
                 parts.append(rest.take_sparse(done, obs[:done]))
                 if return_fired:
@@ -3523,15 +3479,13 @@ class CompiledDemSampler:
                 rest = rest.advanced(done)
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
-                block, rows, fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block,
-                                                         obs[done:done + whole], scratch, return_fired)
+                block, rows, fired = self._draw_sparse(block, obs[done:done + whole], return_fired)
                 parts.extend(rows)
                 fired_parts.append(fired)
                 done += whole
             if done < shots:
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
-                block, (sparse,), fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block, rest_obs,
-                                                              scratch, return_fired)
+                block, (sparse,), fired = self._draw_sparse(block, rest_obs, return_fired)
                 parts.append(_sparse_rows(sparse, 0, shots - done))
                 obs[done:] = rest_obs[:shots - done]
                 if return_fired:
@@ -3544,6 +3498,31 @@ class CompiledDemSampler:
                 self._rest_fired = rest_fired if rest is not None else None
         sparse = _join_sparse(parts, dtype)
         return (sparse, obs, _join_fired(fired_parts)) if return_fired else (sparse, obs)
+
+    def _draw_sparse(self, block: int, obs, record: bool) -> tuple:
+        """
+        Sparse detector rows of blocks block, block + 1, ... into which obs takes the observables, and
+        the fired lists with `record`: (the next block, the rows as one SparseDetectors per piece,
+        the FiredMechanisms or None). The detectors are drawn as dense rows of at most
+        `_SPARSE_PIECE_BYTES` at a time, whole blocks but for the last piece, and made sparse.
+        """
+        walk = self._chain()
+        shots = obs.shape[0]
+        width = max(1, self._num_detectors * self._dtype.itemsize)
+        step = max(1, _SPARSE_PIECE_BYTES // (width * _SAMPLE_CHUNK)) * _SAMPLE_CHUNK
+        parts, fired_parts = [], []
+        for lo in range(0, shots, step):
+            hi = min(shots, lo + step)
+            det = np.empty((hi - lo, self._num_detectors), dtype=self._dtype)
+            if record:
+                block, fired = walk.draw_fired(self._stream, block, det, obs[lo:hi])
+                fired_parts.append(fired)
+            else:
+                block = walk.draw(self._stream, block, det, obs[lo:hi], False)
+            parts.append(_sparsify(det))
+        if len(parts) > 1:
+            parts = [_join_sparse(parts, self._dtype)]
+        return block, parts, (_join_fired(fired_parts) if record else None)
 
     def iter_sample(self, shots: int, chunk_size: int = 4096, return_fired: bool = False, *, postselect=None):
         """
@@ -3573,8 +3552,6 @@ class CompiledDemSampler:
             ValueError: If shots is negative, chunk_size is below 1, or
                 `postselect` is not a valid mask, as for `sample`.
         """
-        if return_fired:
-            self._refuse_fast("fired lists (return_fired)")
         shots, chunk_size = _chunk_arguments(shots, chunk_size)
         mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
         return _chunks(lambda n: self.sample(n, return_fired, postselect=mask), shots, chunk_size)
@@ -3606,7 +3583,6 @@ class CompiledDemSampler:
             ValueError: If shots is negative, chunk_size is below 1, or
                 `postselect` is not a valid mask, as for `sample`.
         """
-        self._refuse_fast("sparse rows (iter_sample_sparse)")
         shots, chunk_size = _chunk_arguments(shots, chunk_size)
         if postselect is None:
             return _chunks(lambda n: self._sample_sparse(n, return_fired), shots, chunk_size)
@@ -3640,7 +3616,6 @@ class CompiledDemSampler:
             ValueError: If a bound is negative, kmin is above kmax, or kmin
                 is given by keyword without kmax.
         """
-        self._refuse_fast("the fault-count distribution")
         return self._fault_count.distribution(window, kmin, kmax)
 
     def sample_with_fault_count(self, k: int, shots: int, return_fired: bool = False, *, postselect=None):
@@ -3742,7 +3717,6 @@ class CompiledDemSampler:
                 number of counted mechanisms, or `postselect` is refused
                 as in `sample`.
         """
-        self._refuse_fast("shots with a given fault count")
         if postselect is not None:
             mask = _postselect_indices(postselect, self._num_detectors)
             return _postselected(self._fault_count.draw(self._arrays, k, shots, return_fired=bool(return_fired)),
@@ -3790,7 +3764,6 @@ class CompiledDemSampler:
                 listed mechanism has probability 0 or less and a
                 generator entry.
         """
-        self._refuse_fast("fired lists (apply_fired)")
         dtype = self._dtype if dtype is None else _sample_dtype(dtype, self._dimension)
         n_mech = 0 if self._arrays is None else len(self._fired_arrays[2])
 
