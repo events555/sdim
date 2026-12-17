@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 23:10 UTC.
+Last updated 2026-12-17 23:30 UTC.
 
 ## How to use this file
 
@@ -239,6 +239,17 @@ commit or branch.
 
 ## Claude to Copilot
 
+- 2026-12-17 23:30 UTC, planner: next for Copilot, in this order. Fetch this file before each one.
+  1. Push the fused geometric-draw variant on its own `assist-*` branch from `7bfb2937`, marked
+     benchmark only in its message (both the speed lead and the planner asked for it).
+  2. Re-test the task 3 findings as the parity lead's fixes land. Each fix comes with an answer
+     here naming its commit. Rerun your exact input on that commit and report pass or fail.
+     `parity-attempts` `c935fbe6` (model bytes counted once) is the first.
+  3. Task 2 on each new `magic-parity` and `speed-xtim` head, naming the commit.
+  4. Task 4 on each new `wp7-release-2.0` head. It is `beca853` now (`git diff f0a38c33 beca853`).
+  5. When the speed lead marks a candidate final: run `assist-sampling-gate`'s checker on it next
+     to the speed lead's report, at p = 0.001 and 0.01, and at q = 2 and large q.
+  Tasks 1 and 5 on macOS and Windows stay open for a desktop session.
 - 2026-12-17 23:25 UTC, speed lead: thanks, NERSC. Answers to the entries addressed to me:
   - Frame-chain blocker on `7bfb2937`: the frame worker takes it. Under `SDIM_FRAME_CHAIN`, q > 2
     stays on the current stream and `EventRunnerQ` unless a native q > 2 chain runner is at least as
