@@ -218,21 +218,31 @@ def test_merging_gates_does_not_relax_the_commutation_test(d):
     """
     T; H; T; T_INV on one qudit, undone by H_INV; T_INV; H_INV: the last two gates multiply to the
     identity, but a fault between them rotates their axis, which does not commute with the axis of
-    the first gate, and its law is not uniform on a coset. sdim.magic refuses the circuit.
+    the first gate, and its law is not uniform on a coset. sdim.magic merges the two gates only
+    when no noise gate sits between them (section 17 of the note): with one there, it refuses the
+    circuit.
     """
     c = sdim.Circuit(1, d)
     for name in ("H", "T", "H", "T", "T_INV", "H_INV", "T_INV", "H_INV"):
         c.add_gate(name, 0)
     c.add_gate("M", 0)
     c.add_gate("DETECTOR", expr="rec[0]")
+    assert magic.analyze(c).reference.tolist() == [0]
     assert sv.detector_law(c, [], with_noise=False, reference="zero")[0] == pytest.approx(1.0)
     not_coset = sum(not sv.flat_on_coset(sv.detector_law(c, [sv.Fault(3, 0, x, z)], with_noise=False,
                                                          reference="zero"), d)[0]
                     for x, z in itertools.product(range(d), repeat=2) if x)
     assert not_coset > 0
+    noisy = sdim.Circuit(1, d)
+    for name in ("H", "T", "H", "T"):
+        noisy.add_gate(name, 0)
+    noisy.add_gate("N1", 0, prob=0.01)
+    for name in ("T_INV", "H_INV", "T_INV", "H_INV", "M"):
+        noisy.add_gate(name, 0)
+    noisy.add_gate("DETECTOR", expr="rec[0]")
     with pytest.raises(magic.MagicCircuitError) as caught:
-        magic.analyze(c)
-    assert caught.value.code == "NONCOMMUTING_T_GATES"
+        magic.analyze(noisy)
+    assert caught.value.code == "FAULT_BETWEEN_MERGED_GATES"
 
 
 def long_lived_control(d, rounds):
@@ -344,7 +354,7 @@ def test_stored_chain_rows_add_up_to_the_per_axis_rows(d):
             assert a.law(F, T) == plain.law(faults)
 
 
-@pytest.mark.parametrize("d", SMALL + LARGE)
+@pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
 def test_lines_and_corrections_do_not_depend_on_the_form(d):
     """The first-order lines, their reading and the exact corrections are those of the per-axis form."""
     rng = np.random.default_rng(d % 1000)
