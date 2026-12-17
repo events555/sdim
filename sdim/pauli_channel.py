@@ -71,6 +71,10 @@ _WORD = _LazyPattern("_WORD", r"(X(?:\^?([1-9][0-9]*))?)?(Z(?:\^?([1-9][0-9]*))?
 _CLASS_WORD = _LazyPattern("_CLASS_WORD", r"(X\^?\*)?(Z\^?\*)?", re.ASCII)
 # The entry of a class key on a starred coordinate, in strings and tuples alike.
 STAR = "*"
+# The class words other than I, with their entries (a, b): the eight non-empty strings that
+# _CLASS_WORD matches, so _parse_class_word reads them without compiling it.
+_CLASS_WORDS = {"X*": (STAR, 0), "X^*": (STAR, 0), "Z*": (0, STAR), "Z^*": (0, STAR), "X*Z*": (STAR, STAR),
+                "X^*Z*": (STAR, STAR), "X*Z^*": (STAR, STAR), "X^*Z^*": (STAR, STAR)}
 
 
 def _check_dimension_and_arity(d, num_qudits) -> int:
@@ -143,10 +147,11 @@ def _parse_class_word(word: str, key) -> tuple:
         ValueError: If the word puts * on I, mixes * with a fixed exponent (X*Z, XZ*), or is not
             X*, Z* or X*Z* with optional carets.
     """
-    match = _CLASS_WORD.fullmatch(word)
-    if match is not None and word:
-        x, z = match.groups()
-        return (STAR if x else 0), (STAR if z else 0)
+    entries = _CLASS_WORDS.get(word)
+    if entries is not None:
+        # A new tuple, as a match made one: tables share no key objects, and pickle as before.
+        a, b = entries
+        return a, b
     if word in ("I*", "I^*"):
         raise ValueError(f"Pauli key {key!r} has the word {word!r}, which puts * on I. * stands for the non-zero "
                          "exponents of X or Z, and I, the identity on its qudit, has none.")
@@ -200,7 +205,8 @@ def _parse_word_slowly(word: str, d: int, key) -> tuple:
 
 def _parse_string_key(key: str, d: int, num_qudits: int) -> tuple:
     """The exponents of a string key (see parse_pauli_key)."""
-    if _WHITESPACE.search(key) is not None:
+    # _WHITESPACE.search(key) is not None: \s of a str pattern is str.isspace, character by character.
+    if any(map(str.isspace, key)):
         raise ValueError(f"Pauli key {key!r} holds whitespace. Write it without spaces, such as "
                          + ("'X2Z'." if num_qudits == 1 else "'X2Z,I'."))
     words = key.split(",")
