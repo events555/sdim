@@ -13,8 +13,6 @@ CH, TPP, TPP_INV, SPP and SPP_INV in sdim.magic (sections 16.4 to 16.6 of `sdim/
 - xtim at q = 2, from `tests/testdata/xtim/ch_tpp.json` (made by `make_ch_tpp.py` there): xtim's
   exact laws against the statevector and against sdim.magic on the same Stim text, xtim's samples
   against sdim's, and live when `SDIM_XTIM_PYTHON` is set.
-
-The tests of sdim.magic at q = 2 skip while sdim.magic refuses q = 2 (`Q2` below).
 """
 import functools
 import itertools
@@ -36,26 +34,9 @@ from tests.test_magic_model import fault_totals, oracle_points, points, unit_row
 XTIM_DATA = Path(__file__).parent / "testdata" / "xtim" / "ch_tpp.json"
 
 
-def _qubit_magic() -> bool:
-    """Whether sdim.magic analyzes circuits at q = 2 (it does once the qubit work is merged)."""
-    c = Circuit(1, 2)
-    c.add_gate("M", 0)
-    c.add_gate("DETECTOR", expr="rec[0]")
-    try:
-        magic.analyze(c)
-    except MagicCircuitError as err:
-        if err.code == "UNSUPPORTED_DIMENSION":
-            return False
-        raise
-    return True
-
-
-QUBIT_MAGIC = _qubit_magic()
-needs_qubit_magic = pytest.mark.skipif(not QUBIT_MAGIC, reason="sdim.magic at q = 2 comes with the qubit work")
-Q2 = pytest.param(2, marks=needs_qubit_magic)
 SMALL = (2, 3, 5, 7)
 ODD = (3, 5, 7)
-MAGIC_SMALL = (Q2,) + ODD
+MAGIC_SMALL = (2,) + ODD
 LARGE = (65537, 1000003, 2147483629)
 
 
@@ -595,7 +576,7 @@ def test_ch_rounds_with_noise_between_have_the_statevector_law(d):
         assert points(model, an.law(F, T)) == oracle_points(circuit, model, faults), faults
 
 
-@pytest.mark.parametrize("d", (Q2, 3, 2147483629))
+@pytest.mark.parametrize("d", (2, 3, 2147483629))
 def test_ch_rounds_are_linear_in_rounds(d):
     """16.4.5: the chain rows of the target stay short, so the stored rows grow linearly in the rounds."""
     sizes = []
@@ -715,7 +696,7 @@ def test_tpp_sandwich_single_faults_in_closed_form(d):
 # Refusals
 
 
-@pytest.mark.parametrize("d", (Q2, 3, 5, 2147483629))
+@pytest.mark.parametrize("d", (2, 3, 5, 2147483629))
 def test_a_t_before_a_ch_on_its_target_is_refused_naming_the_ch(d):
     c = Circuit(2, d)
     c.add_gate("H", 0)
@@ -731,7 +712,7 @@ def test_a_t_before_a_ch_on_its_target_is_refused_naming_the_ch(d):
     assert "CH" in str(info.value)
 
 
-@pytest.mark.parametrize("d", (Q2, 3, 5, 2147483629))
+@pytest.mark.parametrize("d", (2, 3, 5, 2147483629))
 def test_a_tpp_that_does_not_commute_with_a_t_is_refused_naming_the_tpp(d):
     c = Circuit(1, d)
     c.add_gate("H", 0)
@@ -806,7 +787,6 @@ def test_xtim_laws_match_the_statevector_at_q2(name):
     assert np.allclose(law, _law_from_data(entry), atol=1e-12), name
 
 
-@needs_qubit_magic
 @pytest.mark.parametrize("name", sorted(json.load(open(XTIM_DATA))["circuits"]) if XTIM_DATA.exists() else [])
 def test_xtim_laws_match_sdim_magic_at_q2(name):
     """xtim's exact law (stored) against sdim.magic's law over every fault set of the same circuit."""
@@ -828,7 +808,6 @@ def _two_sample_chi_square(a, b):
     return chi_square_survival(statistic, max(int(keep.sum()) - 1, 1))
 
 
-@needs_qubit_magic
 def test_sdim_samples_match_xtim_samples_at_q2():
     """
     sdim's exact sampler against xtim's stored samples of the H cultivation circuits, the same number
