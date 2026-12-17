@@ -510,33 +510,53 @@ class R2b(NamedTuple):
     Attributes:
         late (dict): {late axis: shift}, the shifts of the late axes by the Pauli at t_c (minus the
             hypothesis' totals on them).
-        applied (bool): Whether the guard applies it.
+        applied (bool): Whether the Pauli is applied: the hypothesis rotates the late axes and the
+            guard lets it.
         prediction (list): The predicted observable values.
+        withheld (bool): Whether the hypothesis rotates the late axes but the guard holds the
+            Pauli back. A shot whose hypothesis has no late rotation is neither applied nor
+            withheld (xtim's action "none").
     """
 
     late: dict
     applied: bool
     prediction: list
+    withheld: bool = False
 
 
-def r2b(data: _Data, hyp: Composite, syndrome, late_axes, live_only: bool = True) -> R2b:
+def late_rotation(data: _Data, hyp: Composite, late_axes) -> bool:
+    """
+    Whether the hypothesis rotates the late axes: the exponents eta_g of its late axes, summed
+    over the late axes with the same operator (the same phi_g and b'_g), are not all 0 (mod q,
+    and mod 4 at q = 2). Late axes with the same operator are one axis of xtim, so a `T` and a
+    `T_INV` after t_c that undo each other rotate nothing.
+    """
+    mod = 4 if data.d == 2 else data.d
+    groups: dict = {}
+    late = {g: t for g, t in hyp.T.items() if g in late_axes}
+    for g, e in eta(data, Composite({}, late, {})).items():
+        key = (tuple(sorted(data.phi[g].items())), data.phase[g])
+        groups[key] = (groups.get(key, 0) + e) % mod
+    return any(groups.values())
+
+
+def r2b(data: _Data, hyp: Composite, syndrome, late_axes) -> R2b:
     """
     The "r2b" correction (section 20 of `MAGIC.md`): the Pauli at t_c that undoes the late rotation.
 
     The hypothesis' totals T_g on the late axes are cancelled by a Pauli at t_c with the shifts
-    -T_g there. It is applied when it rotates a late axis with a non-empty row img and does not
-    raise the rank of the observables given the detectors. The prediction is xtim's: the value of
-    the observables that the chosen law fixes given the detectors, or the hypothesis' observable
-    flips when it fixes none.
+    -T_g there. The Pauli acts when the hypothesis rotates the late axes (`late_rotation`), and
+    it is then applied when it does not raise the rank of the observables given the detectors
+    (xtim's guard) and withheld otherwise. The prediction is xtim's: the value of the observables
+    that the chosen law fixes given the detectors, or the hypothesis' observable flips when it
+    fixes none.
     """
     d, nd, no = data.d, data.n_det, data.n_obs
     late = {g: -t % d for g, t in hyp.T.items() if g in late_axes}
-    live = [g for g in late if data.img[g]]
-    L0 = law(data, hyp)
-    g0 = given(data, L0, syndrome)
-    applied = False
+    g0 = given(data, law(data, hyp), syndrome)
+    applied = withheld = False
     chosen = g0
-    if live if live_only else late:
+    if late_rotation(data, hyp, late_axes):
         T1 = dict(hyp.T)
         for g, t in late.items():
             _add(T1, {g: t}, 1, d)
@@ -544,11 +564,13 @@ def r2b(data: _Data, hyp: Composite, syndrome, late_axes, live_only: bool = True
         if g1.rank <= g0.rank:
             applied = True
             chosen = g1
+        else:
+            withheld = True
     # xtim's rule: the value of the observables that the chosen law fixes given s, else the
     # hypothesis' observable flips.
     ref = [hyp.F.get(nd + k, 0) for k in range(no)]
     prediction = list(chosen.point) if not chosen.outside and chosen.rank == 0 else ref
-    return R2b(late, applied, prediction)
+    return R2b(late, applied, prediction, withheld)
 
 
 def score(data: _Data, true: Composite, syndrome, rule: str, hyp: Composite, late_axes=None,

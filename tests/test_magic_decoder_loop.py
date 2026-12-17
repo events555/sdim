@@ -342,6 +342,38 @@ def test_r2b_scores_agree_with_the_reference(d):
     assert c["lines_applied"] + c["lines_withheld"] > 0
 
 
+def canonical_with_pair(d):
+    """canonical_circuit(d) with a noiseless T 0, T_INV 0 after t_c, which undo each other."""
+    circ = circuits.magic_protocol(d)
+    last = [i for i, o in enumerate(circ.ops) if o[0] == "M"][0]
+    head = dataclasses.replace(circ, ops=circ.ops[:last], detectors=[])
+    circuit, _ = noisy(head, everywhere=True)
+    tail = circ.ops[last:]
+    for o in tail[:1] + [("T", 0), ("T_INV", 0)] + tail[1:]:
+        circuit.add_gate(o[0], *o[1:])
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    circuit.add_gate("DETECTOR", expr="rec[1]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[2] + rec[3]")
+    return circuit
+
+
+@pytest.mark.parametrize("d", (3, 5))
+def test_late_gates_that_undo_each_other_do_not_count_for_r2b(d):
+    """xtim multiplies T T_INV away: with sdim's axes the Pauli at t_c acts on the same shots as without them."""
+    plain = magic.compile_loop(canonical_circuit(d), seed=4)
+    paired = magic.compile_loop(canonical_with_pair(d), seed=4)
+    assert plain.late_axes == [6, 7] and paired.late_axes == [6, 7, 8, 9] and paired.r2b_available[0]
+    a, b = plain.sample(3000), paired.sample(3000)
+    assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+    assert np.array_equal(plain.score(a[2], hypothesis=a[2].faults, correction="r2b"),
+                          paired.score(b[2], hypothesis=b[2].faults, correction="r2b"))
+    keys = ("lines_applied", "lines_withheld", "lines_coin_after")
+    counts = [{k: loop.counters()[k] for k in keys} for loop in (plain, paired)]
+    assert counts[0] == counts[1] and counts[0]["lines_applied"] > 0 and counts[0]["lines_withheld"] > 0
+    # A shot whose hypothesis rotates no late axis is neither applied nor withheld.
+    assert counts[0]["lines_applied"] + counts[0]["lines_withheld"] < int(a[2].rotating.sum())
+
+
 def canonical_circuit_at(d):
     import sdim
     small = canonical_circuit(5)

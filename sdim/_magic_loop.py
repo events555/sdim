@@ -502,7 +502,8 @@ class MagicLoop:
                 true = composite(data, _rows_of(status.faults, shot))
                 if rule == "r2b":
                     corr = r2b(data, hyp, s, late)
-                    counts["lines_applied" if corr.applied else "lines_withheld"] += 1
+                    if corr.applied or corr.withheld:
+                        counts["lines_applied" if corr.applied else "lines_withheld"] += 1
                     T = dict(true.T)
                     if corr.applied:
                         for g_, t in corr.late.items():
