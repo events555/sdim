@@ -24,7 +24,8 @@ from sdim.unitary import (generate_p_matrix, generate_t_inv_matrix, generate_t_m
 from tests._statevector import branches, gate_matrix, pauli_matrix
 
 PRIMES = (3, 5, 7, 11)
-BAD_DIMENSIONS = (2, 4, 6, 9)
+# Composite dimensions, where sdim has no T gate.  q = 2 has one: T = diag(1, exp(i pi / 4)).
+BAD_DIMENSIONS = (4, 6, 9)
 mp = np.linalg.matrix_power
 
 
@@ -211,12 +212,17 @@ def test_cirq_gates(d):
 
 
 def test_gate_ids_do_not_move():
-    """The existing gates keep their ids; T and T_INV come after MUL, and T_DAG is T_INV."""
+    """
+    The existing gates keep their ids; T and T_INV come after MUL, and T_DAG is T_INV.  The other
+    gates that only sdim.magic runs come after T_INV (tests/test_magic_gates.py checks them).
+    """
     order = ["I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "CNOT", "CNOT_INV", "CZ", "CZ_INV",
              "SWAP", "M", "M_X", "RESET", "N1", "N2", "DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "MUL", "T", "T_INV"]
     for d in (2, 3, 4, 5):
         gate_data = GateData(d)
-        assert {name: gate.gate_id for name, gate in gate_data.gateMap.items()} == {n: i for i, n in enumerate(order)}
+        ids = {name: gate.gate_id for name, gate in gate_data.gateMap.items()}
+        assert {name: ids[name] for name in order} == {n: i for i, n in enumerate(order)}
+        assert min(i for name, i in ids.items() if name not in order) == len(order)
         assert gate_data.get_gate_id("T_DAG") == 24
         assert gate_data.gateMap["T"].arg_count == 1 and gate_data.gateMap["T_INV"].arg_count == 1
 
@@ -276,7 +282,7 @@ def test_cirq_export_matches_the_oracle(d):
 def test_no_t_gate_at_two_or_composite_dimensions(d, name):
     primary = "T" if name == "T" else "T_INV"
     c = Circuit(2, d)
-    with pytest.raises(ValueError, match=f"{primary} is defined only for an odd prime dimension .* not d = {d}"):
+    with pytest.raises(ValueError, match=f"{primary} is defined only for d = 2 and the odd prime dimensions .* not d = {d}"):
         c.add_gate(name, 0)
     assert c.operations == []
     with pytest.raises(ValueError, match="odd prime dimension"):
@@ -293,7 +299,7 @@ def test_no_t_gate_at_two_or_composite_dimensions(d, name):
 def test_read_circuit_refuses_t_at_bad_dimensions(d, tmp_path):
     path = tmp_path / "t.chp"
     path.write_text(f"#\nd {d}\nH 0\nT 0\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="gate line 'T 0': T is defined only for an odd prime dimension"):
+    with pytest.raises(ValueError, match="gate line 'T 0': T is defined only for d = 2 and the odd prime dimensions"):
         read_circuit(str(path))
 
 
@@ -492,7 +498,7 @@ def test_t_phases_take_numpy_integers(d):
 @pytest.mark.parametrize("d", LARGE_COMPOSITES)
 def test_large_composite_dimensions_have_no_t(d):
     c = Circuit(1, d)
-    with pytest.raises(ValueError, match=f"T is defined only for an odd prime dimension .* not d = {d}"):
+    with pytest.raises(ValueError, match=f"T is defined only for d = 2 and the odd prime dimensions .* not d = {d}"):
         c.add_gate("T", 0)
     with pytest.raises(ValueError, match="odd prime dimension"):
         t_phase_exponent(1, d)

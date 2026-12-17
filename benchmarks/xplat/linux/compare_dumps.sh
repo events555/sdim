@@ -19,6 +19,11 @@ summary() {
 }
 echo "reference $REF: $(summary "$REF")"
 for d in "$@"; do
+  if [ ! -d "$d" ] || [ ! -d "$REF" ]; then
+    echo "$d: comparison failed: $([ -d "$REF" ] && echo "$d" || echo "$REF") is not a directory"
+    bad=1
+    continue
+  fi
   out=$(diff -rq "$REF" "$d" 2>&1)
   status=$?
   if [ "$status" -gt 1 ]; then

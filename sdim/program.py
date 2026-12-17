@@ -5,7 +5,7 @@ from _thread import RLock
 import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
 from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS
-from .gatedata import NON_CLIFFORD_GATE_IDS, _non_clifford_gate_error
+from .gatedata import _MAGIC_ONLY_GATE_IDS, _magic_gate_name, _non_clifford_gate_error
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
@@ -71,6 +71,8 @@ GATE_FUNCTIONS: dict[int, Callable] = {
     20: apply_I, # Logical operator detectors
     21: apply_I, # TICK, do nothing.
     22: apply_multiplication, # Multiplication gate
+    34: apply_I, # OUTPUT_QUBITS, an annotation: do nothing.
+    35: apply_I, # DECISION, an annotation: do nothing.
 }
 
 MEASUREMENT_DTYPE = np.dtype([
@@ -249,7 +251,7 @@ def _member(gate_ids: np.ndarray, table: np.ndarray) -> np.ndarray:
 
 # Lookup tables of _member.
 _FRAME_GATE_TABLE = _gate_table(_FRAME_GATES.tolist())
-_NON_CLIFFORD_TABLE = _gate_table(NON_CLIFFORD_GATE_IDS)
+_NON_CLIFFORD_TABLE = _gate_table(_MAGIC_ONLY_GATE_IDS)
 _TWO_QUDIT_FRAME_TABLE = _gate_table((9, 10, 11, 12, 13, 18))
 
 # Below this many detectors and observables the setup takes its per-instruction loop, whose fixed
@@ -1034,7 +1036,7 @@ def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimensi
             if type(out[0]) is str:
                 kind, first, second = out
                 if kind == "magic":
-                    name = "T" if second == NON_CLIFFORD_GATE_IDS[0] else "T_INV"
+                    name = _magic_gate_name(second)
                     raise _non_clifford_gate_error(name, "The Pauli frame simulator (simulate_frame)", first)
                 if kind == "rounds":
                     raise IndexError(f"Qudit {first} is measured {second} times, "
@@ -1044,7 +1046,7 @@ def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimensi
     # T and T_INV are not frame gates, so without this check they would be skipped silently.
     magic = np.flatnonzero(_member(gate_ids, _NON_CLIFFORD_TABLE))
     if magic.shape[0]:
-        name = "T" if gate_ids[magic[0]] == NON_CLIFFORD_GATE_IDS[0] else "T_INV"
+        name = _magic_gate_name(gate_ids[magic[0]])
         raise _non_clifford_gate_error(name, "The Pauli frame simulator (simulate_frame)", int(magic[0]))
     keep = _member(gate_ids, _FRAME_GATE_TABLE)
     op = np.ascontiguousarray(gate_ids[keep])
@@ -1970,12 +1972,12 @@ _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulato
 # blocks (8 TiB each at 2**20) fail to allocate there at once, while a pending one is made only after
 # a shot has built its per-qudit result lists, which take all memory from about 2**31 qudits on.
 _PENDING_MAX_QUDITS = 1 << 20
-_NON_CLIFFORD_ID_SET = frozenset(NON_CLIFFORD_GATE_IDS)
+_NON_CLIFFORD_ID_SET = frozenset(_MAGIC_ONLY_GATE_IDS)
 # Up to this many gate ids, _refuse_non_clifford_gates looks them up in the set above.
 _SMALL_ID_SCAN = 256
 # The table of sdim._native's first_gate_in for that check, wide enough for every gate id.
 _NON_CLIFFORD_SCAN = np.zeros(256, dtype=np.bool_)
-_NON_CLIFFORD_SCAN[list(NON_CLIFFORD_GATE_IDS)] = True
+_NON_CLIFFORD_SCAN[list(_MAGIC_ONLY_GATE_IDS)] = True
 _GATE_ID = operator.attrgetter("gate_id")
 
 
@@ -6242,7 +6244,7 @@ class Program:
         try:
             gate_function = GATE_FUNCTIONS[instruc.gate_id]
         except KeyError:
-            if instruc.gate_id in NON_CLIFFORD_GATE_IDS:
+            if instruc.gate_id in _MAGIC_ONLY_GATE_IDS:
                 raise _non_clifford_gate_error(instruc.name, "The stabilizer tableau simulator") from None
             raise ValueError("Invalid gate value") from None
         # The property only when a reference shot is pending (see _FrameCache): this runs per gate.
@@ -6308,7 +6310,7 @@ class Program:
             ValueError: If both indices of a two-qudit gate are the same qudit.
         """
         positions = [instruc.qudit_index, instruc.target_index]
-        if instruc.gate_id in (19, 20, 21):
+        if instruc.gate_id in (19, 20, 21, 34, 35):
             return tuple(positions)
         two_qudit = instruc.gate_id in (9, 10, 11, 12, 13, 18)
         for i in range(2 if two_qudit else 1):

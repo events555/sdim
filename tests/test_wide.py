@@ -1,14 +1,18 @@
 """Arbitrary-precision detector shifts, checked against the fixed-width compiler and closed forms."""
 
 from collections import Counter
+import copy
 from decimal import Decimal
+import pickle
+import sys
+import threading
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 from sdim import Circuit, wide
-from sdim.dem import compile_unit_responses
+from sdim.dem import DetectorErrorModel, compile_unit_responses
 from tests.test_dem_backward import mul_circuit
 
 
@@ -56,11 +60,13 @@ def test_signed_responses_wrap_and_cancel_at_large_dimension():
 
 
 def test_depolarizing_excludes_identity_and_covers_every_other_pauli():
-    # Two Bell pairs convert each X and Z component into a separate readout.
+    # Two Bell pairs convert each X and Z component into a separate readout. At the fully
+    # mixing value 80/81 (prob=1 is refused, as by sdim.dem) every one of the 81 Paulis has
+    # probability 1/81. A draw that did not exclude the identity would give it 2/81.
     c = Circuit(4, 3)
     c.add_gate("H", [0, 1])
     c.add_gate("CNOT", [0, 1], [2, 3])
-    c.add_gate("N2", 0, 1, prob=1)
+    c.add_gate("N2", 0, 1, prob=80 / 81)
     c.add_gate("CNOT_INV", [0, 1], [2, 3])
     c.add_gate("H_INV", [0, 1])
     c.add_gate("M", [0, 1, 2, 3])
@@ -68,7 +74,7 @@ def test_depolarizing_excludes_identity_and_covers_every_other_pauli():
         c.add_gate("DETECTOR", expr=f"rec[{i}]")
     d, _ = wide.compile_sampler(c, dimension=3, seed=3).sample(16000)
     counts = Counter(map(tuple, d))
-    assert (0, 0, 0, 0) not in counts and len(counts) == 80
+    assert len(counts) == 81
     assert all(120 < n < 280 for n in counts.values())
 
 
@@ -168,3 +174,185 @@ def test_no_silent_reinterpretation_of_template_tables_or_expressions():
     c.add_gate("DETECTOR", expr="rec[0]**2")
     with pytest.raises(ValueError, match="signed sum"):
         wide.compile_sampler(c, dimension=2**127 - 1)
+
+
+@pytest.mark.parametrize("scalar,q", [(2, 4), (6, 2**256), (5, 5)])
+def test_mul_scalar_without_inverse_at_target_dimension_names_the_gate(scalar, q):
+    c = Circuit(1, 7)
+    c.add_gate("MUL", 0, a=scalar)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    with pytest.raises(ValueError, match=f"^MUL scalar {scalar} is not coprime with the dimension {q}"):
+        wide.compile_sampler(c, dimension=q)
+
+
+def test_negative_shot_counts_raise_before_drawing():
+    c = Circuit(1, 3)
+    c.add_gate("N1", 0, noise_channel="f", prob=0.5)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    sampler = wide.compile_sampler(c, dimension=5, seed=3)
+    with pytest.raises(ValueError, match=r"^cannot draw -1 shots$"):
+        sampler.sample(-1)
+    with pytest.raises(ValueError, match=r"^cannot draw -2 shots$"):
+        sampler.iter_sparse(-2)
+    with pytest.raises(TypeError):
+        sampler.iter_sparse(1.0)
+    assert sampler.sample(40)[0].tolist() == wide.compile_sampler(c, dimension=5, seed=3).sample(40)[0].tolist()
+
+
+def _busy_template():
+    c = Circuit(2, 3)
+    for _ in range(300):
+        c.add_gate("N2", 0, 1, prob=0.3)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[1]")
+    return c
+
+
+def _key(d, o):
+    return tuple(sorted(d.items())), tuple(sorted(o.items()))
+
+
+def _run_threads(work, n):
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(interval)
+
+
+def test_threads_take_turns_on_whole_calls_and_whole_rows():
+    q, calls, size = 2**127 - 1, 6, 25
+    c = _busy_template()
+    reference = [_key(d, o) for d, o in wide.compile_sampler(c, dimension=q, seed=21).iter_sparse(4 * calls * size)]
+    assert len(set(reference)) == len(reference)
+    position = {row: i for i, row in enumerate(reference)}
+    sampler = wide.compile_sampler(c, dimension=q, seed=21)
+    blocks, rows = [], [[] for _ in range(2)]
+
+    def work(i):
+        for _ in range(calls):
+            if i < 2:
+                det, obs = sampler.sample(size)
+                blocks.append([_key({0: v} if v else {}, {0: w} if w else {})
+                               for v, w in zip(det[:, 0], obs[:, 0])])
+            else:
+                rows[i - 2].extend(_key(d, o) for d, o in sampler.iter_sparse(size))
+
+    _run_threads(work, 4)
+    # Each sample call returns consecutive rows of the stream, and each iter_sparse row is a whole row.
+    assert all(r in position for b in blocks + rows for r in b)
+    starts = sorted(position[b[0]] for b in blocks)
+    for b in blocks:
+        assert [position[r] for r in b] == list(range(position[b[0]], position[b[0]] + size))
+    for part in rows:
+        assert [position[r] for r in part] == sorted(position[r] for r in part)
+    drawn = [r for b in blocks for r in b] + rows[0] + rows[1]
+    assert sorted(position[r] for r in drawn) == list(range(len(reference)))
+    assert len(starts) == 2 * calls
+
+
+def test_sampler_cannot_be_copied_or_pickled():
+    sampler = wide.compile_sampler(_busy_template(), dimension=5, seed=1)
+    for clone in (copy.copy, copy.deepcopy, pickle.dumps):
+        with pytest.raises(TypeError, match="cannot be copied or pickled"):
+            clone(sampler)
+
+
+@pytest.mark.parametrize("channel,prob", [("f", 0.9), ("p", 0.7), ("d", 0.95)])
+def test_n1_above_full_mixing_is_refused_with_the_dem_message(channel, prob):
+    c = Circuit(3, 3)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("TICK")
+    c.add_gate("I", 1)
+    c.add_gate("X", [1, 2])
+    c.add_gate("N1", [-2, 2], noise_channel=channel, prob=prob)
+    c.add_gate("M", 1)
+    with pytest.raises(ValueError) as expected:
+        DetectorErrorModel.from_circuit(c)
+    with pytest.raises(ValueError) as error:
+        wide.compile_sampler(c, dimension=3)
+    assert str(error.value) == str(expected.value)
+    assert str(error.value).startswith(f"N1[{channel}]@5:q1: prob={prob} is above the fully mixing value")
+    assert len(c.operations) == 9
+    with pytest.raises(ValueError) as listed:
+        wide.compile_sampler(c, dimension=3)
+    assert str(listed.value) == str(expected.value)
+
+
+def test_full_mixing_bound_follows_the_target_dimension():
+    c = Circuit(1, 3)
+    c.add_gate("N1", 0, noise_channel="d", prob=0.99)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    with pytest.raises(ValueError, match=r"^N1\[d\]@0:q0: prob=0.99 is above the fully mixing value 0.979"):
+        wide.compile_sampler(c, dimension=7)
+    for q in (11, 2**64, 2**127 - 1):
+        wide.compile_sampler(c, dimension=q)
+    c = Circuit(1, 3)
+    c.add_gate("N1", 0, noise_channel="f", prob=1.0)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    # As in sdim.dem, a probability within a relative 1e-12 of the bound is read as full mixing.
+    with pytest.raises(ValueError, match=r"prob=1.0 is above the fully mixing value 0.9999999990686774\. "):
+        wide.compile_sampler(c, dimension=2**30)
+    for q in (2**45, 2**60):
+        wide.compile_sampler(c, dimension=q)
+
+
+def test_compiles_check_a_shared_table_once_and_leave_the_registry_alone(monkeypatch):
+    from sdim import pauli_channel
+
+    table = pauli_channel.canonical_pauli_probs({"X": 0.01, "X2": 0.02}, 3, 1)
+    c = Circuit(1, 3)
+    for _ in range(200):
+        c.add_gate("N1", 0, pauli_probs=table)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    registered = pauli_channel._VALIDATED.get(id(table))
+    assert registered is not None and registered[1] == 3
+    checks = []
+    stored_form = pauli_channel._is_stored_form
+
+    def counted(*args):
+        checks.append(args[1:])
+        return stored_form(*args)
+
+    monkeypatch.setattr(pauli_channel, "_is_stored_form", counted)
+    monkeypatch.setattr(wide, "_is_stored_form", counted, raising=False)
+    q = 2**127 - 1
+    rows = [wide.compile_sampler(c, dimension=q, seed=4).sample(300) for _ in range(2)]
+    assert checks == [(q, 1)] * 2
+    assert pauli_channel._VALIDATED.get(id(table)) == registered
+    assert all((a == b).all() for a, b in zip(*rows))
+    assert (rows[0][0] == 0).sum() < 300
+
+
+@pytest.mark.parametrize("q,prob", [(2, 0.99), (3, 1.0)])
+def test_n2_above_full_mixing_is_refused_with_the_dem_message(q, prob):
+    c = Circuit(3, q)
+    c.add_gate("TICK")
+    c.add_gate("N2", -1, 0, prob=prob)
+    c.add_gate("N1", 1, noise_channel="f", prob=0.9)    # also above full mixing, but later
+    c.add_gate("M", [0, 1, 2])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    with pytest.raises(ValueError) as expected:
+        DetectorErrorModel.from_circuit(c)
+    with pytest.raises(ValueError) as error:
+        wide.compile_sampler(c, dimension=q)
+    assert str(error.value) == str(expected.value)
+    assert str(error.value).startswith(f"N2@1:q2,q0: prob={prob} is above the fully mixing value")
+    c = Circuit(2, q)
+    c.add_gate("N2", 0, 1, pauli_probs={"X,X": 1.0})
+    c.add_gate("N2", 0, 1, prob=0.5)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    wide.compile_sampler(c, dimension=q)

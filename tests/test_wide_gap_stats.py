@@ -17,6 +17,43 @@ def _z(count, n, p):
     return (count - n * p) / math.sqrt(n * p * (1 - p))
 
 
+def _gap_tail_zs(shots_of_hits, n, p):
+    """z values of the gap lengths against the geometric law, for P(gap >= k) at k = 1, 1/(2p) and 1/p.
+
+    A gap runs from the site after a hit (or site 0) to the next hit. Only gaps that start at
+    least m = n // 4 sites before the end of the shot are used, and only their lengths below m:
+    such a gap always has room to reach m, so the end of the shot cuts none of them short, and
+    by the memoryless property P(gap >= k | gap < m) = ((1-p)**k - (1-p)**m) / (1 - (1-p)**m).
+    Gaps that start later can only be short, and counting them biases the tail low.
+    """
+    m = n // 4
+    gaps = []
+    for hits in shots_of_hits:
+        start = 0
+        for i in hits:
+            if start <= n - m:
+                gaps.append(i - start)
+            start = i + 1
+    g = np.array(gaps)
+    short = g[g < m]
+    zs = []
+    for k in (1, round(0.5 / p), round(1 / p)):
+        if k < m:
+            tail = ((1 - p) ** k - (1 - p) ** m) / (1 - (1 - p) ** m)
+            zs.append(_z((short >= k).sum(), len(short), tail))
+    return zs
+
+
+def test_gap_tail_statistic_is_unbiased_on_exact_bernoulli_shots():
+    """The tail check itself, on independent Bernoulli(p) sites: gaps cut off by the end of a shot
+    would give z near -9 here."""
+    p, n, shots = 0.001, 5000, 6000
+    rng = np.random.default_rng(20261217)
+    rows = (np.flatnonzero(rng.random(n) < p) for _ in range(shots))
+    for z in _gap_tail_zs(rows, n, p):
+        assert abs(z) < _Z
+
+
 @pytest.mark.parametrize("p,n,shots", [(0.001, 5000, 2000), (2.0 ** -10, 300, 30000), (1 / 64, 20000, 100),
                                        (1e-5, 2_000_000, 50), (3e-3, 1023 * 1024 + 5, 2)])
 def test_gap_skipping_hits_each_site_with_probability_p(p, n, shots):
@@ -25,26 +62,17 @@ def test_gap_skipping_hits_each_site_with_probability_p(p, n, shots):
     assert table
     rng = Random(20261217)
     counts = np.zeros(n, dtype=np.int64)
-    gaps = []
+    shots_of_hits = []
     for _ in range(shots):
-        previous = -1
-        for i in wide._hits(rng, n, num, den, table):
-            assert previous < i < n
-            counts[i] += 1
-            gaps.append(i - previous - 1)
-            previous = i
+        hits = list(wide._hits(rng, n, num, den, table))
+        assert hits == sorted(set(hits)) and all(0 <= i < n for i in hits)
+        counts[hits] += 1
+        shots_of_hits.append(hits)
     assert abs(_z(counts.sum(), n * shots, p)) < _Z
     for part in np.array_split(counts, 4):
         assert abs(_z(part.sum(), len(part) * shots, p)) < _Z
-    # A gap that does not reach the end is geometric: P(gap >= g | hit) = (1 - p)**g.
-    g = np.array(gaps)
-    for k in (1, round(0.5 / p), round(1 / p)):
-        if k < n // 4:
-            short = g[g < n // 4]
-            # Conditioned on gap < n / 4, P(gap >= k) = ((1-p)**k - (1-p)**(n/4)) / (1 - (1-p)**(n/4)).
-            m = n // 4
-            tail = ((1 - p) ** k - (1 - p) ** m) / (1 - (1 - p) ** m)
-            assert abs(_z((short >= k).sum(), len(short), tail)) < _Z
+    for z in _gap_tail_zs(shots_of_hits, n, p):
+        assert abs(z) < _Z
 
 
 _S = 1 << 128
