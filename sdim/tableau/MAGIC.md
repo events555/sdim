@@ -970,7 +970,7 @@ Step 3 replaces several runs at once. We replace them one at a time, and each ru
 
 #### 17.4 Faults before a run
 
-xtim refuses some circuits that its merge rule accepts, because its gate-by-gate propagation table meets a fault before two gates merge (`twirl_class` `LAW_LIMITATION_PROPAGATION`). Theorem 17.3 covers these faults. A fault before the first gate of a run is an object $\hat O_t$ with $t < g_1$, and in $C'$ it meets the Clifford gate $G$, which maps it to another Pauli. So `sdim.magic` accepts these circuits with the exact law. `test_merged_circuits_match_the_statevector` checks every Pauli at every noise place before, between and after the runs of its circuits against the statevector at $q = 3, 5, 7$, with the noise gates that would keep two gates apart left out.
+xtim refuses some circuits that its merge rule accepts, because its gate-by-gate propagation table meets a fault before two gates merge (`twirl_class` `LAW_LIMITATION_PROPAGATION`). Theorem 17.3 covers these faults. A fault before the first gate of a run is an object $\hat O_t$ with $t < g_1$, and in $C'$ it meets the Clifford gate $G$, which maps it to another Pauli. So `sdim.magic` accepts these circuits with the exact law. `test_merged_circuits_match_the_statevector` checks every Pauli at every noise place before, between and after the runs of its circuits against the statevector at $q = 3, 5, 7$, with the noise gates that would keep two gates apart left out. One circuit of this kind that xtim refuses is a qudit in $T\lvert+\rangle$ checked in rounds, with the block `H; T; H_INV; H; T_INV; H_INV` on it at the start of each check and noise after the block (`checked_qudit` in the tests). xtim 4.4.0 refuses its qubit version as `LAW_LIMITATION_PROPAGATION` at 64 and 256 rounds. `test_a_circuit_that_xtim_refuses_as_propagation_limited_is_exact` checks its law for every Pauli at every noise place against the statevector at $q = 3, 5, 7$.
 
 #### 17.5 Faults between the gates of a run
 
@@ -990,7 +990,7 @@ Each round of the pass is one backward sweep of `_magic_kernel` with the axes as
 
 Equal rows are found by a hash of each row and a check entry by entry. For each gate $h$, the latest gate before it that fails to commute with it and the latest noise gate before it whose fault fails to commute with it give conditions 2 and 3 for the pair of $h$ and the gate before it with the same label.
 
-Cost. A round costs one sweep without chains, $O(G + P_{\mathrm{ax}})$ as in section 11, and a sort of the entries of the axes at the gauge events. Every round that changes the circuit removes at least two gates, so there are at most $N/2$ rounds, and the circuits of the tests need one or two. The pass runs only for circuits whose axes do not commute as written. Nothing depends on $q$: weights and phases are residues, and Proposition 17.2 is a closed form with one modular inverse of 2.
+Cost. A round costs one sweep without chains, $O(G + P_{\mathrm{ax}})$ as in section 11, and a sort of the entries of the axes at the gauge events. Every round that changes the circuit removes at least two gates, so there are at most $N/2$ rounds, and the circuits of the tests need one or two. The sweep without chains is quadratic in the rounds when the axes of a long-lived qudit cross many rounds (section 11, remark 3). On `checked_qudit` the model with the merge costs 3.5 to 4 times the model of the same circuit without the blocks, at 256 to 1024 rounds and at $q = 3$ and $q = 2147483629$ alike (1.2 s and 1.5 s at 1024 rounds). The model of the merged circuit is in the chain form of section 15. The pass runs only for circuits whose axes do not commute as written. Nothing depends on $q$: weights and phases are residues, and Proposition 17.2 is a closed form with one modular inverse of 2.
 
 #### 17.7 The rule at q = 2 and xtim's rule
 
@@ -1007,6 +1007,9 @@ At $q = 2$ two gates with the same sign have $e = 2$ and give $S$, and two with 
 | A run whose axes differ by a phase, which leaves $P^aZ^b$ with $a \ne 0$ | `test_a_run_with_a_phase_leaves_a_diagonal_clifford` | 3, 5, 7 and the three large primes |
 | $T^3 = Z$ at $q = 3$, refused at $q = 5$ | `test_three_t_gates_merge_into_z_at_q3` | 3, 5 |
 | Gates about one axis on two qudits | `test_equal_axes_on_different_qudits_merge` | 3, 5, 7 |
+| A circuit that xtim refuses as `LAW_LIMITATION_PROPAGATION`, and the size of its merged model | `test_a_circuit_that_xtim_refuses_as_propagation_limited_is_exact`, `test_merging_keeps_the_model_size_of_the_circuit_without_the_blocks` | 3, 5, 7, and 3 and 2147483629 |
+| xtim's verdicts at $q = 2$ on 200 small circuits, by class (skipped until `sdim.magic` runs $q = 2$), and live against xtim | `test_merge_verdicts_agree_with_xtim_at_q2`, `test_merge_verdicts_agree_with_live_xtim_at_q2` | 2 |
+| The names of the rotations of a decomposed gate in refusals | `test_refusals_name_the_rotation_of_a_decomposed_gate` | 3, 5, 7 |
 | Refusals after the merge, and circuits that commute as written are not merged | `test_noncommuting_after_merging_is_refused_by_name`, `test_accepted_circuits_are_not_merged` | 3, 5, 7 and the three large primes |
 
 All tests are in `tests/test_magic_merge.py`.

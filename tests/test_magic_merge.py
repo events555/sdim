@@ -424,3 +424,50 @@ def test_merge_verdicts_agree_with_live_xtim_at_q2():
     texts = [make.circuit(rng, kind) for kind in ["mirror", "tail", "random"] * 10]
     for text, verdict in zip(texts, make.verdicts(texts)):
         assert sdim_verdict(text) == xtim_class(verdict), text
+
+
+def checked_qudit(d, rounds):
+    """
+    A qudit in T|+> checked `rounds` times (T_INV, CNOT from an ancilla in |+>, T, M_X and RESET of the
+    ancilla), with the block H; T; H_INV; H; T_INV; H_INV on the qudit at the start of every check and
+    depolarizing noise after the block and after the CNOT. The qubit version is refused by xtim as
+    LAW_LIMITATION_PROPAGATION (xtim 4.4.0 at 64 and 256 rounds): its propagation table meets the
+    faults of an earlier round before the gates of a block merge.
+    """
+    c = sdim.Circuit(2, d)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    for r in range(rounds):
+        c.add_gate("T_INV", 0)
+        for g in ("H", "T", "H_INV", "H", "T_INV", "H_INV"):
+            c.add_gate(g, 0)
+        c.add_gate("N1", 0, prob=0.01)
+        c.add_gate("H", 1)
+        c.add_gate("CNOT", 1, 0)
+        c.add_gate("T", 0)
+        c.add_gate("N1", [0, 1], prob=0.01)
+        c.add_gate("M_X", 1)
+        c.add_gate("RESET", 1)
+        c.add_gate("DETECTOR", expr=f"rec[{r}]")
+    c.add_gate("T_INV", 0)
+    c.add_gate("M_X", 0)
+    c.add_gate("DETECTOR", expr=f"rec[{rounds}]")
+    return c
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_a_circuit_that_xtim_refuses_as_propagation_limited_is_exact(d):
+    """The law of every Pauli at every noise place of `checked_qudit` with two rounds is the statevector law."""
+    circuit = checked_qudit(d, 2)
+    an = magic.analyze(circuit)
+    assert len(an.merged_gates) >= 2
+    assert verdicts(circuit) == [(True, v) for v in an.reference.tolist()]
+    check_laws(circuit, np.random.default_rng(d), sets=6)
+
+
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_merging_keeps_the_model_size_of_the_circuit_without_the_blocks(d):
+    """The merged `checked_qudit` has the axes of the circuit without the blocks, up to one pair, at 64 rounds."""
+    model = magic.model(checked_qudit(d, 64))
+    assert len(model.analysis.merged_gates) >= 64
+    assert model.analysis.num_axes <= 2 * 64 + 2
