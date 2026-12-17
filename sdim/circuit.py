@@ -28,10 +28,14 @@ _GATE_PARAMS = {
     "SPP": {"pauli"},
     "SPP_INV": {"pauli"},
     "FEEDBACK": {"rec", "pauli"},
+    "OUTPUT_QUBITS": {"name", "qudits"},
+    "DECISION": {"index", "rec"},
 }
 # The gates that only sdim.magic runs (see sdim.gatedata): their checks read the dimension or
 # their parameters, so add_gate never remembers their calls (see _remember_call).
 _MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
+# OUTPUT_QUBITS and DECISION: annotations with parameters that every simulator skips.
+_SKIPPED_ANNOTATIONS = frozenset(("OUTPUT_QUBITS", "DECISION"))
 # A measurement record as a control: rec[k], with k >= 0 the record k and k < 0 counting back
 # from the records before the gate, as in a DETECTOR expression.
 _RECORD = re.compile(r"\s*rec\s*\[\s*([+-]?\s*[0-9]+)\s*\]\s*")
@@ -56,6 +60,10 @@ def _magic_instruction_text(gate_id, qudit, target, params):
         return f"{gate_id} {params['pauli']}"
     if gate_id == 33 and type(params) is dict and "rec" in params:
         return f"{gate_id} {qudit} rec[{params['rec']}]"
+    if gate_id == 34 and type(params) is dict and "qudits" in params:
+        return f"{gate_id} {params['name']} " + " ".join(str(q) for q in params["qudits"])
+    if gate_id == 35 and type(params) is dict and "rec" in params:
+        return f"{gate_id} {params['index']} rec[{params['rec']}]"
     return None
 
 # A single qudit index.  NumPy integers come from indexing arrays and from random generators.
@@ -267,7 +275,8 @@ def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name
     in _KNOWN_VALUE_TYPES (not a prob_dist, whose checks read the dimension), or with a dict given
     as pauli_probs alone (see _known_call).
     """
-    if type(gate_data) is not GateData or primary_name in _MAGIC_GATES or primary_name == "MUL":
+    if (type(gate_data) is not GateData or primary_name in _MAGIC_GATES or primary_name in _SKIPPED_ANNOTATIONS
+            or primary_name == "MUL"):
         return
     gate = gate_data.gateMap.get(primary_name)
     if gate is None or gate.gate_id != gate_id:
@@ -1052,6 +1061,8 @@ class Circuit:
             _check_t_dimension(self.dimension, primary_name)
             if gate and gate.arg_count != 1 and primary_name in _GATE_PARAMS:
                 self._check_magic_gate(primary_name, has_control, has_target, kwargs)
+        elif primary_name in _SKIPPED_ANNOTATIONS:
+            self._check_annotation(primary_name, has_control, has_target, kwargs)
 
         # Gates other than N1, N2 and MUL (H, CNOT, M, TICK, DETECTOR, ...): of the code below, only
         # the defaults apply to them.
@@ -1179,6 +1190,52 @@ class Circuit:
             raise ValueError(f"{primary_name} acts on the qudits of its Pauli product: give the product, as in "
                              f"add_gate('{primary_name}', 'X0*Y1*Z2') or add_gate('{primary_name}', pauli='X0*Y1*Z2').")
         kwargs["pauli"] = parse_pauli_product(kwargs["pauli"], self.dimension, self.num_qudits).text
+
+    def _check_annotation(self, primary_name: str, has_control: bool, has_target: bool, kwargs: dict) -> None:
+        """
+        The checks of OUTPUT_QUBITS (params "name", a word, and "qudits", distinct qudits of the
+        circuit, stored as a tuple of ints in [0, num_qudits)) and DECISION (params "index", a
+        non-negative int, and "rec", a record index or the text rec[k], stored as an int).
+
+        Raises:
+            ValueError: For qudits given as arguments, a missing or unknown parameter, or an
+                invalid value.
+        """
+        allowed = _GATE_PARAMS[primary_name]
+        if has_control or has_target or set(kwargs) != allowed:
+            raise ValueError(f"{primary_name} is an annotation without qudit arguments; give its parameters "
+                             f"{sorted(allowed)}, as in " + ("add_gate('OUTPUT_QUBITS', name='out', qudits=[0, 1])."
+                                                            if primary_name == "OUTPUT_QUBITS" else
+                                                            "add_gate('DECISION', index=0, rec=-1)."))
+        if primary_name == "OUTPUT_QUBITS":
+            name = kwargs["name"]
+            if type(name) is not str or not name or any(c.isspace() for c in name):
+                raise ValueError(f"OUTPUT_QUBITS name must be a word without spaces, not {name!r}.")
+            try:
+                qudits = tuple(map(_index, [kwargs["qudits"]] if isinstance(kwargs["qudits"], _INTEGER_TYPES)
+                                   else kwargs["qudits"]))
+            except TypeError:
+                raise ValueError(f"OUTPUT_QUBITS qudits must be qudit indices, not {kwargs['qudits']!r}.") from None
+            n = self.num_qudits
+            if any(not -n <= q < n for q in qudits):
+                raise ValueError(f"OUTPUT_QUBITS qudits must be qudits of the circuit's {n} qudits, not {qudits}.")
+            qudits = tuple(q + n if q < 0 else q for q in qudits)
+            if len(set(qudits)) != len(qudits):
+                raise ValueError(f"OUTPUT_QUBITS names a qudit twice: {qudits}.")
+            kwargs["qudits"] = qudits
+            return
+        index, record = kwargs["index"], kwargs["rec"]
+        if isinstance(index, (bool, np.bool_)) or not hasattr(index, "__index__") or _index(index) < 0:
+            raise ValueError(f"DECISION index must be a non-negative integer, not {index!r}.")
+        kwargs["index"] = _index(index)
+        if type(record) is str:
+            parsed = _record_index(record)
+            if parsed is None:
+                raise ValueError(f"DECISION rec must be a record index or rec[k], not {record!r}.")
+            record = parsed
+        elif isinstance(record, (bool, np.bool_)) or not hasattr(record, "__index__"):
+            raise ValueError(f"DECISION rec must be a record index or rec[k], not {record!r}.")
+        kwargs["rec"] = _index(record)
 
     def _add_ccz(self, gate_name: str, qudits: list) -> None:
         """Adds CCZ on each group of three of the qudits, in order, as add_gate('CCZ', qudits=group)."""
