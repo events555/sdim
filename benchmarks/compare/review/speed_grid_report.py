@@ -38,8 +38,13 @@ def load(paths):
     return jobs, meta
 
 
+# The field of a record that the tables compare: "median" (warm), or "first" with --first (the
+# first call of the step in the job's adapter process).
+FIELD = "median"
+
+
 def cells(jobs, meta):
-    """{(key, step, kind): (sdim median or status, xtim min median or status, xtim build)}."""
+    """{(key, step, kind): (sdim FIELD or status, xtim min FIELD or status, xtim build)}."""
     out = {}
     by_key = defaultdict(dict)
     for (key, job), row in jobs.items():
@@ -58,7 +63,7 @@ def cells(jobs, meta):
                     packed[rec["step"]] = rec
         for step in STEPS:
             xs = {b: r for b, r in xtim.get(step, {}).items()}
-            ok = {b: r["median"] for b, r in xs.items() if r["status"] == "ok"}
+            ok = {b: r[FIELD] for b, r in xs.items() if r["status"] == "ok" and r.get(FIELD) is not None}
             if ok:
                 best = min(ok, key=ok.get)
                 x = (ok[best], best)
@@ -72,7 +77,7 @@ def cells(jobs, meta):
                 rec = src.get(step)
                 if rec is None or x is None:
                     continue
-                s = rec["median"] if rec["status"] == "ok" else rec["status"]
+                s = rec[FIELD] if rec["status"] == "ok" and rec.get(FIELD) is not None else rec["status"]
                 out[(key, step, kind)] = (s, x[0], x[1])
     return out
 
@@ -85,7 +90,7 @@ def sdim_cells(jobs):
         if kind is None:
             continue
         for rec in row["records"]:
-            out[(key, rec["step"], kind)] = rec["median"] if rec["status"] == "ok" else rec["status"]
+            out[(key, rec["step"], kind)] = rec[FIELD] if rec["status"] == "ok" else rec["status"]
     return out
 
 
@@ -124,9 +129,14 @@ def main():
     ap.add_argument("--before", nargs="*", default=[])
     ap.add_argument("--after", nargs="*", default=[])
     ap.add_argument("--md")
+    ap.add_argument("--first", action="store_true",
+                    help="compare first calls (each record's 'first') instead of warm medians")
     ap.add_argument("--sdim-only", action="store_true",
                     help="with --before and --after: sdim after / sdim before for every sdim cell")
     args = ap.parse_args()
+    global FIELD
+    if args.first:
+        FIELD = "first"
     lines = []
     if args.runs:
         jobs, meta = load(args.runs)

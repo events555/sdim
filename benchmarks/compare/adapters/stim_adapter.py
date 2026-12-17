@@ -115,7 +115,7 @@ def versions() -> dict:
 
 def _require_qubits(ctx) -> None:
     if ctx.ir.d != 2:
-        raise NotSupported(f"stim simulates qubits only; this circuit has d = {ctx.ir.d}")
+        raise NotSupported(f"stim simulates qubits only; this circuit has q = {ctx.ir.d}")
 
 
 def _text(ctx) -> str:

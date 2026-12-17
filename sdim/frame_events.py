@@ -1450,6 +1450,8 @@ class EventModelQ:
         from . import _geometric as geo
         from ._backend import native_isa
         from .dem_fast import _INV_C, _LN2, _LN_C
+        # Outside the try below: an unsupported SDIM_NATIVE_ISA raises, the runner's ValueError does not.
+        isa = native_isa()
         modes = np.ascontiguousarray(stream.modes[:g], dtype=np.int64)
         every = np.flatnonzero((modes == _NOISE_ALWAYS) | (modes == _NOISE_PER_SHOT)).astype(np.int64)
         # Above 2**62 the distribution cannot exist, and EventRunnerQ rejects a gate that reads one.
@@ -1470,7 +1472,7 @@ class EventModelQ:
                 _lane_polys(), self.consts, self.n_det, self.n_obs, int(stream.block), self.dimension,
                 np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
                 np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
-                float(geo._LN2_LO), native_isa())
+                float(geo._LN2_LO), isa)
         except ValueError:
             runner = None
         self._runner = (key, runner)
