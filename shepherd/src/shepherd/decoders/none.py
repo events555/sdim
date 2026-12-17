@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 class CompiledZeroDecoder(CompiledDecoder):
     # Every syndrome gets the same prediction, so finding the distinct ones would be wasted work.
     deduplicate_syndromes = False
+    # Only the number of shots is read, so the sampler's narrow arrays need no int64 copy.
+    takes_narrow_detections = True
 
     def __init__(self, num_observables: int):
         self.num_observables = num_observables
@@ -31,6 +33,9 @@ class CompiledZeroDecoder(CompiledDecoder):
 
 class ZeroDecoder(Decoder, name="none"):
     """Always predicts no logical error. Takes no settings."""
+
+    # Only dem.num_observables is read.
+    reads_mechanisms = False
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledZeroDecoder:
         return CompiledZeroDecoder(dem.num_observables)

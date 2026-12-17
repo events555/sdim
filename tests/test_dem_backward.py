@@ -18,6 +18,8 @@ import time
 import numpy as np
 import pytest
 
+from ._timing import cpu_clock
+
 import sdim.dem as dem_module
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, compile_unit_responses
@@ -384,19 +386,27 @@ def test_compile_time_is_linear_in_rounds():
         times = []
         for _ in range(3):
             # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
-            dem_module._compile(c).mechanisms(True)
-            times.append(time.process_time() - t)
+            # With the cyclic collector paused, as from_circuit and compile_unit_responses run this
+            # work: on CPython 3.11 its full collections take about half the time from 1200 rounds on,
+            # a step in the time per round between 600 and 1200 rounds that is not the compile's work.
+            with dem_module._gc_paused():
+                t = cpu_clock()
+                dem_module._compile(c).mechanisms(True)
+                times.append(cpu_clock() - t)
         return min(times)
 
     best(20)
     # A busy machine can stall either size, so measure up to three times before failing.
     for _ in range(3):
-        small, large = best(150), best(1200)
-        if large / small < 20:
+        small, large = best(600), best(2400)
+        if large / small < 9:
             break
-    # Linear work gives a ratio near 8; quadratic gave about 40 here.
-    assert large / small < 20, (small, large)
+    # Both sizes lie past the step in the time per round between 300 and 600 rounds (seen in every
+    # version), so the ratio does not depend on where a platform puts that step: 4.3 to 4.8 for linear
+    # work (daa2041, native and pure). Work quadratic in the rounds, x * r / 150 times the linear work, gives
+    # 4 * (1 + 16x) / (1 + 4x): over 9 from x = 0.18, and 14 for the quadratic version (x about 4/3, which
+    # gave a ratio of about 40 from 150 to 1200 rounds). A bound of 35 from 150 to 1200 only rejects x > 0.93.
+    assert large / small < 9, (small, large)
 
 
 def test_compile_time_is_linear_in_rounds_with_spanning_observables():
@@ -407,9 +417,9 @@ def test_compile_time_is_linear_in_rounds_with_spanning_observables():
         times = []
         for _ in range(3):
             # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
+            t = cpu_clock()
             DetectorErrorModel.from_circuit(c, merge=False)
-            times.append(time.process_time() - t)
+            times.append(cpu_clock() - t)
         return min(times)
 
     best(20)
@@ -431,20 +441,24 @@ def test_compile_time_is_linear_in_rounds_with_idle_qudits():
         times = []
         for _ in range(3):
             # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
+            t = cpu_clock()
             fn(c)
-            times.append(time.process_time() - t)
+            times.append(cpu_clock() - t)
         return min(times)
 
     for fn in (lambda c: DetectorErrorModel.from_circuit(c, merge=False), compile_unit_responses):
         best(fn, 20)
         # A busy machine can stall either size, so measure up to three times before failing.
         for _ in range(3):
-            small, large = best(fn, 200), best(fn, 1600)
-            if large / small < 18:
+            small, large = best(fn, 800), best(fn, 3200)
+            if large / small < 10:
                 break
-        # Linear work gives a ratio near 8; it was about 30 here.
-        assert large / small < 18, (small, large)
+        # Both sizes hold over 10 MiB, as in test_compile_time_is_linear_in_rounds, so the ratio does not
+        # depend on where a platform's caches put a step in the time per round. From 200 rounds (2.6 MiB,
+        # which fits in a cache) to 1600, one Linux runner measured 26 for linear work. Linear work gives
+        # 3 to 6.5 here. The quadratic version took about 25 s at 4000 rounds against 1.1 s for linear work
+        # (b632f6d), which puts it at about 13 or more here.
+        assert large / small < 10, (small, large)
 
 
 _COMPILED_KERNELS_SCRIPT = r"""
@@ -470,17 +484,27 @@ print("compiled:", ",".join(used))
 """
 
 
-def test_first_use_compiles_only_two_kernels(tmp_path):
+@pytest.mark.parametrize("no_native", [False, True])
+def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
     """Cold start: building and sampling a model needs only the backward sweep and the sampler compiled
-    (each numba function costs seconds to compile on first use with an empty cache)."""
+    (each numba function costs seconds to compile on first use with an empty cache).  With sdim._native
+    the backward sweep is dem_core.cpp and the sampler its DEM walk (dem_walk.cpp), so no kernel is."""
+    from sdim._backend import _native
+    if not no_native and _native() is None:
+        pytest.skip("sdim._native is not available")
     script = tmp_path / "kernels.py"
     script.write_text(_COMPILED_KERNELS_SCRIPT)
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(dem_module.__file__)),
                                          env.get("PYTHONPATH", "")])
+    env.pop("SDIM_NO_NATIVE", None)
+    if no_native:
+        env["SDIM_NO_NATIVE"] = "1"
     proc = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "compiled: _backward_kernel,_sample_chunks" in proc.stdout, proc.stdout
+    native = not no_native and _native() is not None
+    expected = "compiled:" if native else "compiled: _backward_kernel,_sample_chunks"
+    assert proc.stdout.strip() == expected, proc.stdout
 
 
 def test_probe_kernel_reference_is_unchanged_by_block_size(monkeypatch):

@@ -25,7 +25,7 @@ from sdim.program import Program, SimulationOptions, simulate_frame
 
 @pytest.mark.parametrize("p", [1e-4, 0.01, 0.2, 0.7])
 def test_gidney_qubit_formulas(p):
-    """At d = 2 the line probabilities reduce to Gidney's closed forms."""
+    """At q = 2 the line probabilities reduce to Gidney's closed forms."""
     # rel_tol is loose because the closed forms lose digits to cancellation at small p.
     pi1 = depolarizing_subgroup_probability(p, 2, 1)
     assert math.isclose(line_probability(pi1, 2, 2) / 2,
@@ -43,7 +43,7 @@ def _convolve(dist_a, dist_b):
 @pytest.mark.parametrize("d,k", [(2, 2), (2, 4), (3, 2), (3, 4), (5, 2), (5, 4), (7, 2)])
 def test_line_decomposition_reproduces_depolarizing(d, k):
     """Independent line mechanisms with the generalized Gidney probability
-    convolve to exactly the depolarizing distribution on Z_d^k."""
+    convolve to exactly the depolarizing distribution on Z_q^k."""
     p = 0.137
     pi = depolarizing_subgroup_probability(p, d, k // 2)
     pl = line_probability(pi, d, k)
@@ -64,10 +64,10 @@ def test_line_decomposition_reproduces_depolarizing(d, k):
 
 def test_merge_rule_is_xor_for_qubits_and_exact_for_qudits():
     p1, p2 = 0.03, 0.11
-    # d = 2: a line fired with probability pi applies P with probability pi / 2.
+    # q = 2: a line fired with probability pi applies P with probability pi / 2.
     merged = merge_subgroup_probabilities(2 * p1, 2 * p2) / 2
     assert math.isclose(merged, p1 * (1 - p2) + (1 - p1) * p2)
-    # d = 5: compare against direct convolution on Z_5.
+    # q = 5: compare against direct convolution on Z_5.
     d = 5
     pis = (0.2, 0.35)
     dist = np.zeros(d)
@@ -226,7 +226,7 @@ def test_unit_responses_with_mul_match_frame_simulator(d, a):
 
 def test_large_dimension_circuit_and_frame_sampling():
     d = 1000003
-    c = _small_css_circuit(d, 0.05)  # must not allocate d**4 tables
+    c = _small_css_circuit(d, 0.05)  # must not allocate q**4 tables
     det, obs = _sdim_frame(c, 200)
     assert det.shape[1] == 200
 
@@ -273,7 +273,7 @@ def test_mechanism_count_independent_of_dimension():
 
 
 # --------------------------------------------------------------------------
-# d = 2 against stim (stim's DEPOLARIZE1/2 use Gidney's decorrelation)
+# q = 2 against stim (stim's DEPOLARIZE1/2 use Gidney's decorrelation)
 
 
 def test_matches_stim_at_qubit_dimension():
@@ -365,7 +365,7 @@ def test_probability_above_full_mixing_is_rejected():
 
 
 def test_fully_mixing_probability_is_supported():
-    """pi = 1 exactly (X with probability 1/2 at d = 2) used to crash the merge."""
+    """pi = 1 exactly (X with probability 1/2 at q = 2) used to crash the merge."""
     dem = DetectorErrorModel.from_circuit(_flip_circuit(2, 0.5, 0.01))
     assert len(dem.mechanisms) == 1 and dem.mechanisms[0].probability == 1.0
     lines = dem.to_lines()
@@ -485,7 +485,10 @@ def test_labels_with_line_breaks_and_spaces_round_trip(tmp_path):
     dem = DetectorErrorModel(5, n, 2, [ErrorMechanism(0.1, [{0: 2, n: 4}], "src")],
                              list(_AWKWARD_LABELS), ["  L0 ", "x\ny"])
     path = tmp_path / "m.qdem"
-    dem.write_to_file(path, comment="first line\nsecond line third")
+    dem.write_to_file(path, comment="first line\nsecond line third ٣")
+    data = path.read_bytes()
+    assert b"\r" not in data and data.endswith(("# third ٣\n#\n" + str(dem)).encode("utf-8"))
+    path.write_bytes(data.replace(b"\n", b"\r\n"))
     again = DetectorErrorModel.read_from_file(path)
     assert again.detector_labels == _AWKWARD_LABELS
     assert again.observable_labels == ["  L0 ", "x\ny"]
@@ -593,7 +596,7 @@ def test_sample_rejects_targets_outside_the_model(target):
 
 
 def test_sample_reduces_large_coefficients_mod_d():
-    """Coefficients of any size (they used to overflow int64) are reduced mod d."""
+    """Coefficients of any size (they used to overflow int64) are reduced mod q."""
     d = 7
     big = [2 ** 70 + 3, -(2 ** 80) - 1, 10 ** 30, np.int64(-9), np.uint64(2 ** 63 + 5), True]
     gen = {0: 1}
@@ -668,6 +671,41 @@ def test_is_prime_is_exact():
     assert _is_prime(3.0) and not _is_prime(4.0) and not _is_prime(3.5) and not _is_prime("7")
 
 
+def test_is_prime_lives_in_a_private_module_that_sdim_dem_reexports():
+    """`sdim.dem._is_prime` is `sdim._dem_primality._is_prime`, which imports neither sdim.dem nor NumPy."""
+    import os
+    import subprocess
+    import sys
+    import sdim
+    from sdim import _dem_primality, dem
+    assert dem._is_prime is _dem_primality._is_prime
+    code = ("import sys\n"
+            "import sdim._dem_primality as p\n"
+            "assert 'sdim.dem' not in sys.modules and 'numpy' not in sys.modules, sorted(sys.modules)\n"
+            "import sdim.dem\n"
+            "from sdim.dem import _is_prime\n"
+            "assert _is_prime is p._is_prime and sdim.dem._is_prime(2 ** 89 - 1)\n")
+    env = {**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(sdim.__file__))}
+    result = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, timeout=300, env=env)
+    assert result.returncode == 0, result.stderr
+
+
+def test_jacobi_symbol_and_strong_lucas_test():
+    """The Jacobi symbol agrees with Euler's criterion at odd primes; the strong Lucas test (the half of
+    Baillie-PSW that `_is_prime` uses above the exact Miller-Rabin bound) passes primes and rejects
+    squares and the composites around them."""
+    from sdim._dem_primality import _jacobi, _strong_lucas_probable_prime
+    for p in (3, 5, 7, 11, 13, 101, 1009):
+        for a in range(-2 * p, 2 * p):
+            euler = pow(a, (p - 1) // 2, p)
+            assert _jacobi(a, p) == (0 if a % p == 0 else 1 if euler == 1 else -1), (a, p)
+    assert _jacobi(2, 15) == 1 and _jacobi(7, 15) == -1 and _jacobi(5, 15) == 0
+    for p in (43, 47, 1000003, 2 ** 61 - 1, 2 ** 89 - 1, 2 ** 127 - 1):
+        assert _strong_lucas_probable_prime(p), p
+    for c in (43 * 47, 1000003 ** 2, 49 * 49 * 49, (2 ** 61 - 1) * (2 ** 31 - 1), 2 ** 67 - 1):
+        assert not _strong_lucas_probable_prime(c), c
+
+
 _LARGE_DIMENSION_SCRIPT = r"""
 import sys
 from sdim.dem import DetectorErrorModel, ErrorMechanism, _is_prime
@@ -688,8 +726,8 @@ print([_is_prime(c) for c in (318665857834031151167461, 331704406467988738596198
 
 
 def test_large_prime_dimensions_are_checked_quickly(tmp_path):
-    """The prime check was trial division up to sqrt(d): DIMENSION 2**89 - 1 never finished reading, and
-    to_lines at d = 2**61 - 1 never finished either. (In a subprocess, so the old code fails on the timeout.)"""
+    """The prime check was trial division up to sqrt(q): DIMENSION 2**89 - 1 never finished reading, and
+    to_lines at q = 2**61 - 1 never finished either. (In a subprocess, so the old code fails on the timeout.)"""
     import os
     import subprocess
     import sys
@@ -699,7 +737,7 @@ def test_large_prime_dimensions_are_checked_quickly(tmp_path):
     composite.write_text(f"DIMENSION {(2 ** 89 - 1) * (2 ** 61 - 1)}\nDETECTORS 1\nOBSERVABLES 0\nERROR(0.1) D0=1\n")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)), env.get("PYTHONPATH", "")])
-    proc = subprocess.run([sys.executable, "-c", _LARGE_DIMENSION_SCRIPT, str(prime), str(composite)], env=env,
+    proc = subprocess.run([sys.executable, "-P", "-c", _LARGE_DIMENSION_SCRIPT, str(prime), str(composite)], env=env,
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.splitlines() == [str(2 ** 89 - 1), "refused True", "[([{0: 1, 1: 5}], 'a+b')]",
@@ -707,15 +745,18 @@ def test_large_prime_dimensions_are_checked_quickly(tmp_path):
 
 
 def test_to_lines_is_exact_for_dimensions_above_int32():
-    """At d above 2**31 the numba expansion multiplied residues in int64 and overflowed."""
+    """At q above 2**31 the numba expansion multiplied residues in int64 and overflowed."""
+    def expand(d, first):
+        dem = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.2, [{0: first, 1: d - 2}], "b")])
+        (line,) = dem.to_lines(max_lines_per_mechanism=10).mechanisms
+        # A rank-1 line keeps the probability of its mechanism exactly, on every platform.
+        assert line.probability == 0.2
+        return line.generators, line.source
+
     d = 1099511627791        # prime, about 2**40
-    dem = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.2, [{0: 3, 1: d - 2}], "b")])
-    assert dem.to_lines(max_lines_per_mechanism=10).mechanisms == [
-        ErrorMechanism(0.2, [{0: 1, 1: pow(3, -1, d) * (d - 2) % d}], "b")]
+    assert expand(d, 3) == ([{0: 1, 1: pow(3, -1, d) * (d - 2) % d}], "b")
     d = 2 ** 31 - 1          # the largest dimension the numba expansion takes
-    dem = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.2, [{0: d - 3, 1: d - 2}], "b")])
-    assert dem.to_lines(max_lines_per_mechanism=10).mechanisms == [
-        ErrorMechanism(0.2, [{0: 1, 1: pow(d - 3, -1, d) * (d - 2) % d}], "b")]
+    assert expand(d, d - 3) == ([{0: 1, 1: pow(d - 3, -1, d) * (d - 2) % d}], "b")
 
 
 def test_v1_labels_that_look_like_json_are_read_verbatim(tmp_path):

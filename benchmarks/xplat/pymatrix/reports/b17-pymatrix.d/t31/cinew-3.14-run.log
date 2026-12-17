@@ -1,0 +1,43 @@
+deps: newest (pip install -e . pytest stim)
+pytest rc=1
+        decode(3)
+        print('checked', 'numba' in sys.modules)
+    else:
+        print('no native decoder')
+    """)
+
+tests/test_lazy_imports.py:245: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+code = "\nimport importlib.util, sys\nimport numpy as np\nimport sdim\nfrom sdim import _backend\nfrom sdim.dem import Detect...s.modules.keys()\n    decode(3)\n    print('checked', 'numba' in sys.modules)\nelse:\n    print('no native decoder')\n"
+
+    def _run(code: str) -> list[str]:
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+            [_ROOT, os.path.join(_CHECKOUT, "shepherd", "src")] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+        out = subprocess.run([sys.executable, "-c", code, _ROOT], env=env, capture_output=True, text=True,
+                             cwd=os.path.dirname(_ROOT), timeout=600)
+>       assert out.returncode == 0, out.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/tmp/pymatrix-t31-cinew-3.14/floors/src/shepherd/src/shepherd/decoders/pymatching_keppens.py", line 67, in <module>
+E             import pymatching
+E         ModuleNotFoundError: No module named 'pymatching'
+E         
+E         The above exception was the direct cause of the following exception:
+E         
+E         Traceback (most recent call last):
+E           File "<string>", line 9, in <module>
+E             import shepherd.decoders.pymatching_keppens, shepherd.decoders.pymatching_binarized_qudit_syndromes
+E           File "/tmp/pymatrix-t31-cinew-3.14/floors/src/shepherd/src/shepherd/decoders/pymatching_keppens.py", line 69, in <module>
+E             raise ImportError(
+E                 "The 'pymatching_keppens' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
+E             ) from e
+E         ImportError: The 'pymatching_keppens' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/tmp/pymatrix-t31-cinew-3.14/floors/venv/bin/python', '-c', "\nimport importlib.util, sys\nimp...from e\nImportError: The \'pymatching_keppens\' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"\n').returncode
+
+tests/test_lazy_imports.py:38: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_lazy_imports.py::test_native_pymatching_decoding_does_not_initialize_numba
+1 failed, 6200 passed, 40 skipped in 1067.01s (0:17:47)
+archived 1 item(s), 23010 entries, 854460 KB -> /global/cfs/cdirs/m4980/sohan100/sdim-archive/t31-ci-newest-3.14-20261215T134208Z.tar.zst

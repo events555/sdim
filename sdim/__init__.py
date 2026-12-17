@@ -44,7 +44,10 @@ Measured qudit (3) as (1) and was deterministic
 - **diophantine**: NumPy-based implementation of the Diophantine solver. The simulators no longer use it.
 - **unitary**: Functions for generating and working with unitary matrices.
 - **dem**: Compact detector error models (DEMs) for noisy qudit circuits.
+- **magic**: Exact sampling of noisy Clifford+T circuits with the qudit `T` and `T_INV` gates at odd prime q: the analysis (`analyze`), the extended detector error model (`model`, `to_dem`), the sampler (`compile_sampler`), the first-order decoder model (`to_generator_lines`) and exact correction after decoding (`compile_corrector`).
+- **fault_count**: Sampling a DEM by the number of mechanisms that fire, and the stratified logical error rate.
 - **dem_legacy**: The original DEM, which lists every Pauli error explicitly. Small dimensions only.
+- **pauli_channel**: The Pauli keys of the per-Pauli noise channels of N1 and N2 (`pauli_probs`): `parse_pauli_key`, `format_pauli_key` and `canonical_pauli_probs`.
 
 ## Classes
 
@@ -66,11 +69,53 @@ Measured qudit (3) as (1) and was deterministic
 
 """
 
-from .circuit_io import read_circuit, write_circuit, circuit_to_cirq_circuit, cirq_statevector_from_circuit
-from .program import Program
-from .random_circuit import generate_random_clifford_circuit, generate_and_write_random_circuit
-from .circuit import Circuit
-from .tableau.tableau_composite import WeylTableau
-from .tableau.dataclasses import MeasurementResult, Tableau
-from .tableau.tableau_prime import ExtendedTableau
+# importlib loads here, while `import sdim` holds sdim's import lock. On CPython 3.11 and 3.12, a first
+# `import importlib` in __getattr__ could run while another thread imports importlib.machinery (through
+# inspect), and that thread then loads an uninitialized source copy of importlib._bootstrap. A private
+# name keeps dir(sdim) and `from sdim import *` as they were.
+import importlib as _importlib
+
+# Import the defining module, not a proxy for a class or function. The import machinery
+# serializes its initialization; only a successful lookup is published on the package.
+_LAZY_NAMES = {
+    "Circuit": "circuit",
+    "Program": "program",
+    "ExtendedTableau": "tableau.tableau_prime",
+    "WeylTableau": "tableau.tableau_composite",
+    "MeasurementResult": "tableau.dataclasses",
+    "Tableau": "tableau.dataclasses",
+    "read_circuit": "circuit_io",
+    "write_circuit": "circuit_io",
+    "circuit_to_cirq_circuit": "circuit_io",
+    "cirq_statevector_from_circuit": "circuit_io",
+    "generate_random_clifford_circuit": "random_circuit",
+    "generate_and_write_random_circuit": "random_circuit",
+}
+_LAZY_SUBMODULES = ("_jit", "_primes", "circuit", "circuit_io", "dem", "gatedata",
+                    "pauli_channel", "program", "random_circuit", "tableau", "unitary")
+# Keep the original star import independent of which submodules have been used.
+_STAR_NAMES = sorted(set(_LAZY_NAMES) | {n for n in _LAZY_SUBMODULES if not n.startswith("_") and n != "dem"})
+
+
+def __getattr__(name):
+    if name == "__all__":
+        return list(_STAR_NAMES)
+    if name == "__version__":
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            value = version(__name__)
+        except PackageNotFoundError:  # An uninstalled source tree, as in shepherd.
+            value = "0.0.0+unknown"
+    elif name in _LAZY_NAMES:
+        value = getattr(_importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
+    elif name in _LAZY_SUBMODULES:
+        value = _importlib.import_module(f"{__name__}.{name}")
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES) | {"__version__"})
 

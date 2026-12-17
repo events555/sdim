@@ -146,6 +146,19 @@ def test_numeric_label_is_not_mistaken_for_an_index():
     assert message("5").startswith("DETECTOR 6 (label '5') refers to rec[-9]")
 
 
+@pytest.mark.parametrize("expr,needed", [
+    ("2*rec[-2] - (rec[-14] + rec[-1])", 14),
+    ("2rec[-9] + rec[-1]", 1),
+    ("rec[-0] + rec[-0002]", 2),
+    ("rec[-2] + rec[+4]", 5),
+    ("rec[-2] + rec[ - \u0663 ]", 3),
+    ("rec[-1] - rec[-9223372036854775808]", 2**63),
+    ("rec[-1] + rec[-2.5]", None),
+])
+def test_relative_record_check_preserves_index_syntax(expr, needed):
+    assert program_module._records_needed(expr) == needed
+
+
 def test_record_reference_check_parses_each_expression_once(monkeypatch):
     """
     The up-front check used to parse every detector expression again (about 0.1 s for 30000
@@ -427,3 +440,84 @@ def test_frame_kernels_compile_once_without_literal_specializations(tmp_path):
     result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                             capture_output=True, text=True, timeout=900)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("expose", [False, True])
+@pytest.mark.parametrize("array", [False, True])
+def test_warm_simulation_rechecks_detector_params_and_refuses_appended_t_first(array, expose):
+    from sdim import _backend
+
+    circuit = Circuit(1, 3)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(circuit)
+    run = (lambda: program.sample_measurements(1, method="tableau")) if array else program.simulate
+    run()
+    run()
+    if expose:
+        _ = circuit.operations
+        run()
+    store = _backend.compile_operations(circuit)
+    params = store.blocks[1][4] if _backend.is_store(store) else store[1].params
+    params["expr"] = "rec[-2]"
+    with pytest.raises(ValueError, match=r"refers to rec\[-2\]"):
+        run()
+    params["expr"] = "rec[-1]"
+    run()
+    circuit.add_gate("T", 0)
+    params["expr"] = "rec[-2]"
+    with pytest.raises(ValueError, match="Clifford"):
+        run()
+
+
+def test_exposed_checks_refuse_t_before_parsing_earlier_detector(monkeypatch):
+    circuit = Circuit(1, 3)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(circuit)
+    circuit.operations[1].params["expr"] = "rec[-1] + 100001"
+    circuit.add_gate("T_INV", 0)
+    monkeypatch.setattr(program_module, "_RECORDS_NEEDED", {})
+    monkeypatch.setattr(program_module, "_records_needed_cached", lambda expr: pytest.fail(expr))
+    with pytest.raises(ValueError, match="Clifford"):
+        program.simulate()
+
+
+def test_the_kept_record_reference_check_follows_the_params_and_appends():
+    """
+    The check's result is kept with an operation store, and must not outlive what it read: an
+    expression changed in place in a params dict, an append, or fewer measurements before the store.
+    """
+    from sdim import _backend
+
+    c = Circuit(2, 3)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    program_module._check_record_references([c])
+    program_module._check_record_references([c])
+    store = _backend.compile_operations(c)
+    if not _backend.is_store(store):
+        pytest.skip("the circuit keeps a list of instructions")
+    if _backend._native() is not None:
+        assert "record_excess" in store._derived
+    params = store.blocks[1][4]
+    params["expr"] = "rec[-3]"
+    with pytest.raises(ValueError, match=r"DETECTOR 0 refers to rec\[-3\], but only 2"):
+        program_module._check_record_references([c])
+    with pytest.raises(ValueError, match=r"refers to rec\[-3\]"):
+        Program(c).simulate()
+    params["expr"] = "rec[-2]"
+    program_module._check_record_references([c])
+    c.add_gate("DETECTOR", expr="rec[-4]")
+    with pytest.raises(ValueError, match=r"DETECTOR 1 refers to rec\[-4\], but only 2"):
+        program_module._check_record_references([c])
+    # A circuit after one with measurements sees them; alone, it does not.
+    d = Circuit(2, 3)
+    d.add_gate("M", [0])
+    d.add_gate("DETECTOR", expr="rec[-2]")
+    first = Circuit(2, 3)
+    first.add_gate("M", [0])
+    program_module._check_record_references([first, d])
+    program_module._check_record_references([first, d])
+    with pytest.raises(ValueError, match=r"refers to rec\[-2\], but only 1"):
+        program_module._check_record_references([d])

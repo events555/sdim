@@ -12,6 +12,7 @@ import sys
 import cirq
 import numpy as np
 import pytest
+import sympy
 
 from sdim.circuit import Circuit
 from sdim.circuit_io import (GeneralizedSwapGate, _split_gate_line, circuit_to_cirq_circuit,
@@ -379,6 +380,78 @@ def test_sdim_unitary_and_star_imports_still_work():
     assert lines[2] == "True"
 
 
+def test_lazy_cirq_names_raise_again_while_cirq_is_missing_and_load_once_it_is_back():
+    """
+    A failed first import of the Cirq-backed names (Cirq missing, or the import interrupted) must
+    not leave a broken module behind: every access raises ModuleNotFoundError again, and the names
+    load once Cirq can be imported.
+    """
+    import sdim
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    env = dict(os.environ, PYTHONPATH=root + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    code = "\n".join([
+        "import sys",
+        "sys.modules['cirq'] = None",
+        "import sdim, sdim.circuit_io",
+        "assert sdim.__file__.startswith(sys.argv[1]), sdim.__file__",
+        "reads = [lambda: sdim.unitary, lambda: sdim.unitary.IdentityGate,",
+        "         lambda: sdim.circuit_io.GeneralizedHadamardGate, lambda: sdim.circuit_io.GeneralizedSwapGate]",
+        "for _ in range(3):",
+        "    for read in reads:",
+        "        try:",
+        "            read()",
+        "        except ModuleNotFoundError:",
+        "            pass",
+        "        else:",
+        "            raise AssertionError('read without cirq')",
+        "assert 'sdim.unitary' not in sys.modules and 'sdim._circuit_io_cirq' not in sys.modules",
+        "del sys.modules['cirq']",
+        "print(sdim.unitary.IdentityGate.__name__, sdim.circuit_io.GeneralizedSwapGate.__name__,",
+        "      sdim.circuit_io.GeneralizedHadamardGate is sdim.unitary.GeneralizedHadamardGate)",
+    ])
+    out = subprocess.run([sys.executable, "-c", code, root], env=env, capture_output=True, text=True,
+                         cwd=os.path.dirname(root))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["IdentityGate", "GeneralizedSwapGate", "True"]
+
+
+def test_import_sdim_leaves_cirq_and_sympy_unimported():
+    """Cirq and SymPy take over a second to import, and sdim loads them only when they are used."""
+    import sdim
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    env = dict(os.environ, PYTHONPATH=root + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    code = "\n".join([
+        "import sys, sdim",
+        "from sdim import Circuit, Program",
+        "c = Circuit(2, 3)",
+        "c.add_gate('H', 0)",
+        "Program(c)",
+        "print(sorted(m for m in ('cirq', 'sympy', 'matplotlib', 'pandas') if m in sys.modules))",
+        "sdim.circuit_io.GeneralizedSwapGate",
+        "print('cirq' in sys.modules)",
+    ])
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
+                         cwd=os.path.dirname(root))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.splitlines() == ["[]", "True"]
+
+
+def test_isprime_matches_sympy():
+    from sdim._primes import isprime
+    numbers = list(range(-5, 2000)) + [65537, 1000003, 2147483629, 2147483647, 2 ** 61 - 1, 3215031751,
+                                      318665857834031151167461, 2 ** 89 - 1, 2 ** 89 + 1]
+    for n in numbers:
+        assert isprime(n) == sympy.isprime(n), n
+    for n in (np.int64(7), 7.0, 7.5, True, sympy.Integer(7)):
+        outcomes = []
+        for f in (isprime, sympy.isprime):
+            try:
+                outcomes.append(f(n))
+            except Exception as error:
+                outcomes.append(type(error))
+        assert outcomes[0] == outcomes[1], n
+
+
 def test_cirq_names_still_resolve_from_circuit_io():
     import sdim
     import sdim.circuit_io as circuit_io
@@ -460,6 +533,25 @@ def test_cirq_mul_reduces_its_scalar():
     state = cirq_statevector_from_circuit(c)
     assert abs(state[2]) == pytest.approx(1)
 
+
+
+def test_cirq_statevector_is_complex64_and_normalized_after_many_gates():
+    """cirq_statevector_from_circuit returns complex64, as with Cirq's default simulator, and its total
+    probability stays within 1e-6 of 1 on a deep qutrit circuit (cirq-core 1.8 no longer renormalizes)."""
+    rng = np.random.default_rng(15)
+    c = Circuit(3, 3)
+    for _ in range(1000):
+        kind = rng.integers(3)
+        if kind == 0:
+            c.add_gate("H", int(rng.integers(3)))
+        elif kind == 1:
+            c.add_gate("T", int(rng.integers(3)))
+        else:
+            a, b = rng.choice(3, 2, replace=False)
+            c.add_gate("CNOT", int(a), int(b))
+    state = cirq_statevector_from_circuit(c)
+    assert state.dtype == np.complex64
+    assert abs(float(np.vdot(state, state).real) - 1) < 1e-6
 
 def _cirq_records(c, reps, seed):
     result = cirq.Simulator(seed=seed).run(circuit_to_cirq_circuit(c, measurement=True), repetitions=reps)

@@ -55,17 +55,17 @@ def _reference_models():
 
 
 # sha256 (first 16 hex digits) of `sample(shots, seed)` over _SHOTS x _SEEDS, from the sampler with SplitMix64
-# block states, under numpy 2.4.6 and 1.26.4 alike.
+# block states and the coefficients drawn after the skip (`_walk_kernel`).
 _SHOTS = (1, 255, 256, 257, 1000, 3000)
 _SEEDS = (0, 1, 2 ** 64 + 3)
 _DIGESTS = {
-    "readme": "2293cd70438dc3f3",
-    "d2": "ae4dc0c94adc29d6",
-    "d3": "63e6e870678b14dd",
-    "d4": "a0409b3aada78aec",
-    "d5_many_bins": "8439932daffaec7c",
-    "d7": "a9a727ac98fe7d67",
-    "d2147483647": "595f407b0e79b1cc",
+    "readme": "6a8233ed1ed6c3d3",
+    "d2": "548f18f2d33b5469",
+    "d3": "976dc13ec543637b",
+    "d4": "00571fb05437b9b2",
+    "d5_many_bins": "bcac8101de81725d",
+    "d7": "150364e655692773",
+    "d2147483647": "41254b468e00dc40",
 }
 
 
@@ -88,6 +88,48 @@ def _calls(sampler, sizes):
 _SPLIT = (1, 255, 256, 3, 700, 0, 1000, 2785)
 
 
+@pytest.mark.parametrize("q,fast", [(2, False), (257, True), (2 ** 31 - 1, False)])
+def test_sample_into_reuses_buffers_and_continues_the_stream(q, fast):
+    model = _model(q, 9, 1, 20, [0.002])
+    sampler = model.compile_sampler(seed=19, dtype="auto", fast=fast)
+    expected = model.compile_sampler(seed=19, dtype="auto", fast=fast).sample(1025)
+    det = np.empty((512, 9), dtype=sampler.dtype)
+    obs = np.empty((512, 1), dtype=sampler.dtype)
+    sampler.sample(7, bit_packed=q == 2)
+    offset = 7
+    for n in (0, 252, 512, 211):
+        det.fill(1)
+        obs.fill(1)
+        sampler.sample_into(det[:n], obs[:n])
+        for got, want in zip((det, obs), expected):
+            np.testing.assert_array_equal(got[:n], want[offset:offset + n])
+            assert (got[n:] == 1).all()
+        offset += n
+    for got, want in zip(sampler.sample(1025 - offset), expected):
+        np.testing.assert_array_equal(got, want[offset:])
+
+
+def test_sample_into_validates_before_writing_or_drawing():
+    model = _model(3, 1, 1, 8, _MIXED)
+    sampler = model.compile_sampler(seed=11)
+    det = np.full((256, 1), 4)
+    obs = np.empty_like(det)
+    obs.flags.writeable = False
+    for bad in (obs, det, det[:-1], det.astype(np.uint8), det[:, 0], det[::-1]):
+        with pytest.raises(ValueError, match="observables"):
+            sampler.sample_into(det, bad)
+        assert (det == 4).all()
+    for got, want in zip(sampler.sample(256), model.sample(256, seed=11)):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_sample_into_clears_empty_model():
+    sampler = DetectorErrorModel(3, 5, 0, []).compile_sampler()
+    det = np.ones((512, 5), dtype=sampler.dtype)
+    sampler.sample_into(det, np.empty((512, 0), dtype=sampler.dtype))
+    assert not det.any()
+
+
 # --------------------------------------------------------------------------
 # DetectorErrorModel.sample's values for fixed seeds
 
@@ -103,6 +145,60 @@ def test_sample_returns_what_it_did_on_any_number_of_threads(monkeypatch, thread
     monkeypatch.setattr(dem_module, "_thread_count", lambda: threads)
     for name, dem in _reference_models().items():
         assert _digest(dem) == _DIGESTS[name], name
+
+
+def _walk_models():
+    """Models for the C++ walk: tables, pi = 1, small and crowded bins, rows of one and of several words."""
+    from sdim.dem import PauliTable
+    models = dict(_reference_models())
+    models["d2_crowded"] = _model(2, 70, 3, 900, [0.01, 0.011, 0.02, 0.3, 1.0])
+    models["d3_crowded"] = _model(3, 40, 2, 500, [0.01, 0.012, 0.2])
+    for d in (2, 5, 65537):
+        mechs = list(_model(d, 9, 2, 40, _MIXED).mechanisms)
+        for k in range(6):
+            table = PauliTable(2, [[1, 0], [0, 1], [1, 1]][: 1 + k % 3], [0.01 * (k + 1), 0.002, 0.03][: 1 + k % 3])
+            mechs.append(ErrorMechanism(table.probability, [{k % 11: 1}, {(3 * k + 1) % 11: d - 1}], table=table))
+        models[f"d{d}_tables"] = DetectorErrorModel(d, 9, 2, mechs)
+    return models
+
+
+def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
+    from sdim import _backend
+    native = dem_module._native_walk()
+    if native is None:
+        pytest.skip("no native extension")
+    calls = [0]
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+        def dem_walk(self, *args):
+            took = native.dem_walk(*args)
+            calls[0] += took
+            return took
+
+    def rows(dem, shots, seed, bit_packed):
+        sampler = dem.compile_sampler(seed=seed)
+        if bit_packed:
+            return sampler.sample(shots, bit_packed=True)
+        return sampler.sample(shots)
+
+    cases = [(name, dem, shots, seed, packed) for name, dem in _walk_models().items()
+             for shots in (0, 1, 63, 64, 65, 700) for seed in (0, 5)
+             for packed in ((False, True) if dem.dimension == 2 else (False,))]
+    monkeypatch.setattr(dem_module, "_native_walk", lambda: None)
+    expected = [rows(dem, shots, seed, packed) for _, dem, shots, seed, packed in cases]
+    monkeypatch.setattr(dem_module, "_native_walk", lambda: Counted())
+    for isa in _backend.native_supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        calls[0] = 0
+        for (name, dem, shots, seed, packed), want in zip(cases, expected):
+            got = rows(dem, shots, seed, packed)
+            for a, b in zip(got, want):
+                assert a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes(), (
+                    name, shots, seed, packed, isa)
+        assert calls[0] > 0
 
 
 def test_sample_sees_changes_made_in_place():
@@ -134,6 +230,39 @@ def test_compiled_calls_continue_the_stream_of_one_sample_call(name):
             got = _calls(dem.compile_sampler(seed), sizes)
             np.testing.assert_array_equal(got[0], det)
             np.testing.assert_array_equal(got[1], obs)
+
+
+@pytest.mark.parametrize("name", ["d2", "d3", "d7"])
+def test_calls_that_end_early_in_a_block_continue_the_stream_in_every_form(name):
+    """A call that ends within the first rows of a new block draws only those; the next call of any kind redraws it."""
+    dem = _reference_models()[name]
+    rng = np.random.default_rng(3)
+    for seed in range(6):
+        det, obs = dem.sample(2100, seed=seed)
+        sampler, done = dem.compile_sampler(seed), 0
+        while done < 1800:
+            n = int(rng.choice([1, 5, 31, 32, 33, 200, 256, 300]))
+            form = int(rng.integers(4))
+            if form == 1 and name != "d2":
+                form = 0
+            if form == 0:
+                got_det, got_obs = sampler.sample(n)
+            elif form == 1:
+                got_det, got_obs = sampler.sample(n, bit_packed=True)
+                got_det = np.unpackbits(got_det, axis=1, count=det.shape[1], bitorder="little")
+                got_obs = np.unpackbits(got_obs, axis=1, count=obs.shape[1], bitorder="little")
+            elif form == 2:
+                got_det, got_obs, fired = sampler.sample(n, return_fired=True)
+                again = dem.compile_sampler(seed)
+                again.sample(done)
+                for got, want in zip(fired, again.sample(n, return_fired=True)[2]):
+                    np.testing.assert_array_equal(got, want)
+            else:
+                sparse, got_obs = sampler.sample_sparse(n)
+                got_det = sparse.to_dense(det.shape[1])
+            np.testing.assert_array_equal(got_det, det[done:done + n])
+            np.testing.assert_array_equal(got_obs, obs[done:done + n])
+            done += n
 
 
 def test_compiled_sampler_is_reproducible_call_by_call():
@@ -189,20 +318,20 @@ def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
     det, obs = dem.sample(1000, seed=5)
     sampler = dem.compile_sampler(5)
     first = sampler.sample(100)
-    run_tasks = dem_module._run_tasks
+    draw_blocks = dem_module._draw_blocks
     calls = []
 
-    def interrupted(*args):
+    def interrupted(*args, **kwargs):
         # The call below draws one whole block, then fails on its last, partly returned block.
         calls.append(args)
         if len(calls) == 2:
             raise RuntimeError("interrupted")
-        run_tasks(*args)
+        return draw_blocks(*args, **kwargs)
 
-    monkeypatch.setattr(dem_module, "_run_tasks", interrupted)
+    monkeypatch.setattr(dem_module, "_draw_blocks", interrupted)
     with pytest.raises(RuntimeError, match="interrupted"):
         sampler.sample(600)
-    monkeypatch.setattr(dem_module, "_run_tasks", run_tasks)
+    monkeypatch.setattr(dem_module, "_draw_blocks", draw_blocks)
     rest = sampler.sample(900)
     np.testing.assert_array_equal(np.concatenate([first[0], rest[0]]), det)
     np.testing.assert_array_equal(np.concatenate([first[1], rest[1]]), obs)

@@ -10,6 +10,9 @@
 !/circuits/**
 !/docs/**
 !/examples/**
+!/benchmarks/**
+# C++ sources of the optional extension sdim._native
+!/native/**
 # shepherd: task automation on top of sdim, a separate project (its own .gitignore inside)
 !/shepherd/**
 
@@ -31,3 +34,6 @@
 *.nbc
 .DS_Store
 .pytest_cache/
+
+# The extension an editable install builds into the checkout
+/sdim/_native.*

@@ -11,7 +11,7 @@ import pytest
 from sdim import Circuit
 
 from shepherd.collect import collect
-from shepherd.stats import TaskStats, read_stats_file, wilson_interval
+from shepherd.stats import StatsWriter, TaskStats, read_stats_file, wilson_interval
 from shepherd.task import Task
 
 
@@ -94,8 +94,23 @@ def test_strong_id_is_stable_and_sensitive():
 
 
 def test_composite_dimension_is_rejected():
-    with pytest.raises(ValueError, match="prime"):
+    with pytest.raises(ValueError, match=r"prime .*; got q = 4$"):
         Task(Circuit(2, 4), "none")
+
+
+@pytest.mark.parametrize("postselection", [[1.7], (0, 2.0), "12", ["1"], [True], np.array([False, True]),
+                                           [np.float64(1.0)], [None]])
+def test_postselection_entries_that_are_not_integers_are_rejected(postselection):
+    with pytest.raises(TypeError, match="postselection"):
+        task(postselection=postselection)
+
+
+def test_postselection_takes_python_and_numpy_integers():
+    expected = task(postselection=(0, 3)).postselection
+    assert expected == (0, 3)
+    for post in ([3, 0, 3], np.array([3, 0], dtype=np.int64), (np.uint8(3), np.int32(0)), range(0, 4, 3)):
+        made = task(postselection=post)
+        assert made.postselection == expected and all(type(i) is int for i in made.postselection)
 
 
 def test_unknown_decoder_fails_before_sampling():
@@ -112,6 +127,18 @@ def test_inline_collect_stops_exactly_at_max_shots():
 def test_duplicate_tasks_run_once():
     stats = collect(tasks=[task(), task()], num_workers=0, max_shots=1000, custom_decoders=DECODERS)
     assert len(stats) == 1 and stats[0].shots == 1000
+
+
+def test_stats_appends_lf_to_a_utf8_crlf_file(tmp_path):
+    row = TaskStats("id", "none", json_metadata="測３", shots=3)
+    path = tmp_path / "results.jsonl"
+    old = (json.dumps(row.to_row(), ensure_ascii=False) + "\r\n").encode("utf-8")
+    path.write_bytes(old)
+    with StatsWriter(path) as writer:
+        writer.write(row)
+    assert path.read_bytes() == old + (json.dumps(row.to_row(), sort_keys=True) + "\n").encode("utf-8")
+    total = read_stats_file(path)["id"]
+    assert (total.json_metadata, total.shots) == ("測３", 6)
 
 
 def test_resume_only_samples_what_is_missing(tmp_path):
@@ -156,12 +183,21 @@ def test_truncated_last_row_is_skipped_and_run_continues(tmp_path):
     assert read_stats_file(path)[s.strong_id].shots == 2000
 
 
-def test_max_errors_stops_early_without_large_overshoot():
+def test_max_errors_stops_early_without_large_overshoot(tmp_path):
+    # Every batch has 60 shots. Otherwise collect sizes the next batch from the shots per error
+    # of the earlier ones (and from their measured time). A first batch of 256 shots with few
+    # errors, 16 to 19 where 28 is the mean, overestimates the shots per error, and the second
+    # batch then ended at 163 to 177 errors (3 runs in 200). With a fixed size the run must
+    # stop at the first batch that reaches max_errors, which adds at most its 60 shots of errors.
+    path = tmp_path / "results.jsonl"
     (s,) = collect(tasks=[task(p=0.05)], num_workers=0, max_shots=10**7, max_errors=100,
-                   custom_decoders=DECODERS)
-    assert s.errors >= 100
-    assert s.shots < 10**7
-    assert s.errors < 100 + 60          # at most about one small batch past the limit
+                   custom_decoders=DECODERS, save_resume_filepath=path,
+                   start_batch_shots=60, max_batch_shots=60)
+    rows = file_rows(path)
+    assert all(r["shots"] == 60 for r in rows)
+    assert sum(r["errors"] for r in rows[:-1]) < 100 <= sum(r["errors"] for r in rows) == s.errors
+    assert s.shots == 60 * len(rows) < 10**7
+    assert s.errors < 100 + 60          # at most one small batch past the limit
 
 
 def test_lookup_decoder_beats_no_decoding():

@@ -1,7 +1,10 @@
+import copy
+import copyreg
 import math
 import operator
 import numpy as np
 import random
+from ._draws import measurement_outcome as measurement_outcome_draw
 from dataclasses import dataclass
 from typing import Optional
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
@@ -11,9 +14,23 @@ from sdim.tableau.tableau_optimized import (
     _hadamard_kernel, _multiply_kernel, _pauli_kernel, _phase_kernel, _random_measure_kernel,
     _reduce_kernel,
 )
-from numba.core.errors import TypingError
+
+
+def _typing_error():
+    # Only a failed kernel call needs the exception class.
+    from numba.core.errors import TypingError
+    return TypingError
 
 _INT64 = np.dtype(np.int64)
+
+
+def _reduced_copy(tableau, memo):
+    """copy.copy (memo None) or copy.deepcopy of `tableau` as they make it without __copy__ / __deepcopy__."""
+    reductor = copyreg.dispatch_table.get(type(tableau))
+    reduced = reductor(tableau) if reductor is not None else tableau.__reduce_ex__(4)
+    if isinstance(reduced, str):
+        return tableau
+    return copy._reconstruct(tableau, memo, *reduced)
 
 @dataclass
 class ExtendedTableau(Tableau):
@@ -46,6 +63,25 @@ class ExtendedTableau(Tableau):
         state.pop("_fast_key", None)
         return state
 
+    def __copy__(self):
+        if type(self) is not ExtendedTableau or not plain_copies():
+            return _reduced_copy(self, None)
+        # What copy.copy makes through __reduce_ex__ and __getstate__, without them.
+        new = object.__new__(ExtendedTableau)
+        new.__dict__.update(self.__getstate__())
+        return new
+
+    def __deepcopy__(self, memo):
+        if type(self) is not ExtendedTableau or not plain_copies():
+            return _reduced_copy(self, memo)
+        # What copy.deepcopy makes through __reduce_ex__ and __getstate__, without them: the same
+        # memo entries for the tableau and for each value, and the values copied in order.
+        new = object.__new__(ExtendedTableau)
+        memo[id(self)] = new
+        deepcopy = copy.deepcopy
+        new.__dict__.update({key: deepcopy(value, memo) for key, value in self.__getstate__().items()})
+        return new
+
     def _arrays(self):
         return (self.x_block, self.z_block, self.phase_vector,
                 self.destab_x_block, self.destab_z_block, self.destab_phase_vector)
@@ -55,7 +91,7 @@ class ExtendedTableau(Tableau):
         Returns (d, order, phase_order) when the numba kernels in tableau_optimized apply, else None.
 
         The kernels need six distinct, C-contiguous, writeable int64 arrays of the tableau's shapes,
-        and an odd dimension or d = 2, below 2**31, so the order is below 2**31 as well.  Everything
+        and an odd dimension or q = 2, below 2**31, so the order is below 2**31 as well.  Everything
         else, such as dtype=object arrays of Python integers, goes through the exact reference code.
 
         The answer is cached on the identity of the arrays, the dimension and the number of qudits.
@@ -111,10 +147,13 @@ class ExtendedTableau(Tableau):
             flags = array.flags
             if not (flags.c_contiguous and flags.writeable and flags.aligned):
                 return None
-        for i in range(len(arrays)):
-            for j in range(i + 1, len(arrays)):
-                if np.may_share_memory(arrays[i], arrays[j]):
-                    return None
+        # Distinct arrays that each own their memory cannot overlap (the usual case, which skips
+        # the fifteen pairwise checks).
+        if not (all(array.base is None for array in arrays) and len(set(map(id, arrays))) == len(arrays)):
+            for i in range(len(arrays)):
+                for j in range(i + 1, len(arrays)):
+                    if np.may_share_memory(arrays[i], arrays[j]):
+                        return None
         if d % 2:
             return d, d, 1
         return d, 2 * d, 2
@@ -154,7 +193,7 @@ class ExtendedTableau(Tableau):
         to every phase, where (x, z) are the powers on the qudit.  That is exactly the effect of the
         H/P/multiplication sequences in tableau_gates.  Returns False, having done nothing, when the
         reference sequence has to run instead (including when it would raise, for an exponent that
-        is not invertible mod a composite d).
+        is not invertible mod a composite q).
         """
         fast = self._fast(qudit_index)
         if fast is None:
@@ -168,7 +207,7 @@ class ExtendedTableau(Tableau):
             _pauli_kernel(self.x_block, self.z_block, self.phase_vector,
                           self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                           q, a, b, d, order, po)
-        except TypingError:
+        except _typing_error():
             self._drop_fast()
             return False
         return True
@@ -239,12 +278,23 @@ class ExtendedTableau(Tableau):
         """
         fast = self._fast()
         if fast is not None:
+            from .._backend import _native
+            native = _native()
+            if native is not None:
+                try:
+                    native.tableau_reduce(*self._arrays(), fast[0], fast[1])
+                    return
+                except TypeError:
+                    # _fast_params' cached answer outlives a change to one of its arrays, such as
+                    # flags.writeable = False.  The extension refuses such an array before writing
+                    # anything, and the numba kernel below decides as it always did.
+                    pass
             try:
                 _reduce_kernel(self.x_block, self.z_block, self.phase_vector,
                                self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                                fast[0], fast[1])
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         super().modulo()
         self.destab_x_block %= self.dimension
@@ -256,8 +306,8 @@ class ExtendedTableau(Tableau):
         Reduces the given qudit rows mod the dimension and both phase vectors mod the order.
 
         The gate kernels don't reduce, and the full `modulo()` only runs every 64 gates.  Without this,
-        a few chained CNOTs at large d overflow int64, since CNOT adds z * (d - 1).  Reducing after
-        every gate keeps all intermediate values below about d**2.
+        a few chained CNOTs at large q overflow int64, since CNOT adds z * (q - 1).  Reducing after
+        every gate keeps all intermediate values below about q**2.
         """
         for row in rows:
             self.x_block[row] %= self.dimension
@@ -280,9 +330,9 @@ class ExtendedTableau(Tableau):
 
         The phase transformation is given by:
         
-        $$ H\cdot X\cdot Z\ket{\psi} = Z\cdot X^{-1}\ket{\psi} = \omega^{d-1} XZ\ket{\psi} $$
+        $$ H\cdot X\cdot Z\ket{\psi} = Z\cdot X^{-1}\ket{\psi} = \omega^{q-1} XZ\ket{\psi} $$
 
-        where $\omega = e^{2\pi i / d}$ and $d$ is the qudit dimension.
+        where $\omega = e^{2\pi i / q}$ and $q$ is the qudit dimension.
 
         Args:
             qudit_index (int): The index of the qudit to apply the Hadamard gate to.
@@ -295,7 +345,7 @@ class ExtendedTableau(Tableau):
                                  self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                                  q, d, order, po, False)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         hadamard_optimized(
             self.x_block, self.z_block, self.phase_vector,
@@ -326,7 +376,7 @@ class ExtendedTableau(Tableau):
                                  self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                                  q, d, order, po, True)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         hadamard_inv_optimized(
             self.x_block, self.z_block, self.phase_vector,
@@ -355,7 +405,7 @@ class ExtendedTableau(Tableau):
         | $X$             | $\omega^{1/2} XZ$    |
         | $Z$             | $Z$                  |
 
-        Where $\omega = e^{2\pi i / d}$ and $d$ is the qudit dimension.
+        Where $\omega = e^{2\pi i / q}$ and $q$ is the qudit dimension.
 
         The phase accumulation for even dimensions is given by:
 
@@ -374,7 +424,7 @@ class ExtendedTableau(Tableau):
                               self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                               q, d, order, po, False)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         phase_optimized(self.x_block, self.z_block, self.phase_vector,
                        self.destab_x_block, self.destab_z_block,
@@ -415,7 +465,7 @@ class ExtendedTableau(Tableau):
                               self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                               q, d, order, po, True)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         phase_inv_optimized(self.x_block, self.z_block, self.phase_vector,
                        self.destab_x_block, self.destab_z_block,
@@ -451,7 +501,7 @@ class ExtendedTableau(Tableau):
                              self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                              c, t, d, order, False)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         cnot_optimized(self.x_block, self.z_block, self.destab_x_block, self.destab_z_block,
                        self.num_qudits, self.dimension,
@@ -491,7 +541,7 @@ class ExtendedTableau(Tableau):
                              self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
                              c, t, d, order, True)
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         cnot_inv_optimized(self.x_block, self.z_block, self.destab_x_block, self.destab_z_block,
                        self.num_qudits, self.dimension,
@@ -517,7 +567,7 @@ class ExtendedTableau(Tableau):
                 _multiply_kernel(self.x_block, self.z_block, self.destab_x_block, self.destab_z_block,
                                  fast[3], scalar, inverse, fast[0])
                 return
-            except TypingError:
+            except _typing_error():
                 self._drop_fast()
         self.z_block[qudit_index, :] = (self.z_block[qudit_index, :] * inverse) % self.dimension
         self.x_block[qudit_index, :] = (self.x_block[qudit_index, :] * scalar) % self.dimension
@@ -558,7 +608,7 @@ class ExtendedTableau(Tableau):
             _exponentiate_kernel(x, z, phases, first_xpow, pow(int(xpow), -1, d), d, order, po)
         _random_measure_kernel(x, z, phases, self.destab_x_block, self.destab_z_block,
                                self.destab_phase_vector, q, first_xpow, d, order, po)
-        measurement_outcome = random.choice(range(d))
+        measurement_outcome = measurement_outcome_draw(d)
         phases[first_xpow] = (-measurement_outcome * po) % order
         return MeasurementResult(qudit_index, False, measurement_outcome)
 
@@ -593,7 +643,7 @@ class ExtendedTableau(Tableau):
         Dot product of two integer vectors mod the order, without int64 overflow.
 
         Phases only matter mod the order, and reducing every term first keeps each product below
-        order**2.  A plain np.dot can overflow at large d, where the entries are up to about d**2.
+        order**2.  A plain np.dot can overflow at large q, where the entries are up to about q**2.
         """
         return int(np.sum((a % self.order) * (b % self.order) % self.order)) % self.order
 
@@ -601,7 +651,7 @@ class ExtendedTableau(Tableau):
         """
         Phase term ab * n(n-1)/2 * phase_order (mod order) from raising X^a Z^b to the power n.
 
-        Computed with exact Python integers so it cannot overflow at large d.
+        Computed with exact Python integers so it cannot overflow at large q.
         """
         n = int(exponent)
         return (self._mod_dot(x_col, z_col) * ((n * (n - 1) // 2) % self.order) % self.order) * self.phase_order
@@ -644,7 +694,7 @@ class ExtendedTableau(Tableau):
         self.z_block[:, first_xpow] = 0
         self.z_block[qudit_index, first_xpow] = 1
         self.x_block[:, first_xpow] = 0
-        measurement_outcome = random.choice(range(self.dimension))
+        measurement_outcome = measurement_outcome_draw(self.dimension)
         self.phase_vector[first_xpow] = (-measurement_outcome * self.phase_order) % self.order
         return MeasurementResult(qudit_index, False, measurement_outcome)
 
@@ -669,7 +719,7 @@ class ExtendedTableau(Tableau):
                 commute_phase = self._mod_dot(ancilla_z, factor * self.x_block[:, i]) # phase factor from commuting
                 commute_phase += self._power_phase(self.x_block[:, i], self.z_block[:, i], factor) # phase factor from exponentiation
                 # Reduce as we go (mod the order, which keeps every phase below the same) so the
-                # running sums can't overflow at large d.
+                # running sums can't overflow at large q.
                 ancilla_x = (ancilla_x + self.x_block[:, i] * factor) % self.order
                 ancilla_z = (ancilla_z + self.z_block[:, i] * factor) % self.order
                 ancilla_phase = (ancilla_phase + int(factor) * int(self.phase_vector[i]) + self.phase_order * commute_phase) % self.order
@@ -695,3 +745,59 @@ class ExtendedTableau(Tableau):
         self.x_block[:, col] *=  exponent 
         self.z_block[:, col] *= exponent
         self.phase_vector[col] %= self.order
+
+
+def _identity_rows(n: int) -> np.ndarray:
+    """np.eye(n, dtype=np.int64), in fewer NumPy calls."""
+    rows = np.zeros((n, n), dtype=np.int64)
+    rows.ravel()[::n + 1] = 1
+    return rows
+
+
+def default_extended_tableau(n: int, d: int):
+    """
+    ExtendedTableau(n, d) for Python ints n >= 0 and d: the same attributes, made in the same
+    order, without the dataclass __init__ and __post_init__.
+    """
+    tableau = object.__new__(ExtendedTableau)
+    tableau.__dict__.update(
+        num_qudits=n, dimension=d, phase_vector=np.zeros(n, dtype=np.int64), z_block=_identity_rows(n),
+        x_block=np.zeros((n, n), dtype=np.int64), destab_phase_vector=np.zeros(n, dtype=np.int64),
+        destab_z_block=np.zeros((n, n), dtype=np.int64), destab_x_block=_identity_rows(n))
+    return tableau
+
+
+_OWN_COPY = ExtendedTableau.__copy__
+_OWN_DEEPCOPY = ExtendedTableau.__deepcopy__
+_OWN_GETSTATE = ExtendedTableau.__getstate__
+
+
+def plain_copies() -> bool:
+    """
+    Whether copy.copy and copy.deepcopy of an ExtendedTableau run no hook: no copyreg entry, the
+    class's own __copy__, __deepcopy__ and __getstate__, object's reduce protocol and no
+    __setstate__. Only then may a copy be made without them, or left out (a PendingIdentity).
+    """
+    cls = ExtendedTableau
+    return (copyreg.dispatch_table.get(cls) is None and cls.__copy__ is _OWN_COPY
+            and cls.__deepcopy__ is _OWN_DEEPCOPY and cls.__getstate__ is _OWN_GETSTATE
+            and cls.__reduce_ex__ is object.__reduce_ex__ and cls.__reduce__ is object.__reduce__
+            and getattr(cls, "__setstate__", None) is None)
+
+
+class PendingIdentity:
+    """
+    The default tableau of a Program, ExtendedTableau(num_qudits, dimension) (the |0...0> state),
+    before it is made: Program makes it when its tableau or initial tableau is first read, and a
+    shot that starts from it needs only its size.  `num_qudits` and `dimension` are ints.
+    """
+
+    __slots__ = ("num_qudits", "dimension")
+
+    def __init__(self, num_qudits: int, dimension: int):
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+
+    def make(self) -> ExtendedTableau:
+        """A new ExtendedTableau(num_qudits, dimension)."""
+        return default_extended_tableau(self.num_qudits, self.dimension)

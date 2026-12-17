@@ -11,10 +11,13 @@ import itertools
 import math
 import random
 import struct
+import sys
 import time
 
 import numpy as np
 import pytest
+
+from ._timing import cpu_clock
 
 import sdim.dem as dem_module
 from sdim.circuit import Circuit
@@ -60,7 +63,7 @@ def _reference_merge_lines(dem):
             continue
         items = sorted((t, v % d) for t, v in mech.generators[0].items() if v % d)
         if not items or math.gcd(items[0][1], d) != 1:
-            # No unit leading coefficient (composite d, or a zero vector): never merged.
+            # No unit leading coefficient (composite q, or a zero vector): never merged.
             key = object()
             merged[key] = ErrorMechanism(mech.probability, [dict(items)], mech.source)
             parts[key] = [mech.source]
@@ -192,6 +195,18 @@ def test_to_lines_user_models_match_reference():
         _assert_same_model(dem.to_lines(), _reference_to_lines(dem))
 
 
+def test_to_lines_batched_merge_matches_reference(monkeypatch):
+    # Intersecting and repeated planes: some directions merge only at their intersection,
+    # others across all three noise locations, including on opposite sides of a batch boundary.
+    monkeypatch.setattr(dem_module, "_LINE_BATCH", 7)
+    dem = DetectorErrorModel(31, 3, 0, [
+        ErrorMechanism(0.1, [{0: 1}, {1: 1}], "first"),
+        ErrorMechanism(0.3, [{1: 1}, {2: 1}], "second"),
+        ErrorMechanism(0.7, [{0: 1, 1: 2}, {1: -1}], "third"),
+    ])
+    _assert_same_model(dem.to_lines(), _reference_to_lines(dem))
+
+
 def test_to_lines_rejects_composite_dimensions():
     """The split into independent lines needs a field; it used to fail only on a non-unit coefficient."""
     for d, gen in [(4, {0: 2, 1: 1}), (4, {0: 1, 1: 2}), (9, {0: 1}), (15, {1: 7})]:
@@ -201,7 +216,7 @@ def test_to_lines_rejects_composite_dimensions():
 
 
 def test_merge_lines_composite_dimension_keeps_non_unit_lines():
-    """At composite d a line whose first coefficient is not a unit is left unmerged instead of crashing."""
+    """At composite q a line whose first coefficient is not a unit is left unmerged instead of crashing."""
     d = 4
     mechs = [ErrorMechanism(0.1, [{1: 1, 0: 2}], "a"), ErrorMechanism(0.2, [{0: 3, 1: 2}], "b"),
              ErrorMechanism(0.3, [{0: 2, 1: 1}], "c"), ErrorMechanism(0.4, [{0: 1, 1: 2}], "d"),
@@ -220,7 +235,7 @@ def test_merge_lines_composite_dimension_keeps_non_unit_lines():
 
 @pytest.mark.parametrize("d", [4, 6, 9])
 def test_from_circuit_composite_dimension_does_not_crash(d):
-    """check_dimension_prime=False on a composite d used to crash in the merge (non-unit leading coefficient)."""
+    """check_dimension_prime=False on a composite q used to crash in the merge (non-unit leading coefficient)."""
     c = Circuit(3, d)
     c.add_gate("RESET", [0, 1, 2])
     c.add_gate("N1", 0, noise_channel="f", prob=0.1)
@@ -398,7 +413,8 @@ def test_symbolic_coefficients_match_probing(d, exprs, monkeypatch):
     """One symbolic call gives the same coefficients and errors as the numeric path (every input, or probes)."""
     _, _, info = Program._build_ir([_expression_circuit(d, exprs)], 1)
     fast = _outcome(lambda: _detector_coefficients(info, d))
-    monkeypatch.setattr(dem_module, "_symbolic_coefficients", lambda *args: None)
+    monkeypatch.setattr(dem_module, "_KNOWN_FORMS", {})
+    monkeypatch.setattr(dem_module, "_symbolic_result", lambda *args: None)
     probed = _outcome(lambda: _detector_coefficients(info, d))
     assert fast == probed
 
@@ -429,8 +445,8 @@ def _random_expression(rng, n, depth):
 
 @pytest.mark.parametrize("d", [2, 3, 4, 6, 7, 9, 1000003])
 def test_symbolic_forms_match_evaluation_on_random_expressions(d):
-    """The in-place sparse forms give the expression itself mod d, for nested sums and differences, scalings
-    (by non-units too, at composite d), a record used twice, and a sum that cancels."""
+    """The in-place sparse forms give the expression itself mod q, for nested sums and differences, scalings
+    (by non-units too, at composite q), a record used twice, and a sum that cancels."""
     rng = random.Random(d)
     checked = 0
     for k in range(500):
@@ -453,14 +469,17 @@ def test_symbolic_forms_match_evaluation_on_random_expressions(d):
 def test_symbolic_forms_take_time_linear_in_the_expression():
     """Each operation used to build a dense tuple over all the records, so an observable reading every round
     of a long memory took time quadratic in the rounds just to read its coefficients."""
+    # CPU time: under load a call longer than a scheduler time slice also waits for a core.  On
+    # Windows process_time advances in steps of about 15.6 ms, longer than these calls.
+    clock = time.perf_counter if sys.platform == "win32" else time.process_time
+
     def best(n):
         fn = _compile_detector(" + ".join(f"{j % 5 + 1}*rec[{j}]" for j in range(n)) + " - rec[0]", 3)
         times = []
         for _ in range(3):
-            # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
+            t = clock()
             form = dem_module._symbolic_coefficients(fn, n, 3, {})
-            times.append(time.process_time() - t)
+            times.append(clock() - t)
         assert form[:4] == (0, 0, 2, 0)
         return min(times)
 
@@ -512,7 +531,7 @@ def _chi2_against_exact(dem, shots, seed):
 
 
 def test_sampler_matches_exact_distribution_rank_two():
-    """One rank-2 mechanism at d = 3: P(v) = (1 - pi) [v = 0] + pi / 9 * #{(a1, a2): a1 g1 + a2 g2 = v}."""
+    """One rank-2 mechanism at q = 3: P(v) = (1 - pi) [v = 0] + pi / 9 * #{(a1, a2): a1 g1 + a2 g2 = v}."""
     dem = DetectorErrorModel(3, 2, 1, [ErrorMechanism(0.3, [{0: 1, 1: 2}, {1: 1, 2: 1}], "m")])
     det, obs = dem.sample(90_000, seed=5)
     vals = np.concatenate([det, obs], axis=1)
@@ -760,9 +779,9 @@ def test_sampler_rejects_bad_models():
 
 @pytest.mark.parametrize("d", [2, 4, 9, 1000003, 2147483647])
 def test_sampler_multiplication_is_exact(d):
-    """Target 0 reads the random coefficient a itself, so every other target must be a * v mod d.
+    """Target 0 reads the random coefficient a itself, so every other target must be a * v mod q.
 
-    Odd d uses Montgomery multiplication and even d uses %; d = 2**31 - 1 is the largest allowed.
+    Odd q uses Montgomery multiplication and even q uses %; q = 2**31 - 1 is the largest allowed.
     """
     vs = sorted({v % d for v in [1, 2, 3, d - 1, d - 2, d // 2, d // 3 + 1, 12345678, 2 ** 30 + 3]} - {0})
     gen = {0: 1}
@@ -890,9 +909,9 @@ def test_sampler_cost_does_not_grow_with_shots_times_bins(monkeypatch):
     dem.sample(256, seed=1)
     times = []
     for _ in range(3):
-        t = time.process_time()   # one thread, so CPU time; wall time trips on a busy machine
+        t = cpu_clock()   # one thread, so CPU time; wall time trips on a busy machine
         det, _ = dem.sample(40 * 1024, seed=2)
-        times.append(time.process_time() - t)
+        times.append(cpu_clock() - t)
     assert not det.any()
     # About 0.03 s now; visiting 8000 bins in each of 40960 shots took about 1 s.
     assert min(times) < 0.3, times

@@ -14,6 +14,8 @@ import types
 import numpy as np
 import pytest
 
+from ._timing import cpu_clock
+
 import sdim.dem as dem_module
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, ErrorMechanism
@@ -86,7 +88,7 @@ def test_numpy_entries_added_after_construction(i):
 
 def test_numpy_dimension_set_after_construction(monkeypatch):
     """A NumPy dimension set after the constructor overflowed the line count of to_lines (which then started
-    listing about d**3 lines) and made merge_lines raise TypeError."""
+    listing about q**3 lines) and made merge_lines raise TypeError."""
     def expand(*args):
         raise AssertionError("to_lines expanded the mechanism")
 
@@ -115,8 +117,8 @@ def test_entries_that_are_not_integers_are_left_for_sample_to_reject():
 
 
 def test_to_lines_refuses_too_many_lines_for_a_numpy_dimension(monkeypatch):
-    """With a NumPy dimension, the line count (d ** k - 1) // (d - 1) overflowed int64 and went negative, so
-    to_lines skipped the max_lines_per_mechanism check and started listing about d**3 lines."""
+    """With a NumPy dimension, the line count (q ** k - 1) // (q - 1) overflowed int64 and went negative, so
+    to_lines skipped the max_lines_per_mechanism check and started listing about q**3 lines."""
     def expand(*args):
         raise AssertionError("to_lines expanded the mechanism")
 
@@ -169,7 +171,7 @@ def _detector_circuit(d, n, expr):
     (3, 10, "*".join(f"rec[{i}]**2" for i in range(10))),
 ])
 def test_products_of_many_records_are_not_linear(d, n, expr):
-    """The numeric probes catch a product of a few records, but the AND of 10 records at d = 2 is non-zero on
+    """The numeric probes catch a product of a few records, but the AND of 10 records at q = 2 is non-zero on
     only 1 input in 1024: from_circuit returned an empty model, while the frame sampler sees the detector fire."""
     with pytest.raises(ValueError, match=re.escape("detector D0 is not linear in its records")):
         DetectorErrorModel.from_circuit(_detector_circuit(d, n, expr))
@@ -185,7 +187,7 @@ def test_products_of_many_records_are_not_linear(d, n, expr):
     (5, "(rec[0]*rec[1] - rec[1]*rec[0] + rec[1])**1", "rec[1]"),
 ])
 def test_polynomials_that_are_affine_on_z_d(d, expr, same_as):
-    """x ** d = x on Z_d, so these are linear detectors."""
+    """x ** q = x on Z_q, so these are linear detectors."""
     dem = DetectorErrorModel.from_circuit(_detector_circuit(d, 2, expr))
     assert str(dem) == str(DetectorErrorModel.from_circuit(_detector_circuit(d, 2, same_as)))
 
@@ -220,8 +222,8 @@ def _random_polynomial(rng, n, depth):
 
 @pytest.mark.parametrize("d", [2, 3, 5])
 def test_symbolic_verdicts_match_every_input(d):
-    """For prime d the symbolic call decides exactly: its coefficients, or its error, are those of the function
-    evaluated on all of Z_d^n."""
+    """For prime q the symbolic call decides exactly: its coefficients, or its error, are those of the function
+    evaluated on all of Z_q^n."""
     rng = random.Random(d)
     decided = 0
     for _ in range(400):
@@ -244,7 +246,7 @@ def test_symbolic_verdicts_match_every_input(d):
             assert affine and form == (k, *coeffs), src
             decided += 1
         else:
-            # Outside the symbolic fragment: % by a number that is not a multiple of d.
+            # Outside the symbolic fragment: % by a number that is not a multiple of q.
             assert any(int(m) % d for m in re.findall(r"% (-?\d+)", src)), src
     assert decided > 250
 
@@ -266,7 +268,7 @@ def test_composite_dimensions_keep_the_numeric_path_for_higher_degrees():
 
 
 def test_large_products_are_too_large_to_check():
-    """Expanding a product of long sums, or a high power of one, is bounded. Past the bound, at prime d and over
+    """Expanding a product of long sums, or a high power of one, is bounded. Past the bound, at prime q and over
     too many records to evaluate everywhere, the detector is rejected as too large to check: the probes that
     used to decide it rarely see a product of many records."""
     n = 200
@@ -317,7 +319,7 @@ def test_huge_exponents_reduce_by_fermat():
     import sdim
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)), env.get("PYTHONPATH", "")])
-    proc = subprocess.run([sys.executable, "-c", _HUGE_EXPONENT_SCRIPT], env=env, capture_output=True, text=True,
+    proc = subprocess.run([sys.executable, "-P", "-c", _HUGE_EXPONENT_SCRIPT], env=env, capture_output=True, text=True,
                           timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.splitlines() == ["[[{0: 1}]]", "detector D0 is not linear in its records"]
@@ -402,17 +404,26 @@ def test_bytecode_scan_matches_dis():
     assert accepted > 500
 
 
-def test_bytecode_scan_is_a_small_part_of_the_symbolic_call():
+def test_bytecode_scan_is_a_small_part_of_the_symbolic_call(monkeypatch):
     """dis.get_instructions made the scan most of the time of reading a long observable."""
     n = 12000
     fn = _compile_detector(_balanced_sum([f"{j % 5 + 1}*rec[{j}]" for j in range(n)]), 1000003)
-    scan, total = [], []
+    scan_times = []
+    original_scan = dem_module._is_straight_line_arithmetic
+
+    def timed_scan(fn):
+        start = cpu_clock()
+        result = original_scan(fn)
+        scan_times.append(cpu_clock() - start)
+        return result
+
+    monkeypatch.setattr(dem_module, "_is_straight_line_arithmetic", timed_scan)
+    ratios = []
     for _ in range(3):
-        for f, times in ((lambda: dem_module._is_straight_line_arithmetic(fn), scan),
-                         (lambda: dem_module._symbolic_coefficients(fn, n, 1000003, {}), total)):
-            # CPU time: under load a call longer than a scheduler time slice also waits for a core.
-            t = time.process_time()
-            f()
-            times.append(time.process_time() - t)
+        start = cpu_clock()
+        dem_module._symbolic_coefficients(fn, n, 1000003, {})
+        total = cpu_clock() - start
+        assert len(scan_times) == len(ratios) + 1
+        ratios.append(scan_times[-1] / total)
     # About 0.25 now; it was about 0.9.
-    assert min(scan) / min(total) < 0.4, (min(scan), min(total))
+    assert min(ratios) < 0.4, ratios

@@ -1,7 +1,170 @@
 from dataclasses import dataclass
+import functools
+import operator
+import os
 import numpy as np
+from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from .tableau.dataclasses import Tableau
 from typing import Optional
+
+# The non-Clifford gates, by name and by the id GateData gives them.  The stabilizer tableau, the
+# Pauli frame simulator and sdim.dem cannot simulate them and raise _non_clifford_gate_error.
+NON_CLIFFORD_GATES = ("T", "T_INV")
+NON_CLIFFORD_GATE_IDS = (23, 24)
+
+
+def _non_clifford_gate_error(name: str, where: str, index: Optional[int] = None) -> ValueError:
+    """
+    The error that the stabilizer simulators and sdim.dem raise on a T or T_INV gate.
+
+    Args:
+        name (str): The gate's name, T or T_INV.
+        where (str): The part of sdim that refuses the gate, for example "sdim.dem".
+        index (int, optional): The position of the gate in the circuit's operations, or in the
+            program's operations over all of its circuits.  Left out of the message when None.
+
+    Returns:
+        ValueError: The error to raise.  Its message names the gate and points to sdim.magic.
+    """
+    at = "" if index is None else f" (instruction {index})"
+    return ValueError(f"{where} does not support {name}{at}: T and T_INV are not Clifford gates. "
+                      "Use sdim.magic for circuits with T gates.")
+
+
+# Bases of a Miller-Rabin test that is exact for every n < 3.18 * 10**23 (the first strong pseudoprime
+# to all of them is 318665857834031151167461; Sorenson and Webster, 2015), far above the 2**31 that
+# Circuit allows.
+_MILLER_RABIN_BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+
+
+@functools.lru_cache(maxsize=256)
+def _is_odd_prime(n: int) -> bool:
+    """
+    Whether n is an odd prime, by a deterministic Miller-Rabin test.
+
+    It costs 12 modular exponentiations, O(log(n)**3) bit operations, with no sieve and no table.
+    Results are cached by n, since a circuit asks about its one dimension at every T it adds.
+    """
+    if n < 3 or n % 2 == 0:
+        return False
+    for p in _MILLER_RABIN_BASES:
+        if n % p == 0:
+            return n == p
+    odd, twos = n - 1, 0
+    while odd % 2 == 0:
+        odd //= 2
+        twos += 1
+    for a in _MILLER_RABIN_BASES:
+        x = pow(a, odd, n)
+        if x == 1 or x == n - 1:
+            continue
+        for _ in range(twos - 1):
+            x = x * x % n
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def _check_t_dimension(dimension: int, name: str = "T") -> None:
+    """
+    Raises unless T and T_INV are defined at this dimension: an odd prime q >= 3.
+
+    The test costs O(log(q)**3) bit operations the first time for each q, then a cache lookup.
+
+    Args:
+        dimension (int): The qudit dimension q.
+        name (str): The gate to name in the message. Defaults to "T".
+
+    Raises:
+        ValueError: If q is 2 or not prime.  The message names the gate and the dimension.
+    """
+    if not _is_odd_prime(operator.index(dimension)):
+        raise ValueError(f"{name} is defined only for an odd prime dimension (d = 3, 5, 7, ...), not d = {dimension}. "
+                         "At d = 2 and at composite d sdim has no T gate.")
+
+
+def t_phase_order(d: int) -> int:
+    """
+    The order m of the roots of unity in the qudit T gate: 9 at q = 3, q for every prime q >= 5.
+
+    See t_phase_exponent for the convention.
+
+    Args:
+        d (int): The qudit dimension, an odd prime.
+
+    Returns:
+        int: 9 if d == 3, else d.
+
+    Raises:
+        ValueError: If q is 2 or not prime.
+        TypeError: If d is not an integer (NumPy integers are fine).
+    """
+    d = operator.index(d)
+    _check_t_dimension(d)
+    return 9 if d == 3 else d
+
+
+def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
+    """
+    The phase of the qudit T gate on |k>, as an integer: T|k> = exp(2 pi i e / m) |k>.
+
+    This is the definition of sdim's T gate.  T is diagonal in the computational basis, and its
+    phases are roots of unity of order m = t_phase_order(d):
+        - q >= 5 prime: m = q and e = k^3 * 6^-1 mod q, so T = diag(w^(k^3 / 6)) with
+          w = exp(2 pi i / q) and 1/6 taken mod q.
+        - q = 3: 6 has no inverse mod 3, so m = 9 and e = k^3 mod 9, which is (0, 1, 8) for
+          k = (0, 1, 2): T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9).  k^3 mod 9 depends only
+          on k mod 3, since (k + 3)^3 = k^3 mod 9.
+    T_INV is the inverse of T, with exponent -e mod m.
+
+    With sdim's X|k> = |k + 1>, Z = diag(w^k) and P = diag(w^(k (k - 1) / 2)):
+        - q >= 5: T^q = I, and T X T^dag = w^(1/6) X P Z.
+        - q = 3: T^3 = Z and T^9 = I, and T X T^dag = xi X diag(1, w^-1, 1) = xi X (P Z)^-1.
+          diag(1, w^-1, 1) = w^(k^2 + k) is Clifford.  Note the inverse of P Z here, where q >= 5
+          has P Z itself.
+        - T Z T^dag = Z.  So T maps every Pauli to a Clifford gate: T is in the third level of
+          the Clifford hierarchy, and it is not Clifford.
+
+    Other qudit T gates in the literature, up to a global phase:
+        - Howard and Vala, "Qudit versions of the qubit pi-over-eight gate" (arXiv:1206.1598): for
+          q >= 5, T is their U_v(z', gamma', eps') of Eq. (24) with z' = 2^-1, gamma' = 1 and
+          eps' = -12^-1 mod q.  At q = 3, T is their Eq. (29), U_v = diag(1, zeta, zeta^8) with
+          (z', gamma', eps') = (1, 2, 0).
+        - Campbell, Anwar and Browne, "Magic state distillation in all prime dimensions using
+          quantum Reed-Muller codes" (arXiv:1205.3104): their canonical M_d gate (Eqs. 6 and 7,
+          with m = 1 for q >= 5 and m = 2 for q = 3) is T P^-1 Z^(-1/2) for q >= 5 and
+          T^-1 P^-1 at q = 3.
+        - Watson, Campbell, Anwar and Browne, "Qudit color codes and gauge color codes in all
+          spatial dimensions" (arXiv:1503.08800): their T = diag(w^(k^3)) (Eq. 6) is T^6 for
+          q >= 5, and their qutrit gate diag(gamma^(k^3)) with gamma = exp(2 pi i / 9) (Eq. 7) is
+          T at q = 3.
+    tests/test_t_gates.py checks each of these relations numerically at small q.
+
+    It costs O(log q) multiplications mod q (one modular inverse), with no table over residues.
+
+    Args:
+        k (int): The basis state, any integer, NumPy integers included (only k mod q matters).
+        d (int): The qudit dimension, an odd prime, NumPy integers included.
+        inverse (bool): Give the phase of T_INV instead. Defaults to False.
+
+    Returns:
+        int: The exponent e, a Python int in [0, t_phase_order(d)).
+
+    Raises:
+        ValueError: If q is 2 or not prime.
+        TypeError: If k or d is not an integer.
+    """
+    d = operator.index(d)
+    _check_t_dimension(d)
+    k = operator.index(k) % d
+    if d == 3:
+        exponent = k * k * k % 9
+        return (-exponent) % 9 if inverse else exponent
+    exponent = k * k % d * k % d * pow(6, -1, d) % d
+    return (-exponent) % d if inverse else exponent
+
 
 @dataclass
 class Gate:
@@ -43,6 +206,11 @@ class GateData:
         self.gateMap = {}
         self.aliasMap = {}
         self.dimension = dimension
+        if type(self) is GateData and _DEFAULT_GATES:
+            # The table below, which does not depend on the dimension, copied from the one built
+            # at import: the same gates, ids, defaults and aliases in the same order.
+            _copy_default_table(self)
+            return
         self.add_gate_data_pauli(dimension)
         self.add_gate_hada(dimension)
         self.add_gate_controlled(dimension)
@@ -51,6 +219,8 @@ class GateData:
         self.add_gate_detectors(dimension)
         # MUL is registered after the detector gates so DETECTOR/LOGICAL_OBSERVABLE/TICK keep ids 19-21.
         self.add_gate_multiplication(dimension)
+        # T and T_INV come last, so every gate above keeps its id (MUL stays 22).
+        self.add_gate_magic(dimension)
 
     def __str__(self):
         return "\n".join(str(gate) for gate in self.gateMap.values())
@@ -102,13 +272,15 @@ class GateData:
     def add_gate_noise(self, d):
         self.add_gate("N1", 1)
         self.add_gate_alias("N1", ["NOISE1"])
+        # Circuit.add_gate fills in the N1 and N2 defaults only for gates without pauli_probs,
+        # which gives the whole channel.
         self.gateMap["N1"].defaults = {"noise_channel": "d", "prob": 0.01}
 
         self.add_gate("N2", 2)
         self.add_gate_alias("N2", ["NOISE2"])
         # N2 defaults to two-qudit depolarizing with probability prob.  A full prob_dist
-        # over all d**4 Paulis can still be passed, but it is not built by default since
-        # it gets too big quickly (10**24 floats at d = 1000003).
+        # over all q**4 Paulis can still be passed, but it is not built by default since
+        # it gets too big quickly (10**24 floats at q = 1000003).
         self.gateMap["N2"].defaults = {"prob": 0.01}
 
     def add_gate_detectors(self, d):
@@ -129,6 +301,18 @@ class GateData:
         self.add_gate("MUL", 1)
         self.add_gate_alias("MUL", ["MULT", "MULTIPLY"])
 
+    def add_gate_magic(self, d):
+        """
+        Registers the non-Clifford phase gates T (id 23) and T_INV (id 24, alias T_DAG).
+
+        They are registered for every dimension so that gate ids do not depend on q, and no matrix
+        is built.  `Circuit.add_gate` accepts them only for odd prime q (see t_phase_exponent for
+        the definition), and the stabilizer simulators and `sdim.dem` refuse them.
+        """
+        self.add_gate("T", 1)
+        self.add_gate("T_INV", 1)
+        self.add_gate_alias("T_INV", ["T_DAG"])
+
     def get_gate_id(self, gate_name):
         if gate_name in self.gateMap:
             return self.gateMap[gate_name].gate_id
@@ -148,3 +332,82 @@ class GateData:
             if gate.gate_id == gate_id:
                 return gate.unitary_matrix
         raise ValueError(f"Gate ID {gate_id} not found")
+
+
+# GateData.get_gate_name as defined here.  The C++ known-call path of Circuit.add_gate (see
+# native/src/circuit_append.cpp) finds names as it does, and only while GateData has this one.
+_GET_GATE_NAME = GateData.get_gate_name
+# GateData.get_gate_id as defined here.  The known calls of Circuit.add_gate (sdim.circuit._known_call
+# and the C++ path) resolve names as it does, and are used only while GateData and the gate table
+# have this one: daa2041 asked gate_data.get_gate_id for every instruction.
+_GET_GATE_ID = GateData.get_gate_id
+
+
+# The default gate table of GateData: (name, arg_count, defaults) in id order, and the aliases in
+# the order they are registered.  Filled once at import from a GateData built gate by gate.
+_DEFAULT_GATES: list = []
+_DEFAULT_ALIASES: dict = {}
+
+
+def _copy_default_table(gate_data: GateData) -> None:
+    """
+    Fills a new GateData with the default table, equal field for field and in the same order to
+    the one its add_gate_* methods build (so the pickles are equal), with its own Gate objects
+    and defaults dicts.  It costs about half as much, and the C++ version
+    (sdim._native.gate_table_copy, see _first_copy_table) a fifth.
+    """
+    if _copy_table(gate_data, Gate, _DEFAULT_TEMPLATES, _DEFAULT_ALIASES, len(_DEFAULT_GATES)) is False:
+        gate_map = gate_data.gateMap
+        new = Gate.__new__
+        for name, arg_count, gate_id, defaults in _DEFAULT_TEMPLATES:
+            gate = new(Gate)
+            gate.name = name
+            gate.arg_count = arg_count
+            gate.gate_id = gate_id
+            gate.defaults = None if defaults is None else dict(defaults)
+            gate_map[name] = gate
+        gate_data.aliasMap.update(_DEFAULT_ALIASES)
+        gate_data.num_gates = len(_DEFAULT_GATES)
+
+
+def _first_copy_table(*args):
+    """
+    The first call of _copy_table: looks up sdim._native.gate_table_copy, which does what the
+    Python code above does (the four fields of each gate in the same order), puts it or
+    _no_copy_table in _copy_table, and runs it.  From Python 3.12 the C++ version also watches
+    the dicts of the table it fills, so that sdim.Circuit.add_gate reuses the lookups of a call
+    across such tables while none has changed (see native/src/circuit_append.cpp).  As in sdim.circuit._first_append_known, the
+    extension is not loaded when SDIM_NO_NATIVE is set.
+    """
+    global _copy_table
+    found = _no_copy_table
+    if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() not in ("1", "true", "yes", "on"):
+        try:
+            from . import _native
+            found = _native.gate_table_copy
+        except (ImportError, AttributeError):
+            pass
+    _copy_table = found
+    return found(*args)
+
+
+def _no_copy_table(*args) -> bool:
+    return False
+
+
+_copy_table = _first_copy_table
+# _DEFAULT_GATES as (name, arg_count, gate_id, defaults), the fields of each Gate in their order: a
+# tuple, set once (the C++ version keeps its lookups for one).
+_DEFAULT_TEMPLATES: tuple = ()
+
+
+def _record_default_table() -> None:
+    global _DEFAULT_TEMPLATES
+    reference = GateData()
+    _DEFAULT_GATES[:] = [(gate.name, gate.arg_count, gate.defaults) for gate in reference.gateMap.values()]
+    _DEFAULT_TEMPLATES = tuple((name, arg_count, gate_id, defaults)
+                               for gate_id, (name, arg_count, defaults) in enumerate(_DEFAULT_GATES))
+    _DEFAULT_ALIASES.update(reference.aliasMap)
+
+
+_record_default_table()

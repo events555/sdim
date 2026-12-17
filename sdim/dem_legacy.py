@@ -2,23 +2,30 @@
 The original detector error model, which lists every error explicitly.
 
 Each noise gate becomes one error mechanism per Pauli error it can apply,
-d**2 - 1 for N1 and d**4 - 1 for N2, and the mechanisms are treated as
-independent. That only works for very small d. It is also an approximation,
+q**2 - 1 for N1 and q**4 - 1 for N2, and the mechanisms are treated as
+independent. That only works for very small q. It is also an approximation,
 since a depolarizing channel applies exactly one of those errors at a time.
 `sdim.dem` has the compact, exact model. This module is still the one to use
 for N2 gates with a custom prob_dist.
 """
 
 from .circuit import Circuit
-from .program import Program
+from .program import Program, _refuse_non_clifford_gates
 from enum import Enum
 from dataclasses import dataclass, field
 from typing import Optional, Tuple, Union
 from pathlib import Path
 import os
+import operator
 import re
 import shlex
 import numpy as np
+
+
+def _as_index(value):
+    # NumPy 2 booleans have no __index__; daa2041 accepted them through `&`.
+    return int(value) if isinstance(value, np.bool_) else operator.index(value)
+
 
 class DEMInstructionType(Enum):
     """
@@ -69,8 +76,8 @@ class DEMInstruction:
             target_set = self.detector_packed_target_flip_pairs if target_type == DEMTargetType.DETECTOR else self.logical_observable_packed_target_flip_pairs
             
             # Mask the inputs and pack them into a single 64-bit integer
-            target = target & 0xFFFFFFFF
-            flip = flip & 0xFFFFFFFF     
+            target = _as_index(target) & 0xFFFFFFFF
+            flip = _as_index(flip) & 0xFFFFFFFF
             pair = (flip << 32) | target
 
             target_set.add(pair)
@@ -183,13 +190,13 @@ class DetectorErrorModel:
             error.add_packed_pair(DEMTargetType.DETECTOR, target, flip)
             #TODO: Make the following variables resistant to breaking under relative numbering (i.e. REPEAT blocks)
             if target >= self.num_detectors:
-                self.num_detectors = target + 1
+                self.num_detectors = _as_index(target) + 1
 
         for target, flip in logical_observable_event_pairs:
             error.add_packed_pair(DEMTargetType.LOGICAL_OBSERVABLE, target, flip)
             #TODO: Make the following variables resistant to breaking under relative numbering (i.e. REPEAT blocks)
             if target >= self.num_logicals:
-                self.num_logicals = target + 1
+                self.num_logicals = _as_index(target) + 1
 
         self.instructions.append(error)
 
@@ -362,6 +369,13 @@ class DetectorErrorModel:
     
     @classmethod
     def from_circuit(cls, circuit : Circuit, merge_initial_errors : bool = True):
+        """
+        Builds the legacy DEM of a noisy circuit, one mechanism per Pauli error value.
+
+        Raises:
+            ValueError: If the circuit holds T or T_INV, which are not Clifford gates (see sdim.magic).
+        """
+        _refuse_non_clifford_gates([circuit], "sdim.dem_legacy")
         dimension = circuit.dimension
         noise_probabilities = []
 
@@ -370,6 +384,8 @@ class DetectorErrorModel:
 
         # Linearly process the circuit instructions for any noise events, mark down the probabilities
         for instr in circuit.operations:
+            if instr.name in ("N1", "N2") and instr.params and instr.params.get('pauli_probs') is not None:
+                raise ValueError(f"{instr.name} with pauli_probs is not supported by sdim.dem_legacy.")
             if instr.name == "N1":
                 channel_prob = float(instr.params['prob']) 
                 channel = instr.params.get('noise_channel', instr.params.get('channel', 'd'))
@@ -470,11 +486,12 @@ class DetectorErrorModel:
    
    
     def write_to_file(self, path : str = "./", filename : str = "default.sdem", comment : str = ""):
+        """Write the legacy model as UTF-8 with LF line endings."""
 
         full_path = Path(path) / filename
         absolute_path = full_path.resolve()
 
-        with open(absolute_path, 'w', encoding='utf-8') as file:
+        with open(absolute_path, 'w', encoding='utf-8', newline='\n') as file:
             file.write(comment + "\n#\n" + str(self))
 
         return

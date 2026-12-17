@@ -1,0 +1,12 @@
+pid=713258 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0139/0.0139 min total cpu/wall 0.0405/0.0406 ratio(min) 0.342 worst per-rep ratio 0.509
+pid=714062 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0136/0.0136 min total cpu/wall 0.0400/0.0400 ratio(min) 0.340 worst per-rep ratio 0.357
+pid=714916 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0142/0.0142 min total cpu/wall 0.0405/0.0405 ratio(min) 0.352 worst per-rep ratio 0.367
+pid=716273 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0139/0.0139 min total cpu/wall 0.0408/0.0408 ratio(min) 0.340 worst per-rep ratio 0.363
+pid=716473 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0139/0.0139 min total cpu/wall 0.0403/0.0403 ratio(min) 0.345 worst per-rep ratio 0.374
+pid=716721 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0139/0.0139 min total cpu/wall 0.0407/0.0407 ratio(min) 0.342 worst per-rep ratio 0.354
+pid=717421 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0139/0.0139 min total cpu/wall 0.0411/0.0411 ratio(min) 0.337 worst per-rep ratio 0.345
+pid=717900 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0140/0.0140 min total cpu/wall 0.0409/0.0409 ratio(min) 0.343 worst per-rep ratio 0.408
+pid=718440 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0140/0.0140 min total cpu/wall 0.0405/0.0405 ratio(min) 0.345 worst per-rep ratio 0.353
+pid=719039 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0140/0.0140 min total cpu/wall 0.0404/0.0404 ratio(min) 0.346 worst per-rep ratio 0.511
+pid=720063 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0139/0.0139 min total cpu/wall 0.0406/0.0406 ratio(min) 0.342 worst per-rep ratio 0.354
+pid=721744 failed=False tasks=1 threads=['MainThread'] min scan cpu/wall 0.0139/0.0139 min total cpu/wall 0.0405/0.0405 ratio(min) 0.342 worst per-rep ratio 0.440

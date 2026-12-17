@@ -40,7 +40,50 @@ This submodule is essential for working with quantum states in a structured and 
 
 """
 
-from .tableau_composite import WeylTableau
-from .dataclasses import MeasurementResult, Tableau
-from .tableau_prime import ExtendedTableau
-from .tableau_optimized import hadamard_optimized, phase_optimized, phase_inv_optimized, hadamard_inv_optimized
+# This package imports none of its submodules. A package that imports its own submodules while another
+# thread imports one of them first (`from .tableau.dataclasses import ...` in sdim.gatedata, the lazy
+# names of `sdim`) takes Python's import locks in opposite orders, and one of the two threads then
+# fails with a _DeadlockError.
+#
+# ExtendedTableau and the gate functions below are built on numba kernels, and numba takes about
+# 0.2 s to import, which `import sdim` (through sdim.tableau.dataclasses) need not pay.  They load
+# on first access, through __getattr__, and so do WeylTableau, MeasurementResult, Tableau and the
+# submodules that `import sdim` used to bind here, so every name of this package resolves as before.
+_LAZY_NAMES = {
+    "WeylTableau": "tableau_composite",
+    "MeasurementResult": "dataclasses",
+    "Tableau": "dataclasses",
+    "ExtendedTableau": "tableau_prime",
+    "hadamard_optimized": "tableau_optimized",
+    "phase_optimized": "tableau_optimized",
+    "phase_inv_optimized": "tableau_optimized",
+    "hadamard_inv_optimized": "tableau_optimized",
+}
+_LAZY_SUBMODULES = ("dataclasses", "tableau_composite", "tableau_gates", "tableau_optimized", "tableau_prime")
+# reload() keeps the module dictionary. The former eager imports rebound these three classes
+# if their defining modules had been reloaded; let the next lookup bind them again.
+for _name in ("WeylTableau", "MeasurementResult", "Tableau"):
+    globals().pop(_name, None)
+del _name
+
+# What `from sdim.tableau import *` gives: the public names bound above and the lazy ones. Fixed
+# here, so that submodules a lazy import binds on the package later do not join it.
+_STAR_NAMES = sorted({n for n in globals() if not n.startswith("_")} | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))
+
+
+def __getattr__(name):
+    import importlib
+    if name == "__all__":
+        return list(_STAR_NAMES)
+    if name in _LAZY_NAMES:
+        value = getattr(importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
+    elif name in _LAZY_SUBMODULES:
+        value = importlib.import_module(f"{__name__}.{name}")
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_NAMES) | set(_LAZY_SUBMODULES))

@@ -1,0 +1,46 @@
+numpy==1.23.2
+sympy==1.9
+cirq-core==1.0
+numba==0.59
+pytest rc=1
+                             cwd=os.path.dirname(_ROOT), timeout=600)
+>       assert out.returncode == 0, out.stderr
+E       AssertionError: Traceback (most recent call last):
+E           File "/tmp/pymatrix-t31-floors/floors/src/shepherd/src/shepherd/decoders/pymatching_keppens.py", line 67, in <module>
+E             import pymatching
+E         ModuleNotFoundError: No module named 'pymatching'
+E         
+E         The above exception was the direct cause of the following exception:
+E         
+E         Traceback (most recent call last):
+E           File "<string>", line 9, in <module>
+E           File "/tmp/pymatrix-t31-floors/floors/src/shepherd/src/shepherd/decoders/pymatching_keppens.py", line 69, in <module>
+E             raise ImportError(
+E         ImportError: The 'pymatching_keppens' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/tmp/pymatrix-t31-floors/floors/venv/bin/python', '-c', "\nimport importlib.util, sys\nimport ...Error(\nImportError: The \'pymatching_keppens\' decoder needs PyMatching. Install it with: pip install -e ".[mwpm]"\n').returncode
+
+tests/test_lazy_imports.py:38: AssertionError
+=============================== warnings summary ===============================
+../venv/lib/python3.11/site-packages/mpmath/ctx_mp.py:35
+  /tmp/pymatrix-t31-floors/floors/venv/lib/python3.11/site-packages/mpmath/ctx_mp.py:35: DeprecationWarning: mpnumeric is deprecated
+    warnings.warn(f"{name} is deprecated", DeprecationWarning)
+
+../venv/lib/python3.11/site-packages/mpmath/rational.py:4
+../venv/lib/python3.11/site-packages/mpmath/rational.py:4
+../venv/lib/python3.11/site-packages/mpmath/rational.py:4
+  /tmp/pymatrix-t31-floors/floors/venv/lib/python3.11/site-packages/mpmath/rational.py:4: DeprecationWarning: the rational private module is deprecated
+    warnings.warn("the rational private module is deprecated",
+
+tests/test_circuit_io.py: 7 warnings
+tests/test_dem_sampler_dtype.py: 2 warnings
+tests/test_t_gates.py: 4 warnings
+  /tmp/pymatrix-t31-floors/floors/venv/lib/python3.11/site-packages/mpmath/libmp/libintmath.py:75: DeprecationWarning: bitcount function is deprecated
+    warnings.warn("bitcount function is deprecated",
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_lazy_imports.py::test_native_pymatching_decoding_does_not_initialize_numba
+1 failed, 6235 passed, 5 skipped, 17 warnings in 1815.64s (0:30:15)
+archived 1 item(s), 23902 entries, 879440 KB -> /global/cfs/cdirs/m4980/sohan100/sdim-archive/t31-ci-floors-20261215T132743Z.tar.zst

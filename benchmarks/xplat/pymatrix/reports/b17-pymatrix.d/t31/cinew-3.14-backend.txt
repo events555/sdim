@@ -1,0 +1,2 @@
+/tmp/pymatrix-t31-cinew-3.14/floors/src/sdim/__init__.py
+sdim backend: native, isa avx2 (supported: scalar, sse2, avx2)

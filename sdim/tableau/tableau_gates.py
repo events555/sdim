@@ -6,6 +6,8 @@ from typing import Tuple, Optional, List
 from .tableau_composite import WeylTableau
 from .tableau_prime import ExtendedTableau
 from .dataclasses import MeasurementResult, Tableau
+from ..pauli_channel import PauliTableSampler, pauli_table_sampler
+from .._random import randint as _randint
 import numpy as np
 import random
     
@@ -29,7 +31,7 @@ def _apply_pauli_powers(tableau: Tableau, qudit_index: int, x_exp: int, z_exp: i
     Apply X^x_exp Z^z_exp to a single qudit.
 
     The cost does not grow with the exponents, which matters for large dimensions where
-    applying X one power at a time would take up to d gate calls.
+    applying X one power at a time would take up to q gate calls.
 
     Args:
         tableau (Tableau): The quantum tableau.
@@ -53,7 +55,7 @@ def _apply_pauli_powers(tableau: Tableau, qudit_index: int, x_exp: int, z_exp: i
         return None
 
     # Prime dimension: the multiplication gate M_a satisfies M_a X M_a^-1 = X^a and M_a Z M_a^-1 = Z^(a^-1),
-    # so X^k = M_k X M_k^-1 and Z^k = M_k^-1 Z M_k.  Only a power of 1 is possible at d = 2.
+    # so X^k = M_k X M_k^-1 and Z^k = M_k^-1 Z M_k.  Only a power of 1 is possible at q = 2.
     if x_exp == 1 or x_exp == 0:
         if x_exp:
             apply_X(tableau=tableau, qudit_index=qudit_index)
@@ -440,13 +442,15 @@ def apply_single_qudit_noise(tableau : Tableau, qudit_index: int, _, params: dic
     
     Given a probability and noise channel type, probabilistically applies a qudit Pauli to a target qudit.  Supports channels for flips, phase dampening, and depolarizing noise.  
     Defaults to applying depolarizing noise with probability 0.5 if no parameters are passed.  
-    For a tableau of dimension d and with a probability argument p, the channels behave in the following way:
+    For a tableau of dimension q and with a probability argument p, the channels behave in the following way:
 
-    Flip: Applies a qudit Pauli of the form X^a on the target qudit with probability p, where a is randomly sampled from {0, 1, ..., d - 1}.
+    Flip: Applies a qudit Pauli of the form X^a on the target qudit with probability p, where a is randomly sampled from {0, 1, ..., q - 1}.
 
-    Phase dampening: Applies a qudit Pauli of the form Z^a on the target qudit with probability p, where a is randomly sampled from {0, 1, ..., d - 1}.
+    Phase dampening: Applies a qudit Pauli of the form Z^a on the target qudit with probability p, where a is randomly sampled from {0, 1, ..., q - 1}.
 
-    Depolarizing: Applies a qudit Pauli of the form of X^a Z^b with probability p, where a and b are elements of {0, 1, ..., d - 1}, and the tuple (a, b) is randomly sampled from the set {(a, b) | (a != 0) OR (b != 0)}.
+    Depolarizing: Applies a qudit Pauli of the form of X^a Z^b with probability p, where a and b are elements of {0, 1, ..., q - 1}, and the tuple (a, b) is randomly sampled from the set {(a, b) | (a != 0) OR (b != 0)}.
+
+    With pauli_probs instead, the gate applies X^a Z^b with the probability the table gives for (a, b), and the identity otherwise (see apply_pauli_table_noise).  A table of class keys such as X* gives each class a probability, and the gate then draws each starred exponent uniformly from 1 .. q - 1.
 
     Args:
         tableau (Tableau): The quantum tableau.
@@ -454,10 +458,19 @@ def apply_single_qudit_noise(tableau : Tableau, qudit_index: int, _, params: dic
         _ : Unused target index.
         noise_channel ((named) str): The type of noise applied to the target qudit.  Flip, phase, and depolarizing errors are "f", "p", and "d", respectively.
         prob ((named) float): The probability that a non-identity Pauli gate is applied to the target qudit.
+        pauli_probs ((named) Mapping): A table of Paulis (a, b) and their probabilities, as Circuit.add_gate stores it.  It replaces noise_channel and prob.
 
     Returns:
         None  
+
+    Raises:
+        ValueError: If pauli_probs is not a valid N1 table for the tableau's dimension.
     """
+    table = params.get('pauli_probs')
+    if table is not None:
+        apply_pauli_table_noise(tableau, qudit_index, None,
+                                pauli_table_sampler(table, tableau.dimension, 1, "N1 pauli_probs"))
+        return None
     prob = float(params.get('prob', 0.5))
     noise_channel = _get_noise_channel(params)
 
@@ -498,9 +511,14 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
     """
     Sample and apply a two-qudit Pauli noise event.
 
-    The channel is given by one of two parameters, with the same meaning as in the Pauli frame sampler:
-        prob_dist: a distribution over all d**4 Paulis (x1, z1, x2, z2), flattened in that order.
-            Takes precedence when both parameters are present.
+    The channel is given by one of three parameters, with the same meaning as in the Pauli frame sampler:
+        pauli_probs: a table of Paulis (x1, z1, x2, z2) and their probabilities, as
+            Circuit.add_gate stores it.  The gate applies each listed Pauli with its probability and
+            the identity otherwise (see apply_pauli_table_noise).  A table of class keys such as
+            Z*,Z* picks a class and draws each starred exponent uniformly from 1 .. q - 1.  Takes
+            precedence over the others.
+        prob_dist: a distribution over all q**4 Paulis (x1, z1, x2, z2), flattened in that order.
+            Takes precedence over prob when both parameters are present.
         prob: two-qudit depolarizing.  With probability prob, apply a uniformly random
             non-identity Pauli (x1, z1, x2, z2), otherwise apply nothing.
 
@@ -508,13 +526,19 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
         tableau (Tableau): The quantum tableau.
         qudit_index (int): The first qudit (gets X^x1 Z^z1).
         target_index (int): The second qudit (gets X^x2 Z^z2).
-        params (dict): Must contain 'prob_dist' or 'prob'.
+        params (dict): Must contain 'pauli_probs', 'prob_dist' or 'prob'.
 
     Raises:
-        ValueError: If neither 'prob_dist' nor 'prob' is given, or prob_dist has the wrong length.
+        ValueError: If none of 'pauli_probs', 'prob_dist' and 'prob' is given, prob_dist has the
+            wrong length, or pauli_probs is not a valid N2 table for the tableau's dimension.
     """
     if params is None:
         params = {}
+    table = params.get('pauli_probs')
+    if table is not None:
+        apply_pauli_table_noise(tableau, qudit_index, target_index,
+                                pauli_table_sampler(table, tableau.dimension, 2, "N2 pauli_probs"))
+        return None
 
     if params.get('prob_dist') is not None:
         distribution = np.asarray(params['prob_dist'], dtype=float).reshape(-1)
@@ -531,10 +555,10 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
         if np.random.uniform(0.0, 1.0) >= prob:
             return None
 
-        # Uniform over the d**4 - 1 non-identity Paulis: redraw until not all exponents are zero.
+        # Uniform over the q**4 - 1 non-identity Paulis: redraw until not all exponents are zero.
         noise = np.zeros(4, dtype=np.int64)
         while not noise.any():
-            noise = np.random.randint(0, tableau.dimension, size=4)
+            noise = _randint(0, tableau.dimension, size=4)
         x_1, z_1, x_2, z_2 = noise
     else:
         raise ValueError("Two-qudit noise requires either a 'prob' or a 'prob_dist' parameter.")
@@ -543,3 +567,49 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
     _apply_pauli_powers(tableau, target_index, int(x_2), int(z_2))
     return None
 
+
+def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Optional[int],
+                            sampler: PauliTableSampler) -> None:
+    """
+    Samples one outcome of a pauli_probs channel and applies it.
+
+    One uniform draw u in [0, 1) picks the outcome with `PauliTableSampler.pick`: the gate fires
+    with the table's total probability, and then applies X^a Z^b to the qudit (N1), or X^a1 Z^b1 to
+    the first qudit and X^a2 Z^b2 to the second (N2), with the probability the table gives for the
+    exponents.  N1 draws u from Python's random module and N2 from NumPy's global generator, the
+    generators the other channels of N1 and N2 use on the tableau.  For a table of class keys
+    (sampler.uniform), u picks a class, and each starred exponent is then drawn uniformly from
+    1 .. q - 1 from the same generator (random.randrange or np.random.randint, both exact at any
+    q).  Beyond the tableau update, the cost is a binary search over the table's entries and does
+    not depend on q.
+
+    Args:
+        tableau (Tableau): The quantum tableau.
+        qudit_index (int): The qudit of N1, or the first qudit of N2.
+        target_index (int): The second qudit of N2.  Unused for N1.
+        sampler (PauliTableSampler): The table's sampling form, from pauli_table_sampler.
+
+    Returns:
+        None
+
+    Raises:
+        IndexError: If a qudit index is outside the tableau.  The table itself is checked when
+            pauli_table_sampler builds the sampler, so nothing about it is raised here.
+    """
+    two_qudit = sampler.num_qudits == 2
+    u = float(np.random.uniform(0.0, 1.0)) if two_qudit else random.random()
+    i = sampler.pick(u)
+    if i < 0:
+        return None
+    pauli = sampler.paulis[i]
+    if sampler.uniform:
+        d = tableau.dimension
+        if two_qudit:
+            pauli = tuple(int(_randint(1, d)) if entry else 0 for entry in sampler.exponents[i].tolist())
+        else:
+            pauli = tuple(random.randrange(1, d) if entry else 0 for entry in sampler.exponents[i].tolist())
+    if pauli[0] or pauli[1]:
+        _apply_pauli_powers(tableau, qudit_index, pauli[0], pauli[1])
+    if two_qudit and (pauli[2] or pauli[3]):
+        _apply_pauli_powers(tableau, target_index, pauli[2], pauli[3])
+    return None

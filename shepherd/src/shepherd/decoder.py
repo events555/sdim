@@ -35,11 +35,22 @@ class CompiledDecoder(ABC):
     # avoid carrying state from one shot to the next.
     deduplicate_syndromes: ClassVar[bool] = True
 
+    # True if decode_shots takes detections of any integer dtype that holds q - 1, such as the
+    # uint8 arrays the worker samples for q <= 256 (dtype="auto" in sdim). A decoder that sets it
+    # promises that decode_shots returns, for every such dtype, exactly the predictions it returns
+    # for the same values as int64. The worker then hands it the sampler's arrays as they are,
+    # instead of converting them to int64 first. The usual way to keep the promise is to ignore
+    # the values or to convert them to a signed dtype (np.asarray(detections, dtype=np.int64))
+    # before any arithmetic, since unsigned arithmetic wraps around: in uint8, (0 - 1) % 3 is
+    # 255 % 3 = 0, not 2. A decoder that leaves it False gets int64 detections.
+    takes_narrow_detections: ClassVar[bool] = False
+
     @abstractmethod
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
-        detections: (shots, num_detectors) int64 array of detector values mod d.
-        returns:    (shots, num_observables) integer array of predicted observable shifts mod d.
+        detections: (shots, num_detectors) int64 array of detector values mod q (any integer
+                    dtype if `takes_narrow_detections` is True).
+        returns:    (shots, num_observables) integer array of predicted observable shifts mod q.
 
         Must not modify the compiled decoder (see the class docstring). Per-shot work that adapts
         to the syndrome, such as reweighting edges from belief-propagation marginals or a second
@@ -50,15 +61,23 @@ class CompiledDecoder(ABC):
         """
         Writes this compiled decoder into `directory` (which exists and is empty) for the decoder
         cache. The default pickles it. Override together with `load` for a format that loads
-        faster, or that several workers can share, e.g. large arrays written with np.save and
-        read back with np.load(..., mmap_mode="r").
+        faster, e.g. large arrays written with np.save and read back with np.load. The cache
+        records a SHA-256 of every file written here and checks it before each `load`, reading
+        every file in full, so np.load(..., mmap_mode="r") still shares the pages between
+        workers but no longer saves the first read of the file.
         """
         with open(Path(directory) / "compiled.pkl", "wb") as f:
             pickle.dump(self, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     @classmethod
     def load(cls, directory: Path) -> CompiledDecoder:
-        """Reads back what `save` wrote into `directory`."""
+        """
+        Reads back what `save` wrote into `directory`.
+
+        Must not write into `directory`: the cache hashes every file in it except meta.json,
+        so an extra or changed file no longer matches the recorded hash, and the next load
+        removes the entry as damaged.
+        """
         with open(Path(directory) / "compiled.pkl", "rb") as f:
             return pickle.load(f)
 
@@ -72,6 +91,7 @@ class Decoder(ABC):
         "none":             "shepherd.decoders.none",
         "pymatching":       "shepherd.decoders.pymatching_binarized_qudit_syndromes",
         "pymatching_keppens": "shepherd.decoders.pymatching_keppens",
+        "genie":            "shepherd.decoders.genie",
         "perfect":          "shepherd.decoders.perfect",
         "trellis":          "shepherd.decoders.trellis",
         "union_find":       "shepherd.decoders.union_find",
@@ -84,6 +104,28 @@ class Decoder(ABC):
     # True to keep compiled decoders on disk when collect is given a decoder_cache_dir (see
     # decoder_cache.py). Worth it only when compiling takes longer than loading the result.
     cacheable: ClassVar[bool] = False
+
+    # Names of settings that change no prediction (a memory budget, a thread count). Results
+    # rows of one task that differ only in these are summed, and a run resumes a results file
+    # written with other values of them. Every other setting must match (see stats.py).
+    settings_without_effect_on_predictions: ClassVar[tuple[str, ...]] = ()
+
+    # False for a decoder that reads only the sizes of its model (num_detectors, num_observables,
+    # dimension) and none of its mechanisms, as "none" does. For a circuit with T gates it is then
+    # compiled from the exact `MagicDetectorErrorModel`, and the first-order decoder model, which
+    # takes seconds to build for a large circuit, is not built (see `shepherd.task.decoder_model`).
+    reads_mechanisms: ClassVar[bool] = True
+
+    # True for a decoder whose compiled decoders set `needs_fired` (see `shepherd.worker.needs_fired`),
+    # as "genie" does, so that `collect` can refuse it for a task with T gates before compiling
+    # anything: the exact sampler of such a task (`sdim.magic`) reports no fired mechanisms.
+    needs_fired: ClassVar[bool] = False
+
+    # True for a decoder whose compiled decoders have `decode_shots_with_lines`: the predictions
+    # of `decode_shots`, with the lines of the decoder model behind each shot's correction. A task
+    # with `correction="exact"` reads them (see `shepherd.task.Task`), and `collect` refuses such
+    # a task for a decoder that says False before compiling anything.
+    names_lines: ClassVar[bool] = False
 
     @classmethod
     def lookup(cls, name: str) -> type[Decoder]:
@@ -143,6 +185,16 @@ class Decoder(ABC):
         except (TypeError, ValueError) as e:
             raise TypeError(f"{type(self).__name__} settings must be JSON-serializable: {e}") from None
         return hashlib.sha256(blob.encode()).hexdigest()
+
+    def resolved_params(self, dem: DetectorErrorModel) -> dict:
+        """
+        The settings as they apply to this model, for the results file: `collect` writes them
+        into every row of a task as `decoder_settings`. The default is the settings themselves.
+        Override when a setting is resolved per model (edges="auto" becoming "lines" or
+        "generators", say), and keep it cheap: it runs once per task in the collecting process,
+        before any decoder is compiled.
+        """
+        return dict(getattr(self, "params", {}))
 
     @abstractmethod
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledDecoder:

@@ -32,7 +32,7 @@ def _reference_frame(ir_array, reference_results, n_qudits, d, shots, noise_arra
     rows.
     """
     x = np.zeros((n_qudits, shots), dtype=object)
-    z = np.random.randint(0, d, size=(n_qudits, shots)).astype(object)
+    z = np.random.randint(0, d, size=(n_qudits, shots), dtype=np.int64).astype(object)
     counts = [0] * n_qudits
     shifts = []
     values = {}
@@ -74,7 +74,7 @@ def _reference_frame(ir_array, reference_results, n_qudits, d, shots, noise_arra
             else:
                 x[a] = 0
             counts[a] += 1
-            z[a] = np.random.randint(0, d, size=shots).astype(object)
+            z[a] = np.random.randint(0, d, size=shots, dtype=np.int64).astype(object)
             if gate_id == 15:   # rotate back with H: the qudit is left in an X eigenstate
                 x[a], z[a] = -z[a], x[a].copy()
         elif gate_id == 17:
@@ -200,7 +200,9 @@ def test_injected_noise_matches_exact_reference(d, seed):
     ir, sampled, info = Program._build_ir([c], shots)
     num_noise = sum(1 for op in c.operations if op.name in ("N1", "N2"))
     gen = np.random.RandomState(seed)
-    injected = gen.randint(-d, 2 * d, size=(max(num_noise, 1), shots, 4)).astype(np.int64)
+    # The default dtype of the legacy randint is 32 bits on Windows; int64, the default elsewhere,
+    # gives the same draws on every platform.
+    injected = gen.randint(-d, 2 * d, size=(max(num_noise, 1), shots, 4), dtype=np.int64)
     for noise in (sampled, injected, np.zeros_like(injected)):
         _check_against_reference(c, ref, ir, info, shots, noise, seed + 17)
 
@@ -226,7 +228,7 @@ def _alternating_cnot_circuit(d, rounds, fault, x_basis):
 def test_long_cnot_chain_does_not_overflow(fault, x_basis):
     """
     Back-and-forth CNOTs grow the frame like Fibonacci numbers.  The sampler used to reduce the
-    frame mod d only every 64 gates, which overflowed int64 inside one window at d = 2**31 - 1.
+    frame mod q only every 64 gates, which overflowed int64 inside one window at q = 2**31 - 1.
     """
     d = 2147483647
     rounds = 300
@@ -263,7 +265,7 @@ def test_long_cnot_chain_does_not_overflow(fault, x_basis):
 
 
 def test_large_dimension_chain_with_sampled_noise_stays_in_range():
-    """The sampled-noise path at d = 2**31 - 1 on the same chain: outcomes stay in [0, d) and the fault scales linearly."""
+    """The sampled-noise path at q = 2**31 - 1 on the same chain: outcomes stay in [0, q) and the fault scales linearly."""
     d = 2147483647
     c = _alternating_cnot_circuit(d, 300, "x", False)
     np.random.seed(3)
@@ -273,7 +275,7 @@ def test_large_dimension_chain_with_sampled_noise_stays_in_range():
     for _ in range(300):
         b += a
         a += b
-    # N1 'f' with prob 1 applies X^e with e uniform in 1..d-1, and the chain is linear in e.
+    # N1 'f' with prob 1 applies X^e with e uniform in 1..q-1, and the chain is linear in e.
     values0 = np.array([r.measurement_value for r in measurements[0][0][1:]])
     values1 = np.array([r.measurement_value for r in measurements[1][0][1:]])
     assert ((values0 >= 0) & (values0 < d)).all() and ((values1 >= 0) & (values1 < d)).all()

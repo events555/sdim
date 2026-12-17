@@ -1,20 +1,30 @@
-from .gatedata import GateData
+from .gatedata import GateData, NON_CLIFFORD_GATES, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME
+from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
+from contextlib import contextmanager
+from itertools import compress, repeat
+from array import array
+from bisect import bisect_right
+from _thread import RLock, get_ident
 import math
+import os
+import sys
 import numpy as np
 import operator
 
 # Keyword parameters accepted by gates that take any.  Catches typos such as probability=0.1,
 # which would otherwise be stored silently while the default prob is used.
 _GATE_PARAMS = {
-    "N1": {"noise_channel", "prob"},
-    "N2": {"prob", "prob_dist"},
+    "N1": {"noise_channel", "prob", "pauli_probs"},
+    "N2": {"prob", "prob_dist", "pauli_probs"},
     "MUL": {"a", "scalar"},
 }
 
 # A single qudit index.  NumPy integers come from indexing arrays and from random generators.
 _INTEGER_TYPES = (int, np.integer)
+
+_index = operator.index
 
 
 def _qudit_list(qudits, name: str, _index=operator.index):
@@ -44,6 +54,215 @@ def _qudit_list(qudits, name: str, _index=operator.index):
             raise ValueError(f"The {name} list holds None; give a qudit index for each entry.") from None
         raise
 
+
+def _bulk_qudit_list(qudits, name: str):
+    """
+    The control or target argument of add_gates as a list of Python ints, or None for None.
+
+    A one-dimensional NumPy integer array is converted in one step.  Everything else goes through
+    _qudit_list, so the result and the errors are those of add_gate.
+
+    Raises:
+        ValueError: If a list holds None.
+        TypeError: If an index is not an integer.
+    """
+    if qudits is None:
+        return None
+    kind = type(qudits)
+    if kind is int:
+        return [qudits]
+    if kind is list:
+        try:
+            return [*map(_index, qudits)]
+        except TypeError:
+            pass                # _qudit_list raises the error, outside this block
+        return _qudit_list(qudits, name)
+    if isinstance(qudits, np.ndarray) and qudits.ndim == 1 and qudits.dtype.kind in "iu":
+        return qudits.tolist()
+    return _qudit_list(qudits, name)
+
+
+def _exact_array_qudit_list(qudits, name: str):
+    """
+    The control or target argument of add_gate (not an int, a list or None) as a list of Python
+    ints.
+
+    A one-dimensional integer array of type numpy.ndarray itself is converted in one step.  Its
+    subclasses (masked arrays, ...) and everything else go through _qudit_list, entry by entry, so
+    the result and the errors are those of _qudit_list.
+
+    Raises:
+        ValueError: If a list holds None.
+        TypeError: If an index is not an integer.
+    """
+    if type(qudits) is np.ndarray and qudits.ndim == 1 and qudits.dtype.kind in "iu":
+        return qudits.tolist()
+    return _qudit_list(qudits, name)
+
+
+# What Circuit._check_gate made of the add_gate and add_gates calls seen so far, in any circuit
+# (see _known_call and _remember_call).  The key is (gate name, control is None, target is None,
+# parameter names...), and the entry (upper-case name, primary name, gate id, gate table's name,
+# arg count, the tuples of parameter values that passed or None).  The gate table's name is not
+# used: get_gate_name is asked again, as a table may give two gates one id.
+_KNOWN_CALLS = {}
+_KNOWN_LIMIT = 4096
+# The types of the N1 and N2 parameter values remembered: _check_gate reads them with == and
+# float(), which these types answer the same way for equal values, whatever their types.
+_KNOWN_VALUE_TYPES = frozenset((str, int, float, bool))
+# In place of the values of an entry for N1 or N2 given pauli_probs alone (see _known_call): a
+# string, told from a set and None by its type, here and in native/src/circuit_append.cpp.
+_PAULI_PROBS = "pauli_probs"
+
+
+
+def _first_append_known(*args):
+    """
+    The first call of _append_known: looks up the C++ version of the known-call path
+    (sdim._native.append_known, see native/src/circuit_append.cpp), puts it or _no_append_known
+    in _append_known, and runs it.  The extension is not loaded when SDIM_NO_NATIVE is set, as in
+    sdim._backend, and `import sdim` does not load it.
+    """
+    global _append_known
+    found = _no_append_known
+    if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() not in ("1", "true", "yes", "on"):
+        try:
+            from . import _native
+            _native.circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, globals(),
+                                             _GET_GATE_NAME, _GET_GATE_ID)
+            found = _native.append_known
+        except (ImportError, AttributeError):
+            pass
+    _append_known = found
+    return found(*args)
+
+
+def _no_append_known(circuit, gate_name, control, target, kwargs) -> bool:
+    return False
+
+
+# append_known(circuit, gate_name, control, target, kwargs): appends to circuit (a Circuit whose
+# operations are an open _OperationStore, with _make_instructions unchanged) the block of a call
+# that _known_call accepts, with qudits given as ints or non-empty lists of ints, exactly as the
+# Python path does, and returns True; returns False, having changed nothing, for any other call.
+# The C++ version when the extension is loaded, _no_append_known otherwise.
+_append_known = _first_append_known
+
+
+def _lookups_replaced(gate_data):
+    """
+    Whether get_gate_id or get_gate_name of this GateData is not sdim.gatedata's: replaced on
+    GateData or set on the table.  daa2041 asked both once per instruction (in
+    CircuitInstruction.__post_init__), so add_gate then makes the instructions one by one, as it
+    does for a subclass of GateData.
+    """
+    return (GateData.get_gate_id is not _GET_GATE_ID or GateData.get_gate_name is not _GET_GATE_NAME
+            or "get_gate_id" in gate_data.__dict__ or "get_gate_name" in gate_data.__dict__)
+
+
+def _known_call(gate_data, key, kwargs, dimension):
+    """
+    What _check_gate and the lookups after it give for a call with this key (whose first item is
+    the gate name) and kwargs on this gate table, if _KNOWN_CALLS holds the call: the parameters
+    (kwargs with the gate's defaults filled in as _check_gate fills them), the gate name in upper
+    case, the gate id and the gate table's name of the gate.  None for a call to check in full,
+    kwargs then unchanged.
+
+    An entry holds when the gate table still resolves the name to the same gate (alias, id, arg
+    count and name) with sdim.gatedata's get_gate_id and get_gate_name (one replaced on GateData or
+    on the table is asked by the full path, for every instruction: see _lookups_replaced), and, for N1 and N2, whose checks read the
+    parameter values, when a call with equal values (of the types in _KNOWN_VALUE_TYPES) has
+    passed.  _check_gate looks at nothing
+    else: the other gates' checks read only the names of the parameters, and the key holds those.
+    An N1 or N2 call with pauli_probs alone (_PAULI_PROBS in place of the values) stores what
+    _reuse_or_canonical makes of a dict given there at the circuit's dimension, as _check_gate
+    does, which raises its errors.
+    The objects returned are those the full path gives, so that pickles are equal: a new
+    upper-case string, the gate's own id, and the name from get_gate_name (the key of the first
+    gate of the table with the id).
+    """
+    entry = _KNOWN_CALLS.get(key)
+    if entry is None or type(gate_data) is not GateData or _lookups_replaced(gate_data):
+        return None
+    upper, primary, gate_id, name, arg_count, values = entry
+    gate_map = gate_data.gateMap
+    gate = gate_map.get(primary)
+    if (gate is None or gate.gate_id != gate_id or gate.arg_count != arg_count
+            or gate_data.aliasMap.get(upper, upper) != primary or (upper != primary and upper in gate_map)):
+        return None
+    if type(values) is str:
+        pauli_probs = kwargs.get("pauli_probs")
+        if len(kwargs) != 1 or type(pauli_probs) is not dict:
+            return None
+        kwargs["pauli_probs"] = _reuse_or_canonical(pauli_probs, dimension, arg_count, f"{primary} pauli_probs")
+        return kwargs, key[0].upper(), gate.gate_id, gate_data.get_gate_name(gate.gate_id)
+    defaults = gate.defaults
+    if values is not None:
+        params = kwargs
+        if defaults:
+            for item in defaults:
+                if item not in params:
+                    if params is kwargs:
+                        params = kwargs.copy()
+                    params[item] = defaults[item]
+        given = (*params.values(),)
+        try:
+            if given not in values:
+                return None
+        except TypeError:
+            return None
+        for value in given:
+            if type(value) not in _KNOWN_VALUE_TYPES:
+                return None
+        return params, key[0].upper(), gate.gate_id, gate_data.get_gate_name(gate.gate_id)
+    if defaults:
+        for item, value in defaults.items():
+            kwargs.setdefault(item, value)
+    return kwargs, key[0].upper(), gate.gate_id, gate_data.get_gate_name(gate.gate_id)
+
+
+def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name, gate_id, name) -> None:
+    """
+    Records in _KNOWN_CALLS what _check_gate made of a call that passed it, `before` being its
+    parameters as given and kwargs as _check_gate left them.  Only for a call where _check_gate
+    added the gate's defaults and changed nothing else, on a GateData, and not for T, T_INV and
+    MUL, whose checks read the dimension; for N1 and N2 only with parameter values of the types
+    in _KNOWN_VALUE_TYPES (not a prob_dist, whose checks read the dimension), or with a dict given
+    as pauli_probs alone (see _known_call).
+    """
+    if type(gate_data) is not GateData or primary_name in NON_CLIFFORD_GATES or primary_name == "MUL":
+        return
+    gate = gate_data.gateMap.get(primary_name)
+    if gate is None or gate.gate_id != gate_id:
+        return
+    head = (gate_name_upper, primary_name, gate_id, name, gate.arg_count)
+    if primary_name in ("N1", "N2") and len(before) == 1 and before[0][0] == "pauli_probs":
+        if type(before[0][1]) is dict and len(kwargs) == 1 and "pauli_probs" in kwargs:
+            entry = (*head, _PAULI_PROBS)
+        else:
+            return
+    else:
+        expected = dict(before)
+        if gate.defaults:
+            for item, value in gate.defaults.items():
+                expected.setdefault(item, value)
+        items = tuple(kwargs.items())
+        if (len(items) != len(expected)
+                or any(a[0] != b[0] or a[1] is not b[1] for a, b in zip(expected.items(), items))):
+            return
+        if primary_name in _GATE_PARAMS:
+            values = (*kwargs.values(),)
+            if not all(type(value) in _KNOWN_VALUE_TYPES for value in values):
+                return
+            entry = _KNOWN_CALLS.get(key)
+            if entry is None or entry[:5] != head or type(entry[5]) is not set or len(entry[5]) >= _KNOWN_LIMIT:
+                entry = (*head, set())
+            entry[5].add(values)
+        else:
+            entry = (*head, None)
+    if len(_KNOWN_CALLS) >= _KNOWN_LIMIT and key not in _KNOWN_CALLS:
+        _KNOWN_CALLS.clear()
+    _KNOWN_CALLS[key] = entry
 
 @dataclass
 class CircuitInstruction:
@@ -83,6 +302,432 @@ class CircuitInstruction:
         return f"{self.gate_id} {self.qudit_index} {self.target_index}"
 
 
+
+# sdim._backend.make_instructions, once _make_instructions has imported it.
+_NATIVE_INSTRUCTIONS = [None]
+
+
+def _new_instructions(head: tuple, gate_name_upper: str, controls, targets, params) -> list:
+    """
+    The instructions of one add_gate call, one per qudit or pair of qudits.
+
+    Each instance is made without __init__, and its fields are set in the order of
+    CircuitInstruction's __init__, so it equals, pickle for pickle, the one
+    CircuitInstruction(gate_data, gate_name_upper, c, t, params=params) makes.  All of them share
+    gate_name_upper and params.
+
+    Args:
+        head (tuple): (gate_data, gate_id, name) of the gate, name being the gate table's object.
+        gate_name_upper (str): The gate name in upper case.
+        controls (sequence): The qudit of each instruction (None for a gate without qudits).
+        targets (sequence or None): The target of each instruction, as long as controls, or None
+            for none.
+        params (dict): The parameters.
+
+    Returns:
+        list: The new CircuitInstructions.
+    """
+    if not controls:
+        return []
+    gate_data, gate_id, name = head
+    cls = CircuitInstruction
+    # sdim._native makes the same instances, in the same way, without the interpreter loop.  sdim._backend
+    # is imported on first use: `import sdim` loads neither it nor the extension.
+    native = _NATIVE_INSTRUCTIONS[0]
+    if native is None:
+        from ._backend import make_instructions as native
+        _NATIVE_INSTRUCTIONS[0] = native
+    made = native(cls, gate_data, gate_name_upper, controls, targets, gate_id, name, params)
+    if made is not None:
+        return made
+    # The first instance is filled before the others are allocated.  Each instance that is allocated
+    # shrinks the room that the class's shared attribute keys have for new names, and when about 24
+    # empty instances exist before any attribute is set, the names do not fit: every instance then
+    # holds its own dict, two to three times as large, and the class keeps doing so.
+    first = cls.__new__(cls)
+    first.gate_data = gate_data
+    first.gate_name = gate_name_upper
+    first.qudit_index = controls[0]
+    first.target_index = None if targets is None else targets[0]
+    first.gate_id = gate_id
+    first.name = name
+    first.params = params
+    # The others are allocated in C, with no Python call per instance; the loop fills them in (and
+    # sets the first one again, to the same values).
+    instructions = [first]
+    instructions.extend(map(cls.__new__, repeat(cls, len(controls) - 1)))
+    if targets is None:
+        for instruction, c in zip(instructions, controls):
+            instruction.gate_data = gate_data
+            instruction.gate_name = gate_name_upper
+            instruction.qudit_index = c
+            instruction.target_index = None
+            instruction.gate_id = gate_id
+            instruction.name = name
+            instruction.params = params
+    else:
+        for instruction, c, t in zip(instructions, controls, targets):
+            instruction.gate_data = gate_data
+            instruction.gate_name = gate_name_upper
+            instruction.qudit_index = c
+            instruction.target_index = t
+            instruction.gate_id = gate_id
+            instruction.name = name
+            instruction.params = params
+    return instructions
+
+
+# What add_gate and add_gates call to make instructions.  While it is this function, they append
+# to the circuit's _OperationStore instead, as long as the circuit has one.
+_make_instructions = _new_instructions
+
+
+_BACKEND = []
+
+
+def _backend_module():
+    """sdim._backend, imported on first use (it imports this module)."""
+    if not _BACKEND:
+        from . import _backend
+        _BACKEND.append(_backend)
+    return _BACKEND[0]
+
+
+class _OperationStore:
+    """
+    The operations of a circuit that add_gate and add_gates have built, held as one entry per
+    call until code reads `Circuit.operations`, which then makes the CircuitInstructions, once
+    (see materialize).
+
+    `blocks` holds one tuple per call, (qudits, targets, gate id, kind, params, gate_data,
+    upper-case gate name, gate table's name): the call's lists of qudit and target indices (a new
+    list that nothing else holds; qudits is (None,) and targets None where the gate has none),
+    kind telling whether its operations have a qudit (1) and a target (2), and the objects they
+    all share.  An append is one list.append, whole even with other threads appending.
+
+    The compile passes read the blocks as arrays (see block_arrays, made when first asked and
+    kept until the next append), and read an instruction only where they need one (__getitem__).
+    """
+    __slots__ = ("blocks", "lock", "readers", "closed", "made", "taken", "_cache", "_derived")
+
+    def __init__(self, blocks=None):
+        self.blocks = [] if blocks is None else blocks
+        # Held while the list is made (see materialize): an append that sees `closed` set waits
+        # for it, then adds itself to the list if the list was made without it (see late).
+        self.lock = RLock()
+        self.readers = 0
+        self.closed = False
+        self.made = None
+        self.taken = 0
+        self._cache = None
+        # What instructions_at and subset made from the arrays in _cache, kept as long as they are.
+        self._derived = {}
+
+    def __enter__(self):
+        # Only a racing native append needs to come back through Python for the lock.
+        self.lock.acquire()
+        self.readers += 1
+
+    def __exit__(self, *exc_info):
+        self.readers -= 1
+        self.lock.release()
+
+    def append(self, block) -> None:
+        # A Program holds the same lock from its first read through cache publication.
+        with self.lock:
+            self.blocks.append(block)
+            if self.closed:
+                self.late()
+
+    def late(self) -> None:
+        # The list has been made, or is being made: the blocks it was made without go to it, in
+        # their order, by whichever of their appends gets here first.
+        with self.lock:
+            blocks = self.blocks
+            count = len(blocks)
+            # No list yet when a fork left materialize unfinished: the next read makes it whole.
+            if count > self.taken and self.made is not None:
+                self.made.extend(_block_instructions(blocks[self.taken:count]))
+                self.taken = count
+
+    def materialize(self, fields: dict) -> list:
+        """
+        Puts the list of instructions in fields["operations"] (a circuit's __dict__), in place of
+        this store, and returns it.  Appends from then on go to the list.  When another thread
+        has done so already, returns what is there.
+        """
+        with self.lock:
+            # Not `closed`: a fork may have copied this store closed by a thread it left behind,
+            # before that thread made the list (see _after_fork_in_child).
+            if self.made is None:
+                self.closed = True
+                blocks = self.blocks
+                count = len(blocks)
+                made = _block_instructions(blocks[:count])
+                self.made, self.taken = made, count
+                fields["operations"] = made
+            return fields.get("operations")
+
+    def instructions(self) -> list:
+        """The CircuitInstructions, made as add_gate would have made them, sharing what it shares."""
+        return _block_instructions(self.blocks[:])
+
+    def block_arrays(self):
+        """
+        (ends, gate ids, kinds) of the blocks as int64 arrays (each block's operations ending at
+        its end, from the end of the one before), the params of each block (a list), the number of
+        operations, and (qudits, targets) of the operations as int64 arrays (0 where there is
+        none).  None if an index does not fit in int64.  Kept until the next append.
+        """
+        count = len(self.blocks)
+        cache = self._cache
+        if cache is not None and cache[0] == count:
+            return cache[1]
+        native = _backend_module()._native()
+        if native is not None:
+            # The loop below in one pass.
+            result = native.store_block_arrays(self.blocks, count)
+            self._cache = (count, result)
+            self._derived = {}
+            return result
+        blocks = self.blocks[:count]
+        qudits, targets, counts = array("q"), array("q"), array("q")
+        gate_ids, kinds, params = array("q"), array("q"), []
+        try:
+            for block in blocks:
+                controls, block_targets, gate_id, kind = block[:4]
+                n = len(controls)
+                counts.append(n)
+                gate_ids.append(gate_id)
+                kinds.append(kind)
+                params.append(block[4])
+                if kind & 1:
+                    qudits.extend(controls)
+                else:
+                    qudits.append(0)
+                if kind & 2:
+                    targets.extend(block_targets)
+                else:
+                    targets.frombytes(bytes(8 * n))
+        except (OverflowError, TypeError):
+            result = None
+        else:
+            ends = np.cumsum(np.frombuffer(counts, dtype=np.int64)) if count else np.zeros(0, dtype=np.int64)
+            result = (ends, np.array(gate_ids, dtype=np.int64), np.array(kinds, dtype=np.int64), params,
+                      int(ends[-1]) if count else 0, np.array(qudits, dtype=np.int64),
+                      np.array(targets, dtype=np.int64), ends.tolist())
+        self._cache = (count, result)
+        self._derived = {}
+        return result
+
+    def _arrays(self):
+        result = self.block_arrays()
+        if result is None:
+            raise OverflowError("a qudit index of the circuit does not fit in int64")
+        return result
+
+    def __len__(self):
+        arrays = self.block_arrays()
+        if arrays is not None:
+            return arrays[4]
+        # An index outside int64: count without the arrays, so callers can fall back to the list.
+        return sum(len(block[0]) for block in self.blocks[:])
+
+    def _instruction(self, index: int, block: int, ends):
+        controls, targets, gate_id, kind, params, gate_data, gate_name, name = self.blocks[block]
+        offset = index - (ends[block - 1] if block else 0)
+        instruction = CircuitInstruction.__new__(CircuitInstruction)
+        instruction.gate_data = gate_data
+        instruction.gate_name = gate_name
+        instruction.qudit_index = controls[offset] if kind & 1 else None
+        instruction.target_index = targets[offset] if kind & 2 else None
+        instruction.gate_id = gate_id
+        instruction.name = name
+        instruction.params = params
+        return instruction
+
+    def __getitem__(self, index):
+        """
+        A new CircuitInstruction equal to the one at index of the list the store would make,
+        sharing its objects (params and the others).  For the compile passes that read a few.
+        """
+        arrays = self._arrays()
+        size, ends = arrays[4], arrays[7]
+        index = operator.index(index)
+        if index < 0:
+            index += size
+        if not 0 <= index < size:
+            raise IndexError("operation index out of range")
+        return self._instruction(index, bisect_right(ends, index), ends)
+
+    def __iter__(self):
+        return iter(self.instructions())
+
+    def fields(self):
+        """
+        (gate ids, qudit indices, target indices, qudit is None, target is None) of the
+        operations as new NumPy arrays, as `sdim._backend.instruction_fields` reads a list.
+        """
+        arrays = self._arrays()
+        cache = self._cache
+        if cache[1] is not arrays or len(cache) == 2:
+            ends, gate_ids, kinds, _, size, qudits, targets, _ = arrays
+            from ._backend import _native
+            native = _native()
+            columns = None if native is None else native.store_fields(ends, gate_ids, kinds, qudits, targets)
+            if columns is None:
+                counts = np.diff(ends, prepend=0)
+                columns = (np.repeat(gate_ids, counts), qudits, targets, np.repeat((kinds & 1) == 0, counts),
+                           np.repeat((kinds & 2) == 0, counts))
+            elif cache[1] is not arrays:
+                return columns      # new arrays already
+            if cache[1] is arrays:
+                self._cache = (*cache, columns)
+        else:
+            columns = cache[2]
+        return tuple(column.copy() for column in columns)
+
+    def heads_at(self, positions) -> list:
+        """
+        For each of `positions` (valid indices, increasing), the first CircuitInstruction of its
+        block, made once per block while the arrays are kept.  Every operation of a block has the
+        gate id, name, params and gate data of its first, so a pass that reads only those reads it
+        in place of the operation's own.
+        """
+        arrays = self._arrays()
+        ends = arrays[7]
+        heads = self._derived.setdefault("heads", {})
+        made = []
+        for block in np.searchsorted(arrays[0], positions, side="right").tolist():
+            head = heads.get(block)
+            if head is None:
+                head = heads[block] = self._instruction(ends[block - 1] if block else 0, block, ends)
+            made.append(head)
+        return made
+
+    def instructions_at(self, positions) -> list:
+        """
+        CircuitInstructions equal to those at positions (a list of valid indices, increasing),
+        made a whole block at a time where positions holds all of one.  Each is made once while the
+        arrays are kept (until the next append), and given again to later calls: the compile
+        passes only read them, as they read the instructions of a circuit's list.
+        """
+        ends = self._arrays()[7]
+        known = self._derived.setdefault("instructions", {})
+        made = list(map(known.get, positions))
+        if None not in made:
+            return made
+        blocks = self.blocks
+        made = []
+        at, count = 0, len(positions)
+        while at < count:
+            index = positions[at]
+            block = bisect_right(ends, index)
+            start = ends[block - 1] if block else 0
+            last = at + ends[block] - 1 - start
+            if index == start and last < count and positions[last] == ends[block] - 1:
+                made.extend(_block_instructions((blocks[block],)))
+                at = last + 1
+            else:
+                made.append(self._instruction(index, block, ends))
+                at += 1
+        known.update(zip(positions, made))
+        return made
+
+    def subset(self, keep) -> "_OperationStore":
+        """
+        A store of the operations where `keep` (a bool array over the operations) is true, in
+        order, each sharing its block's objects as here.  The store for a mask is kept with the
+        arrays (until the next append) and given again while nothing has made its list.
+        """
+        ends, gate_ids, kinds, params, _, qudits, targets, _ = self._arrays()
+        subsets = self._derived.setdefault("subsets", {})
+        key = keep.tobytes()
+        store = subsets.get(key)
+        if store is not None and not store.closed:
+            return store
+        blocks = self.blocks
+        starts = np.concatenate(([0], ends[:-1])) if len(ends) else ends
+        counts = np.add.reduceat(keep.astype(np.int64), starts) if len(ends) else ends
+        kept = np.flatnonzero(counts)
+        new = []
+        for block, start, count, size in zip(kept.tolist(), starts[kept].tolist(), counts[kept].tolist(),
+                                             (ends - starts)[kept].tolist()):
+            if count == size:
+                new.append(blocks[block])
+            else:
+                controls, block_targets, *rest = blocks[block]
+                mask = keep[start:start + size].tolist()
+                new.append((list(compress(controls, mask)),
+                            None if block_targets is None else list(compress(block_targets, mask)), *rest))
+        store = _OperationStore(new)
+        # Its arrays, read off these ones.
+        new_ends = np.cumsum(counts[kept])
+        store._cache = (len(new), (new_ends, gate_ids[kept], kinds[kept], [params[block] for block in kept.tolist()],
+                                   int(new_ends[-1]) if len(new) else 0, qudits[keep], targets[keep],
+                                   new_ends.tolist()))
+        if len(subsets) < 4 or key in subsets:
+            subsets[key] = store
+        return store
+
+    def params_at(self, positions) -> list:
+        """The params object of the operations at positions (an int64 array of valid indices)."""
+        ends, _, _, params, _, _, _, _ = self._arrays()
+        blocks = np.searchsorted(ends, positions, side="right").tolist()
+        return [params[block] for block in blocks]
+
+    def __str__(self):
+        lines = []
+        for controls, targets, gate_id, kind, *_ in self.blocks[:]:
+            if not kind & 1:
+                lines.append(f"{gate_id} None None")
+            elif kind & 2:
+                lines.extend(f"{gate_id} {c} {t}" for c, t in zip(controls, targets))
+            else:
+                lines.extend(f"{gate_id} {c} None" for c in controls)
+        return "\n".join(lines)
+
+
+def _block_instructions(blocks) -> list:
+    """The CircuitInstructions of blocks of an _OperationStore, in order."""
+    made = []
+    for controls, targets, gate_id, kind, params, gate_data, gate_name, name in blocks:
+        made.extend(_new_instructions((gate_data, gate_id, name), gate_name, controls, targets, params))
+    return made
+
+
+def operations_of(circuit):
+    """
+    The operations of a circuit as they are held: the list of `Circuit.operations`, or an
+    _OperationStore when that list has not been made yet (reading it would make it).
+    """
+    return circuit.__dict__.get("operations")
+
+
+# Attribute lookups can re-enter here.  A fork releases it in the child (see _after_fork_in_child).
+_RUN_LOCK_MADE = RLock()
+
+
+def _run_lock_of(circuit):
+    """
+    circuit._run_lock, made here once for a Circuit that has none: one made without __post_init__
+    or __setstate__ (with object.__new__, or by a subclass whose __init__ does not call Circuit's),
+    which daa2041 ran as any other.  As __post_init__ makes it: the store's lock, else a new one.
+    """
+    try:
+        return circuit._run_lock
+    except AttributeError:
+        pass
+    with _RUN_LOCK_MADE:
+        try:
+            return circuit._run_lock
+        except AttributeError:
+            operations = circuit.__dict__.get("operations")
+            lock = operations.lock if type(operations) is _OperationStore else RLock()
+            object.__setattr__(circuit, "_run_lock", lock)
+            return lock
+
+
 @dataclass
 class Circuit:
     """
@@ -101,6 +746,9 @@ class Circuit:
         ValueError: If num_qudits is less than 1, or dimension is less than 2 or at least 2**31.
         TypeError: If num_qudits or dimension is not an integer (floats and bools are not).
     """
+    # Keep synchronization out of vars(), as well as out of pickles and copies.
+    __slots__ = ("_run_lock", "__dict__", "__weakref__")
+
     num_qudits: int
     dimension: int = 2
     operations: list = None
@@ -115,7 +763,7 @@ class Circuit:
         if self.dimension < 2:
             raise ValueError("Dimension must be greater than 1")
         if self.dimension >= 2 ** 31:
-            # Products of two values mod d must fit in int64 throughout the simulators.
+            # Products of two values mod q must fit in int64 throughout the simulators.
             raise ValueError("Dimension must be less than 2**31")
         # Store Python ints: a NumPy dimension breaks pow(a, -1, d) and overflows in products.
         if type(self.num_qudits) is not int or type(self.dimension) is not int:
@@ -125,14 +773,31 @@ class Circuit:
                 if isinstance(value, (bool, np.bool_)) or not hasattr(value, "__index__"):
                     raise TypeError(f"{name} must be an integer, not {value!r}")
                 setattr(self, name, operator.index(value))
-        self.operations = self.operations or []
+        fields = self.__dict__
+        if not fields["operations"]:
+            fields["operations"] = _OperationStore()
+        operations = fields["operations"]
+        self._run_lock = operations.lock if type(operations) is _OperationStore else RLock()
         self.gate_data = self.gate_data or GateData(self.dimension)
+
+    def __getstate__(self):
+        # The pickle holds the list of instructions, as it always has.
+        self.operations
+        return self.__dict__
+
+    def __setstate__(self, state):
+        # Interned names, as pickle sets them without a __setstate__ (a loaded circuit pickles again
+        # to the bytes it did at daa2041, whose Circuit had none).
+        self.__dict__.update((sys.intern(k) if type(k) is str else k, v) for k, v in state.items())
+        self._run_lock = RLock()
     
     def add_gate(self, gate_name: str, control: Union[int, List[int], None] = None, target: Union[int, List[int], None] = None, **kwargs):
         """
         Adds gate operation(s) to the circuit.
 
-        A one-qudit gate takes only control, and a list there adds the gate to each qudit.  A
+        A one-qudit gate takes only control, and a list there adds the gate to each qudit.  The
+        non-Clifford gates T and T_INV (see sdim.gatedata.t_phase_exponent) need an odd prime q;
+        the stabilizer simulators and sdim.dem refuse them, and sdim.magic handles them.  A
         two-qudit gate (CNOT, CNOT_INV, CZ, CZ_INV, SWAP, N2) takes both control and target.  When
         one of them is a list, the other qudit is paired with each entry; two lists of the same
         length are paired up in order.  DETECTOR, LOGICAL_OBSERVABLE and TICK take no qudits.
@@ -144,10 +809,11 @@ class Circuit:
             target (int, List[int], or None, optional): The index or indices of the target qudit(s).  Only for two-qudit gates.
 
         Optional parameters:
-            noise_channel (str): Channel type for N1.  Valid channels are "f", "p", and "d" for flip errors, phase errors, and depolarizing noise, respectively.  Defaults to "d".  The older key `channel` is still accepted.
-            prob (float): Error probability for N1, and for N2 when no prob_dist is given.  For N2 it is two-qudit depolarizing: with probability prob, a uniformly random non-identity two-qudit Pauli is applied.  Defaults to 0.01.
-            prob_dist (List[float]): Probability distribution for a general two-qudit Pauli channel on N2, used instead of prob.  An n-qudit Pauli channel applies powers of Pauli X and Pauli Z to n distinct qudits, which can be written as a tuple of powers (x_1, z_1,   x_2, z_2,   ...,  x_n, z_n).  The j-th entry in the distribution is the probability that the channel applies an n-qudit Pauli corresponding to the j-th tuple in lexicographic order of n-qudit tuples of Pauli powers.  It has d**4 entries, so it is only practical for small d, and sdim.dem.DetectorErrorModel does not accept it (use sdim.dem_legacy).
-            a (int): The scalar of MUL, which maps |j> to |a j mod d>.  Required.  It must be an integer coprime to the dimension d; only a mod d matters, so negative values and values of at least d are fine.  scalar is another name for it.
+            noise_channel (str): Channel type for N1.  Valid channels are "f", "p", and "d" for flip errors, phase errors, and depolarizing noise, respectively.  Defaults to "d", except with pauli_probs.  The older key `channel` is still accepted.
+            prob (float): Error probability for N1, and for N2 when no prob_dist is given.  For N2 it is two-qudit depolarizing: with probability prob, a uniformly random non-identity two-qudit Pauli is applied.  Defaults to 0.01, except with pauli_probs.
+            prob_dist (List[float]): Probability distribution for a general two-qudit Pauli channel on N2, used instead of prob.  An n-qudit Pauli channel applies powers of Pauli X and Pauli Z to n distinct qudits, which can be written as a tuple of powers (x_1, z_1,   x_2, z_2,   ...,  x_n, z_n).  The j-th entry in the distribution is the probability that the channel applies an n-qudit Pauli corresponding to the j-th tuple in lexicographic order of n-qudit tuples of Pauli powers.  It has q**4 entries, so it is only practical for small q.  sdim.dem.DetectorErrorModel.from_circuit reads one of at most 10**7 entries and keeps its non-zero entries as a table mechanism; pauli_probs gives the same channel at any q.
+            pauli_probs (Mapping): A general Pauli channel for N1 or N2, with one probability per Pauli.  It replaces noise_channel and prob on N1 and prob and prob_dist on N2, which cannot be given with it, and those parameters then get no default.  Each key names one non-identity Pauli, or one class of Paulis (a class key, see below).  For N1 a key is a word X^a Z^b such as "X", "X2", "Z3", "XZ", "X2Z" or "X^2Z" (an omitted exponent is 1), or the tuple of exponents (a, b).  For N2 it is two words joined by a comma, with I for the identity on one qudit, such as "Z,Z", "X2Z,I" or "I,Z3", or the tuple (a1, b1, a2, b2) in the (x1, z1, x2, z2) order of prob_dist.  Exponents run from 1 to q - 1 in words and from 0 to q - 1 in tuples, and are never reduced mod q.  sdim.pauli_channel.parse_pauli_key reads the keys and lists the ones it refuses.  A class key writes * in place of the exponents: "X*", "Z*" and "X*Z*" for N1, and two such words or I for N2, such as "Z*,Z*", "X*,I" or "X*Z*,X*Z*" (a caret is allowed, "X^*").  It names the Paulis whose non-zero exponents sit exactly on its starred letters, and its probability is their total, spread uniformly over them: "X*" with probability p applies X^a with probability p / (q - 1) for each a in 1 .. q - 1, and "X*Z*" gives each of its (q - 1)**2 Paulis p / (q - 1)**2.  Its tuple form holds the string "*" on each starred coordinate and 0 on the others, such as ("*", 0) for "X*" and (0, "*", 0, "*") for "Z*,Z*".  A class key cannot mix * with a fixed exponent ("X*Z", "X*,Z") or put * on I, and one mapping holds class keys only or Pauli keys only, since a mixed channel is not uniform on classes.  Class keys are the form of a biased channel at large q: a class costs one entry whatever q is.  sdim.dem.DetectorErrorModel.from_circuit splits a channel of class keys exactly into independent subgroup mechanisms and raises a ValueError that names the gate when no such split exists (a negative rate).  A table that lists every Pauli compiles to an exact table mechanism instead, at small q.  The entries are disjoint outcomes: the gate applies the Pauli of a key with the probability given for it and the identity otherwise.  The probabilities must be finite and not negative, and their exact sum, the probability that the gate applies a non-identity Pauli, must not exceed 1 (a sum above 1 by even 5e-324 is refused).  Two keys for the same Pauli, such as "X" and (1, 0), are refused.  The gate stores the channel as params["pauli_probs"], a dict that maps each Pauli's exponent tuple (a, b) or (a1, b1, a2, b2), as Python ints, to its probability as a Python float, with the keys in sorted order and the zero entries left out.  The keys of class entries are their tuples of 0 and "*", sorted as their 0 / 1 support patterns (Z*, X*, X*Z* for N1).  params holds no other key, and all the gates of one call share it.  When pauli_probs is already such a dict (the params["pauli_probs"] of another gate, say), the gate stores that dict itself, so gates of several calls share one table, as they share a flat prob_dist.  Such a dict that sdim stored recently is not checked again, so passing it back costs the same whatever its number of entries.  Do not change it afterwards: a table changed in place with its number of entries unchanged is still trusted by later add_gate calls and is not checked again by them.  sdim.dem.DetectorErrorModel.from_circuit still checks every stored table.  Such a change can also leave the keys out of sorted order in params and in the write_circuit text.  Otherwise the gate stores a new dict.  The cost is linear in the number of entries and does not grow with q.  pauli_probs=None is the same as leaving it out.  sdim.dem.DetectorErrorModel.from_circuit compiles a table of Pauli keys into a table mechanism, and a table of class keys into its exact split into at most 3 (N1) or 15 (N2) subgroup mechanisms.  Program.simulate runs them on every path: the gate fires with the sum of the entries and then applies each listed Pauli with its share of that sum.  A class entry is picked the same way, and then each starred exponent is drawn uniformly from 1 .. q - 1, exactly at every q below 2**31, at a cost that does not depend on q.  sdim.dem_legacy does not support them and raises a ValueError for them.
+            a (int): The scalar of MUL, which maps |j> to |a j mod q>.  Required.  It must be an integer coprime to the dimension q; only a mod q matters, so negative values and values of at least q are fine.  scalar is another name for it.
 
         Returns:
             None: The operation(s) are appended to this circuit in place.
@@ -155,20 +821,154 @@ class Circuit:
         Raises:
             ValueError: If the input combination is invalid: a two-qudit gate without both a control
                 and a target, a one-qudit gate without a qudit or with a target, the same qudit
-                twice, None in a list of qudits, an unknown parameter, or an invalid parameter value
-                (such as a MUL scalar that is not an integer coprime to d).
+                twice, None in a list of qudits, an unknown parameter, an invalid parameter value
+                (such as a MUL scalar that is not an integer coprime to q or an invalid pauli_probs),
+                or pauli_probs together with another parameter of the channel.  Also for T or T_INV
+                (alias T_DAG) unless q is an odd prime.
             TypeError: If a qudit index is not an integer.
         """
-        # Lists of Python ints for uniform processing (see _qudit_list)
-        if type(control) is int:
-            control = [control]
-        elif control is not None:
-            control = _qudit_list(control, "control")
-        if type(target) is int:
-            target = [target]
-        elif target is not None:
-            target = _qudit_list(target, "target")
+        if _append_known(self, gate_name, control, target, kwargs):
+            return
+        fields = self.__dict__
+        operations = fields.get("operations")
+        # Lists of Python ints for uniform processing (see _qudit_list).  A list is converted here,
+        # and handed to _qudit_list only when that fails, for its error.  A one-dimensional NumPy
+        # integer array is converted in one step (see _exact_array_qudit_list), to the same ints.
+        if control is None:
+            has_control = False
+        else:
+            has_control = True
+            if type(control) is int:
+                control = [control]
+            elif type(control) is list:
+                try:
+                    converted = [*map(_index, control)]
+                except TypeError:
+                    # _qudit_list raises the error, outside this block: inside it, the error would
+                    # carry this one as its __context__ and print the traceback twice.
+                    converted = None
+                control = _qudit_list(control, "control") if converted is None else converted
+            else:
+                control = _exact_array_qudit_list(control, "control")
+        if target is None:
+            has_target = False
+        else:
+            has_target = True
+            if type(target) is int:
+                target = [target]
+            elif type(target) is list:
+                try:
+                    converted = [*map(_index, target)]
+                except TypeError:
+                    converted = None
+                target = _qudit_list(target, "target") if converted is None else converted
+            else:
+                target = _exact_array_qudit_list(target, "target")
 
+        gate_data = fields["gate_data"]
+        if type(operations) is _OperationStore and type(gate_name) is str and type(self) is Circuit:
+            # A call like one checked before (see _known_call) skips _check_gate.
+            key = (gate_name, control is None, target is None, *kwargs)
+            known = _known_call(gate_data, key, kwargs, self.dimension) if _make_instructions is _new_instructions else None
+            if known is not None:
+                kwargs, gate_name_upper, gate_id, name = known
+                if not has_control:
+                    control = (None,)
+                elif has_target:
+                    if len(control) == 1:
+                        control = control * len(target)
+                    elif len(target) == 1:
+                        target = target * len(control)
+                    elif len(control) != len(target):
+                        raise ValueError("Invalid combination of control and target qubits")
+                    if any(map(operator.eq, control, target)):
+                        raise ValueError(f"{name} needs two different qudits.")
+                if control:
+                    operations.append((control, target, gate_id, (control[0] is not None) | (target is not None) << 1,
+                                       kwargs, gate_data, gate_name_upper, name))
+                return
+            before = tuple(kwargs.items())
+        else:
+            key = None
+        gate_name_upper, primary_name = self._check_gate(gate_name, has_control, has_target, kwargs)
+
+        if not has_control:
+            if not has_target:
+                # DETECTOR, LOGICAL_OBSERVABLE and TICK: one instruction without qudits.
+                control = (None,)
+            else:
+                # A target without a control.  The arity check has refused every known gate of
+                # one or two qudits, so this fails as it always has, on len(None).
+                len(control)
+        elif has_target:
+            # Generate all combinations of control and target qubits
+            if len(control) == 1:
+                control = control * len(target)
+            elif len(target) == 1:
+                target = target * len(control)
+            elif len(control) != len(target):
+                raise ValueError("Invalid combination of control and target qubits")
+
+            if any(map(operator.eq, control, target)):
+                raise ValueError(f"{primary_name} needs two different qudits.")
+
+        if type(gate_data) is not GateData or _lookups_replaced(gate_data):
+            # A subclass, or a replaced get_gate_id or get_gate_name, may answer in its own way,
+            # every time, and the instructions made before one of them raises stay in the circuit.
+            for c, t in zip(control, repeat(None) if target is None else target):
+                with _run_lock_of(self):
+                    self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
+            return
+        if not control:
+            return
+        # What CircuitInstruction.__post_init__ looks up, the same for every instruction of the call.
+        gate_id = gate_data.get_gate_id(gate_name_upper)
+        if gate_id is None:
+            raise ValueError(f"Gate {gate_name_upper} not found")
+        head = (gate_data, gate_id, gate_data.get_gate_name(gate_id))
+        if key is not None:
+            _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name, gate_id, head[2])
+        if type(operations) is _OperationStore and _make_instructions is _new_instructions:
+            operations.append((control, target, gate_id, (control[0] is not None) | (target is not None) << 1,
+                               kwargs, gate_data, gate_name_upper, head[2]))
+            return
+        if len(control) == 1:
+            # One instruction (DETECTOR, TICK, M on one qudit, ...): no list to make.
+            gate_data, gate_id, name = head
+            instruction = CircuitInstruction.__new__(CircuitInstruction)
+            instruction.gate_data = gate_data
+            instruction.gate_name = gate_name_upper
+            instruction.qudit_index = control[0]
+            instruction.target_index = None if target is None else target[0]
+            instruction.gate_id = gate_id
+            instruction.name = name
+            instruction.params = kwargs
+            with _run_lock_of(self):
+                self.operations.append(instruction)
+        else:
+            with _run_lock_of(self):
+                self.operations.extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
+
+    def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
+        """
+        The checks of add_gate that do not look at the qudit indices, run once per call.
+
+        Fills in the parameter defaults and stores the canonical form of a pauli_probs table in
+        kwargs, in place.
+
+        Args:
+            gate_name (str): The gate name as given.
+            has_control (bool): Whether a control qudit (or list of them) is given.
+            has_target (bool): Whether a target qudit (or list of them) is given.
+            kwargs (dict): The gate parameters, changed in place.
+
+        Returns:
+            tuple: The gate name in upper case and the primary name it resolves to.
+
+        Raises:
+            ValueError: As add_gate, for the arity of the gate, T or T_INV at a dimension that is
+                not an odd prime, and unknown or invalid parameters.
+        """
         gate_name_upper = gate_name.upper()
         primary_name = self.gate_data.aliasMap.get(gate_name_upper, gate_name_upper)
         gate = self.gate_data.gateMap.get(primary_name)
@@ -177,20 +977,46 @@ class Circuit:
         # qudit and the tableau could not apply.  A target given to a one-qudit gate was silently
         # ignored.
         if gate and gate.arg_count == 1:
-            if target is not None:
+            if has_target:
                 raise ValueError(f"{primary_name} acts on one qudit and takes no target; "
                                  "to apply it to several qudits, give them as a list.")
-            if control is None:
+            if not has_control:
                 raise ValueError(f"{primary_name} acts on one qudit: give its qudit, or a list of qudits.")
-        elif gate and gate.arg_count == 2 and (control is None or target is None):
+        elif gate and gate.arg_count == 2 and not (has_control and has_target):
             raise ValueError(f"{primary_name} acts on two qudits: give both a control and a target qudit.")
+
+        # T and T_INV exist only for odd prime q (see sdim.gatedata.t_phase_exponent).
+        if primary_name in NON_CLIFFORD_GATES:
+            _check_t_dimension(self.dimension, primary_name)
+
+        # Gates other than N1, N2 and MUL (H, CNOT, M, TICK, DETECTOR, ...): of the code below, only
+        # the defaults apply to them.
+        if primary_name not in _GATE_PARAMS:
+            if gate and gate.defaults:
+                for key, value in gate.defaults.items():
+                    kwargs.setdefault(key, value)
+            return gate_name_upper, primary_name
 
         # Accept the older N1 parameter name.  This has to happen before the defaults are filled in,
         # otherwise the default noise_channel would shadow it.
         if primary_name == "N1" and "channel" in kwargs and "noise_channel" not in kwargs:
             kwargs["noise_channel"] = kwargs.pop("channel")
 
-        if gate and gate.defaults:
+        # pauli_probs gives the whole channel of N1 or N2, so the defaults of the other channel
+        # parameters are not filled in, and giving one of them too is an error.
+        pauli_probs = None
+        if "pauli_probs" in kwargs and primary_name in ("N1", "N2"):
+            if kwargs["pauli_probs"] is None:
+                del kwargs["pauli_probs"]
+            else:
+                pauli_probs = kwargs["pauli_probs"]
+                others = sorted(_GATE_PARAMS[primary_name] - {"pauli_probs"})
+                conflicts = [key for key in others if key in kwargs]
+                if conflicts:
+                    raise ValueError(f"{primary_name} pauli_probs cannot be combined with {' or '.join(conflicts)}. "
+                                     f"pauli_probs gives the whole channel, so leave out {' and '.join(others)}.")
+
+        if gate and gate.defaults and pauli_probs is None:
             for key, value in gate.defaults.items():
                 kwargs.setdefault(key, value)
 
@@ -199,7 +1025,11 @@ class Circuit:
             raise ValueError(f"{primary_name} does not take {sorted(set(kwargs) - allowed)}; "
                              f"its parameters are {sorted(allowed)}.")
 
-        if primary_name == "N1":
+        if pauli_probs is not None:
+            # The stored form described in the docstring, which the simulators and sdim.dem read.
+            kwargs["pauli_probs"] = _reuse_or_canonical(pauli_probs, self.dimension, gate.arg_count,
+                                                        f"{primary_name} pauli_probs")
+        elif primary_name == "N1":
             if kwargs["noise_channel"] not in ("d", "f", "p"):
                 raise ValueError(f"N1 noise_channel must be 'd', 'f' or 'p', not {kwargs['noise_channel']!r}.")
             if not 0.0 <= float(kwargs["prob"]) <= 1.0:
@@ -208,7 +1038,7 @@ class Circuit:
             if not 0.0 <= float(kwargs["prob"]) <= 1.0:
                 raise ValueError(f"N2 prob must be between 0 and 1, not {kwargs['prob']}.")
         elif primary_name == "N2":
-            # Same checks (and messages) as the simulators.  A (d, d, d, d) array is accepted and
+            # Same checks (and messages) as the simulators.  A (q, q, q, q) array is accepted and
             # stored flat, in the (x1, z1, x2, z2) lexicographic order the simulators use.
             from .program import _prob_dist_cdf
             dist = np.asarray(kwargs["prob_dist"], dtype=float)
@@ -217,7 +1047,7 @@ class Circuit:
                 kwargs["prob_dist"] = dist = dist.reshape(-1)
             _prob_dist_cdf(dist, self.dimension)
         elif primary_name == "MUL":
-            # The simulators read the scalar as int(a) % d and need it to be invertible mod d.
+            # The simulators read the scalar as int(a) % q and need it to be invertible mod q.
             scalar = kwargs.get("a", kwargs.get("scalar"))
             if scalar is None:
                 raise ValueError("MUL needs its scalar, as a= (or scalar=).")
@@ -231,32 +1061,145 @@ class Circuit:
             if math.gcd(value % self.dimension, self.dimension) != 1:
                 raise ValueError(f"MUL scalar {scalar} is not coprime with the dimension {self.dimension}.")
 
-        if control is None and target is None: # Detectors only
-            self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, None, None, params=kwargs))
+        return gate_name_upper, primary_name
+
+    @contextmanager
+    def building(self):
+        """
+        Yields this circuit without changing the process-wide garbage collector.
+
+        The block is optional: gates are appended immediately, just as outside it.
+
+        Example:
+            circuit = Circuit(3, 3)
+            with circuit.building():
+                for _ in range(1000):
+                    circuit.add_gate("CNOT", 0, [1, 2])
+
+        Returns:
+            contextlib.AbstractContextManager: A context manager whose value is this circuit.
+        """
+        yield self
+
+    def add_gates(self, gate_name: str, control=None, target=None, **kwargs):
+        """
+        Adds many gates of one kind in one call.  The bulk form of add_gate.
+
+        The arguments mean what they mean for add_gate, and the operations appended are equal,
+        one for one, to those add_gate(gate_name, control, target, **kwargs) appends.  The
+        difference is the cost per gate.  The gate name and the parameters are checked once, by
+        Circuit.add_gate on a scratch circuit, and the instructions are then copied from that one
+        checked instruction.  The qudit indices are checked for every gate.
+
+        All instructions of one call share one params dict, as they do for add_gate with a list.
+
+        Args:
+            gate_name (str): The name of the gate to add.
+            control (int, iterable of int, or None): The control qudits, or the qudits of a
+                one-qudit gate.  A one-dimensional NumPy integer array is read directly.
+            target (int, iterable of int, or None): The target qudits of a two-qudit gate.  One
+                qudit on either side is paired with each entry of the other, and two lists of the
+                same length are paired up in order.
+            **kwargs: The gate parameters, as for add_gate.
+
+        Returns:
+            None: The operations are appended to this circuit in place.
+
+        Raises:
+            ValueError: In the cases where add_gate raises it, with the same message: an unknown
+                gate, a missing or surplus qudit argument, an unknown or invalid parameter, lists
+                that cannot be paired, the same qudit twice in a pair, or None in a list of qudits.
+            TypeError: If a qudit index is not an integer.
+        """
+        if _append_known(self, gate_name, control, target, kwargs):
             return
-        elif target is None:
-            for c in control:
-                self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, None, params=kwargs))
+        fields = self.__dict__
+        operations = fields.get("operations")
+        controls = _bulk_qudit_list(control, "control")
+        targets = _bulk_qudit_list(target, "target")
+        if (controls is not None and not controls) or (targets is not None and not targets):
+            # An empty list adds nothing.  add_gate still checks the rest of the call.
+            self.add_gate(gate_name, controls, targets, **kwargs)
             return
 
-        # Generate all combinations of control and target qubits
-        qubit_pairs = []
-        if len(control) == 1:
-            qubit_pairs = [(control[0], t) for t in target]
-        elif len(target) == 1:
-            qubit_pairs = [(c, target[0]) for c in control]
-        elif len(control) == len(target):
-            qubit_pairs = list(zip(control, target))
+        gate_data = fields["gate_data"]
+        key = None
+        if type(operations) is _OperationStore and type(gate_name) is str and type(self) is Circuit:
+            # A call like one checked before (see _known_call) skips _check_gate.
+            key = (gate_name, controls is None, targets is None, *kwargs)
+            known = _known_call(gate_data, key, kwargs, self.dimension) if _make_instructions is _new_instructions else None
+            if known is not None:
+                kwargs, gate_name_upper, gate_id, name = known
+                if controls is None:
+                    controls = (None,)
+                elif targets is not None:
+                    if len(controls) == 1:
+                        controls = controls * len(targets)
+                    elif len(targets) == 1:
+                        targets = targets * len(controls)
+                    elif len(controls) != len(targets):
+                        raise ValueError("Invalid combination of control and target qubits")
+                    if any(map(operator.eq, controls, targets)):
+                        raise ValueError(f"{name} needs two different qudits.")
+                operations.append((controls, targets, gate_id, (controls[0] is not None) | (targets is not None) << 1,
+                                   kwargs, gate_data, gate_name_upper, name))
+                return
+            before = tuple(kwargs.items())
+
+        name_upper = gate_name.upper()
+        if gate_data.aliasMap.get(name_upper, name_upper) not in gate_data.gateMap:
+            # An unknown gate.  add_gate reports a pairing or repeated-qudit error before it
+            # reports the name, and adds nothing when there are no qudits, so it decides.
+            self.add_gate(gate_name, controls, targets, **kwargs)
+            return
+
+        if type(gate_data) is GateData:
+            # The checks of add_gate, run once, with its errors: of the qudits it only looks at
+            # whether they are given (a pair of distinct ones is checked below).
+            has_control, has_target = controls is not None, targets is not None
+            gate_name_upper, primary_name = self._check_gate(gate_name, has_control, has_target, kwargs)
+            if has_target and not has_control:
+                len(None)       # add_gate's TypeError for a target without a control
+            gate_id = gate_data.get_gate_id(gate_name_upper)
+            if gate_id is None:
+                raise ValueError(f"Gate {gate_name_upper} not found")
+            head = (gate_data, gate_id, gate_data.get_gate_name(gate_id))
+            params = kwargs
+            if key is not None:
+                _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name, gate_id, head[2])
         else:
-            raise ValueError("Invalid combination of control and target qubits")
+            # The existing checks, run once.  Qudits 0 and 1 stand in for the real ones: add_gate
+            # looks at a qudit only to tell whether it is given and whether a pair repeats one.
+            probe = Circuit(2, self.dimension, None, gate_data)
+            probe.add_gate(gate_name, None if controls is None else 0,
+                           None if targets is None else 1, **kwargs)
+            template = probe.operations[0]
+            head = (template.gate_data, template.gate_id, template.name)
+            gate_name_upper, params = template.gate_name, template.params
 
-        if any(c == t for c, t in qubit_pairs):
-            raise ValueError(f"{primary_name} needs two different qudits.")
+        if controls is None:
+            # A gate without qudits (DETECTOR, LOGICAL_OBSERVABLE, TICK).  add_gate refuses a
+            # target without a control, so the checks above have already raised in that case.
+            controls = (None,)
+        elif targets is not None:
+            if len(controls) == 1:
+                controls = controls * len(targets)
+            elif len(targets) == 1:
+                targets = targets * len(controls)
+            elif len(controls) != len(targets):
+                raise ValueError("Invalid combination of control and target qubits")
+            if any(map(operator.eq, controls, targets)):
+                raise ValueError(f"{head[2]} needs two different qudits.")
 
-        # Add instructions for all qubit pairs
-        for c, t in qubit_pairs:
-            self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
-        return
+        if type(operations) is _OperationStore and _make_instructions is _new_instructions:
+            operations.append((controls, targets, head[1], (controls[0] is not None) | (targets is not None) << 1,
+                               params, head[0], gate_name_upper, head[2]))
+            return
+        if controls[0] is not None and targets is None:
+            targets = [None] * len(controls)
+        # The fields in add_gate's order, so the pickles are those of the instructions it makes.
+        with _run_lock_of(self):
+            self.operations.extend(_make_instructions(head, gate_name_upper, controls, targets, params))
 
     def __mul__(self, repetitions:int):
         """
@@ -343,7 +1286,10 @@ class Circuit:
         Returns:
             str: A string representation of all operations in the circuit.
         """
-        return "\n".join(str(op) for op in self.operations)
+        operations = self.__dict__.get("operations")
+        if type(operations) is _OperationStore:
+            return str(operations)
+        return "\n".join(str(op) for op in operations)
     
     def print_gateData(self):
         """
@@ -385,3 +1331,128 @@ class Circuit:
             else:
                 raise ValueError(f"Unsupported operation type: {type(op)}")
         return circuit
+
+
+def _get_operations(self) -> list:
+    fields = self.__dict__
+    operations = fields.get("operations")
+    if type(operations) is _OperationStore:
+        operations = operations.materialize(fields)
+    return operations
+
+
+def _set_operations(self, operations) -> None:
+    self.__dict__["operations"] = operations
+
+
+# The list of CircuitInstructions.  add_gate and add_gates keep a new circuit's operations in an
+# _OperationStore, and the list is made from it when it is first read: from then on the list is
+# the circuit's, and changes to it are the circuit's changes, as for any list.
+def _del_operations(self) -> None:
+    try:
+        del self.__dict__["operations"]
+    except KeyError:
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute 'operations'") from None
+
+
+Circuit.operations = property(_get_operations, _set_operations, _del_operations, doc=Circuit.__doc__ and
+                              "list: The CircuitInstructions of the circuit, in order.")
+
+
+# A forked child has only the thread that called fork, so a lock that another thread held at the
+# fork stays held in the child, and the child's next call on that object would wait forever
+# (daa2041 had no locks).  At a fork, _before_fork finds the locks of the objects that the other
+# threads' sdim frames hold in local variables (every frame that holds one of these locks holds
+# its object or circuits there) or that the modules of their frames hold, and the child releases
+# those held by a thread it does not have.  Nothing is recorded or checked outside a fork.
+_SDIM_DIRECTORY = os.path.dirname(os.path.abspath(__file__)) + os.sep
+_FORK_MODULE_LOCKS = [_RUN_LOCK_MADE]   # and sdim.program's
+_FORK_FOUND = {}                        # forking thread's ident -> the locks found at its fork
+# Looked up at each fork, not kept: the fork handlers live as long as the interpreter, and what this
+# module holds would keep sdim.program's globals (and the native objects of its caches) past the
+# clearing of modules at exit.
+_PROGRAM_MODULE = __name__.rpartition(".")[0] + ".program"
+
+
+def _fork_locks_of(value, found: list, nested: bool = False, programs=None) -> None:
+    """
+    Appends the locks of a store, a circuit, a short list or tuple of them, or a Program.  An entry
+    is a lock, or (lock, repair, object): repair(object) runs in the child if the lock was held.
+    """
+    cls = type(value)
+    if cls is _OperationStore:
+        found.append(value.lock)
+    elif issubclass(cls, Circuit):
+        try:
+            found.append(_RUN_LOCK_SLOT.__get__(value))
+        except AttributeError:
+            pass
+        operations = object.__getattribute__(value, "__dict__").get("operations")
+        if type(operations) is _OperationStore:
+            found.append(operations.lock)
+    elif cls is list or cls is tuple:
+        if not nested and len(value) <= 64:
+            for item in value:
+                _fork_locks_of(item, found, True)
+    elif programs is not None:
+        programs(value, found)      # sdim.program._fork_program_locks
+
+
+_RUN_LOCK_SLOT = Circuit.__dict__["_run_lock"]
+
+
+def _before_fork() -> None:
+    found, namespaces, me = [], set(), get_ident()
+    programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
+    try:
+        frames = list(sys._current_frames().items())
+    except Exception:
+        frames = []
+    for ident, frame in frames:
+        while ident != me and frame is not None:
+            try:
+                # Only sdim's locals: before Python 3.13, f_locals keeps a copy alive with the frame.
+                values = list(frame.f_locals.values()) if frame.f_code.co_filename.startswith(_SDIM_DIRECTORY) else []
+                namespace = frame.f_globals
+                if id(namespace) not in namespaces:
+                    namespaces.add(id(namespace))
+                    values.extend(namespace.values())
+                frame = frame.f_back
+            except Exception:
+                break
+            for value in values:
+                try:
+                    _fork_locks_of(value, found, False, programs)
+                except Exception:
+                    pass    # an object that cannot be read here is left as it is
+    _FORK_FOUND[me] = found
+
+
+def _after_fork_in_parent() -> None:
+    _FORK_FOUND.pop(get_ident(), None)
+
+
+def _after_fork_in_child() -> None:
+    found = _FORK_FOUND.pop(get_ident(), ())
+    _FORK_FOUND.clear()
+    held = set()
+    for entry in (*_FORK_MODULE_LOCKS, *found):
+        lock = entry[0] if type(entry) is tuple else entry
+        if id(lock) in held:
+            continue
+        if lock.acquire(False):
+            lock.release()          # free, or held by this thread, which releases it itself
+        else:
+            lock._at_fork_reinit()  # held by a thread the child does not have
+            held.add(id(lock))
+    for entry in found:
+        if type(entry) is tuple and id(entry[0]) in held:
+            try:
+                entry[1](entry[2])  # the object of a call that does not finish in the child
+            except Exception:
+                pass
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=_before_fork, after_in_parent=_after_fork_in_parent,
+                        after_in_child=_after_fork_in_child)
