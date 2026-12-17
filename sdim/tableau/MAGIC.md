@@ -1606,6 +1606,286 @@ A Pauli controlled by a record is a CNOT or a CZ from $f$ in the normal form, so
 
 Tests. The tests write these ops into the sweep directly. In `test_record_controlled_paulis_have_the_statevector_law` a CNOT or CZ right after an `M` of its control, or between two `H` of its control right after an `M_X` of it, becomes the record-controlled Pauli, and all records share one slot. sdim must give the statevector law of the circuit for every unit fault and for random sets of faults, except the faults on the control between the record and the gate that tell the two forms apart. The circuit is refused exactly when the axes clash with each record written as a qubit $f$, and some of the cases need the phase of the slot at an `M` record or at an `M_X` record. In `test_diag_ops_are_the_gates_they_lift` every `P`, `P_INV` and `Z` becomes $P^aZ^b$ with $a$ and $b$ drawn among its lifts, and the laws do not change. Both tests are in `tests/test_magic_qubit.py`.
 
+### 21. Line forms for decoders
+
+A decoder that reads independent lines needs each mechanism as lines. Section 6.6 gives the first-order generator lines, which hold the support of each mechanism but not its law. This section gives the two forms of xtim for faults with a Clifford residue (`docs/usage.md` of [2], "Clifford faults in the DEM" and "Erasure output"), at every prime $q$: the pattern lines, independent lines that hold the law of a fault exactly when it has no offset and hold a spread form of it to first order when it has one, and the erasure lines, which write the law itself. It also gives the exact split of the Pauli part of a channel, and the cost of each form. `sdim._magic_lines` implements it.
+
+#### 21.1 Lines, alternatives and records
+
+A line is a pair $(u, \pi)$ of a vector $u \in \mathbb{F}_q^n$ over the detectors and observables and a probability $\pi$. It fires with probability $\pi$ and then adds $a u$ with $a$ uniform on $\mathbb{F}_q$, zero included. This is a rank-1 mechanism of `sdim.dem`. Its characteristic function is
+
+$$\mathbb{E}\,\omega^{J\cdot x} = 1 - \pi\,[J\cdot u \ne 0], \qquad J \in \mathbb{F}_q^n, \tag{21.1}$$
+
+because $\frac{1}{q}\sum_a\omega^{aJ\cdot u}$ is 1 when $J\cdot u = 0$ and 0 otherwise. The law of a line only depends on the line $\mathbb{F}_qu$, so we scale $u$ to a leading 1. At $q = 2$ a line flips $u$ with probability $\pi/2$, which is Stim's `error(\pi/2)`.
+
+The alternatives of a mechanism are the faults it can fire. A subgroup mechanism of rank $r$ and probability $\pi$ fires the coefficients $c \in \mathbb{F}_q^r$ with probability $\pi/q^r$ each. Its alternatives are the $q^r - 1$ vectors $c \ne 0$. A table mechanism has one alternative per row of its table, with the row's probability. By section 6.2 the law of the detectors and observables when alternative $c$ fires alone is uniform on a coset $o(c) + W(c)$. We write $v = \dim W(c)$.
+
+An alternative with $W(c) = 0$ is a plain shift. We call it a Pauli alternative. An alternative with $W(c) \ne 0$ has a Clifford residue that randomizes outcomes. Alternatives of one mechanism with the same coset form one Clifford record, whose probability $p$ is the sum of theirs. This is exact: the alternatives are disjoint, and a mixture of equal laws is that law. A record has the law
+
+$$(1 - p)\,\delta_0 + p\,U(c + W),$$
+
+with $c = o$ reduced modulo $W$, so $c = 0$ when $o \in W$. We list the alternatives of a gate in the order I, then $X^xZ^z$ with $x \ne 0$ by $(x, z)$, then $Z^z$, qudit by qudit. At $q = 2$ this is Stim's order X, Y, Z, and xtim names a record by the same Paulis. A mechanism that rotates no live axis has only Pauli alternatives and keeps its lines from `sdim.dem`. Records are never merged with each other or with Pauli lines, as in xtim.
+
+#### 21.2 The exact split without an offset
+
+**Proposition 21.1.** Let $c \in W$. The $(q^v - 1)/(q - 1)$ lines of $W$, each with probability
+
+$$\pi = 1 - (1 - p)^{q^{1 - v}}, \tag{21.2}$$
+
+have the law $(1-p)\,\delta_0 + p\,U(W)$ together.
+
+*Proof.* The target has the characteristic function $1 - p + p\,[J \perp W]$. For $J \perp W$ every line has $J\cdot u = 0$, so the product of (21.1) over the lines is 1. For $J$ not orthogonal to $W$, $\ker J \cap W$ has dimension $v - 1$ and holds $(q^{v-1} - 1)/(q - 1)$ lines. So $J\cdot u \ne 0$ on $(q^v - q^{v-1})/(q-1) = q^{v-1}$ lines, and the product is $(1 - \pi)^{q^{v-1}} = 1 - p$. Equal characteristic functions give equal laws. $\square$
+
+The law is a subgroup mechanism of rank $v$ and probability $p$, so (21.2) is `sdim.dem.line_probability(p, q, v)`, which gives the same bits on every platform and lies within a few ulps of the real number. At $q = 2$ half of it is xtim's $(1 - 2x)^{2^{v-1}} = 1 - p$.
+
+#### 21.3 The split with an offset
+
+A product of lines has a law that is invariant under $x \mapsto ax$ for every unit $a$, since each line's law is. $U(c + W)$ with $c \notin W$ is not, for $q > 2$. So no set of lines has the law of a record with an offset when $q > 2$. The average of the record's law over the units $a$ is the law with the offset spread over its non-zero multiples,
+
+$$U(\mathbb{F}_q^{*}c + W) = U(V \setminus W), \qquad V = \mathbb{F}_qc + W, \tag{21.3}$$
+
+which is $U(c + W)$ at $q = 2$. It puts mass $p/(q^v(q-1))$ on each point $ac + w$, $a \ne 0$, where the record puts $p/q^v$ on $c + w$ only. Both give the line $\mathbb{F}_q(c + w)$ the mass $p/q^v$, so they agree on which lines carry the fault, and they differ only in which multiple of a line occurs. Every line form is invariant under the units, so it can at best match the spread law, and the kept lines of the pattern form match it to $O(p^2)$ (Proposition 21.2). At $q > 2$ the spread law and the record's law differ already at first order: their total variation distance is $p(q - 2)/(q - 1)$, for example $0.042$ at $q = 7$ and $p = 0.05$. Two alternatives of one channel with the same $W$ whose offsets span the same line modulo $W$, such as $X$ and $X^2$ before a T gate, have the same spread law. They are disjoint, so the pattern form joins them into one record whose probability is the sum of theirs. The erasure form keeps them apart, because their laws differ.
+
+**Proposition 21.2.** Let $c \notin W$ and $p\,q/(q-1) < 1$. The $q^v$ lines $\mathbb{F}_q(c + w)$, $w \in W$, each with probability
+
+$$\pi_c = 1 - \Big(1 - \frac{pq}{q-1}\Big)^{q^{-v}}, \tag{21.4}$$
+
+together with the $(q^v - 1)/(q - 1)$ lines of $W$, each with probability
+
+$$\pi_W = 1 - \bigg(\frac{1 - p}{(1 - pq/(q-1))^{(q-1)/q}}\bigg)^{q^{1 - v}} \le 0, \tag{21.5}$$
+
+have the law $(1 - p)\,\delta_0 + p\,U(V \setminus W)$ of (21.3) exactly, as a product of signed measures. The pattern form keeps the lines (21.4) and omits the lines of $W$. Its law differs from the spread law by $O(p^2)$, and $\lvert\pi_W\rvert$ is $p^2/(2(q-1)q^{v-1})$ to leading order. Note that the lines (21.4) and (21.5) are a product of signed measures: no set of lines with $\pi \ge 0$ holds the spread law exactly either, since $\pi_W < 0$ when $p > 0$.
+
+*Proof.* The lines $\mathbb{F}_q(c + w)$ are the $q^v$ lines of $V$ that are not in $W$: $V$ has $(q^{v+1} - 1)/(q - 1)$ lines and $W$ has $(q^v - 1)/(q-1)$. The spread law has the characteristic function $1 - p + p\,\frac{1}{q^v(q-1)}\sum_{a \ne 0}\sum_{w}\omega^{J\cdot(ac + w)}$. This is 1 for $J \perp V$, it is $1 - pq/(q-1)$ for $J \perp W$ with $J\cdot c \ne 0$ (the sum over $a$ of $\omega^{aJ\cdot c}$ is $-1$), and it is $1 - p$ for $J$ not orthogonal to $W$ (the sum over $w$ vanishes). For $J \perp W$ with $J\cdot c \ne 0$ every line through $c + w$ has $J\cdot(c + w) = J\cdot c \ne 0$ and no line of $W$ is seen, so the product of (21.1) is $(1 - \pi_c)^{q^v}$, and (21.4) makes it $1 - pq/(q-1)$. For $J$ not orthogonal to $W$, $J\cdot w$ takes each value of $\mathbb{F}_q$ on $q^{v-1}$ points of $W$, so $J\cdot(c+w) = 0$ on $q^{v-1}$ of the $q^v$ lines through $c + w$. The lines of $W$ with $J\cdot u \ne 0$ are $q^{v-1}$ in number (21.2). The product is $(1 - \pi_c)^{q^v - q^{v-1}}(1 - \pi_W)^{q^{v-1}}$, and (21.4) with (21.5) make it $1 - p$. For $J \perp V$ the product is 1. So the characteristic functions agree everywhere.
+
+$\pi_W \le 0$ is $(1 - p)^{q/(q-1)} \ge 1 - pq/(q-1)$, Bernoulli's inequality with the exponent $q/(q - 1) \ge 1$. Expanding the logarithms, $\log(1 - \pi_W) = q^{1-v}\big(\log(1-p) - \frac{q-1}{q}\log(1 - \frac{pq}{q-1})\big) = q^{1-v}\,\frac{p^2}{2(q-1)} + O(p^3)$, so $\lvert\pi_W\rvert = \frac{p^2}{2(q-1)q^{v-1}} + O(p^3)$. Leaving out lines of total probability $O(p^2)$ changes the law by $O(p^2)$ in total variation. $\square$
+
+At $q = 2$, (21.4) is $1 - (1 - 2p)^{2^{-v}}$ and half of it is xtim's $x$ with $(1 - 2x)^{2^v} = 1 - 2p$. Half of (21.5) is xtim's $q_W = -\mathrm{expm1}\big((2\log(1-p) - \log(1-2p))\,2^{-v}\big)/2$, which xtim reports as `qW` and omits for the same reason (`erasure_q` in `cpp/src/dem_solve_channel.cpp` of [2]). The pattern form reports $\pi_W$ per record (half of it, `qW`, at $q = 2$).
+
+#### 21.4 The cutoff and the dropped mass
+
+The weight of a line is the number of detectors on which $u$ is not zero. Observables do not count. All multiples of $u$ have the same weight. A cutoff $t \ge 0$ keeps the lines of weight at most $t$, and $t = \infty$ keeps every line. Observable-only lines have weight 0 and are always kept.
+
+The enumeration only visits lines that can pass. Write the basis of $W$ in reduced row echelon form with the smallest target as pivot, the targets ordered detectors first. The rows whose pivot is a detector are $g_1, \dots, g_s$ and the others $h_1, \dots, h_{v-s}$, which are zero on every detector. Every vector of $c + W$ is $c + \sum_ia_ig_i + \sum_jb_jh_j$ with $c$ reduced, so it has the entry $a_i$ on the pivot of $g_i$ and its weight is at least $\lvert\{i : a_i \ne 0\}\rvert$. A line of weight at most $t$ therefore has at most $t$ non-zero $a_i$. The candidates are
+
+$$N_t = \sum_{k \le \min(t, s)}\binom{s}{k}(q-1)^kq^{v-s} \quad (c \notin W), \qquad \frac{N_t - 1}{q - 1} \quad (c \in W),$$
+
+and each candidate is kept when its weight is at most $t$.
+
+The dropped mass is the first-order probability of the dropped lines: the mass that the record's law puts on them. A line of $W$ holds $q - 1$ points of $U(W)$, each with mass $p/q^v$, and a line through $c + w$ holds one point of $c + W$. So a record drops $p(q-1)/q^v$ per dropped line without an offset and $p/q^v$ with one. At $q = 2$ both are xtim's $p/2^v$ per dropped pattern. The form reports the dropped mass per record and in total, and the number of kept lines per record.
+
+A cutoff can lower the order of suppression. When a dropped line of weight $w$ lies in the span of the kept lines, it is the sum of at least $\lceil w/t\rceil$ of them, and the decoder sees it as a fault of that weight, as xtim states. This needs the span. A record whose every line has weight above $t$ keeps no line, and the decoder does not see it at all: at $q = 3$, in the circuit `H 1`, `T 1`, an X fault on qudit 0, `CNOT 0 1`, `T_INV 1`, `M_X 1` with three detectors on that one record (coefficients 1, 1 and 2), the fault has one line, of weight 3, and nothing is kept at $t = 2$.
+
+#### 21.5 The erasure lines
+
+The erasure line of a record is its law: with probability $p$, the offset $c$ plus a uniform element of the span of the reduced basis $g_1, \dots, h_{v-s}$ of $W$. It is exact by definition, and it costs the $v$ basis vectors whatever $q$ is. At $q = 2$ it is xtim's `erasure[clifford:f<id>](p) c | g_1 | ... | g_v`, with the same canonical basis (xtim's `canonical_rref`) and the same reduced offset, empty when $c \in W$. Stim and decoders do not read erasure lines. The text at $q > 2$ writes them as `ERASURE(p) c | g_1 | ...`, and `sdim.dem`'s reader refuses that line, as every DEM reader refuses xtim's erasure lines.
+
+#### 21.6 The Pauli part of a channel
+
+The Pauli alternatives of a mechanism are disjoint shifts $s$ with probabilities $P(s)$, and $P(0)$ is the rest. We split them into lines exactly when we can, as Stim and xtim do.
+
+**Proposition 21.3.** Let $G$ be the span of the shifts, with coordinates in $\mathbb{F}_q^k$, and let $\chi(J) = \sum_sP(s)\,\omega^{J\cdot s}$ for $J \in \mathbb{F}_q^k$. There are lines $(u, \pi_u)$ with $0 \le \pi_u < 1$ on the lines $u$ of $G$ whose product has the law $P$ if and only if $\chi$ is real and positive, the function
+
+$$Y(x) = -q^{1-k}\sum_J\omega^{-J\cdot x}\log\chi(J), \qquad x \ne 0, \tag{21.6}$$
+
+is constant on each line, $Y(ax) = Y(x)$ for $a \ne 0$, and $Y \le 0$. Then $\pi_u = 1 - e^{Y(u)}$, and these are the only such lines.
+
+*Proof.* Let lines with probabilities $\pi_u$ have the law $P$. By (21.1), $\log\chi(J) = \sum_u[J\cdot u \ne 0]\,y_u$ with $y_u = \log(1 - \pi_u)$. Let $Y(x) = y_{\mathbb{F}_qx}$ for $x \ne 0$ and $Y(0) = 0$, and $\hat Y(J) = \sum_x\omega^{J\cdot x}Y(x)$. Since $Y$ is constant on lines, $\hat Y(aJ) = \hat Y(J)$ for $a \ne 0$, and $\sum_{x\cdot J = 0}Y(x) = \frac{1}{q}\big(\hat Y(0) + (q - 1)\hat Y(J)\big)$. Each line holds $q - 1$ points $x \ne 0$, so
+
+$$(q-1)\log\chi(J) = \sum_{x}[J\cdot x \ne 0]\,Y(x) = \frac{q-1}{q}\big(\hat Y(0) - \hat Y(J)\big).$$
+
+So $\hat Y(J) = \hat Y(0) - q\log\chi(J)$, and the inverse transform gives (21.6) for $x \ne 0$. The lines are unique, and they exist only if $\chi$ is a positive real ($\pi_u < 1$ makes every factor of (21.1) positive) and (21.6) is constant on lines and not positive. Conversely, if these hold, define $y_u$ by (21.6), so that $0 \le \pi_u < 1$. The computation runs backwards: $\hat Y(J) - \hat Y(0) = -q\log\chi(J)$ holds because $\log\chi(0) = 0$ and $Y(0) = 0$ fix the constant, so the product of the lines has the characteristic function $\chi$. $\square$
+
+As in xtim we allow $-10^{-12} \le \pi_u \le 0$ and drop such lines, keep every $\pi_u > 0$, and call $\chi(J) \le 10^{-12}$ over-mixing. At $q = 2$ the transform is the Walsh-Hadamard transform, $\omega^{J\cdot x} = (-1)^{J\cdot x}$, and (21.6) is the solve of Stim and xtim. When $P(s) = P_0$ is the same for every $s \in G\setminus\{0\}$, the lines are those of Proposition 21.1 for the subspace $G$ with the probability $q^kP_0$ (the law is $q^kP_0$ times the uniform law on $G$, zero included), and we take their probability from `line_probability`.
+
+The transform cancels. A line far smaller than the others is a small difference of logarithms of the size of the large ones, so its relative error is the rounding error times the ratio of the largest line to it, which no evaluation in double precision avoids once the probabilities are rounded. Two things keep the rest accurate. $1 - \chi(J) = \sum_sP(s)(1 - \omega^{J\cdot s})$ is formed from the masses of the shifts with $J\cdot s = r$, sums of non-negative numbers, and its logarithm is taken by `log1p`, so a channel of probabilities near $10^{-9}$ keeps every digit. At $q = 2$ the solve runs in 50-digit decimal arithmetic, where these masses are exact, so the lines are right to the last bit of the rounded probabilities.
+
+Without an exact split we write first-order lines, the rule of `sdim.dem` for a table: the shifts are grouped by line, and a group of total $t$ becomes the line with $\pi = \min(1, tq/(q - 1))$, which moves along its line with probability $t$. At $q = 2$ this writes each shift as an independent `error(t)`, the disjoint law that xtim writes for a Pauli part that does not factor. A channel with no Clifford alternative is a Pauli channel, whether or not it rotates an axis whose law it then leaves as a plain shift, and in that case it is refused unless `approximate_disjoint_errors=True`, as in Stim. The Pauli part of a channel that also has Clifford alternatives gets its first-order lines without a refusal, as in xtim, and the result is marked approximate.
+
+The Pauli part and the records of one channel are disjoint in the circuit and independent in the model. Two faults of one channel fire together with probability $O(p^2)$, so this changes the law by $O(p^2)$, as in xtim.
+
+#### 21.7 Stim text at q = 2
+
+At $q = 2$ the text is Stim's DEM with xtim's records. The Pauli lines of all mechanisms are merged by vector with $1 - \prod(1 - \pi)$, which is the XOR rule of Stim for the flip probabilities $\pi/2$. They are written as `error(\pi/2)` with %.17g and sorted by their targets, detectors before observables. Then come the records, each with its header line and its kept lines `error[clifford:f<id>](\pi/2)`, sorted the same way. Last, every detector with coordinates (when the caller gives them, as `sdim.stim_io.from_stim` returns them) is declared with them, and every other detector and observable that no line touches is declared, as Stim does. On Clifford circuits this is Stim's own flattened DEM line for line, with the same declarations. The probabilities differ from Stim's in the last digits: Stim's value for `DEPOLARIZE2(0.001)` is off by a relative $3.5\cdot10^{-13}$ (it forms $\frac12 - \frac12(1 - \frac{16p}{15})^{1/8}$ in doubles) and ours by $10^{-17}$. Against xtim's text the lines, their order and the headers are the same, the names after `loc=` and `alt=` follow sdim's circuit, and the probabilities agree to a few ulps, except `qW`, which xtim forms with a cancellation and we sum as a positive series, so that xtim's last three digits can differ.
+
+#### 21.8 The reject list
+
+xtim's `detector_error_model_with_reject` pairs a line model with the faults it flags for post-selection: those whose action on a declared `PAULI_EXPECTATION` column is not a Pauli. A circuit without such columns has no flagged fault, and its model is the pattern-line model. `detector_error_model_with_reject` of `sdim.magic` gives the same by default. With `flag_unmodelled=True` it also flags the records that the line model does not hold, at the level of the observables:
+
+1. A record whose every line the cutoff dropped. The decoder never sees it.
+2. A lossy record: its coin space holds a vector that is zero on every detector. Given the syndrome, the observables are then uniform on a coset of that direction (Proposition 14.1 with $K^0 \ne 0$), so no Pauli correction read from the syndrome is right with certainty. In the reduced basis of 21.4 this is a basis vector whose pivot is an observable.
+
+A flagged fault carries the detectors its law can change, the detectors of the support of $c + W$, and its probability. `keep_mask` keeps the shots in which no flagged detector is non-zero. This is xtim's rule. It is sound for a fault whose every outcome changes a flagged detector. A lossy record can still produce a zero syndrome, so its post-selection is partial, and a lossy record whose law changes no detector at all is refused: neither post-selection nor a decoder removes it.
+
+#### 21.9 The canonical form
+
+xtim's canonical single-stage form (`docs/xdem.md` of [2], section 7) does not depend on $q$, and we use it as it is. Let $t_c$ be the point right after the instruction that measures the last record that a detector reads, with a non-zero coefficient, or the start of the circuit if no detector reads a record. The circuit is canonical when
+
+1. (C1') every observable reads, with a non-zero coefficient, at least one record measured after $t_c$. A record of the instruction that measures the last detector record is not after it.
+2. (C2') no noise with a non-zero probability acts between $t_c$ and the last non-Clifford gate after $t_c$. This includes noisy measurements. Noise after that gate is allowed.
+
+Then the detectors are complete at $t_c$, and the observables are read by a fixed map of the state at $t_c$ whose only noise is readout flips after the last non-Clifford gate. `canonical_report` takes an sdim circuit, whose operations are its instructions, or Stim text at $q = 2$, whose instructions are xtim's. A Stim instruction on several qubits is several sdim operations, so the two can differ only on records measured by one Stim instruction. On Stim text the verdicts and the reasons are xtim's.
+
+#### 21.10 Absorbed faults
+
+Section 5.3 leaves out of the model every unit fault whose row is a gauge shift, and a mechanism with no other row. More generally, an alternative of a channel whose combination of the rows of its gate is zero on every detector, observable and axis changes no law, alone or with other faults, because the law of a fault set depends on its totals $(F, T)$ only (section 4). We call it absorbed. For a gate of probability $\pi$ on $P$ unit faults whose rows, with the gauge shifts set to zero, have rank $k$ over $\mathbb{F}_q$, the absorbed alternatives are the $q^{P-k} - 1$ non-zero vectors of the kernel, each with probability $\pi/q^P$. A table gate absorbs the rows of its table whose coefficients combine the rows to zero. `absorbed_faults` reports their number $N$ and their total probability, xtim's `# xdem absorbed faults=N mass=p`. The count needs one rank per gate and enumerates nothing. To first order, the probability that no line of the model fires is the probability that no fault of the circuit fires times $e^{\mathrm{mass}}$, which is what the report is for.
+
+#### 21.11 Cost
+
+| Form | Lines per record | Cost in $q$ |
+|---|---|---|
+| First-order generator lines (6.6) | at most $r + r(r+1)/2 + rK$ per mechanism | none |
+| Erasure lines (21.5) | 1, with $v$ generators | the number of records, at most $q^r - 1$ per mechanism of rank $r$ |
+| Pattern lines (21.2 to 21.4), $t = \infty$ | $(q^v - 1)/(q - 1)$, or $q^v$ with an offset | $q^{v-1}$ per record, or $q^v$ with an offset, times the records |
+| Pattern lines with a cutoff $t$ | at most $N_t$ | $q^{v-s+\min(t,s)}$ per record |
+| Exact split of a Pauli part (21.6) | the lines of $G$ | $q^k\log q^k$ for a span of dimension $k$ |
+
+The pattern form and the erasure form both read every alternative of a rotating mechanism, $q^r - 1$ of them, and the pattern form enumerates $W$ and the lines of the Pauli mechanisms, $(q^k - 1)/(q - 1)$ for a span of dimension $k$. They cannot be flat in $q$. Both forms count what they would read before they read it, in closed form: the alternatives first, then the Pauli lines (bounded by the number of generators, and by their rank when that bound is over the budget) and the candidate lines of the records. They refuse above one budget for the whole form (`max_lines`, $10^6$ by default), with an error that names the counts and points to the two forms whose size does not depend on $q$: the first-order generator lines of section 6.6 and the exact model itself (`MagicDetectorErrorModel` and its qxdem text). xtim has two caps instead, $v \le 12$ for the full split and $2^{12}$ candidates per fault. The enumerations visit only the candidates they count: the alternatives as the vectors $c \in \mathbb{F}_q^r$, named by the first Pauli of each in closed form, and the candidate lines of a record as the vectors with a leading 1. A record whose offset law mixes fully ($pq/(q-1) \ge 1$) is refused whatever `approximate_disjoint_errors` says, where xtim writes it as its disjoint law. A record costs its own law (section 6.2) and its lines. Every residue is below $q$ and every product is reduced at once, as everywhere in `sdim.magic`.
+
+#### 21.12 Tests
+
+| Formula | Test | Dimensions |
+|---|---|---|
+| The record laws against the statevector | `test_record_laws_are_the_statevector_laws` | 3, 5, 7 |
+| The record laws of CCZ, CS, CH and TPP circuits (weighted axes, section 16) against the statevector | `test_records_of_the_weighted_gates_are_the_statevector_laws` | 3, 5 |
+| Proposition 21.1, on random subspaces and on the records of circuits | `test_split_without_offset_is_exact`, `test_pattern_lines_of_circuits_are_exact_per_record` | 2, 3, 5, 7 |
+| Proposition 21.2 with and without the omitted lines | `test_split_with_offset_and_its_omitted_lines`, `test_pattern_lines_of_circuits_are_exact_per_record` | 2, 3, 5, 7 |
+| (21.4), (21.5) reduce to xtim's `erasure_q` | `test_offset_probability_reduces_to_xtim_at_q2` | 2 |
+| Closed forms of (21.2), (21.4), (21.5) | `test_closed_forms_at_large_q` | the three large primes |
+| Section 21.4: the kept lines and the dropped mass | `test_cutoff_keeps_the_light_lines_and_reports_the_rest` | 2, 3, 5 |
+| The budget and its refusal, the weights of the alternatives and the mass of each gate | `test_budget_refuses_by_count_at_large_q`, `test_budget_on_candidate_lines_names_the_count`, `test_line_forms_at_large_q_with_a_table_and_a_left_out_row`, `test_left_out_row_names_the_first_pauli`, `test_each_alternative_has_its_weight_and_the_mass_adds_up` | 3, 5, 7 and the three large primes |
+| Section 21.5 | `test_erasure_lines_are_the_records` | 3, 5, 7 |
+| Proposition 21.3, its accuracy, and the refusal of a rotating channel of plain shifts | `test_solve_channel_recovers_independent_lines`, `test_solve_channel_keeps_small_lines_accurately`, `test_rotating_channel_of_plain_shifts_follows_stims_rule` | 2, 3, 5 |
+| (21.5) without cancellation | `test_omitted_probability_has_no_cancellation` | 2, 3, 7 and the three large primes |
+| Section 21.7 against Stim and xtim, from records and from circuits | `test_stim_text_of_clifford_circuits_is_stims_dem`, `test_colliding_lines_of_a_table_and_a_subgroup_are_merged_as_stim_does`, `test_detector_coordinates_are_stims`, `test_record_text_is_xtims_at_q2`, `test_circuit_text_is_xtims_at_q2` | 2 |
+| Section 21.8 | `test_reject_list` | 3, 5 |
+| Section 21.9 against xtim, verdicts and reasons | `test_canonical_report_is_xtims`, `test_canonical_report_of_an_sdim_circuit_counts_its_operations` | 2, 3 |
+| Section 21.10 by hand, by the statevector, and in closed form | `test_absorbed_faults_by_hand`, `test_absorbed_alternatives_change_no_law`, `test_absorbed_faults_closed_form_at_large_q` | 3, 5, 7 and the three large primes |
+
+All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arrays over the span of the record, not by sampling. The tests from circuits at $q = 2$ (`test_circuit_text_is_xtims_at_q2`, 26 cases) need the $q = 2$ model of section 19, which came from the branch `parity-qubit-t`. The xdem writer of section 23.2 also needs the operator model of section 5.4 (`magic.operator_model`, from the branch `parity-corrections`), and its tests skip while that model is missing. The tests against a live xtim run when `SDIM_XTIM_PYTHON` names xtim's Python, and they compare with the stored files otherwise.
+
+### 23. xtim's xdem files at q = 2
+
+xtim writes its extended detector error model as an xdem file (`docs/xdem.md` of [2], sections 1 and 2), and its `XdemSampler` samples, decodes and scores from the file alone. This section maps the file to sdim's model at $q = 2$ (section 19) and its operator form (section 5.4), and back, and proves that the two have the same law. `sdim._magic_xdem` implements it: `read_xdem` and `XdemModel.from_file` read a file, and `detector_error_model_text(circuit, format="xdem")` writes one. At odd $q$ sdim writes its own text (`MagicDetectorErrorModel`, qxdem), which holds the same objects with residues mod $q$.
+
+#### 23.1 The file
+
+An xdem file is a Stim DEM with three additions when some fault rotates:
+
+```
+xdem 1 detectors <D> observables <O> gauge <r> hidden <m> tc <t>
+# xdem absorbed faults=<N> mass=<p>
+axis Q<a> [sign -] [img <D.. L..>] [gauge <g..>] [hidden <h..>]
+error(<p>) <targets> [x <Q..>] [rot <±Q..>] [late <±Q..>]
+```
+
+It describes $n = D + O$ readout qubits and $r$ gauge qubits in $\lvert+\rangle$, $m$ hidden qubits in $\lvert 0\rangle$, and axes
+
+$$\widehat Z_a = (-1)^{\hat b_a}\,Z[\mathrm{img}_a \mid \kappa_a \mid \varsigma_a]. \tag{23.1}$$
+
+Error line $i$ fires with probability $p_i$, independently of the others, and applies
+
+$$M_i = Z[f_i]\,X[\chi_i]\prod_a e^{i\pi E_{ia}\widehat Z_a/4}, \qquad (\kappa_a \mid \varsigma_a)\cdot\chi_i = \tau_{ia}, \tag{23.2}$$
+
+the rotation first, where $f_i$ are the targets, $\tau_i$ the axes of the field `x`, and $E_{ia} \in \{\pm 1\}$ the signs of the fields `rot` and `late`. The fired lines act in file order, and then X is read on the readout qubits. A composite of lines $i_1 < \dots < i_k$ has
+
+$$f = \sum_jf_{i_j}, \qquad \tau = \sum_j\tau_{i_j}, \qquad \eta_a = \sum_j(-1)^{\tau_{<j}(a)}E_{i_ja} \bmod 4, \tag{23.3}$$
+
+with $\tau_{<j}$ the sum over the lines before $i_j$ (`docs/xdem.md`, section 3). The field `tc` counts the lines before $t_c$, the point after the instruction that measures the last detector record (section 21.9). `rot` holds the rotations of the axes of gates before $t_c$ and `late` those after it. The law reads their sum only. A file of a circuit with no rotating fault is the plain DEM of section 21.7.
+
+#### 23.2 From sdim's model to a file
+
+The writer is `detector_error_model_text(circuit, format="xdem")`, or `xdem_from_circuit(circuit)` for the model and its provenance. It reads the operator model of section 5.4 (`magic.operator_model`), so it runs on a branch that has that model, and its tests skip without it. Let a circuit at $q = 2$ be accepted by section 19, with axes $g = 1, \dots, N$ in circuit order and weights $w_g \in \mathbb{Z}_8$. The writer builds the file as follows.
+
+1. Readout qubits: the detectors, then the observables.
+2. Axes: one per gate $g$, $Q_{g-1}$, in circuit order. Its `img` is $\mathrm{img}_g$. Its `gauge` and `hidden` entries are the rows $\kappa'_g$ and $\varsigma_g$ of the operator model of section 5.4 at $q = 2$: the $t$-th pivot axis owns gauge qubit $g_t$, a non-pivot axis lists the pivots its row depends on, and the hidden qubits are a basis of the relations among the axes whose products are stabilizers but not $\pm 1$. Its sign is $\hat b_g = b'_g$, 0 on the pivots and the sign of the stabilizer $Q_g\prod_\pi Q_\pi^{\kappa'_{g\pi}}$ on the others, the sign function (19.8).
+3. Lines: every mechanism is first split into its exact independent lines, on the vectors $(f, \tau^s)$ that hold its whole operator. At $q = 2$ a subgroup mechanism of rank $k$ and probability $\pi$ has the $2^k - 1$ lines $c \ne 0$, each flipping with probability $\pi_\ell/2$, $\pi_\ell$ of (21.2), by Proposition 21.1 on these vectors. A table mechanism is solved by Proposition 21.3 on the same vectors, and written as first-order lines when it has no split. Line $c$ has the targets $f = \sum_ic_if_i$, the field `x` from the strict shift $\tau^{s} = \sum_ic_i\tau^s_i$ over every axis (section 5.4), and
+
+$$E_g = w_g\,\big(\tau_g \bmod 2\big) \bmod 4 \tag{23.4}$$
+
+on the axes of the later gates. An exponent $E_g = 2$ is folded into the targets as $\mathrm{img}_g$, and $E_g = \pm1$ goes to `rot` or `late` by the side of $t_c$ of gate $g$.
+4. Order and merging: lines are listed in the time order of their faults. A line joins the open line of the same key $(f, \tau^s, E^<, E^>)$ on the same side of $t_c$, with $p \leftarrow p(1 - p') + p'(1 - p)$, and every new line closes each open line whose swap with it is visible: with $\mathrm{odd}_i$ the axes of odd $E_i$ and $Z$ the axes with $\mathrm{img} \ne 0$,
+
+$$\text{visible}(i, j) \iff \sum_{a \in S}\mathrm{img}_a \ne 0, \qquad S = \big(\tau^s_i \wedge \mathrm{odd}_j\big) \oplus \big(\tau^s_j \wedge \mathrm{odd}_i\big). \tag{23.5}$$
+
+This is xtim's rule (its `LineAccumulator::merge`).
+5. Silent lines: a line with no target and no rotation, whose axes of the field `x` no later line rotates, is left out. Its `x` could only change the sign of a later rotation of those axes, and there is none.
+6. `tc` is the number of lines whose faults lie before $t_c$. The comment `# xdem absorbed faults=N mass=p` counts the channel alternatives that the file leaves out and sums their probabilities: each Pauli of a channel whose vector $(f, \tau^s)$ is zero, each Pauli of a noise gate that the model has no mechanism for (section 5.3), and each Pauli of a silent line.
+
+**Proposition 23.1.** For every set of fired lines, the law of the file (23.3) equals the law of section 19 for the faults of those lines.
+
+*Proof.* We prove three things.
+
+(a) Each line is the operator of its fault. By section 5.4 the fault with label $p$ is, in the reduced model, $X[\chi]Z[f]\prod_gS_{\widehat Z_g}(-w_g\tau_g)$ with $(\kappa' \mid \varsigma)\cdot\chi = \tau^s$. By (19.3), $e^{i\pi E\widehat Z/4} = \zeta^E S_{\widehat Z}(-E)$, so with (23.4) the line is that operator up to a phase. A phase and the order of $Z[f]$ and $X[\chi]$ change no law. Folding $E_g = 2$: $e^{i\pi\widehat Z_g/2} = i\widehat Z_g$, whose readout part is $Z[\mathrm{img}_g]$. Its gauge and hidden part commutes with every rotation and with the readout, and anticommutes with some $X[\chi]$ only up to a sign, so it changes no law.
+
+(b) In time order, (23.3) is (19.5). Fix an axis $a$ of gate $g$. A fault before gate $g$ has $E_a = w_g\tau_a$ and a fault after it has $E_a = 0$. In time order the faults with $E_a \ne 0$ come first, so $\tau_{<j}(a)$ counts faults before gate $g$ only, where the strict and the later shifts agree. The non-zero terms of (23.3) alternate in sign and sum to $w_g(T_g \bmod 2)$, which is $-\eta_g$ of (19.5). The law does not change when every $\eta$ changes sign: in the proof of Theorem 19.1 it enters through $i^{-\sum_{A_J}\eta_g}$ on the $J$ of the annihilator of the coins, where this number is real and so equal to $i^{\sum_{A_J}\eta_g}$. This is the remark of section 19.5 on xtim's sign.
+
+(c) Merging keeps the law, for lines that rotate only the axes they shift. The lines of this writer do: by (23.4) $E_g \ne 0$ needs $\tau_g$ odd, and for a fault before gate $g$ the strict shift agrees with $\tau_g$ (part (b)). Joining a fault to an open line moves it, in the file, before the lines that were created after that line. Moving line $j$ before line $i$ changes (23.3) only on the axes of $S$ of (23.5): there one of the two exponents changes sign, so $\eta_a$ changes by 2, which adds $\mathrm{img}_a$ to the offset of (19.12) and changes nothing else. The total change is $\sum_{a\in S}\mathrm{img}_a$, which is 0 when the swap is invisible. A line is closed before any visible swap could be needed, so every move made by a join is through invisible swaps. Two faults that fire together on one line cancel. Their product on the line is the identity, and the XOR rule is the law of two independent faults on one line.
+
+(d) Leaving out a silent line keeps the law. Its $f$ and its exponents are zero, so in (23.3) it only flips the sign $(-1)^{\tau_{<j}(a)}$ of the lines $j$ after it on the axes $a$ of its field `x`, and none of these lines has $E_{ja} \ne 0$.
+
+Together, the composite of the fired lines in file order has the totals $(F, T)$ of their faults and the same law. $\square$
+
+At $q = 2$ the file has every quantity of section 19.10. Two writers can choose different sign functions, different pivots, and different orders of the lines of one instant, and give files with the same law (section 19.10). So we compare files by their laws, not by their bytes.
+
+The absorbed count of step 6 is that of the file, and it can differ from `absorbed_faults(circuit)` of section 21.10, which counts the alternatives with zero $(F, T)$. An alternative with $F = 0$ and $T = 0$ and a non-zero strict shift goes on a line with a field `x`, unless that line is silent. xtim's rule for silent lines reads its own axes, one per Pauli, so on a few circuits the two files place a handful of such alternatives differently. On xtim's example `cultivation_d3_faithful`, xtim writes 471 lines and 465 absorbed alternatives, and sdim writes 470 lines and 468, the 3 extra ones from one more silent line. Every other example and the circuit `mixed_channels` give the same lines and the same absorbed alternatives. The two files have the same law in every case the tests hold: over every subset of lines for the small files, and by sampling for the large one.
+
+#### 23.3 From a file to sdim's model
+
+The reader takes a file and returns sdim's model at $q = 2$. Two things differ between the file and the model. xtim writes one axis per Pauli, so gates about one Pauli share an axis and a line rotates it by the net weight of the gates after the line, while sdim has one axis per gate. And a line may carry a folded exponent 2 in its targets. We recover gates from the lines as follows.
+
+For an axis $a$ of the file and one side of $t_c$, let $l_1 < \dots < l_k$ be the lines whose field `x` holds $a$, with exponents $E_1, \dots, E_k$ on that side, and set $E_{k+1} = 0$. We place, right after line $l_i$, a gate of weight $w_i = E_i - E_{i+1} \bmod 4$: one gate of weight $1$ or $-1$ for $w_i = \pm 1$, two gates of weight $1$ for $w_i = 2$, none for $0$. Each gate is an axis of sdim with the row $\mathrm{img}_a$, the gauge row $\kappa_a$ over the gauge qubits of the file and the sign $\hat b_a$ as its phase $b$. A line's row $f$ is its targets, its shift $\tau$ is the set of gates after it, and it is a rank-1 mechanism with $\pi = 2p$.
+
+**Proposition 23.2.** For every set of fired lines, sdim's model built this way has the composite $(F, \eta)$ of the file, and so its law.
+
+*Proof.* $F$ is the sum of the targets in both. Fix an axis $a$ and a side, and let the fired lines among $l_1, \dots, l_k$ be $l_{i_1} < \dots < l_{i_m}$. In the file, by (23.3), $\eta_a = \sum_t(-1)^{t-1}E_{i_t}$, since each earlier fired line that shifts $a$ flips the sign. By the choice of the weights, $E_{i_t}$ is the sum of the weights of the gates after $l_{i_t}$. So
+
+$$\eta_a = \sum_t(-1)^{t-1}\sum_{g \text{ after } l_{i_t}}w_g = \sum_gw_g\sum_{t : l_{i_t} \text{ before } g}(-1)^{t-1} = \sum_gw_g\,[c_g \text{ odd}],$$
+
+where $c_g$ is the number of fired lines before gate $g$. In sdim's model gate $g$ has $T_g = c_g$ and contributes $-w_g(c_g \bmod 2)$ by (19.5), which is the same up to the global sign of $\eta$ that section 19.5 shows the law ignores. The gates of $a$ are the same Pauli, so they commute, the product of two of them is $+1$, and a copy of $\hat b_a$ on each is a sign function (19.8) for the gates. $\square$
+
+The proof uses only the exponents written in the file, so a folded exponent 2 is handled: it moves $\mathrm{img}_a$ into the targets and 2 out of the exponent, and the gates reproduce the file's composite as written. The construction needs no circuit and no choice. It fails only for a line that rotates an axis its field `x` does not hold, which xtim writes for a fault between two CCZ gates, whose residue is a CZ: a rotation of sdim's model always comes with a shift (section 19.3), so such a file has no form in it. The reader then keeps the file as it is: the law of every set of lines is computed from the file by Theorem 19.1 (`XdemModel.law`), and the file is sampled exactly from that law (`XdemModel.sample`). Both agree with xtim's `XdemSampler.law` on every file the tests hold, the CCZ files included. A plain Stim DEM (no `xdem` header) is read as the rank-1 mechanisms of its lines.
+
+#### 23.4 Provenance
+
+With `provenance=True` the writer (`detector_error_model_text(circuit, format="xdem", provenance=True)`) appends xtim's comments
+
+```
+# provenance line <i>: <loc> | <loc> | ...
+# provenance none: <loc> | ...
+```
+
+that name, per line, the channel alternatives whose own line key it carries, and the alternatives that no single line carries (the absorbed ones of step 6 of section 23.2, and those whose effect is a product of several lines). Each Pauli of each channel is listed once with its own probability, as xtim lists them: two Paulis that differ only on a row left out as a gauge shift are listed apart. A location is `<gate> <qubits> <pauli> @<instruction>#<step> p=<p>`. The gate is sdim's op: `N1[d]`, `N1[f]` and `N1[p]` for the depolarizing, flip and phase channels on one qudit, `N1` for a Pauli table on one qudit, and `N2` for a channel on two qudits. The qubits are sdim's, the Pauli is xtim's word over the gate's qubits (`ZI`, `XZ`), the instruction is the index of the op in sdim's circuit, and the step is 0. The flip of a noisy measurement is xtim's `M rec<k> flip`, with k the record, when the writer is given Stim text or the `StimInfo` of `from_stim` (`stim_info=`). `from_stim` writes a `Y_ERROR` as an X flip between `P_INV` and `P`, so its location reads `X` where xtim's reads `Y`. Readers skip comments, so the law does not change. `read_provenance(text)` parses the block into `{line id: [location], None: [location]}` with xtim's keys: `kind`, `instruction`, `qubits`, `pauli`, `record`, `source_line`, `step` and `p`. On xtim's own files it gives xtim's dicts (`test_read_provenance_is_xtims`). The tests compare sdim's provenance with xtim's on 9 circuits, location by location (`test_provenance_is_xtims`), and the none list with the header (`test_none_list_is_the_absorbed_header`).
+
+#### 23.5 Loading a file and sampling it
+
+`read_xdem(text)` reads an xdem file or a plain Stim DEM, given as text or as a `stim.DetectorErrorModel`, and refuses sdim's own model text with the name of `MagicDetectorErrorModel.from_text`. It follows xtim's reader (`Reader` in `cpp/src/xdem_file.cpp`) rule for rule and refuses with xtim's texts. It refuses non-canonical spellings (fields out of order, unsorted or repeated axes and qubits, a tab, a double space or a trailing space in a line with fields, an integer with a leading zero), and it takes Stim's `detector`, `logical_observable`, `shift_detectors` and `repeat` lines after the header (`docs/xdem.md`, section 2). It makes xtim's two checks of the whole file. The first is $\operatorname{rank}[\mathrm{img} \mid \kappa] = \operatorname{rank}\kappa$: every relation among the gauge rows of the axes must cancel their readout images, which step 1 of the proof of Theorem 19.1 needs, and without which the law of (19.11) and (19.12) is not the law of the file's operators. The second is that every field `x` is an operator: some $\chi$ solves $(\kappa \mid \varsigma)\cdot\chi = \tau$, so $\tau$ is even on every relation among the rows $(\kappa_a \mid \varsigma_a)$. Both name the axes of the relation they find. The tests hold xtim's verdict on 41 texts, 36 refusals and 5 files with the lines of section 2 (`test_reader_is_xtims`). A file that xtim wrote is written back byte for byte by `to_text`. Any other file is written back in xtim's spelling. `XdemModel.from_file(path, sampler_only=False)` reads a file from disk, as xtim's `XdemSampler.from_file` does. With `sampler_only=True` the loader reads an `xdem 1` file in one pass, line by line. It keeps the probabilities and targets of the lines as flat arrays, and objects only for the lines with a field `x`, `rot` or `late`. Nothing is dropped, unlike xtim's `sampler_only`, which drops its scorer's tables. Every method gives the bytes of the full load, and `lines` is a read-only sequence whose items equal those of the full load. A plain Stim DEM is read in full, and `sampler_only` is then False, as in xtim.
+
+The sampler draws the fired lines of all $N$ shots at once, as follows.
+
+1. Each line $i$ gets a count $k_i \sim \mathrm{Binomial}(N, p_i)$.
+2. Each line draws $k_i$ shots uniformly with repeats, all lines in one call.
+3. A line whose draw repeats a shot draws its $k_i$ shots again, without repeats.
+
+A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their targets. Every other shot draws from the law of its fired lines (Theorem 19.1). The sampler groups these shots by their set of fired lines and computes each law once. It keeps the coin space (19.11) and the vector $y$ of (19.12) for each set of odd axes, since both depend on that set only.
+
+**Proposition 23.3.** The lines fire independently, each in each shot with its own probability.
+
+*Proof.* Fix a line with count $k$ and a $k$-subset $A$ of the shots. Given that the draw of step 2 has no repeat, it is uniform over the ordered $k$-tuples of distinct shots, so its set is $A$ with probability $1/\binom{N}{k}$. Given a repeat, step 3 gives $A$ with the same probability. So the set of the line's shots is a uniform $k$-subset, and with $k \sim \mathrm{Binomial}(N, p)$ this is $N$ independent trials of probability $p$. Each line's count, draws and redraw use only its own random values, so the lines are independent. $\square$
+
+We timed both loaders and samplers against xtim 4.4.0 on one core of an otherwise idle 4-core test machine. The file `surf` is Stim's DEM of a rotated surface code memory at distance 11 with 100 rounds and $p = 10^{-3}$ under an `xdem 1` header, 260,772 lines and 12,000 detectors, none of them rotating. The file `cultivation_d5` is xtim's example, with 3,243 lines, 72 axes and 2,736 lines with a field `x`, `rot` or `late`. Memory is the peak resident size after the load, with 29 MB for Python with numpy and 34 MB for Python with xtim.
+
+| File | | sdim | xtim |
+|---|---|---|---|
+| `surf` | load, full | 1.8 s, 244 MB | 0.07 s, 95 MB |
+| `surf` | load, `sampler_only` | 1.1 s, 42 MB | 0.07 s, 61 MB |
+| `surf` | 10,000 shots | 0.4 s | 0.03 s |
+| `cultivation_d5` | load | 0.07 s | below 0.01 s |
+| `cultivation_d5` | 100,000 shots | 1.8 to 2.0 s | 0.02 s |
+| `cultivation_d5` | `law` of 5 random lines | 137 µs | 13 µs |
+
+sdim's reader and sampler run in Python. The reader is 15 to 25 times slower than xtim's. The sampler is about 13 times slower than xtim on plain lines and about 90 times slower on rotating ones, where it spends its time in the laws of the distinct sets of fired lines. One law is 10 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
+
 ### 25. Sampling until accept, and the segment port
 
 A protocol that prepares a magic state is run again and again until one run passes all its checks. xtim samples this with `xtim.attempts.sample_until_accept`, and serves one downstream consumer through `xtim.port`, which computes only the outputs that the consumer declares. This section gives the qudit definitions behind `sdim.attempts` and `sdim.port`, the proof that a run passes with positive probability, and the statistics of the sampler. It holds at every prime $q$. At $q = 2$ it is the rule of xtim.

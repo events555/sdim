@@ -5601,3 +5601,17 @@ from ._magic_sample import MagicCoins  # noqa: E402
 from ._magic_operator import MagicOperatorModel, operator_model  # noqa: E402
 from ._magic_loop import (CliffordCorrection, CliffordCorrector, InfidelityResult, MagicLoop,  # noqa: E402
                           MagicStatus, compile_loop, score_plain)
+
+# ------------------------------------------------------------------------------ line forms for decoders
+# The pattern lines, the erasure lines, the Stim DEM text and the reject list of section 21 of
+# `MAGIC.md` live in their own modules and are exported here.
+from ._magic_lines import (CliffordRecord, LineForm, detector_error_model, detector_error_model_text,  # noqa: E402
+                           erasure_lines, pattern_lines)
+from ._magic_reject import (DemWithReject, PostselectFault, absorbed_faults, canonical_report,  # noqa: E402
+                            detector_error_model_with_reject)
+from ._magic_xdem import XdemLaw, XdemModel, read_provenance, read_xdem, xdem_from_circuit  # noqa: E402
+
+__all__ += ["CliffordRecord", "DemWithReject", "LineForm", "PostselectFault", "absorbed_faults", "canonical_report",
+            "detector_error_model", "detector_error_model_text", "detector_error_model_with_reject",
+            "erasure_lines", "pattern_lines", "XdemLaw", "XdemModel", "read_provenance", "read_xdem",
+            "xdem_from_circuit"]
