@@ -35,17 +35,16 @@ xtim accepts such a detector when it is not checked. sdim refuses the circuit.
 `compile_attempts` proves P(accept) > 0 from the exact law, or refuses with `AttemptRefusal`
 `ATTEMPT_ACCEPT_NOT_PROVABLE`. The proof is section 25 of `sdim/tableau/MAGIC.md`. A fault of a
 mechanism is harmless when its shift f is zero on every checked detector and its shift tau is zero
-on every axis with a non-empty row img (every axis, for a model without T gates). If every mechanism
-gives a harmless fault, the totals (F, T) of the shot have T = 0 on every axis that the law reads,
-so the shot is the plain shift F (section 6.3 of the note), and F is zero on every checked
-detector. The mechanisms fire independently, so
+on every axis whose row img has an entry on a checked detector. If every mechanism gives a harmless
+fault, every axis with a total T_g != 0 has a row img that is zero on the checked detectors, so by
+(6.1) and (6.2) of the note the checked detectors read F, which is zero there. The mechanisms fire independently, so
 
     P(accept) >= prod_m h_m,
 
 with h_m the probability that mechanism m gives a harmless fault:
 
 - a subgroup mechanism with probability p and r generators: h = 1 - p + p q**-k, where k is the
-  rank of its generators restricted to the checked detectors and the live axes. The harmless
+  rank of its generators restricted to the checked detectors and the axes that see them. The harmless
   coefficients are the kernel of that map, a subgroup of q**(r - k) elements. So h > 0 for every
   p <= 1: a subgroup mechanism adds the zero vector with probability at least q**-r.
 - a table mechanism with total probability p: h = 1 - p plus the probabilities of its harmless
@@ -96,7 +95,7 @@ values agree with xtim's in law, not row for row.
 ## Cost
 
 Compiling costs the model and, per mechanism with r rows, an elimination of r vectors on the
-checked detectors and live axes they touch, plus for a T gate model the prefix sums of each row
+checked detectors and the axes that see them, plus for a T gate model the prefix sums of each row
 tau along its chains. A call costs the shots it draws, about rows / P(accept), each at the cost of
 the sampler, plus a scan of the checked detectors of each shot in stage order that stops at the
 first non-zero one. Nothing depends on q: values are residues below q < 2**31, and the bound
@@ -380,7 +379,14 @@ def _prove(model, backend: str, checked: np.ndarray) -> tuple:
                 _refuse_mechanism(model, m, mech.source)
         return tuple(hs)
     an = model._axes
-    live = np.diff(np.asarray(an.img_ptr)) > 0
+    # The axes whose row img has an entry on a checked detector: only they move a checked detector.
+    img_ptr, img_tgt = np.asarray(an.img_ptr), np.asarray(an.img_target)
+    n_axes = len(img_ptr) - 1
+    seen = np.zeros(n_axes, dtype=np.int64)
+    if len(img_tgt):
+        hits = np.isin(img_tgt, np.flatnonzero(checked)).astype(np.int64)
+        np.add.at(seen, np.repeat(np.arange(n_axes), np.diff(img_ptr)), hits)
+    live = seen > 0
     for m in range(model.num_mechanisms):
         rows = []
         for r in model.rows(m):
@@ -398,7 +404,7 @@ def _refuse_mechanism(model, m: int, source: str):
     named = f" ({source})" if source else ""
     raise AttemptRefusal("ATTEMPT_ACCEPT_NOT_PROVABLE",
                          f"mechanism {m}{named} fires with probability 1 and every one of its faults changes a "
-                         "checked detector or rotates a live axis, so P(accept) > 0 cannot be proven from the "
+                         "checked detector or rotates an axis that sees one, so P(accept) > 0 cannot be proven from the "
                          "harmless faults; give its detectors stage -1 or lower its probability", mechanism=m)
 
 

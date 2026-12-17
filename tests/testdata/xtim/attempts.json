@@ -1,0 +1,116 @@
+{
+ "source": "make_attempts.py",
+ "cases": [
+  {
+   "example": "magic_state_verification_clifford",
+   "p": 0.02,
+   "rows": 40000,
+   "seed": 1,
+   "stages": [
+    0,
+    1,
+    2
+   ],
+   "xtim": {
+    "rows": 40000,
+    "attempts_sum": 50904.0,
+    "attempts_sq": 78726.0,
+    "aborts_sum": [
+     3817.0,
+     3708.0,
+     3379.0
+    ],
+    "aborts_sq": [
+     4555.0,
+     4438.0,
+     3965.0
+    ],
+    "drawn": 50946,
+    "xtim": "4.4.0",
+    "engine": "xtim-engine-19"
+   }
+  },
+  {
+   "example": "encoded_magic_state_clifford",
+   "p": 0.01,
+   "rows": 40000,
+   "seed": 2,
+   "stages": [
+    0,
+    1,
+    1,
+    0,
+    1,
+    1
+   ],
+   "xtim": {
+    "rows": 40000,
+    "attempts_sum": 56745.0,
+    "attempts_sq": 104321.0,
+    "aborts_sum": [
+     9613.0,
+     7132.0
+    ],
+    "aborts_sq": [
+     14283.0,
+     9710.0
+    ],
+    "drawn": 56797,
+    "xtim": "4.4.0",
+    "engine": "xtim-engine-19"
+   }
+  },
+  {
+   "example": "surface_memory_t_layer_clifford",
+   "p": 0.002,
+   "rows": 40000,
+   "seed": 3,
+   "stages": [
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3
+   ],
+   "xtim": {
+    "rows": 40000,
+    "attempts_sum": 51321.0,
+    "attempts_sq": 80443.0,
+    "aborts_sum": [
+     1010.0,
+     6322.0,
+     3171.0,
+     818.0
+    ],
+    "aborts_sq": [
+     1062.0,
+     8458.0,
+     3689.0,
+     854.0
+    ],
+    "drawn": 51367,
+    "xtim": "4.4.0",
+    "engine": "xtim-engine-19"
+   }
+  }
+ ]
+}
