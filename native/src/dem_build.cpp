@@ -589,7 +589,8 @@ PyObject* key(int k) {
 // _noise_rows reads a table of class keys (sdim.dem._class_rows).  It returns None for a table of
 // Pauli keys, and raises where _noise_rows raises; either way the result is None, so _noise_rows
 // takes its own path and raises the same error.  An N2 gate of class keys on one qudit twice also
-// gives None.  The last column holds each row's gate.
+// gives None.  The last column holds each row's gate, or None when `ints` is given (which holds the
+// gates then).
 template <class Gate>
 nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4,
                    NoiseRowInts* ints = nullptr, PyObject* class_rows = nullptr) {
@@ -635,6 +636,29 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
     }
     // Sets column c of row n_rows to `value` (a new reference).
     auto put = [&](int c, PyObject* value) { cols[c].v.push_back(value); };
+    // A new reference to the int v: one object per qudit index of the circuit, shared by the rows.
+    std::vector<nb::object> qudit_ints(static_cast<size_t>(std::min<int64_t>(std::max<int64_t>(n_qudits, 0), 1 << 20)));
+    auto int_of = [&](int64_t v) -> PyObject* {
+        if (v >= 0 && static_cast<uint64_t>(v) < qudit_ints.size()) {
+            nb::object& o = qudit_ints[static_cast<size_t>(v)];
+            if (!o.is_valid()) {
+                o = nb::steal(PyLong_FromLongLong(v));
+                if (!o.is_valid()) throw nb::python_error();
+            }
+            return o.inc_ref().ptr();
+        }
+        PyObject* made = PyLong_FromLongLong(v);
+        if (made == nullptr) throw nb::python_error();
+        return made;
+    };
+    // The gate of each row, as an int: dem_compile_store (ints given) reads ints->gate and returns no
+    // such column, so it gets None there.
+    auto gate_int = [&](Py_ssize_t i) -> PyObject* {
+        if (ints != nullptr) return Py_NewRef(Py_None);
+        PyObject* made = PyLong_FromSsize_t(i);
+        if (made == nullptr) throw nb::python_error();
+        return made;
+    };
     for (Py_ssize_t i = 0; i < n; ++i) {
         PyObject *params = nullptr, *ir_index = nullptr;
         int64_t g = 0, q0 = 0, q1 = -1;
@@ -700,11 +724,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
                     ints->q1.push_back(q1);
                     ints->gate.push_back(static_cast<int64_t>(i));
                 }
-                PyObject* made[3] = {PyLong_FromLongLong(q0), PyLong_FromLongLong(q1), PyLong_FromSsize_t(i)};
-                if (made[0] == nullptr || made[1] == nullptr || made[2] == nullptr) {
-                    for (int m = 0; m < 3; ++m) Py_XDECREF(made[m]);
-                    throw nb::python_error();
-                }
+                PyObject* made[3] = {int_of(q0), int_of(q1), gate_int(i)};
                 PyObject* values[10] = {ir_obj.ptr(), parsed_gate_obj.ptr(), made[0], made[1], row.channel.ptr(),
                                         row.code.ptr(), row.pi.ptr(), row.pi.ptr(), Py_None, made[2]};
                 for (int c = 0; c < 10; ++c) {
@@ -781,11 +801,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             ints->q1.push_back(q1);
             ints->gate.push_back(static_cast<int64_t>(i));
         }
-        PyObject* made[3] = {PyLong_FromLongLong(q0), PyLong_FromLongLong(q1), PyLong_FromSsize_t(i)};
-        if (made[0] == nullptr || made[1] == nullptr || made[2] == nullptr) {
-            for (int m = 0; m < 3; ++m) Py_XDECREF(made[m]);
-            throw nb::python_error();
-        }
+        PyObject* made[3] = {int_of(q0), int_of(q1), gate_int(i)};
         PyObject* values[10] = {ir_obj.release().ptr(), parsed_gate_obj.ptr(), made[0], made[1], parsed_channel.ptr(),
                                 parsed_code.ptr(), parsed_prob.ptr(), parsed_pi.ptr(), Py_None, made[2]};
         for (int c = 0; c < 10; ++c) {
