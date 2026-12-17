@@ -1186,7 +1186,8 @@ print(vm_kib() - before)
 def test_native_flat_generators_frees_its_arrays_when_an_allocation_fails():
     """A MemoryError from the third of the four arrays frees the two made before it (it leaked them)."""
     _require_native()
-    out = subprocess.run([sys.executable, "-c", _FLAT_GENERATORS_ALLOCATION_SCRIPT], capture_output=True, text=True,
+    # -P: the installed sdim, as in this process, not a checkout on the working directory.
+    out = subprocess.run([sys.executable, "-P", "-c", _FLAT_GENERATORS_ALLOCATION_SCRIPT], capture_output=True, text=True,
                          timeout=120)
     assert out.returncode == 0, out.stderr
     # 30 leaks of the 8 MB array would be 240 MB; without them the heap may keep one array's worth.

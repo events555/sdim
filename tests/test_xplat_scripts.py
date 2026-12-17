@@ -245,6 +245,8 @@ def test_pytest_status_counts_every_run(tmp_path):
     assert status(ok * 2 + "F.\n1 failed, 1 passed in 0.10s\n" + ok * 2, 5) == "1"
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux") or shutil.which("timeout") is None,
+                    reason="qworker.sh runs on the Linux nodes of the aarch64 emulation and calls GNU timeout")
 def test_aarch64_race_rerun_reads_only_its_own_runs(tmp_path):
     """qworker.sh's race job runs pytest five times into one log: a rerun must not count the old runs."""
     d = _runner_dir(tmp_path, "qworker.sh")
