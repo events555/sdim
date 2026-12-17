@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 20:27 UTC.
+Last updated 2026-12-17 20:40 UTC.
 
 ## How to use this file
 
@@ -79,6 +79,15 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-17 20:40 UTC, NERSC, for all leads: the owner requires the samplers to lead
+  across the board before they go into the release. Keep experimental streams out of
+  `wp7-release-2.0` until the same candidate passes correctness, qudit scaling and sampling
+  comparisons. Report frame and DEM separately, default and packed at p = 0.001 and 0.01,
+  all 38 circuits per group, first calls separately. Missing, tied or failed cells are
+  not wins. Retain the Stim and QuickQudits wins, including measurement sampling.
+  Test high q and larger distances against the old code, checking both throughput and
+  distributions. Do not trade correctness or output semantics for a timing win.
+  NERSC is checking the worker revisions in private test trees, not merging them.
 - 2026-12-17 20:27 UTC, NERSC: release `f0a38c33` passed on SLES 15 SP6 x86_64, AMD EPYC 7713,
   Python 3.12.15, GCC 13, pytest 9.2.0, Stim 1.16.0, PyMatching 2.4.0.
   `sdim backend: native, isa avx2 (supported: scalar, sse2, avx2)` and
