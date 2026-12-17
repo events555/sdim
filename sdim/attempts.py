@@ -201,8 +201,8 @@ class AttemptProgram:
         stage_of_detector (np.ndarray): int64[num_detectors], read-only. The stage of each detector,
             -1 for a detector that is not checked.
         num_stages (int): The number of stages, the width of `aborts`.
-        accept_lower_bound (float): prod_m h_m of the proof, rounded to a float. It can underflow
-            to 0.0 although the exact bound is positive.
+        accept_lower_bound (float): prod_m h_m of the proof, rounded down to a float, so it is never
+            above the exact bound. It can underflow to 0.0 although the exact bound is positive.
         log10_accept_lower_bound (float): Its base-10 logarithm, which does not underflow.
         harmless (tuple): h_m of every mechanism, as exact fractions.
     """
@@ -357,11 +357,14 @@ def _harmless(p: float, rows: list, table, d: int) -> Fraction:
     if table is None:
         k = _rank(rows, d)
         return 1 - p + p / Fraction(d) ** k
-    total = Fraction(float(table.probability))
+    # The exact sum of the rows, not the float total: the float total can round below the sum, and
+    # the ratio good / total would then exceed 1.
+    total = Fraction(0)
     good = Fraction(0)
     for coefs, pk in zip(table.coefficients.tolist(), table.probabilities.tolist()):
         if pk <= 0:
             continue
+        total += Fraction(float(pk))
         acc = {}
         for c, row in zip(coefs, rows):
             if c % d:
@@ -370,7 +373,7 @@ def _harmless(p: float, rows: list, table, d: int) -> Fraction:
         if not any(acc.values()):
             good += Fraction(float(pk))
     # The sampler fires the mechanism with probability p and then draws row k with probability p_k / total.
-    return 1 - p + (p * good / total if total else 0)
+    return min(Fraction(1), 1 - p + (p * good / total if total else 0))
 
 
 def _source(model, m: int) -> str:
@@ -420,6 +423,12 @@ def _refuse_mechanism(model, m: int, source: str):
                          f"mechanism {m}{named} fires with probability 1 and every one of its faults changes a "
                          "checked detector or rotates an axis that sees one, so P(accept) > 0 cannot be proven from the "
                          "harmless faults; give its detectors stage -1 or lower its probability", mechanism=m)
+
+
+def _float_down(x: Fraction) -> float:
+    """The largest float that is at most x, so that a rounded lower bound stays a lower bound."""
+    f = float(x)
+    return math.nextafter(f, -math.inf) if Fraction(f) > x else f
 
 
 def _log10(x: Fraction) -> float:
@@ -497,7 +506,7 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
     from .dem import _sample_dtype
     for name, value in (("model", mdl), ("backend", backend), ("dimension", d), ("num_detectors", n_det),
                         ("stage_of_detector", stage), ("num_stages", n_st), ("harmless", hs),
-                        ("accept_lower_bound", float(bound)), ("log10_accept_lower_bound", _log10(bound)),
+                        ("accept_lower_bound", _float_down(bound)), ("log10_accept_lower_bound", _log10(bound)),
                         ("_order", order), ("_order_stage", stage[order].astype(np.uint8)),
                         ("_dtype", _sample_dtype("auto", d))):
         object.__setattr__(prog, name, value)

@@ -182,10 +182,10 @@ def _h_of(p, table, r, d, harmful) -> Fraction:
     if table is None:
         good = sum(1 for c in product(range(d), repeat=r) if not harmful(c))
         return 1 - p + p * Fraction(good, d ** r)
-    total = Fraction(float(table.probability))
-    good = sum((Fraction(float(pk)) for coefs, pk in zip(table.coefficients.tolist(), table.probabilities.tolist())
-                if pk > 0 and not harmful(coefs)), Fraction(0))
-    return 1 - p + p * good / total
+    rows = list(zip(table.coefficients.tolist(), table.probabilities.tolist()))
+    total = sum((Fraction(float(pk)) for _, pk in rows if pk > 0), Fraction(0))
+    good = sum((Fraction(float(pk)) for coefs, pk in rows if pk > 0 and not harmful(coefs)), Fraction(0))
+    return min(Fraction(1), 1 - p + p * good / total)
 
 
 @pytest.mark.parametrize("d", [2, 3, 5, 7])
