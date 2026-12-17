@@ -1,0 +1,1019 @@
+"""
+The walk of the DEM sampler: `DetectorErrorModel.sample`, `DetectorErrorModel.compile_sampler`
+(with or without `fast`) and `Program.sample_detectors(method="dem")` all draw their rows here.
+
+The law.  A subgroup mechanism of probability p and r generators fires with probability
+min(p, 1) and adds sum_g a_g * generator_g for a vector (a_g) uniform on Z_q**r, zero included.
+The walk draws the firings that change something: with probability p' = min(p, 1) * k(q, r), where
+k(q, r) = 1 - q**-r rounded correctly, a firing whose vector is uniform among the q**r - 1 that are
+not all 0.  Every non-zero vector then has probability p' / (q**r - 1) = min(p, 1) / q**r, as in
+the law.  The firings with the zero vector change no row.  They matter only to the fired lists of
+`CompiledDemSampler.sample(..., return_fired=True)`, which list every firing: those calls draw them
+afterwards, from a stream of their own (below), so the rows are the same with and without the lists.
+A table mechanism fires with min(p, 1) (p is its table's total) and adds one row of its table, drawn
+from the table's alias table.
+
+Chains.  The mechanisms that can fire (an entry, p > 0) are split into chains.  A chain holds
+mechanisms of one kind, one number of generators r and, in an exact chain, one probability p'; a
+binned chain holds those whose p' share a binary exponent and the top 3 bits of the mantissa, so
+they are within 9/8 of the chain's largest, pmax.  A model with at most 32 distinct (kind, r, p)
+gets exact chains only.  Otherwise a group of n mechanisms of one (kind, r, p) gets an exact chain
+when n * p' >= 1/64 (four candidates per block, or more) and goes to a binned chain otherwise.
+Exact chains come first, ordered by (kind, r, the bits of min(p, 1)), then binned chains, by (kind,
+r, the class of p'); the mechanisms of a chain are in index order.  The kinds:
+
+=========  =================================================================================
+LINE       q = 2, r = 1: the vector is 1.
+BITS       q = 2, 2 <= r <= 11: the vector from the 11 low bits of the skip's draw (below).
+WIDE       q = 2, r >= 12: r random bits from the aux stream, drawn again while all 0.
+TABLE      a table mechanism, any q: a row of the table from the aux stream.
+ONE        q != 2, r = 1: a in [1, q) from the aux stream.
+MANY       q != 2, r >= 2: each a_g in [0, q) from the aux stream, drawn again while all 0.
+=========  =================================================================================
+
+Streams.  Shots come in blocks of 256, and block c starts from the xoshiro256** state (s0, s1, s2,
+s3) of block c of the seed's stream (`sdim.dem._BlockStream`).  The block draws from three
+xoshiro256** generators made from that state: generator i (1 to 10) starts from the words
+mix(s_j + i * G), mix being splitmix64's output function and G = 0x9E3779B97F4A7C15.  Generators
+1 to 8 are the lanes of the skip stream: its draw n is output n // 8 of lane n % 8 + 1.  Generator
+9 is the aux stream, which a candidate reads when it needs more numbers.  Generator 10 is the
+zero stream of the fired lists.  The skip stream thus depends on the skips alone, not on what a
+candidate draws, and its numbers can be made eight at a time.
+
+The walk.  The chains are walked in order.  A chain of n mechanisms has the positions 256 j + s
+of its j-th mechanism and shot s, and from position x (-1 at first) the next candidate is
+x + 1 + floor(ln(u) / ln(1 - p')), the number of positions skipped being geometric, with u from
+the next draw d of the skip stream: u = (2 (d >> 11) + 1) * 2**-54, uniform on (0, 1).  The skip
+is that of `sdim._geometric._skip`: the floor of ln(u) / lk with lk = ln(1 - p') and ln(u) both
+rounded correctly, the same on every platform.  A candidate past the chain's last position ends
+the chain (its draw is used up), and the next chain takes the next draw.  In a binned chain a
+candidate of a mechanism with p' < pmax is kept when the top 53 bits of an aux draw are below
+T = floor(p' * 2**53 / pmax); a mechanism with p' = pmax draws nothing.  Then the candidate draws
+its vector:
+
+* BITS: with L the 11 low bits of d, which the skip does not read, and m = L * (2**r - 1), the
+  vector is (m >> 11) + 1 when m mod 2048 >= 2048 mod (2**r - 1) (Lemire's method).  Otherwise
+  aux draws a, m = (a >> 32) * (2**r - 1), until m mod 2**32 >= 2**32 mod (2**r - 1), and the
+  vector is (m >> 32) + 1.  Generator g takes bit g of the vector.
+* WIDE: ceil(r / 64) aux draws, generator g taking bit g % 64 of draw g // 64 (the bits of the
+  last draw from r % 64 on cleared when r % 64 != 0), all drawn again while every bit is 0.
+* ONE and MANY: each coefficient by Lemire's method on the top 32 bits of aux draws, for the
+  bound q - 1 (then plus 1) or q; MANY draws all r again while they are all 0.
+* TABLE: a slot uniform among the n rows by Lemire's method on the top 32 bits of aux draws (none
+  when n = 1), then an aux draw a, and the slot's row, or its alias when a >= the slot's keep
+  value (`PauliTable.alias_table`).
+
+The zero firings (fired lists only).  A position of a subgroup mechanism that holds no non-zero
+firing holds a zero firing with probability z = min(p, 1) * q**-r / (1 - p') (q**-r rounded
+correctly, at most 1), which makes the three outcomes min(p, 1) * q**-r, p' and 1 - min(p, 1).
+After the block's walk, each subgroup chain is walked again on the zero stream with zmax, the
+largest z of the chain, and in a binned chain the threshold floor(z * 2**53 / zmax) on a draw of
+the zero stream; a candidate where the walk put a firing is dropped, any other is a zero firing.
+
+Cost.  A block costs one draw per chain past its last candidate, plus per candidate its skip and
+entries (and its aux draws), plus its 256 rows once, to clear and write them.
+"""
+
+from __future__ import annotations
+
+import functools
+import math
+import sys
+from fractions import Fraction
+
+import numpy as np
+
+from ._geometric import _MARGIN, _ln_fast, _skip, _skip_exact
+from ._lazy_jit import _kernel
+from .dem_fast import _copy_residues, _copy_rows, _spread_bits
+
+# The kinds of a chain.
+LINE = 0
+BITS = 1
+WIDE = 2
+TABLE = 3
+ONE = 4
+MANY = 5
+
+# The shots of a block.
+BLOCK = 256
+# A thinning threshold that keeps every candidate (and draws nothing).
+FULL = 1 << 53
+# A model with at most this many distinct (kind, r, p) gets exact chains only.
+EXACT_GROUPS = 32
+# Otherwise a group gets an exact chain when n * p' is at least this.
+EXACT_MIN_RATE = 1.0 / 64.0
+# The free low bits of a skip draw, and the largest r of a BITS chain.
+FREE_BITS = 11
+MAX_BITS_RANK = 11
+# splitmix64's increment, the generators' offsets.
+GOLDEN = 0x9E3779B97F4A7C15
+AUX = 9
+ZERO = 10
+
+
+@functools.lru_cache(maxsize=4096)
+def keep_factor(q: int, r: int) -> float:
+    """1 - q**-r, rounded correctly (0.0 for q = 1)."""
+    if r * (q.bit_length() - 1) > 1100:
+        return 1.0
+    return float(1 - Fraction(1, q ** r))
+
+
+@functools.lru_cache(maxsize=4096)
+def zero_factor(q: int, r: int) -> float:
+    """q**-r, rounded correctly."""
+    if r * (q.bit_length() - 1) > 1100:
+        return 0.0
+    return float(Fraction(1, q ** r))
+
+
+def kind_of(q: int, rank: int, table: bool) -> int:
+    if table:
+        return TABLE
+    if q == 2:
+        return LINE if rank == 1 else BITS if rank <= MAX_BITS_RANK else WIDE
+    return ONE if rank == 1 else MANY
+
+
+def threshold(p: float, pmax: float) -> int:
+    """floor(p * 2**53 / pmax) for 0 <= p <= pmax, FULL when p = pmax or pmax = 0."""
+    if pmax <= 0.0 or p >= pmax:
+        return FULL
+    return int(Fraction(p) * FULL // Fraction(pmax))
+
+
+class ChainPlan:
+    """
+    The chains of a model (see the module docstring), from the arrays of `sdim.dem._sampler_arrays`.
+
+    Attributes (one entry per chain): ch_first, ch_n (its records), ch_kind, ch_rank, ch_p (p', or
+    pmax of a binned chain), ch_lk (ln(1 - ch_p), rounded correctly), ch_binned.  Per record, in
+    chain order: rec_off (the block of `pack`), rec_mech (the mechanism), rec_thr (the threshold,
+    FULL for none), and for the zero firings (made by `zero_arrays`) rec_z.
+    """
+
+    def __init__(self, q: int, order, info, always_off, pack, tab_info, log_keep):
+        q = int(q)
+        self.q = q
+        n_live = len(info)
+        mech = np.ascontiguousarray(order, dtype=np.int64)
+        off = np.concatenate((info[:, 0], always_off)).astype(np.int64) if len(order) else np.zeros(0, np.int64)
+        p_eff = np.concatenate((info[:, 1].view(np.float64), np.ones(len(always_off)))) if len(order) else np.zeros(0)
+        head = pack[off].astype(np.int64) if len(off) else np.zeros(0, np.int64)
+        table = np.where(head < 0, -head - 1, -1)
+        rank = np.where(head < 0, tab_info[np.maximum(table, 0), 3] if len(tab_info) else 0, head)
+        n_rec = len(off)
+        kind = np.empty(n_rec, dtype=np.int64)
+        prime = np.empty(n_rec, dtype=np.float64)
+        factors = {}
+        for i in range(n_rec):
+            is_table = table[i] >= 0
+            r = int(rank[i])
+            kind[i] = kind_of(q, r, is_table)
+            if is_table:
+                prime[i] = p_eff[i]
+            else:
+                f = factors.get(r)
+                if f is None:
+                    f = factors[r] = keep_factor(q, r)
+                prime[i] = p_eff[i] * f
+        rank_key = np.where(kind == TABLE, 0, rank)
+        pbits = p_eff.view(np.int64)
+        # Groups of one (kind, r, p), in key order.
+        order_g = np.lexsort((pbits, rank_key, kind)) if n_rec else np.zeros(0, np.int64)
+        gk = np.stack((kind[order_g], rank_key[order_g], pbits[order_g])) if n_rec else np.zeros((3, 0), np.int64)
+        new = np.ones(n_rec, dtype=bool)
+        if n_rec > 1:
+            new[1:] = np.any(gk[:, 1:] != gk[:, :-1], axis=0)
+        starts = np.flatnonzero(new)
+        counts = np.diff(np.append(starts, n_rec))
+        exact_rec = np.ones(n_rec, dtype=bool)
+        if len(starts) > EXACT_GROUPS:
+            rate = counts.astype(np.float64) * prime[order_g[starts]]
+            exact_group = rate >= EXACT_MIN_RATE
+            exact_rec[order_g] = np.repeat(exact_group, counts)
+        # Chain keys: (0, kind, r, bits of p) for exact chains, (1, kind, r, class of p') for binned ones.
+        cls = prime.view(np.int64) >> 49
+        key3 = np.where(exact_rec, pbits, cls)
+        flag = (~exact_rec).astype(np.int64)
+        by = np.lexsort((mech, key3, rank_key, kind, flag)) if n_rec else np.zeros(0, np.int64)
+        keys = np.stack((flag[by], kind[by], rank_key[by], key3[by])) if n_rec else np.zeros((4, 0), np.int64)
+        new = np.ones(n_rec, dtype=bool)
+        if n_rec > 1:
+            new[1:] = np.any(keys[:, 1:] != keys[:, :-1], axis=0)
+        cstart = np.flatnonzero(new)
+        self.ch_first = cstart.astype(np.int64)
+        self.ch_n = np.diff(np.append(cstart, n_rec)).astype(np.int64)
+        self.ch_kind = kind[by][cstart].astype(np.int64)
+        self.ch_rank = rank_key[by][cstart].astype(np.int64)
+        self.ch_binned = flag[by][cstart].astype(np.int64)
+        prime_by = prime[by]
+        pmax = np.maximum.reduceat(prime_by, cstart) if n_rec else np.zeros(0)
+        self.ch_p = np.ascontiguousarray(pmax, dtype=np.float64)
+        self.ch_lk = np.array([log_keep(p) if 0.0 < p < 1.0 else (-math.inf if p >= 1.0 else 0.0)
+                               for p in pmax.tolist()], dtype=np.float64)
+        self.rec_off = np.ascontiguousarray(off[by])
+        self.rec_mech = np.ascontiguousarray(mech[by])
+        thr = np.full(n_rec, FULL, dtype=np.int64)
+        for c in np.flatnonzero(self.ch_binned).tolist():
+            lo, hi = int(cstart[c]), int(cstart[c]) + int(self.ch_n[c])
+            pm = float(pmax[c])
+            for i in range(lo, hi):
+                thr[i] = threshold(float(prime_by[i]), pm)
+        self.rec_thr = thr
+        self._p_eff = p_eff[by]
+        self._prime = prime_by
+        self._zero = None
+
+    def zero_arrays(self, log_keep):
+        """(ch_z, ch_lz, rec_zthr): zmax and ln(1 - zmax) per chain (0 for a table chain), and the thresholds."""
+        if self._zero is None:
+            q = self.q
+            n_rec = len(self.rec_off)
+            z = np.zeros(n_rec)
+            for c in range(len(self.ch_first)):
+                if self.ch_kind[c] == TABLE:
+                    continue
+                lo, hi = int(self.ch_first[c]), int(self.ch_first[c] + self.ch_n[c])
+                zq = zero_factor(q, int(self.ch_rank[c]))
+                for i in range(lo, hi):
+                    pp = float(self._prime[i])
+                    if pp >= 1.0 or zq == 0.0:
+                        continue
+                    z[i] = min(1.0, (float(self._p_eff[i]) * zq) / (1.0 - pp))
+            zmax = np.zeros(len(self.ch_first))
+            zthr = np.full(n_rec, FULL, dtype=np.int64)
+            for c in range(len(self.ch_first)):
+                lo, hi = int(self.ch_first[c]), int(self.ch_first[c] + self.ch_n[c])
+                if hi > lo:
+                    zmax[c] = float(z[lo:hi].max())
+                    for i in range(lo, hi):
+                        zthr[i] = threshold(float(z[i]), float(zmax[c]))
+            lz = np.array([log_keep(p) if 0.0 < p < 1.0 else (-math.inf if p >= 1.0 else 0.0)
+                           for p in zmax.tolist()], dtype=np.float64)
+            self._zero = (zmax, lz, zthr)
+        return self._zero
+
+
+# ---------------------------------------------------------------------------
+# The kernels.  Every number below is a uint64 or a float64 computed by IEEE operations in a fixed
+# order, so the kernels give the same rows with and without the JIT and on every platform, and the
+# C++ walk (sdim._native's chain_walk) gives them too.
+
+_U1 = np.uint64(1)
+_U11 = np.uint64(11)
+_U32 = np.uint64(32)
+_U6 = np.uint64(6)
+_U8 = np.uint64(8)
+_U63 = np.uint64(63)
+_U255 = np.uint64(255)
+_LOW11 = np.uint64(2047)
+_LOW32 = np.uint64(0xFFFFFFFF)
+_GOLD = np.uint64(GOLDEN)
+_MIX1 = np.uint64(0xBF58476D1CE4E5B9)
+_MIX2 = np.uint64(0x94D049BB133111EB)
+_FULL_U = np.uint64(FULL)
+_NEG_INF = -math.inf
+
+
+@_kernel(inline="always")
+def _mix(z):
+    """splitmix64's output function."""
+    z = (z ^ (z >> np.uint64(30))) * _MIX1
+    z = (z ^ (z >> np.uint64(27))) * _MIX2
+    return z ^ (z >> np.uint64(31))
+
+
+@_kernel(inline="always")
+def _seed(state, i, g):
+    """Generator i of a block whose state is `state`, into g (4 words)."""
+    k = np.uint64(i) * _GOLD
+    for j in range(4):
+        g[j] = _mix(state[j] + k)
+
+
+@_kernel(inline="always")
+def _step(g):
+    """One output of the xoshiro256** generator g (4 words), which moves on."""
+    s0 = g[0]
+    s1 = g[1]
+    s2 = g[2]
+    s3 = g[3]
+    m = s1 * np.uint64(5)
+    result = ((m << np.uint64(7)) | (m >> np.uint64(57))) * np.uint64(9)
+    t = s1 << np.uint64(17)
+    s2 ^= s0
+    s3 ^= s1
+    s1 ^= s2
+    s0 ^= s3
+    s2 ^= t
+    s3 = (s3 << np.uint64(45)) | (s3 >> np.uint64(19))
+    g[0] = s0
+    g[1] = s1
+    g[2] = s2
+    g[3] = s3
+    return result
+
+
+@_kernel(inline="always")
+def _start_block(state, lanes, aux):
+    """The skip lanes (4 x 8 words: word j of lane i in lanes[j, i]) and the aux generator of a block."""
+    for lane in range(8):
+        k = np.uint64(lane + 1) * _GOLD
+        for j in range(4):
+            lanes[j, lane] = _mix(state[j] + k)
+    _seed(state, AUX, aux)
+
+
+@_kernel(inline="always")
+def _refill(lanes, buf8):
+    """The next 8 draws of the skip stream, one per lane."""
+    for lane in range(8):
+        s0 = lanes[0, lane]
+        s1 = lanes[1, lane]
+        s2 = lanes[2, lane]
+        s3 = lanes[3, lane]
+        m = s1 * np.uint64(5)
+        buf8[lane] = ((m << np.uint64(7)) | (m >> np.uint64(57))) * np.uint64(9)
+        t = s1 << np.uint64(17)
+        s2 ^= s0
+        s3 ^= s1
+        s1 ^= s2
+        s0 ^= s3
+        s2 ^= t
+        lanes[0, lane] = s0
+        lanes[1, lane] = s1
+        lanes[2, lane] = s2
+        lanes[3, lane] = (s3 << np.uint64(45)) | (s3 >> np.uint64(19))
+
+
+@_kernel(inline="always")
+def _lemire32(g, n, t):
+    """A number uniform in [0, n) from the top 32 bits of draws of g, t being 2**32 mod n."""
+    while True:
+        m = (_step(g) >> _U32) * n
+        if (m & _LOW32) >= t:
+            return m >> _U32
+
+
+@_kernel(inline="always")
+def _bits_vector(d, rank, aux):
+    """The vector of a BITS candidate whose skip drew d (see the module docstring)."""
+    n = (_U1 << np.uint64(rank)) - _U1
+    m = (d & _LOW11) * n
+    if (m & _LOW11) >= (np.uint64(2048) % n):
+        return (m >> _U11) + _U1
+    return _lemire32(aux, n, np.uint64(1 << 32) % n) + _U1
+
+
+@_kernel(inline="always")
+def _wide_vector(rank, aux, sw):
+    """The vector of a WIDE candidate into the words sw."""
+    nw = (rank + 63) >> 6
+    tail = rank & 63
+    while True:
+        nonzero = False
+        for i in range(nw):
+            r = _step(aux)
+            if i == nw - 1 and tail != 0:
+                r &= (_U1 << np.uint64(tail)) - _U1
+            sw[i] = r
+            if r != np.uint64(0):
+                nonzero = True
+        if nonzero:
+            return
+
+
+@_kernel(inline="always")
+def _table_slot(tab_info, tab_keep, tab_alias, tb, aux):
+    """The row of table tb that a candidate draws."""
+    n_alt = tab_info[tb, 1]
+    if n_alt <= 1:
+        return np.int64(0)
+    slot = np.int64(_lemire32(aux, np.uint64(n_alt), np.uint64(tab_info[tb, 4])))
+    if _step(aux) >= tab_keep[tab_info[tb, 0] + slot]:
+        slot = tab_alias[tab_info[tb, 0] + slot]
+    return slot
+
+
+@_kernel(inline="always")
+def _next_skip(d, lk, inv, limit):
+    """
+    The skip of draw d for lk = ln(1 - p') and inv = 1 / lk: sdim._geometric._skip of
+    n = 2 (d >> 11) + 1, or any value >= limit when the skip is limit or more (0 when lk = -inf).
+    The floor of x = ln(u) * inv, when no integer is within delta of x, is the skip at every limit;
+    when x - delta >= limit, that floor is past the limit too.  So the order of the two tests of
+    `_skip` does not change what the walk does.
+    """
+    n = ((d >> _U11) << _U1) | _U1
+    x = _ln_fast(n) * inv
+    delta = (x - inv) * _MARGIN
+    f = np.floor(x)
+    if x - f > delta and (f + 1.0) - x > delta:
+        return f
+    if lk == _NEG_INF:
+        return 0.0
+    if x - delta >= limit:
+        return x
+    return _skip_exact(n, lk)
+
+
+@_kernel(inline="always")
+def _chain_lines(first, total, lk, inv, binned, rec_thr, ent_ptr, ent_code, rowbits, buf, lanes, buf8, idx, aux):
+    """The candidates of a LINE chain in a block of `_walk_bits`.  Returns the next draw's index in buf8."""
+    posf = -1.0
+    while True:
+        if idx == _U8:
+            _refill(lanes, buf8)
+            idx = np.uint64(0)
+        d = buf8[idx]
+        idx += _U1
+        posf += 1.0 + _next_skip(d, lk, inv, total - 1.0 - posf)
+        if posf >= total:
+            return idx
+        pos = np.uint64(posf)
+        j = first + (pos >> _U8)
+        if binned:
+            th = rec_thr[j]
+            if th != FULL:
+                if (_step(aux) >> _U11) >= np.uint64(th):
+                    continue
+        row = (pos & _U255) * rowbits
+        e = np.uint64(ent_ptr[j])
+        e1 = np.uint64(ent_ptr[j + _U1])
+        while e < e1:
+            x = row + (ent_code[e] >> _U6)
+            buf[x >> _U6] ^= _U1 << (x & _U63)
+            e += _U1
+
+
+@_kernel(inline="always")
+def _chain_bits(first, total, lk, inv, binned, rank, rec_thr, ent_ptr, ent_code, rowbits, buf, lanes, buf8,
+                idx, aux):
+    """The candidates of a BITS chain in a block of `_walk_bits`.  Returns the next draw's index in buf8."""
+    posf = -1.0
+    while True:
+        if idx == _U8:
+            _refill(lanes, buf8)
+            idx = np.uint64(0)
+        d = buf8[idx]
+        idx += _U1
+        posf += 1.0 + _next_skip(d, lk, inv, total - 1.0 - posf)
+        if posf >= total:
+            return idx
+        pos = np.uint64(posf)
+        j = first + (pos >> _U8)
+        if binned:
+            th = rec_thr[j]
+            if th != FULL:
+                if (_step(aux) >> _U11) >= np.uint64(th):
+                    continue
+        row = (pos & _U255) * rowbits
+        v = _bits_vector(d, rank, aux)
+        e = np.uint64(ent_ptr[j])
+        e1 = np.uint64(ent_ptr[j + _U1])
+        while e < e1:
+            code = ent_code[e]
+            x = row + (code >> _U6)
+            buf[x >> _U6] ^= ((v >> (code & _U63)) & _U1) << (x & _U63)
+            e += _U1
+
+
+@_kernel(inline="always")
+def _chain_general(first, total, lk, inv, binned, kind, rank, rec_thr, ent_ptr, ent_code, ent_gw, rec_table,
+                   tab_info, tab_keep, tab_alias, tab_coef, rowbits, buf, sw, lanes, buf8, idx, aux):
+    """The candidates of a WIDE or TABLE chain in a block of `_walk_bits`.  Returns the next draw's index."""
+    posf = -1.0
+    while True:
+        if idx == _U8:
+            _refill(lanes, buf8)
+            idx = np.uint64(0)
+        d = buf8[idx]
+        idx += _U1
+        posf += 1.0 + _next_skip(d, lk, inv, total - 1.0 - posf)
+        if posf >= total:
+            return idx
+        pos = np.uint64(posf)
+        j = first + (pos >> _U8)
+        if binned:
+            th = rec_thr[j]
+            if th != FULL:
+                if (_step(aux) >> _U11) >= np.uint64(th):
+                    continue
+        row = (pos & _U255) * rowbits
+        if kind == WIDE:
+            _wide_vector(rank, aux, sw)
+        else:
+            tb = rec_table[j]
+            slot = _table_slot(tab_info, tab_keep, tab_alias, tb, aux)
+            base = tab_info[tb, 2] + slot * tab_info[tb, 3]
+            for i in range((tab_info[tb, 3] + 63) >> 6):
+                sw[i] = np.uint64(0)
+            for g in range(tab_info[tb, 3]):
+                if tab_coef[base + g] & _U1:
+                    sw[g >> 6] |= _U1 << np.uint64(g & 63)
+        e = np.uint64(ent_ptr[j])
+        e1 = np.uint64(ent_ptr[j + _U1])
+        while e < e1:
+            code = ent_code[e]
+            x = row + (code >> _U6)
+            buf[x >> _U6] ^= ((sw[ent_gw[e]] >> (code & _U63)) & _U1) << (x & _U63)
+            e += _U1
+
+
+@_kernel(nogil=True)
+def _walk_bits(c_lo, c_hi, states, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk, ch_binned, rec_off, rec_thr,
+               ent_ptr, ent_code, ent_gw, rec_table, tab_info, tab_keep, tab_alias, tab_coef, nd, no, out_det,
+               out_obs, mode, little):
+    """
+    Draws blocks c_lo .. c_hi - 1 of a model at q = 2 into rows 256 c onwards of out_det and out_obs
+    (those that exist), from the states states[c].  Row s of a block is W = ceil(nd / 64) +
+    ceil(no / 64) words of a buffer: the detectors, then the observables.  Record j flips bit
+    ent_code[e] >> 6 of the row for e in ent_ptr[j] .. ent_ptr[j + 1] - 1 when its generator g has
+    coefficient 1, with g % 64 = ent_code[e] % 64 and g // 64 = ent_gw[e] (`q2_entries`);
+    rec_table[j] is its table, or -1.  mode 0 copies the bytes of
+    each row to bit-packed uint8 rows, mode 1 spreads them to uint8 rows of one value per byte
+    (little-endian machines, C-contiguous rows) and mode 2 writes one value at a time.  `little`
+    says that the machine is little-endian.
+    """
+    dw = (nd + 63) >> 6
+    ow = (no + 63) >> 6
+    width = dw + ow
+    rows = out_obs.shape[0]
+    buf = np.zeros(BLOCK * width + 1, dtype=np.uint64)
+    lanes = np.zeros((4, 8), dtype=np.uint64)
+    aux = np.zeros(4, dtype=np.uint64)
+    buf8 = np.zeros(8, dtype=np.uint64)
+    most = 1
+    for k in range(ch_first.shape[0]):
+        most = max(most, (ch_rank[k] + 63) >> 6)
+    for t in range(tab_info.shape[0]):
+        most = max(most, (tab_info[t, 3] + 63) >> 6)
+    sw = np.zeros(most, dtype=np.uint64)
+    rowbits = np.uint64(64 * width)
+    for c in range(c_lo, c_hi):
+        _start_block(states[c], lanes, aux)
+        buf[:] = 0
+        idx = _U8
+        for k in range(ch_first.shape[0]):
+            if ch_p[k] <= 0.0:
+                continue
+            total = np.float64(ch_n[k] * BLOCK)
+            lk = ch_lk[k]
+            inv = 1.0 / lk
+            kind = ch_kind[k]
+            binned = ch_binned[k] != 0
+            first = np.uint64(ch_first[k])
+            if kind == LINE:
+                idx = _chain_lines(first, total, lk, inv, binned, rec_thr, ent_ptr, ent_code, rowbits, buf, lanes,
+                                   buf8, idx, aux)
+            elif kind == BITS:
+                idx = _chain_bits(first, total, lk, inv, binned, ch_rank[k], rec_thr, ent_ptr, ent_code,
+                                  rowbits, buf, lanes, buf8, idx, aux)
+            else:
+                idx = _chain_general(first, total, lk, inv, binned, kind, ch_rank[k], rec_thr, ent_ptr, ent_code,
+                                     ent_gw, rec_table, tab_info, tab_keep, tab_alias, tab_coef, rowbits, buf, sw,
+                                     lanes, buf8, idx, aux)
+        row0 = c * BLOCK
+        n_rows = min(BLOCK, rows - row0)
+        if n_rows <= 0:
+            continue
+        if mode == 0:
+            _copy_rows(buf, 8 * width, 0, out_det, row0, n_rows, (nd + 7) >> 3, little)
+            _copy_rows(buf, 8 * width, 8 * dw, out_obs, row0, n_rows, (no + 7) >> 3, little)
+        else:
+            _spread_bits(buf, 8 * width, 0, out_det, row0, n_rows, nd, mode == 1)
+            _spread_bits(buf, 8 * width, 8 * dw, out_obs, row0, n_rows, no, mode == 1)
+
+
+@_kernel
+def _q2_counts(pack, rec_off, tab_info, counts):
+    """The entries with coefficient 1 of each record's block (`q2_entries`), into counts[j + 1]."""
+    for j in range(rec_off.shape[0]):
+        off = rec_off[j]
+        head = pack[off]
+        ng = head if head >= 0 else tab_info[-head - 1, 3]
+        p = off + 1
+        n = 0
+        for g in range(ng):
+            size = pack[p]
+            p += 1
+            for e in range(size):
+                if pack[p + 1] & 1:
+                    n += 1
+                p += 2
+        counts[j + 1] = n
+
+
+@_kernel
+def _q2_fill(pack, rec_off, tab_info, nd, obs_bit, ent_ptr, ent_bit, ent_gen, rec_table):
+    """The entries of `q2_entries`, laid out by ent_ptr."""
+    for j in range(rec_off.shape[0]):
+        off = rec_off[j]
+        head = pack[off]
+        rec_table[j] = -head - 1 if head < 0 else -1
+        ng = head if head >= 0 else tab_info[-head - 1, 3]
+        p = off + 1
+        k = ent_ptr[j]
+        for g in range(ng):
+            size = pack[p]
+            p += 1
+            for e in range(size):
+                if pack[p + 1] & 1:
+                    t = np.int64(pack[p])
+                    ent_bit[k] = t if t < nd else obs_bit + t - nd
+                    ent_gen[k] = g
+                    k += 1
+                p += 2
+
+
+def q2_entries(pack, rec_off, tab_info, nd: int) -> tuple:
+    """
+    (ent_ptr, ent_code, ent_gw, rec_table) of `_walk_bits`: the entries of each record's block with
+    an odd coefficient, as 64 times the bit of its target in a row (detectors from bit 0, observables
+    from bit 64 * ceil(nd / 64)) plus g % 64 for its generator g, and g // 64, and the table of each
+    record (-1 for none).
+    """
+    n = len(rec_off)
+    ent_ptr = np.zeros(n + 1, dtype=np.int64)
+    _q2_counts(pack, rec_off, tab_info, ent_ptr)
+    np.cumsum(ent_ptr, out=ent_ptr)
+    total = int(ent_ptr[-1])
+    ent_bit = np.empty(total, dtype=np.int64)
+    ent_gen = np.empty(total, dtype=np.int64)
+    rec_table = np.empty(n, dtype=np.int64)
+    _q2_fill(pack, rec_off, tab_info, nd, 64 * ((nd + 63) >> 6), ent_ptr, ent_bit, ent_gen, rec_table)
+    code = ((ent_bit << 6) | (ent_gen & 63)).astype(np.uint64)
+    return ent_ptr, code, ent_gen >> 6, rec_table
+
+
+@_kernel(inline="always")
+def _grow(a, need):
+    """a, or a copy of it at least twice as long when it holds fewer than need items."""
+    if need <= a.shape[0]:
+        return a
+    b = np.empty(max(need, 2 * a.shape[0]), dtype=a.dtype)
+    b[:a.shape[0]] = a
+    return b
+
+
+@_kernel(inline="always")
+def _vector(kind, rank, d, head, q, t_q, t_q1, tab_info, tab_keep, tab_alias, tab_coef, aux, sw, coef):
+    """
+    The coefficients of a candidate whose skip drew d, into coef[0 .. ng - 1] (ng the generators of
+    its block, the table's coordinates for a table).  Returns the table's row, or -1.
+    """
+    if kind == LINE:
+        coef[0] = _U1
+    elif kind == BITS:
+        v = _bits_vector(d, rank, aux)
+        for g in range(rank):
+            coef[g] = (v >> np.uint64(g)) & _U1
+    elif kind == WIDE:
+        _wide_vector(rank, aux, sw)
+        for g in range(rank):
+            coef[g] = (sw[g >> 6] >> np.uint64(g & 63)) & _U1
+    elif kind == ONE:
+        coef[0] = _lemire32(aux, np.uint64(q - 1), t_q1) + _U1
+    elif kind == MANY:
+        while True:
+            nonzero = False
+            for g in range(rank):
+                a = _lemire32(aux, np.uint64(q), t_q)
+                coef[g] = a
+                if a != np.uint64(0):
+                    nonzero = True
+            if nonzero:
+                break
+    else:
+        tb = -head - 1
+        slot = _table_slot(tab_info, tab_keep, tab_alias, tb, aux)
+        base = tab_info[tb, 2] + slot * tab_info[tb, 3]
+        for g in range(tab_info[tb, 3]):
+            coef[g] = tab_coef[base + g]
+        return slot
+    return np.int64(-1)
+
+
+@_kernel(inline="always")
+def _add_block(pack, off, ng, coef, q, nprime, nd, buf, s):
+    """Adds sum_g coef[g] * generator_g of the block at off to row s of buf (residues mod q)."""
+    qu = np.uint64(q)
+    p = off + 1
+    for g in range(ng):
+        size = pack[p]
+        p += 1
+        a = coef[g]
+        if a == np.uint64(0):
+            p += 2 * size
+            continue
+        for e in range(size):
+            t = pack[p]
+            v = np.uint64(pack[p + 1])
+            p += 2
+            if nprime != np.uint64(0):
+                prod = a * v
+                m = ((prod & _LOW32) * nprime) & _LOW32
+                x = (prod + m * qu) >> _U32
+                inc = np.int64(x - qu if x >= qu else x)
+            else:
+                inc = np.int64((a * v) % qu)
+            y = np.int64(buf[s, t]) + inc
+            buf[s, t] = y - q if y >= q else y
+
+
+def _make_walk_residues(record: bool):
+    """The residue walk (any q), and with `record` the walk that also lists every firing."""
+
+    def walk(c_lo, c_hi, states, ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk, ch_binned, rec_off, rec_thr, pack,
+             tab_info, tab_keep, tab_alias, tab_coef, q, nprime, nd, buf, out_det, out_obs, rec_mech, ch_z, ch_lz,
+             rec_zthr, capacity):
+        rows = out_obs.shape[0]
+        t_q = np.uint64((1 << 32) % q)
+        t_q1 = np.uint64((1 << 32) % (q - 1)) if q > 2 else np.uint64(0)
+        lanes = np.zeros((4, 8), dtype=np.uint64)
+        aux = np.zeros(4, dtype=np.uint64)
+        zg = np.zeros(4, dtype=np.uint64)
+        buf8 = np.zeros(8, dtype=np.uint64)
+        n_chains = ch_first.shape[0]
+        most = 1
+        for k in range(n_chains):
+            most = max(most, ch_rank[k])
+        for t in range(tab_info.shape[0]):
+            most = max(most, tab_info[t, 3])
+        sw = np.zeros((most + 63) >> 6, dtype=np.uint64)
+        coef = np.zeros(most, dtype=np.uint64)
+        # The lists: per block the events (record, shot, position in the chain, first coefficient),
+        # then per task the shots' counts, mechanisms and coefficients.
+        task_rows = max(0, min(rows, c_hi * BLOCK) - c_lo * BLOCK)
+        counts = np.zeros(task_rows if record else 0, dtype=np.int64)
+        out_m = np.empty(capacity if record else 0, dtype=np.int64)
+        out_c = np.empty(capacity * 2 if record else 0, dtype=np.int64)
+        n_out = 0
+        n_outc = 0
+        ev_j = np.empty(64, dtype=np.int64)
+        ev_s = np.empty(64, dtype=np.int64)
+        ev_pos = np.empty(64, dtype=np.int64)
+        ev_c = np.empty(65, dtype=np.int64)
+        ev_coef = np.empty(256, dtype=np.int64)
+        ch_lo = np.zeros(n_chains, dtype=np.int64)
+        ch_hi = np.zeros(n_chains, dtype=np.int64)
+        per_shot = np.zeros(BLOCK + 1, dtype=np.int64)
+        for c in range(c_lo, c_hi):
+            _start_block(states[c], lanes, aux)
+            buf[:] = 0
+            idx = 8
+            n_ev = 0
+            n_evc = 0
+            for k in range(n_chains):
+                ch_lo[k] = n_ev
+                ch_hi[k] = n_ev
+                if ch_p[k] <= 0.0:
+                    continue
+                n = ch_n[k]
+                total = np.float64(n * BLOCK)
+                first = ch_first[k]
+                kind = ch_kind[k]
+                rank = ch_rank[k]
+                lk = ch_lk[k]
+                inv = 1.0 / lk
+                binned = ch_binned[k] != 0
+                posf = -1.0
+                while True:
+                    if idx == 8:
+                        _refill(lanes, buf8)
+                        idx = 0
+                    d = buf8[idx]
+                    idx += 1
+                    posf += 1.0 + _next_skip(d, lk, inv, total - 1.0 - posf)
+                    if posf >= total:
+                        break
+                    pos = np.int64(posf)
+                    j = first + (pos >> 8)
+                    s = pos & 255
+                    if binned:
+                        th = rec_thr[j]
+                        if th != FULL:
+                            if (_step(aux) >> _U11) >= np.uint64(th):
+                                continue
+                    off = rec_off[j]
+                    head = pack[off]
+                    slot = _vector(kind, rank, d, head, q, t_q, t_q1, tab_info, tab_keep, tab_alias, tab_coef, aux,
+                                   sw, coef)
+                    ng = head if head >= 0 else tab_info[-head - 1, 3]
+                    _add_block(pack, off, ng, coef, q, nprime, nd, buf, s)
+                    if record:
+                        nc = 1 if slot >= 0 else ng
+                        ev_j = _grow(ev_j, n_ev + 1)
+                        ev_s = _grow(ev_s, n_ev + 1)
+                        ev_pos = _grow(ev_pos, n_ev + 1)
+                        ev_c = _grow(ev_c, n_ev + 2)
+                        ev_coef = _grow(ev_coef, n_evc + nc)
+                        ev_j[n_ev] = j
+                        ev_s[n_ev] = s
+                        ev_pos[n_ev] = pos
+                        ev_c[n_ev] = n_evc
+                        if slot >= 0:
+                            ev_coef[n_evc] = slot
+                        else:
+                            for g in range(ng):
+                                ev_coef[n_evc + g] = np.int64(coef[g])
+                        n_ev += 1
+                        n_evc += nc
+                ch_hi[k] = n_ev
+            row0 = c * BLOCK
+            n_rows = min(BLOCK, rows - row0)
+            if record:
+                # The zero firings, chain by chain, where the walk put no firing.
+                _seed(states[c], ZERO, zg)
+                for k in range(n_chains):
+                    if ch_kind[k] == TABLE or ch_z[k] <= 0.0:
+                        continue
+                    n = ch_n[k]
+                    total = np.float64(n * BLOCK)
+                    first = ch_first[k]
+                    lz = ch_lz[k]
+                    inv = 1.0 / lz
+                    binned = ch_binned[k] != 0
+                    i = ch_lo[k]
+                    posf = -1.0
+                    while True:
+                        posf += 1.0 + _next_skip(_step(zg), lz, inv, total - 1.0 - posf)
+                        if posf >= total:
+                            break
+                        pos = np.int64(posf)
+                        j = first + (pos >> 8)
+                        if binned:
+                            th = rec_zthr[j]
+                            if th != FULL:
+                                if (_step(zg) >> _U11) >= np.uint64(th):
+                                    continue
+                        while i < ch_hi[k] and ev_pos[i] < pos:
+                            i += 1
+                        if i < ch_hi[k] and ev_pos[i] == pos:
+                            continue
+                        ng = pack[rec_off[j]]
+                        ev_j = _grow(ev_j, n_ev + 1)
+                        ev_s = _grow(ev_s, n_ev + 1)
+                        ev_pos = _grow(ev_pos, n_ev + 1)
+                        ev_c = _grow(ev_c, n_ev + 2)
+                        ev_coef = _grow(ev_coef, n_evc + ng)
+                        ev_j[n_ev] = j
+                        ev_s[n_ev] = pos & 255
+                        ev_pos[n_ev] = pos
+                        ev_c[n_ev] = n_evc
+                        for g in range(ng):
+                            ev_coef[n_evc + g] = 0
+                        n_ev += 1
+                        n_evc += ng
+                ev_c[n_ev] = n_evc
+                # The block's events by shot, in the order they came.
+                per_shot[:] = 0
+                for e in range(n_ev):
+                    per_shot[ev_s[e] + 1] += 1
+                for s in range(BLOCK):
+                    per_shot[s + 1] += per_shot[s]
+                kept = per_shot[max(n_rows, 0)]
+                kept_c = 0
+                for e in range(n_ev):
+                    if ev_s[e] < n_rows:
+                        kept_c += ev_c[e + 1] - ev_c[e]
+                out_m = _grow(out_m, n_out + kept)
+                out_c = _grow(out_c, n_outc + kept_c)
+                place = per_shot.copy()
+                cplace = np.zeros(BLOCK + 1, dtype=np.int64)
+                for e in range(n_ev):
+                    if ev_s[e] < n_rows:
+                        cplace[ev_s[e] + 1] += ev_c[e + 1] - ev_c[e]
+                for s in range(BLOCK):
+                    cplace[s + 1] += cplace[s]
+                for e in range(n_ev):
+                    s = ev_s[e]
+                    if s >= n_rows:
+                        continue
+                    out_m[n_out + place[s]] = rec_mech[ev_j[e]]
+                    place[s] += 1
+                    for x in range(ev_c[e], ev_c[e + 1]):
+                        out_c[n_outc + cplace[s]] = ev_coef[x]
+                        cplace[s] += 1
+                for s in range(max(n_rows, 0)):
+                    counts[row0 - c_lo * BLOCK + s] = per_shot[s + 1] - per_shot[s]
+                n_out += kept
+                n_outc += kept_c
+            if n_rows > 0:
+                _copy_residues(buf, out_det, out_obs, row0, n_rows, nd)
+        return counts, out_m[:n_out], out_c[:n_outc]
+
+    return walk
+
+
+_walk_residues = _kernel(nogil=True)(_make_walk_residues(False))
+_walk_fired = _kernel(nogil=True)(_make_walk_residues(True))
+
+
+class ChainWalk:
+    """
+    A model packed for the walk: its `ChainPlan` and the arrays of `sdim.dem._sampler_arrays` it reads.
+
+    `draw` fills rows from blocks of a `sdim.dem._BlockStream`, and `draw_fired` lists the firings too.
+
+    Args:
+        arrays (tuple): What `sdim.dem._sampler_arrays` returns: (cost, args).
+        mech (np.ndarray): The mechanism of every block, binned ones then always-on ones (the
+            info_mech and always_mech of the fired arrays, put together).
+        num_detectors, num_observables (int): Of the model.
+    """
+
+    def __init__(self, arrays, mech, num_detectors: int, num_observables: int):
+        from .dem import _cached_log_keep
+        self.cost, args = arrays
+        (_, _, _, info, _, always_off, pack, d, _, nprime, tab_info, tab_keep, tab_alias, tab_coef) = args
+        self.q = int(d)
+        self.nprime = np.uint64(nprime)
+        self.pack = pack
+        self.tables = (tab_info, tab_keep, tab_alias, tab_coef)
+        self.num_detectors = int(num_detectors)
+        self.num_observables = int(num_observables)
+        self.plan = ChainPlan(self.q, mech, info, always_off, pack, tab_info, _cached_log_keep)
+        p = self.plan
+        self.chain_args = (p.ch_first, p.ch_n, p.ch_kind, p.ch_rank, p.ch_p, p.ch_lk, p.ch_binned, p.rec_off,
+                           p.rec_thr)
+        self.work_dtype = (np.uint8 if self.q <= 1 << 8 else np.uint16 if self.q <= 1 << 16 else np.uint32)
+        if self.q == 2:
+            self.q2 = q2_entries(pack, p.rec_off, tab_info, self.num_detectors)
+
+    def _tasks(self, shots: int):
+        from .dem import _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD, _thread_count
+        n_blocks = -(-shots // BLOCK)
+        n_threads = _thread_count() if n_blocks > 1 and shots * self.cost > _SAMPLE_PARALLEL_WORK else 1
+        n_tasks = min(n_blocks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+        return n_blocks, n_threads, n_tasks, [n_blocks * i // n_tasks for i in range(n_tasks + 1)]
+
+    def draw(self, stream, first: int, det, obs, bit_packed: bool) -> int:
+        """
+        Fills det and obs with the rows of blocks first, first + 1, ... of `stream`: bit-packed uint8
+        rows at q = 2 with `bit_packed`, one value per entry otherwise.  A last block of k < 256 rows
+        gets the first k rows of the whole block.  Every row is written.  Returns the block after the
+        last one used.
+        """
+        from .dem import _run_tasks
+        shots = det.shape[0]
+        n_blocks, n_threads, n_tasks, bounds = self._tasks(shots)
+        if shots == 0:
+            return first + n_blocks
+        states = stream.states(first, n_blocks)
+        nd, no = self.num_detectors, self.num_observables
+        tab_info, tab_keep, tab_alias, tab_coef = self.tables
+        if self.q == 2:
+            little = sys.byteorder == "little"
+            if bit_packed:
+                mode = 0
+            elif (little and det.dtype == np.uint8 and obs.dtype == np.uint8 and det.flags.c_contiguous
+                  and obs.flags.c_contiguous):
+                mode = 1
+            else:
+                mode = 2
+
+            def task(i):
+                _walk_bits(bounds[i], bounds[i + 1], states, *self.chain_args, *self.q2, tab_info, tab_keep,
+                           tab_alias, tab_coef, nd, no, det, obs, mode, little)
+        else:
+            def task(i):
+                buf = np.zeros((BLOCK, nd + no), dtype=self.work_dtype)
+                _walk_residues(bounds[i], bounds[i + 1], states, *self.chain_args, self.pack, tab_info, tab_keep,
+                               tab_alias, tab_coef, self.q, self.nprime, nd, buf, det, obs, _NO_I64, _NO_F64,
+                               _NO_F64, _NO_I64, 0)
+
+        _run_tasks(task, n_tasks, n_threads)
+        return first + n_blocks
+
+    def draw_fired(self, stream, first: int, det, obs, num_coefficients) -> tuple:
+        """`draw` of dense rows that also lists every firing: (block after the last, FiredMechanisms)."""
+        from .dem import _cached_log_keep, _fired_from_counts, _fired_in_index_order, _run_tasks
+        shots = det.shape[0]
+        n_blocks, n_threads, n_tasks, bounds = self._tasks(shots)
+        states = stream.states(first, n_blocks)
+        nd = self.num_detectors
+        tab_info, tab_keep, tab_alias, tab_coef = self.tables
+        ch_z, ch_lz, rec_zthr = self.plan.zero_arrays(_cached_log_keep)
+        parts = [None] * n_tasks
+        capacity = int(min(1 << 20, max(64, 2 * shots * float(self.plan.ch_p.sum() if len(self.plan.ch_p) else 0))))
+
+        def task(i):
+            buf = np.zeros((BLOCK, nd + self.num_observables), dtype=self.work_dtype)
+            counts, mechanism_index, coefficients = _walk_fired(
+                bounds[i], bounds[i + 1], states, *self.chain_args, self.pack, tab_info, tab_keep, tab_alias,
+                tab_coef, self.q, self.nprime, nd, buf, det, obs, self.plan.rec_mech, ch_z, ch_lz, rec_zthr,
+                capacity)
+            _fired_in_index_order(counts, mechanism_index, coefficients, num_coefficients)
+            parts[i] = (counts, mechanism_index, coefficients)
+
+        _run_tasks(task, n_tasks, n_threads)
+        if n_tasks > 1:
+            parts = [tuple(np.concatenate(column) for column in zip(*parts))]
+        return first + n_blocks, _fired_from_counts(*parts[0], num_coefficients)
+
+
+_NO_I64 = np.zeros(0, dtype=np.int64)
+_NO_F64 = np.zeros(0, dtype=np.float64)
