@@ -13,6 +13,7 @@ whose noise is dense enough that packing does not pay.  The noise events of the 
 in buffers of a fixed size, whatever the noise.
 """
 
+import contextlib
 import random
 
 import numba
@@ -371,6 +372,30 @@ def test_event_buffers_fit_small_calls(q, cap, shots, monkeypatch):
         source = built[-1]
         full = frame_packed._EVENT_CAP + source.alignment
         assert source.events.shape == source.order.shape == (min(full, 12 * min(source.super_block, shots)),)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("p", [5e-324, 1e-310])
+@pytest.mark.parametrize("native", [True, False])
+def test_subnormal_event_rate_sizes_the_super_block_by_bytes(q, p, native, monkeypatch):
+    """
+    Noise so rare that the expected events per shot are subnormal: the event cap over twice that
+    rate is infinite, so the events do not lower the super-block, which keeps its size by bytes.
+    int() of that quotient raised OverflowError, with and without sdim._native.  The values stay
+    those of the int64 kernel.
+    """
+    if native and _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    built = _spy_packed(monkeypatch)
+    circuit = _dense_circuit(q, p, gates=12, cliffords=2)
+    with contextlib.nullcontext() if native else _backend._without_native():
+        for method in ("sample_detectors", "sample_measurements"):
+            _check(lambda: Program(circuit), monkeypatch, 5, method, shots=1000)
+    assert built
+    for source in built:
+        rate = frame_packed.expected_events_per_shot(source.stream)
+        assert 0 < rate and frame_packed._EVENT_CAP / (2 * rate) == float("inf")
+        assert source.super_block > source.alignment
 
 
 @pytest.mark.parametrize("q", [2, 3])

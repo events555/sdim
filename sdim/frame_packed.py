@@ -1134,7 +1134,10 @@ class PackedFrameShots:
         shots_fit = max(_SUPER_BLOCK_BYTES * 8 // max(bits, 1), 1)
         rate = expected_events_per_shot(stream)
         if rate > 0:
-            shots_fit = min(shots_fit, int(_EVENT_CAP / (2 * rate)))
+            # Compared before int(): a subnormal rate makes the quotient infinite.
+            fit = _EVENT_CAP / (2 * rate)
+            if fit < shots_fit:
+                shots_fit = int(fit)
         block = stream.block
         self.super_block = max(block, min(shots_fit, _SUPER_BLOCK_SHOTS) // block * block)
         self.cap = _EVENT_CAP

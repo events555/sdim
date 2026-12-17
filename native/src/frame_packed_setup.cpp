@@ -175,10 +175,8 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
         if (super_block != super_block_of(capped_fit(fit_hi))) return nb::str("rate");
     } else {
         if (!bounded && rate > 0) {
-            const double fit = static_cast<double>(event_cap) / (2 * rate);
-            // An infinite quotient (a subnormal rate) is the OverflowError of Python's int(): its set-up raises it.
-            if (fit > std::numeric_limits<double>::max()) return nb::none();
-            shots_fit = capped_fit(fit);
+            // An infinite quotient (a subnormal rate) leaves shots_fit as it is, as in _make_layout.
+            shots_fit = capped_fit(static_cast<double>(event_cap) / (2 * rate));
         }
         super_block = super_block_of(shots_fit);
     }
