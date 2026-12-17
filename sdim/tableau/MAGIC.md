@@ -959,7 +959,19 @@ At $q = 2$ the file has every quantity of section 19.10. Two writers can choose 
 
 #### 23.3 From a file to sdim's model
 
-The reader takes a file and returns sdim's model at $q = 2$. A file of a circuit has a weight per axis: every line with $E_a \ne 0$ has $E_a = w_a$ up to the folded value 2, because $\tau_a = 1$ on such a line. The reader takes $w_a \bmod 4$ from the lines. The later shift of a line is the set of axes with $E_a \ne 0$, its strict shift is the field `x`, and its rows are $f$ with the folded flips. Each line becomes a rank-1 mechanism with its flip probability $p$ (a line of `sdim.dem` with $\pi = 2p$), and the axes keep $\mathrm{img}$, $\kappa$, $\hat b$ and $\varsigma$. By Proposition 23.1 read backwards, the law of every set of lines is the law of the file. A file in which two lines give one axis different odd exponents, or a line rotates an axis it does not shift, is not the file of a circuit and is refused, with the line named. A plain Stim DEM (no `xdem` header) is read as the rank-1 mechanisms of its lines.
+The reader takes a file and returns sdim's model at $q = 2$. Two things differ between the file and the model. xtim writes one axis per Pauli, so gates about one Pauli share an axis and a line rotates it by the net weight of the gates after the line, while sdim has one axis per gate. And a line may carry a folded exponent 2 in its targets. We recover gates from the lines as follows.
+
+For an axis $a$ of the file and one side of $t_c$, let $l_1 < \dots < l_k$ be the lines whose field `x` holds $a$, with exponents $E_1, \dots, E_k$ on that side, and set $E_{k+1} = 0$. We place, right after line $l_i$, a gate of weight $w_i = E_i - E_{i+1} \bmod 4$: one gate of weight $1$ or $-1$ for $w_i = \pm 1$, two gates of weight $1$ for $w_i = 2$, none for $0$. Each gate is an axis of sdim with the row $\mathrm{img}_a$, the gauge row $\kappa_a$ over the gauge qubits of the file and the sign $\hat b_a$ as its phase $b$. A line's row $f$ is its targets, its shift $\tau$ is the set of gates after it, and it is a rank-1 mechanism with $\pi = 2p$.
+
+**Proposition 23.2.** For every set of fired lines, sdim's model built this way has the composite $(F, \eta)$ of the file, and so its law.
+
+*Proof.* $F$ is the sum of the targets in both. Fix an axis $a$ and a side, and let the fired lines among $l_1, \dots, l_k$ be $l_{i_1} < \dots < l_{i_m}$. In the file, by (23.3), $\eta_a = \sum_t(-1)^{t-1}E_{i_t}$, since each earlier fired line that shifts $a$ flips the sign. By the choice of the weights, $E_{i_t}$ is the sum of the weights of the gates after $l_{i_t}$. So
+
+$$\eta_a = \sum_t(-1)^{t-1}\sum_{g \text{ after } l_{i_t}}w_g = \sum_gw_g\sum_{t : l_{i_t} \text{ before } g}(-1)^{t-1} = \sum_gw_g\,[c_g \text{ odd}],$$
+
+where $c_g$ is the number of fired lines before gate $g$. In sdim's model gate $g$ has $T_g = c_g$ and contributes $-w_g(c_g \bmod 2)$ by (19.5), which is the same up to the global sign of $\eta$ that section 19.5 shows the law ignores. The gates of $a$ are the same Pauli, so they commute, the product of two of them is $+1$, and a copy of $\hat b_a$ on each is a sign function (19.8) for the gates. $\square$
+
+The proof uses only the exponents written in the file, so a folded exponent 2 is handled: it moves $\mathrm{img}_a$ into the targets and 2 out of the exponent, and the gates reproduce the file's composite as written. The construction needs no circuit and no choice. It fails only for a line that rotates an axis its field `x` does not hold, which xtim writes for a fault between two CCZ gates, whose residue is a CZ: a rotation of sdim's model always comes with a shift (section 19.3), so such a file has no form in it. The reader then keeps the file as it is: the law of every set of lines is computed from the file by Theorem 19.1 (`XdemModel.law`), and the file is sampled exactly from that law (`XdemModel.sample`). Both agree with xtim's `XdemSampler.law` on every file the tests hold, the CCZ files included. A plain Stim DEM (no `xdem` header) is read as the rank-1 mechanisms of its lines.
 
 #### 23.4 Provenance
 
