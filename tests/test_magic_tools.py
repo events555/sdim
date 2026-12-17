@@ -139,8 +139,10 @@ def test_postselected_rate_matches_the_exact_value(d, build, n_det):
 
 def test_rescaling_and_warnings():
     circuit = _repetition(3, 1e-3)
-    with pytest.warns(UserWarning, match="no noise"):
+    with pytest.warns(UserWarning) as caught:
         r = postselected_logical_error_rate(circuit, p=0.0, shots=1000)
+    messages = [str(w.message) for w in caught]
+    assert any("no noise" in m for m in messages) and any("rule of three" in m for m in messages)
     assert r.errors == 0 and r.upper_bound == pytest.approx(3 / r.kept) and r.sem == 0
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
