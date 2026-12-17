@@ -274,7 +274,8 @@ class MagicAnalysis:
 
     Targets are the detectors, in circuit order, followed by the observables: target j is
     detector j for j < `num_detectors` and observable j - `num_detectors` otherwise. Axis g
-    belongs to the g-th `T` or `T_INV` gate in circuit order. All sparse rows are stored as CSR
+    belongs to the g-th rotation in circuit order: a `T` or `T_INV` gate, or a weighted T gate of
+    a gate that `sdim._magic_gates` decomposes (`CS`, `CCZ`, ...), whose instruction it names. All sparse rows are stored as CSR
     arrays of int64 with entries in increasing column order and values in [1, q).
 
     Attributes:

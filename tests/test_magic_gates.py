@@ -1078,3 +1078,90 @@ def test_qubit_laws_match_xtim_live():
         law = run_xtim(module.LAW, text=text)["law"]
         assert set(law) == set(stored[name]["law"])
         assert max(abs(law[k] - stored[name]["law"][k]) for k in law) < 1e-12
+
+
+# --------------------------------------------------------------------------
+# The sampler, the first-order lines and the corrector read weighted axes
+
+
+def _weighted_noisy(d):
+    """A noisy circuit with CS, CS_INV, CCZ and T, whose axes have weights other than +-1."""
+    c = Circuit(3, d)
+    c.add_gate("H", [0, 1, 2])
+    c.add_gate("CS", 0, 1)
+    c.add_gate("N1", [0, 1, 2], prob=0.02)
+    if d <= 7:
+        c.add_gate("CCZ", [0, 1, 2])          # CCZ^q = 1: the other q - 1 come below
+    c.add_gate("N1", [1, 2], prob=0.01, noise_channel="f")
+    c.add_gate("CS_DAG", 0, 1)
+    c.add_gate("T", 2)
+    c.add_gate("N1", 2, prob=0.01)
+    c.add_gate("T_DAG", 2)
+    if d <= 7:
+        for _ in range(d - 1):
+            c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("CS", 1, 2)
+    c.add_gate("CS_DAG", 1, 2)
+    c.add_gate("H_INV", [0, 1, 2])
+    c.add_gate("M", [0, 1, 2])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[2]")
+    return c
+
+
+@pytest.mark.parametrize("d", (3, 5))
+def test_shot_law_of_the_sampler_with_weights(d):
+    """The per-shot code of the sampler, over every coin value it reads, is uniform on the law, with weighted axes."""
+    import itertools
+    from sdim import magic
+    from tests import _magic_reference as ref
+    circuit = _weighted_noisy(d)
+    if d > 3:
+        circuit = None
+        c = Circuit(3, d)
+        c.add_gate("H", [0, 1, 2])
+        c.add_gate("CS", 0, 1)
+        c.add_gate("N1", [0, 1], prob=0.02)
+        c.add_gate("CS_DAG", 0, 1)
+        c.add_gate("H_INV", [0, 1, 2])
+        c.add_gate("M", [0, 1, 2])
+        c.add_gate("DETECTOR", expr="rec[0]")
+        c.add_gate("DETECTOR", expr="rec[1]")
+        circuit = c
+    model = magic.model(circuit, merge=False)
+    assert (np.abs(model.analysis.axis_sign) != 1).any()
+    sampler = magic.compile_sampler(model, seed=1)
+    n = model.analysis.num_targets
+    rng = np.random.default_rng(d)
+    for _ in range(20):
+        ms = rng.choice(model.num_mechanisms, size=min(int(rng.integers(1, 3)), model.num_mechanisms), replace=False)
+        faults = [(int(m), [int(v) for v in rng.integers(d, size=len(model.rows(int(m))))]) for m in ms]
+        law = model.law(faults)
+        _, columns = sampler._shot(faults)
+        seen = set()
+        for values in itertools.product(range(d), repeat=len(columns)):
+            x, _ = sampler._shot(faults, dict(zip(columns, values)))
+            seen.add(tuple(int(v) for v in x))
+        span = ref.span_points([[row.get(j, 0) for j in range(n)] for row in law.basis], d, n)
+        assert seen == {tuple((law.offset.get(j, 0) + c[j]) % d for j in range(n)) for c in span}
+
+
+@pytest.mark.parametrize("d", (3, 5, 65537, 2147483629))
+def test_lines_and_corrections_read_weighted_axes(d):
+    """The model of a circuit with weighted axes samples, gives its first-order lines and corrects, at any q."""
+    from sdim import magic
+    circuit = _weighted_noisy(d)
+    dem = magic.to_dem(circuit)
+    assert (np.abs(dem.axis_sign) != 1).any()
+    lines = dem.to_generator_lines(approximate=True)
+    assert lines.num_detectors == 2
+    det, obs = dem.sample(2000, seed=3)
+    assert det.shape == (2000, 2) and obs.shape == (2000, 1)
+    again = magic.compile_sampler(circuit, seed=3).sample(2000)
+    assert np.array_equal(det, again[0]) and np.array_equal(obs, again[1])
+    corrector = magic.compile_corrector(dem)
+    hypothesis = magic.Hypothesis(np.zeros(2001, dtype=np.int64), np.zeros(0, dtype=np.int64),
+                                  np.zeros(0, dtype=np.int64))
+    result = corrector.correct(det, hypothesis)
+    assert result.predictions.shape == (2000, 1)
