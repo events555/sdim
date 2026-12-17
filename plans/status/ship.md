@@ -1,6 +1,6 @@
 # Ship lead status
 
-Last updated 2026-12-17 13:32 UTC. Release branch head: `f0a38c3` (CI queued; nothing else is pushed until it finishes).
+Last updated 2026-12-17 18:42 UTC. Release branch head: `f0a38c3` (macOS jobs still queued on GitHub; nothing is pushed until they finish).
 
 ## What the ship lead owns
 
@@ -67,9 +67,12 @@ Rule since the CI failure: no [skip ci] on branches that merge into the release 
 
 | Who | What |
 |---|---|
-| ship lead | speed comparison rounds 3 to 5 (`/home/user/ab/resumable.sh`, resumable per suite) and the QuickQudits part of the win-count run; container restarts have stopped them three times |
+| ship lead | `ship-fix-lead` at `beca853`: r5_final.py matches fast cells with the competitors; the q = 5 merge test uses the f channel (35 lines merge into 12); -P in five child-script tests; a dead git check removed. Reviewed by an independent agent (nothing must-fix). CI runs on the branch. Merges into the release branch after f0a38c3's macOS jobs and its own CI are green. |
+| ship lead | speed comparison: rounds 1 to 4 done, round 5 running (`/home/user/ab/resumable.sh`); the QuickQudits part of the win-count run (`wins_resumable.sh`) has been lost to five container restarts and is running again |
 
-All review workers are finished: native, DEM/magic/wide, shepherd/workflows/packaging, dependencies.
+Copilot's automatic review no longer runs on PR #6 (more than 300 changed files). Every push to the
+release branch gets an independent-agent review instead, and the owner's Copilot sessions may
+review through plans/status/copilot.md.
 
 ## PR #6 review state
 
