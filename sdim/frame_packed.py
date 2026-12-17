@@ -1193,6 +1193,13 @@ class PackedFrameShots:
             hi = np.empty((self.num_records, nw) if self.dimension == 3 else (1, 1), dtype=np.uint64)
             self._buffers = (lo, hi)
         rec_lo, rec_hi = self._buffers
+        from .program import _chain
+        chain = _chain()
+        if chain is not None:
+            if count:
+                chain.run_packed(self, first, last, rec_lo, rec_hi)
+            stream.position = last
+            return rec_lo, rec_hi, count
         drawer = self._drawer() if count and self.dimension == 2 else None
         if drawer is not None:
             run = _PACKED_RUN2[0] if _NATIVE_RUN else None

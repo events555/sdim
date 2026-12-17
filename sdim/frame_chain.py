@@ -73,6 +73,7 @@ import numpy as np
 
 from ._geometric import _skip
 from ._lazy_jit import _kernel
+from .frame_packed import _event, _fill_planes, _packed_apply
 from .program import (
     _NOISE_GEOMETRIC,
     _NOISE_N1_D,
@@ -763,3 +764,84 @@ def event_run(first, last, block, shots, seed, start, gate, mode, typ, coords, k
             for c in range(ncols):
                 row[c] = 0
         col0 += width
+
+
+# --------------------------------------------------------------------------
+# The packed frame kernels on the chain stream (sdim.frame_packed's apply pass, this stream's draws)
+
+
+@_kernel
+def packed_run(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, draw_fill, draw_arg, q, block, super_block,
+               cap, xl, xh, zl, zh, fill_lo, fill_hi, events, order, starts, rec_lo, rec_hi, first, last, shots, seed,
+               start, gate, mode, typ, coords, kind, lq, toff, tsize, coff, table_cdf, table_exponents, cdf_data,
+               cdf_len, ev_cap):
+    """
+    sdim.frame_packed._packed_run on the chain stream: the shots first .. last - 1 of `shots` in
+    super-blocks of at most `super_block` shots, each a draw pass (for every block, the fills of
+    the draw list's fill entries in order from the block's fill stream, then the noise events of
+    walk_block) and then sdim.frame_packed's apply pass.  A super-block ends before the block
+    that would take its events past cap; a block whose events pass cap alone grows the buffers.
+    """
+    n_ops = op.shape[0]
+    words = np.empty(4, dtype=np.uint64)
+    fill = np.empty(4, dtype=np.uint64)
+    gens = np.empty((PER_GROUP, 4), dtype=np.uint64)
+    buf = np.empty(64, dtype=np.uint64)
+    ev_cap = max(ev_cap, 16)
+    ev_gate = np.empty(ev_cap, dtype=np.int64)
+    ev_shot = np.empty(ev_cap, dtype=np.int64)
+    ev_exp = np.empty((ev_cap, 4), dtype=np.int64)
+    col0 = np.int64(first)
+    while col0 < last:
+        end = min(col0 + super_block, last)
+        n = np.int64(0)
+        b0 = col0
+        while b0 < end:
+            width = min(block, shots - b0)
+            woff = (b0 - col0) >> 6
+            block_words(seed, b0 // block, words)
+            generator(words, 0, fill)
+            for e in range(draw_fill.shape[0]):
+                if draw_fill[e]:
+                    slot = draw_arg[e]
+                    if q == 3:
+                        _fill_planes(fill, q, fill_lo[slot], fill_hi[slot], woff, width, buf)
+                    else:
+                        _fill_planes(fill, q, fill_lo[slot], fill_lo[slot], woff, width, buf)
+            while True:
+                m = walk_block(words, q, width, start, gate, mode, typ, coords, kind, lq, toff, tsize, coff, table_cdf,
+                               table_exponents, cdf_data, cdf_len, _ALL_GROUPS, gens, ev_gate, ev_shot, ev_exp)
+                if m >= 0:
+                    break
+                ev_cap *= 2
+                ev_gate = np.empty(ev_cap, dtype=np.int64)
+                ev_shot = np.empty(ev_cap, dtype=np.int64)
+                ev_exp = np.empty((ev_cap, 4), dtype=np.int64)
+            if n + m > cap and b0 > col0:
+                break
+            if n + m > events.shape[0]:
+                grown = np.empty(n + m, dtype=np.int64)
+                grown[:n] = events[:n]
+                events = grown
+                order = np.empty(n + m, dtype=np.int64)
+            for i in range(m):
+                events[n + i] = _event(ev_gate[i], b0 - col0 + ev_shot[i], ev_exp[i, 0], ev_exp[i, 1], ev_exp[i, 2],
+                                       ev_exp[i, 3])
+            n += m
+            b0 += width
+        _packed_apply(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, q, xl, xh, zl, zh, fill_lo, fill_hi,
+                      events, order, starts, n, rec_lo, rec_hi, (b0 - col0 + 63) >> 6, (col0 - first) >> 6, 0, n_ops)
+        col0 = b0
+
+
+def run_packed(packed, first: int, last: int, rec_lo, rec_hi) -> None:
+    """PackedFrameShots.next's kernel call on the chain stream."""
+    stream = packed.stream
+    plan = stream.plan
+    groups = groups_of(stream)
+    cap = int(groups.expected_events(min(stream.block, plan.shots)) * 1.25) + 64
+    packed_run(plan.op, plan.qa, plan.qb, plan.pa, plan.zf, packed.fill_slot, packed.live_qudits, packed.live_slots,
+               packed.draw_fill, packed.draw_arg, plan.dimension, stream.block, packed.super_block, packed.cap,
+               packed.xl, packed.xh, packed.zl, packed.zh, packed.fill_lo, packed.fill_hi, packed.events, packed.order,
+               packed.starts, rec_lo, rec_hi, first, last, plan.shots, np.uint64(stream.seed), *groups.arrays,
+               stream.table_cdf, stream.table_exponents, stream.cdf_data, np.int64(stream.cdf_len), np.int64(cap))
