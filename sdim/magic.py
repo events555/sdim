@@ -220,8 +220,8 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
-           "MagicDetectorErrorModel", "MagicModel", "MagicSampler", "analyze", "compile_corrector", "compile_sampler",
-           "exact_correction", "model", "to_dem"]
+           "MagicDetectorErrorModel", "MagicModel", "MagicOperatorModel", "MagicSampler", "analyze",
+           "compile_corrector", "compile_sampler", "exact_correction", "model", "operator_model", "to_dem"]
 
 _T, _T_INV = 23, 24
 # Kinds of gauge events, the values of `MagicAnalysis.gauge_kind`.
@@ -4960,3 +4960,7 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
         ValueError: As `ExactCorrector.correct` raises.
     """
     return ExactCorrector(model).correct(syndromes, hypothesis, first_order)
+
+
+# The operator model of section 5.4 of `MAGIC.md` lives in its own module.
+from ._magic_operator import MagicOperatorModel, operator_model  # noqa: E402
