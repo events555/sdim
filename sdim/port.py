@@ -66,6 +66,7 @@ import operator
 
 import numpy as np
 
+from ._lazy_jit import _kernel
 from .circuit import Circuit
 
 __all__ = ["Consume", "Result", "Segment", "compile_segment"]
@@ -137,68 +138,67 @@ class Result(_Frozen):
     def group_id(self) -> np.ndarray:
         """int64[shots]: the group of each shot, groups numbered in the order of their first shot."""
         self._need("groups", "group_id")
-        return self._groups["group_id"]
+        return self._groups.gid
 
     @property
     def num_groups(self) -> int:
         """The number of distinct totals among the shots."""
         self._need("groups", "num_groups")
-        return len(self._groups["keys"])
+        return len(self._groups.first)
 
     @property
     def group_keys(self) -> tuple:
-        """The key of each group: the canonical bytes of its totals (module docstring)."""
+        """The key of each group: the canonical bytes of its totals (module docstring). Built on first read."""
         self._need("groups", "group_keys")
-        return self._groups["keys"]
+        return self._groups.keys()
 
     @property
     def group_first_shot(self) -> np.ndarray:
         """int64[num_groups]: the first shot of each group."""
         self._need("groups", "group_first_shot")
-        return self._groups["first"]
+        return self._groups.first
 
     @property
     def group_detectors(self) -> np.ndarray:
         """The detector values of the first shot of each group. Needs `detectors` too."""
         self._need("groups", "group_detectors")
         self._need("detectors", "group_detectors")
-        return self._det[self._groups["first"]]
+        return self._det[self._groups.first]
 
     @property
     def group_observables(self) -> np.ndarray:
         """The observable values of the first shot of each group. Needs `observables` too."""
         self._need("groups", "group_observables")
         self._need("observables", "group_observables")
-        return self._obs[self._groups["first"]]
+        return self._obs[self._groups.first]
 
     def group_law(self, g: int):
         """
         The exact law of the shots of group g: a `sdim.magic.CosetLaw` over the targets (detectors,
-        then observables). For a circuit without non-Clifford gates it is the plain shift F.
+        then observables). For a group whose faults rotate no axis it is the plain shift F.
         """
         self._need("groups", "group_law")
-        return self._groups["laws"][operator.index(g)]
+        return self._groups.law(operator.index(g))
 
     def group_totals(self, g: int) -> tuple:
         """(F, T) of group g: {target: value} and {axis: value} with T per axis (section 4 of the note)."""
         self._need("groups", "group_totals")
-        F, chain = self._groups["totals"][operator.index(g)]
-        mdl = self._segment._model
-        if self._segment._backend == "dem" or not chain:
-            return dict(F), {}
+        F, chain = self._groups.totals(operator.index(g))
+        if not chain:
+            return F, {}
         from .magic import _expand
-        return dict(F), _expand(mdl._axes, chain)
+        return F, _expand(self._segment._model._axes, chain)
 
     @property
     def counters(self) -> dict:
         """Counters of the record route: shots, fired_faults, rotating_shots, terms, max_terms, groups, coins."""
         self._need("groups", "counters")
-        return dict(self._groups["counters"])
+        return dict(self._groups.counters)
 
     def _report(self) -> dict:
-        out = {"shots": int(len(self._groups["group_id"])) if self._groups else None}
+        out = {"shots": int(len(self._groups.gid)) if self._groups else None}
         if self._groups:
-            out["counters"] = dict(self._groups["counters"])
+            out["counters"] = dict(self._groups.counters)
         return out
 
     @property
@@ -212,7 +212,7 @@ class Result(_Frozen):
         if self._consume.observables:
             parts.append(f"observables={self._obs.shape}")
         if self._consume.groups:
-            parts.append(f"num_groups={len(self._groups['keys'])}")
+            parts.append(f"num_groups={len(self._groups.first)}")
         return f"sdim.port.Result({', '.join(parts)})"
 
 
@@ -318,136 +318,200 @@ class Segment(_Frozen):
     # ---------------------------------------------------------------------------------------------- record route
     def _run_record(self, shots: int, seed) -> tuple:
         d = self._dimension
-        mdl = self._model
+        n_det, n_t = self._n_det, self._n_det + self._n_obs
         ss = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         walk_seed, coin_seed = ss.spawn(2)
-        n_t = self._n_det + self._n_obs
         x = np.zeros((shots, n_t), dtype=np.int64)
         counters = {"shots": shots, "fired_faults": 0, "rotating_shots": 0, "terms": 0, "max_terms": 0,
                     "groups": 0, "coins": 0}
-        if shots == 0 or self._walker is None:
-            keys, firsts, totals, gid = [], [], [], np.zeros(shots, dtype=np.int64)
-            if shots:
-                keys, firsts, totals = [_key({}, {})], [0], [({}, {})]
-        else:
+        if shots and self._walker is not None:
             _, _, fired = self._walker.compile_sampler(walk_seed).sample(shots, return_fired=True)
             counters["fired_faults"] = int(len(fired.mechanism_index))
-            gid, keys, firsts, totals = self._group(fired, shots)
-        laws, terms = [], []
-        for F, chain in totals:
-            if self._backend == "magic" and chain:
-                from .magic import _law_chain, _terms
-                laws.append(_law_chain(mdl._axes, F, chain))
-                terms.append(len(_terms(mdl._axes, [chain])[0]))
-            else:
-                from .magic import CosetLaw
-                laws.append(CosetLaw(dict(sorted(F.items())), []))
-                terms.append(0)
-        rng = np.random.default_rng(coin_seed)
-        size = np.bincount(gid, minlength=len(keys)) if shots else np.zeros(0, np.int64)
-        order = np.argsort(gid, kind="stable")
-        bounds = np.concatenate(([0], np.cumsum(size)))
-        for g, law in enumerate(laws):
-            idx = order[bounds[g]:bounds[g + 1]]
-            for t, v in law.offset.items():
-                x[idx, t] = v
-            for row in law.basis:
-                u = rng.integers(0, d, size=len(idx), dtype=np.int64)
-                counters["coins"] += len(idx)
-                for t, v in row.items():
-                    x[idx, t] = (x[idx, t] + u * v % d) % d
-            if totals[g][1]:
-                counters["rotating_shots"] += int(len(idx)) if terms[g] else 0
-            counters["terms"] += terms[g] * int(len(idx))
-            counters["max_terms"] = max(counters["max_terms"], terms[g])
-        counters["groups"] = len(keys)
-        groups = {"group_id": gid, "keys": tuple(keys), "first": np.array(firsts, dtype=np.int64),
-                  "totals": totals, "laws": laws, "counters": counters}
-        return x[:, :self._n_det], x[:, self._n_det:], groups
+            n_keys = n_t + (self._model._axes.num_axes if self._backend == "magic" else 0)
+            ptr, key, val, gid, first = _shot_totals(fired, shots, self._rows, d, n_keys)
+        else:
+            ptr, key, val = np.zeros(shots + 1, np.int64), np.zeros(0, np.int64), np.zeros(0, np.int64)
+            gid, first = np.zeros(shots, np.int64), np.zeros(min(shots, 1), np.int64)
+        groups = _Groups(self, gid, first, ptr, key, val, counters)
+        # Shots whose faults rotate no axis are the plain shift F: write F of every shot at once.
+        shot = np.repeat(np.arange(shots, dtype=np.int64), np.diff(ptr))
+        is_f = key < n_t
+        x[shot[is_f], key[is_f]] = val[is_f]
+        # Groups with chain totals: their law, then the offset and fresh coins for each of their shots.
+        rotating = np.unique(gid[shot[~is_f]]) if len(shot) else np.zeros(0, np.int64)
+        if len(rotating):
+            from .magic import _terms
+            rng = np.random.default_rng(coin_seed)
+            order = np.argsort(gid, kind="stable")
+            size = np.bincount(gid, minlength=len(first))
+            bounds = np.concatenate(([0], np.cumsum(size)))
+            for g in rotating.tolist():
+                law = groups.law(g)
+                idx = order[bounds[g]:bounds[g + 1]]
+                n_terms = len(_terms(self._model._axes, [groups.totals(g)[1]])[0])
+                if n_terms:
+                    counters["rotating_shots"] += len(idx)
+                    counters["terms"] += n_terms * len(idx)
+                    counters["max_terms"] = max(counters["max_terms"], n_terms)
+                x[idx] = 0
+                for t, v in law.offset.items():
+                    x[idx, t] = v
+                for row in law.basis:
+                    u = rng.integers(0, d, size=len(idx), dtype=np.int64)
+                    counters["coins"] += len(idx)
+                    for t, v in row.items():
+                        x[idx, t] = (x[idx, t] + u * v % d) % d
+        counters["groups"] = len(first)
+        return x[:, :n_det], x[:, n_det:], groups
 
-    def _group(self, fired, shots: int) -> tuple:
-        """Group ids, keys, first shots and totals (F, chain T) of the shots of a fired list."""
-        d = self._dimension
-        rows_f, rows_t, gen_ptr, tables, table_of = self._rows
-        offs = fired.offsets
-        mi, co_ptr, co = fired.mechanism_index, fired.coefficient_offsets, fired.coefficients
-        # (shot, row, coefficient) of every fired row.
-        shot_of = np.repeat(np.arange(shots, dtype=np.int64), np.diff(offs))
-        s_list, r_list, c_list = [], [], []
-        mi_l, cp_l, co_l, shot_l = mi.tolist(), co_ptr.tolist(), co.tolist(), shot_of.tolist()
-        for e, m in enumerate(mi_l):
-            a, b = gen_ptr[m], gen_ptr[m + 1]
+
+class _Groups:
+    """The groups of one run of the record route. Keys, totals and laws are built per group on first use."""
+
+    def __init__(self, segment, gid, first, ptr, key, val, counters):
+        self.segment, self.gid, self.first = segment, gid, first
+        self.ptr, self.key, self.val = ptr, key, val
+        self.counters = counters
+        self._laws = {}
+        self._keys = None
+
+    def _slice(self, g: int) -> tuple:
+        s = int(self.first[g])
+        a, b = int(self.ptr[s]), int(self.ptr[s + 1])
+        n_t = self.segment._n_det + self.segment._n_obs
+        k, v = self.key[a:b], self.val[a:b]
+        f = k < n_t
+        return k[f], v[f], k[~f] - n_t, v[~f]
+
+    def totals(self, g: int) -> tuple:
+        """(F, chain T) of group g as dicts."""
+        fk, fv, tk, tv = self._slice(g)
+        return dict(zip(fk.tolist(), fv.tolist())), dict(zip(tk.tolist(), tv.tolist()))
+
+    def law(self, g: int):
+        law = self._laws.get(g)
+        if law is None:
+            from .magic import CosetLaw, _law_chain
+            F, chain = self.totals(g)
+            if chain:
+                law = _law_chain(self.segment._model._axes, F, chain)
+            else:
+                law = CosetLaw(F, [])
+            self._laws[g] = law
+        return law
+
+    def keys(self) -> tuple:
+        if self._keys is None:
+            out = []
+            for g in range(len(self.first)):
+                fk, fv, tk, tv = self._slice(g)
+                out.append(b"".join((np.array([len(fk)], "<i8").tobytes(), np.stack((fk, fv), 1).astype("<i8").tobytes(),
+                                     np.array([len(tk)], "<i8").tobytes(), np.stack((tk, tv), 1).astype("<i8").tobytes())))
+            self._keys = tuple(out)
+        return self._keys
+
+
+def _shot_totals(fired, shots: int, rows, d: int, n_keys: int) -> tuple:
+    """
+    The totals of every shot of a fired list and its groups: (ptr, key, val, gid, first).
+
+    (ptr, key, val) is CSR over the shots, keys in increasing order: keys below num_targets are targets (the
+    totals F) and num_targets + g is axis g in chain form (the chain totals), values in [1, q). gid is the
+    group of each shot and first the first shot of each group, groups in the order of their first shot.
+    """
+    (rptr, rkey, rval), gen_ptr, tab_flat, tab_off, tab_nc, table_of = rows
+    return _record_kernel(fired.offsets, fired.mechanism_index, fired.coefficient_offsets, fired.coefficients,
+                          rptr, rkey, rval, gen_ptr, tab_flat, tab_off, tab_nc, table_of, d, n_keys, shots)
+
+
+@_kernel()
+def _record_kernel(offs, mi, cptr, co, rptr, rkey, rval, gen_ptr, tab_flat, tab_off, tab_nc, table_of, d, n_keys,
+                   shots):
+    acc = np.zeros(max(n_keys, 1), dtype=np.int64)
+    stamp = np.full(max(n_keys, 1), -1, dtype=np.int64)
+    touched = np.empty(max(n_keys, 1), dtype=np.int64)
+    cap = 16 + 4 * len(co)
+    key = np.empty(cap, dtype=np.int64)
+    val = np.empty(cap, dtype=np.int64)
+    ptr = np.zeros(shots + 1, dtype=np.int64)
+    n = 0
+    for s in range(shots):
+        nt = 0
+        for e in range(offs[s], offs[s + 1]):
+            m = mi[e]
             t = table_of[m]
-            coefs = co_l[cp_l[e]:cp_l[e + 1]] if t < 0 else tables[t][co_l[cp_l[e]]]
-            for j, c in enumerate(coefs):
-                if c % d:
-                    s_list.append(shot_l[e])
-                    r_list.append(a + j)
-                    c_list.append(c % d)
-        s_arr = np.array(s_list, dtype=np.int64)
-        r_arr = np.array(r_list, dtype=np.int64)
-        c_arr = np.array(c_list, dtype=np.int64)
-        F_shot = _accumulate(s_arr, r_arr, c_arr, rows_f, d, shots)
-        T_shot = _accumulate(s_arr, r_arr, c_arr, rows_t, d, shots) if rows_t is not None else None
-        index, keys, firsts, totals = {}, [], [], []
-        gid = np.empty(shots, dtype=np.int64)
-        Fp, Fk, Fv = F_shot
-        if T_shot is not None:
-            Tp, Tk, Tv = T_shot
-        for s in range(shots):
-            a, b = Fp[s], Fp[s + 1]
-            parts = [np.array([b - a], dtype="<i8"), np.stack((Fk[a:b], Fv[a:b]), axis=1).astype("<i8").ravel()]
-            if T_shot is not None:
-                ta, tb = Tp[s], Tp[s + 1]
-                parts += [np.array([tb - ta], dtype="<i8"),
-                          np.stack((Tk[ta:tb], Tv[ta:tb]), axis=1).astype("<i8").ravel()]
-            else:
-                ta = tb = 0
-                parts.append(np.zeros(1, dtype="<i8"))
-            key = b"".join(p.tobytes() for p in parts)
-            g = index.get(key)
-            if g is None:
-                g = index[key] = len(keys)
-                keys.append(key)
-                firsts.append(s)
-                F = dict(zip(Fk[a:b].tolist(), Fv[a:b].tolist()))
-                T = dict(zip(Tk[ta:tb].tolist(), Tv[ta:tb].tolist())) if T_shot is not None else {}
-                totals.append((F, T))
-            gid[s] = g
-        return gid, keys, firsts, totals
-
-
-def _key(F: dict, T: dict) -> bytes:
-    parts = [np.array([len(F)], dtype="<i8"), np.array(sorted(F.items()), dtype="<i8").ravel(),
-             np.array([len(T)], dtype="<i8"), np.array(sorted(T.items()), dtype="<i8").ravel()]
-    return b"".join(p.tobytes() for p in parts)
-
-
-def _accumulate(s_arr, r_arr, c_arr, rows, d: int, shots: int) -> tuple:
-    """Per-shot sums mod q of c times the CSR rows `rows` (ptr, idx, val): CSR (ptr, idx, val) over shots."""
-    ptr, idx, val = rows
-    lens = ptr[r_arr + 1] - ptr[r_arr]
-    total = int(lens.sum())
-    if total == 0:
-        return np.zeros(shots + 1, dtype=np.int64), np.zeros(0, np.int64), np.zeros(0, np.int64)
-    starts = np.repeat(ptr[r_arr], lens)
-    within = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(lens) - lens, lens)
-    pos = starts + within
-    shot = np.repeat(s_arr, lens)
-    key = idx[pos]
-    v = val[pos] * np.repeat(c_arr, lens) % d
-    order = np.lexsort((key, shot))
-    shot, key, v = shot[order], key[order], v[order]
-    new = np.ones(len(shot), dtype=bool)
-    new[1:] = (shot[1:] != shot[:-1]) | (key[1:] != key[:-1])
-    starts = np.flatnonzero(new)
-    sums = np.add.reduceat(v, starts) % d
-    shot, key = shot[starts], key[starts]
-    keep = sums != 0
-    shot, key, sums = shot[keep], key[keep], sums[keep]
-    p = np.zeros(shots + 1, dtype=np.int64)
-    np.add.at(p, shot + 1, 1)
-    return np.cumsum(p), key, sums
+            nc = cptr[e + 1] - cptr[e] if t < 0 else tab_nc[t]
+            for j in range(nc):
+                if t < 0:
+                    c = co[cptr[e] + j] % d
+                else:
+                    c = tab_flat[tab_off[t] + co[cptr[e]] * tab_nc[t] + j] % d
+                if c == 0:
+                    continue
+                r = gen_ptr[m] + j
+                for x in range(rptr[r], rptr[r + 1]):
+                    k = rkey[x]
+                    if stamp[k] != s:
+                        stamp[k] = s
+                        acc[k] = 0
+                        touched[nt] = k
+                        nt += 1
+                    acc[k] = (acc[k] + c * rval[x] % d) % d
+        if nt:
+            ks = np.sort(touched[:nt])
+            if n + nt > cap:
+                while n + nt > cap:
+                    cap *= 2
+                key2 = np.empty(cap, dtype=np.int64)
+                val2 = np.empty(cap, dtype=np.int64)
+                key2[:n] = key[:n]
+                val2[:n] = val[:n]
+                key, val = key2, val2
+            for k in ks:
+                if acc[k]:
+                    key[n] = k
+                    val[n] = acc[k]
+                    n += 1
+        ptr[s + 1] = n
+    # Groups: an open-addressing table on a 64-bit hash of each shot's entries, compared entry by entry.
+    size = 1
+    while size < 2 * shots + 2:
+        size *= 2
+    slot_group = np.full(size, -1, dtype=np.int64)
+    slot_hash = np.zeros(size, dtype=np.uint64)
+    first = np.empty(shots, dtype=np.int64)
+    gid = np.empty(shots, dtype=np.int64)
+    n_groups = 0
+    mask = np.uint64(size - 1)
+    for s in range(shots):
+        h = np.uint64(0x9E3779B97F4A7C15) * np.uint64(ptr[s + 1] - ptr[s] + 1)
+        for e in range(ptr[s], ptr[s + 1]):
+            h ^= np.uint64(key[e]) * np.uint64(0xBF58476D1CE4E5B9) + np.uint64(val[e])
+            h *= np.uint64(0x94D049BB133111EB)
+            h ^= h >> np.uint64(31)
+        i = h & mask
+        while True:
+            g = slot_group[i]
+            if g < 0:
+                slot_group[i] = n_groups
+                slot_hash[i] = h
+                first[n_groups] = s
+                gid[s] = n_groups
+                n_groups += 1
+                break
+            if slot_hash[i] == h:
+                r = first[g]
+                same = ptr[r + 1] - ptr[r] == ptr[s + 1] - ptr[s]
+                if same:
+                    for e in range(ptr[s + 1] - ptr[s]):
+                        if key[ptr[r] + e] != key[ptr[s] + e] or val[ptr[r] + e] != val[ptr[s] + e]:
+                            same = False
+                            break
+                if same:
+                    gid[s] = g
+                    break
+            i = (i + np.uint64(1)) & mask
+    return ptr, key[:n].copy(), val[:n].copy(), gid, first[:n_groups].copy()
 
 
 def _walker(mdl, backend: str):
@@ -470,33 +534,59 @@ def _walker(mdl, backend: str):
     return DetectorErrorModel(d, 1, 0, mechs)
 
 
-def _row_arrays(mdl, backend: str) -> tuple:
-    """(f rows, chain tau rows or None, generator ptr, table coefficient lists, table index per mechanism)."""
+def _row_arrays(mdl, backend: str, n_t: int) -> tuple:
+    """
+    The rows of the walk's mechanisms for the record route: ((ptr, key, val), gen_ptr, tables).
+
+    Row r holds f with keys below n_t and, for a model with T gates, its chain row tau with keys n_t + axis.
+    The tables are flat: (coefficients of every table, offset of each table, coordinates of each table,
+    table of each mechanism or -1).
+    """
+    d = int(mdl.dimension)
     if backend == "dem":
-        ptr, idx, val, gen_ptr, tables, table_of = [0], [], [], [0], [], []
-        seen = {}
-        for mech in mdl.mechanisms:
-            for g in mech.generators:
-                for k in sorted(g):
-                    if g[k] % mdl.dimension:
-                        idx.append(k)
-                        val.append(g[k] % mdl.dimension)
-                ptr.append(len(idx))
-            gen_ptr.append(gen_ptr[-1] + len(mech.generators))
-            if mech.table is None:
-                table_of.append(-1)
-            else:
-                k = seen.get(id(mech.table))
-                if k is None:
-                    k = seen[id(mech.table)] = len(tables)
-                    tables.append(mech.table.coefficients.tolist())
-                table_of.append(k)
-        f = (np.array(ptr, np.int64), np.array(idx, np.int64), np.array(val, np.int64))
-        return f, None, gen_ptr, tables, table_of
-    f = (np.asarray(mdl.f_ptr, np.int64), np.asarray(mdl.f_target, np.int64), np.asarray(mdl.f_value, np.int64))
-    t = (np.asarray(mdl.tau_ptr, np.int64), np.asarray(mdl.tau_axis, np.int64), np.asarray(mdl.tau_value, np.int64))
-    tables = [tab.coefficients.tolist() for tab in mdl.tables]
-    return f, t, np.asarray(mdl.generator_ptr).tolist(), tables, np.asarray(mdl.table_index).tolist()
+        gens = [g for mech in mdl.mechanisms for g in mech.generators]
+        ptr, key, val = [0], [], []
+        for g in gens:
+            for k in sorted(g):
+                if g[k] % d:
+                    key.append(k)
+                    val.append(g[k] % d)
+            ptr.append(len(key))
+        sizes = [len(mech.generators) for mech in mdl.mechanisms]
+        tabs = [mech.table for mech in mdl.mechanisms]
+        rows = (np.array(ptr, np.int64), np.array(key, np.int64), np.array(val, np.int64))
+    else:
+        f_ptr, f_tgt, f_val = (np.asarray(a, np.int64) for a in (mdl.f_ptr, mdl.f_target, mdl.f_value))
+        t_ptr, t_ax, t_val = (np.asarray(a, np.int64) for a in (mdl.tau_ptr, mdl.tau_axis, mdl.tau_value))
+        n_rows = len(f_ptr) - 1
+        lf, lt = np.diff(f_ptr), np.diff(t_ptr)
+        ptr = np.concatenate(([0], np.cumsum(lf + lt))).astype(np.int64)
+        key = np.empty(int(ptr[-1]), np.int64)
+        val = np.empty(int(ptr[-1]), np.int64)
+        row_f = np.repeat(np.arange(n_rows), lf)
+        pos_f = ptr[row_f] + (np.arange(len(f_tgt)) - np.repeat(f_ptr[:-1], lf))
+        key[pos_f], val[pos_f] = f_tgt, f_val
+        row_t = np.repeat(np.arange(n_rows), lt)
+        pos_t = ptr[row_t] + lf[row_t] + (np.arange(len(t_ax)) - np.repeat(t_ptr[:-1], lt))
+        key[pos_t], val[pos_t] = t_ax + n_t, t_val
+        rows = (ptr, key, val)
+        sizes = [len(mdl.rows(m)) for m in range(mdl.num_mechanisms)]
+        tabs = [mdl.table(m) for m in range(mdl.num_mechanisms)]
+    gen_ptr = np.concatenate(([0], np.cumsum(sizes))).astype(np.int64)
+    flat, off, nc, table_of, seen = [], [], [], [], {}
+    for tab in tabs:
+        if tab is None:
+            table_of.append(-1)
+            continue
+        k = seen.get(id(tab))
+        if k is None:
+            k = seen[id(tab)] = len(off)
+            off.append(sum(len(x) for x in flat))
+            nc.append(int(tab.num_coords))
+            flat.append(np.asarray(tab.coefficients, np.int64).ravel())
+        table_of.append(k)
+    tab_flat = np.concatenate(flat) if flat else np.zeros(0, np.int64)
+    return (rows, gen_ptr, tab_flat, np.array(off, np.int64), np.array(nc, np.int64), np.array(table_of, np.int64))
 
 
 def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
@@ -534,5 +624,5 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
     else:
         n_det, n_obs = int(mdl.num_detectors), int(mdl.num_observables)
     walker = _walker(mdl, backend) if consume.groups else None
-    rows = _row_arrays(mdl, backend) if consume.groups else None
+    rows = _row_arrays(mdl, backend, n_det + n_obs) if consume.groups else None
     return Segment(consume, mdl, backend, walker, rows, n_det, n_obs, int(mdl.dimension))
