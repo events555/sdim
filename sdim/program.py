@@ -703,6 +703,10 @@ def _init_sampled_noise(rng, seed, modes, log_q, shots, next_hit):
             next_hit[k] = _rng_next_hit(rng, log_q[k], before_first, shots)
 
 
+# The noise arrays of no gates (_FrameStream's seeding on the chain stream).
+_NO_GATES_I64 = np.zeros(0, dtype=np.int64)
+_NO_GATES_F64 = np.zeros(0, dtype=np.float64)
+
 # A successful native seed stands in for the JIT's first int64 specialisation, process-wide.
 # Only counts outside int64 can observe the difference (see Program._array_sampler).
 _native_seeded_int64 = False
@@ -1146,12 +1150,18 @@ class _FrameStream:
         # The frame rows of `run`, made on its first call: the packed and event samplers never use them.
         self.x = self.z = None
         self.seed = seed
+        # sdim.frame_chain when this stream is the chain stream.  A count beyond int64 keeps the
+        # previous stream, whose kernels raise for it as they always did.
+        self.chain = _chain() if plan.shots < _BEYOND_INT64 else None
         if plan.shots:
             self.rng = np.zeros(4, dtype=np.uint64)
             self.next_hit = np.zeros(self.kinds.shape[0], dtype=np.int64)
-            if _chain() is None:
+            if self.chain is None:
                 _seed_sampled_noise(self.rng, seed, self.modes, self.log_q, plan.shots, self.next_hit)
             else:
+                # The previous stream's seeding without its gates: what it leaves for a later count
+                # beyond int64 (see Program._array_sampler) stays the same.
+                _seed_sampled_noise(self.rng, seed, _NO_GATES_I64, _NO_GATES_F64, plan.shots, _NO_GATES_I64)
                 # The chain stream keeps no generator state: rng[0] holds its seed (for sdim._native's packed_run2).
                 self.rng[0] = seed
 
@@ -1216,7 +1226,7 @@ class _FrameStream:
                 z = np.zeros((plan.n_qudits, width), dtype=np.int64)
                 self.z = z
                 self.x = np.zeros((plan.n_qudits, width), dtype=np.int64)
-            chain = _chain()
+            chain = self.chain
             if chain is not None:
                 chain.run_frame(self, first, last, records)
             else:

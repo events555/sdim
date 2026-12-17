@@ -1202,8 +1202,7 @@ class EventFrameShots:
         # A noise model may describe more gates than the circuit has; the others never draw.
         g = int(plan.noise_ops.shape[0])
         self.num_gates = g
-        from .program import _chain
-        self._chain = _chain()
+        self._chain = getattr(stream, "chain", None)
         if self._chain is not None:
             self._chain_setup()
             return
@@ -1268,14 +1267,15 @@ class EventFrameShots:
         chain = self._chain
         stream, model = self.stream, self.model
         groups = chain.groups_of(stream)
+        from ._backend import _native, native_isa
+        module = _native()
+        isa = native_isa() if module is not None else None
         cached = getattr(model, "_chain_runner", None)
-        if cached is not None and cached[0] == stream.block and cached[1] is groups:
+        if cached is not None and cached[0] == (stream.block, isa) and cached[1] is groups:
             self._groups, self._visible, self._runner = cached[1:]
             return
         visible = chain.visible_groups(groups, model.comp_off)
         runner = None
-        from ._backend import _native, native_isa
-        module = _native()
         if module is not None and hasattr(module, "ChainRunner"):
             from . import _geometric as geo
             from .dem_fast import _INV_C, _LN2, _LN_C
@@ -1287,8 +1287,8 @@ class EventFrameShots:
                 np.ascontiguousarray(model.consts, dtype=np.uint8), int(model.n_det), int(model.n_obs), int(stream.block),
                 np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
                 np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
-                float(geo._LN2_LO), native_isa())
-        model._chain_runner = (stream.block, groups, visible, runner)
+                float(geo._LN2_LO), isa)
+        model._chain_runner = ((stream.block, isa), groups, visible, runner)
         self._groups, self._visible, self._runner = groups, visible, runner
 
     def _chain_compute(self, first: int, last: int, outs: tuple, bit_packed: bool):
@@ -1472,13 +1472,14 @@ class EventModelQ:
         """sdim._native's ChainRunnerQ of the model for a stream's chain groups, kept while the block and
         the groups stay, or None without it."""
         groups = chain.groups_of(stream)
+        from ._backend import native_isa
+        isa = native_isa()
         cached = getattr(self, "_chain_runner", None)
-        if cached is not None and cached[0] == stream.block and cached[1] is groups:
+        if cached is not None and cached[0] == (stream.block, isa) and cached[1] is groups:
             return cached[2]
         runner = None
         if hasattr(module, "ChainRunnerQ"):
             from . import _geometric as geo
-            from ._backend import native_isa
             from .dem_fast import _INV_C, _LN2, _LN_C
             try:
                 runner = module.ChainRunnerQ(
@@ -1490,10 +1491,10 @@ class EventModelQ:
                     np.ascontiguousarray(self.comp_coefs, dtype=np.int64), self.consts, self.n_det, self.n_obs,
                     int(stream.block), self.dimension, np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C),
                     np.ascontiguousarray(geo._LN_C_LO), np.ascontiguousarray(geo._INV_K_HI),
-                    np.ascontiguousarray(geo._INV_K_LO), float(_LN2), float(geo._LN2_LO), native_isa())
+                    np.ascontiguousarray(geo._INV_K_LO), float(_LN2), float(geo._LN2_LO), isa)
             except ValueError:
                 runner = None
-        self._chain_runner = (stream.block, groups, runner)
+        self._chain_runner = ((stream.block, isa), groups, runner)
         return runner
 
     def runner(self, stream, g: int, module):
@@ -1617,8 +1618,7 @@ def _event_frame_q(stream, program, widths, bit_packed: bool):
     plan = stream.plan
     if bit_packed or not plan.shots:
         return None
-    from .program import _chain
-    chain = _chain()
+    chain = getattr(stream, "chain", None)
     from ._backend import _native
     module = _native()
     if module is None or not hasattr(module, "EventRunnerQ"):
