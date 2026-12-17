@@ -50,7 +50,8 @@ def test_section_names_every_magic_refusal_code():
     from sdim.magic import MagicCircuitError
     doc = MagicCircuitError.__doc__
     codes = re.findall(r"^\s*- `([A-Z_]+)`:", doc, flags=re.M)
-    assert codes == ["UNSUPPORTED_DIMENSION", "NONCOMMUTING_T_GATES", "NONDETERMINISTIC_DETECTOR"]
+    assert codes == ["UNSUPPORTED_DIMENSION", "NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES",
+                     "NONDETERMINISTIC_DETECTOR"]
     text = section()
     for code in codes:
         assert f"`{code}`" in text
@@ -71,10 +72,13 @@ def test_refusals_of_the_section_table(d):
         Program(one_qudit(d, ["T", "M"]))
     with pytest.raises(ValueError, match="Use sdim.magic"):
         DetectorErrorModel.from_circuit(one_qudit(d, ["T", "M"]))
-    # T; H; T; T_INV: the last two cancel, but gates are not merged before the commutation test.
+    # T; H; T: the axes Z and X do not commute.
     with pytest.raises(MagicCircuitError, match="^NONCOMMUTING_T_GATES") as err:
+        analyze(one_qudit(d, ["T", "H", "T", "M"]))
+    assert err.value.gates == (0, 2) and err.value.twirl_class == "OUTSIDE_T_DEPTH_1"
+    # T; H; T; T_INV: the last two merge, and the circuit left has a random detector.
+    with pytest.raises(MagicCircuitError, match="^NONDETERMINISTIC_DETECTOR"):
         analyze(one_qudit(d, ["T", "H", "T", "T_INV", "M"]))
-    assert err.value.gates == (0, 2)
     with pytest.raises(MagicCircuitError, match="^NONDETERMINISTIC_DETECTOR") as err:
         analyze(one_qudit(d, ["H", "T", "M_X"]))
     assert err.value.targets == ("D0",)
@@ -95,5 +99,5 @@ def test_dimension_refusals_of_the_section_table():
     for gate in ["T", "H", "T", "T", "T", "M"]:
         c.add_gate(gate, 0)
     c.add_gate("DETECTOR", expr="rec[0]")
-    with pytest.raises(MagicCircuitError, match="^NONCOMMUTING_T_GATES"):
+    with pytest.raises(MagicCircuitError, match="^NONDETERMINISTIC_DETECTOR"):  # T^3 = Z merges
         analyze(c)

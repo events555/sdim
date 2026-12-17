@@ -242,24 +242,43 @@ class MagicCircuitError(ValueError):
     The message starts with the name of the refusal, which is also in `code`:
 
     - `UNSUPPORTED_DIMENSION`: q is 2, composite or not below 2**31.
-    - `NONCOMMUTING_T_GATES`: two T or T_INV gates have axes that do not commute. `gates` holds
-      their two instruction indices.
+    - `NONCOMMUTING_T_GATES`: two T or T_INV gates have axes that do not commute, after the
+      gates about one axis are merged (section 17 of the note). `gates` holds their two
+      instruction indices.
+    - `FAULT_BETWEEN_MERGED_GATES`: the axes would commute after merging, but a noise gate
+      between two gates about one axis can fire a fault that does not commute with that axis, so
+      the two gates cannot be merged. `gates` holds the instruction indices of the two gates and
+      `noise_gates` that of the noise gate.
     - `NONDETERMINISTIC_DETECTOR`: a detector or observable is random without noise. `targets`
       holds the names (D0, L1, ...) of all of them.
+
+    `twirl_class` is the class of xtim's `XtimTwirlRefusal` for the same circuit at q = 2:
+    `OUTSIDE_T_DEPTH_1` for `NONCOMMUTING_T_GATES`, `NONCOMMUTING_MAGIC` for
+    `FAULT_BETWEEN_MERGED_GATES`, and None for the other codes, which xtim's twirl sampler does
+    not refuse by a twirl class.
 
     Args:
         code (str): The name of the refusal.
         message (str): The rest of the message.
-        gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES`.
+        gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES` and
+            `FAULT_BETWEEN_MERGED_GATES`.
         targets (tuple): Names of the random detectors and observables, for
             `NONDETERMINISTIC_DETECTOR`.
+        noise_gates (tuple): Instruction index of the noise gate, for
+            `FAULT_BETWEEN_MERGED_GATES`.
     """
 
-    def __init__(self, code: str, message: str, gates: tuple = (), targets: tuple = ()):
+    def __init__(self, code: str, message: str, gates: tuple = (), targets: tuple = (), noise_gates: tuple = ()):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.gates = gates
         self.targets = targets
+        self.noise_gates = noise_gates
+        self.twirl_class = _TWIRL_CLASS.get(code)
+
+
+# The class of xtim's XtimTwirlRefusal that matches each code (MAGIC.md section 8).
+_TWIRL_CLASS = {"NONCOMMUTING_T_GATES": "OUTSIDE_T_DEPTH_1", "FAULT_BETWEEN_MERGED_GATES": "NONCOMMUTING_MAGIC"}
 
 
 @dataclass(eq=False)
@@ -355,6 +374,16 @@ class MagicAnalysis:
     def num_gauge_columns(self) -> int:
         """Number of gauge columns, the gauge qudits of the model."""
         return len(self.gauge_kind)
+
+    @property
+    def merged_gates(self) -> tuple:
+        """
+        The runs of T gates about one axis that became a Clifford gate before the analysis
+        (section 17 of `MAGIC.md`), each as the instruction indices of its gates in circuit order.
+        Empty when the gates commute as written, and then nothing was merged.
+        """
+        report = getattr(self._sweep, "merge_report", None)
+        return report.folded if report is not None else ()
 
     def img(self, g: int) -> dict:
         """
@@ -484,7 +513,7 @@ class _Sweep:
     target n_real + g is axis g.
     """
 
-    def __init__(self, circuit: Circuit):
+    def __init__(self, circuit: Circuit, merge: bool = False):
         if not isinstance(circuit, Circuit):
             raise TypeError(f"sdim.magic.analyze needs a Circuit, not {type(circuit).__name__}")
         d = _plain_int(circuit.dimension)
@@ -566,6 +595,17 @@ class _Sweep:
             instruction = np.insert(np.array(kept_instr, dtype=np.int64), at, np.array(t_instr, dtype=np.int64))
         else:
             instruction = np.array(kept_instr, dtype=np.int64)
+        self.merge_report = None
+        if merge:
+            # Runs of T gates about one axis whose net weight is Clifford become that Clifford gate
+            # (section 17 of the note). Called only when the gates as written do not commute.
+            from ._magic_merge import merge as _merge
+            merged = _merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, noise,
+                            d, n_qudits)
+            gid, qa, qb, mul_a, mul_inv, instruction = merged[:6]
+            t_qudit, t_sign, t_instr, t_parent, noise = merged[6:11]
+            self.merge_report = merged.report
+            n_axes = len(t_sign)
         n_ops = len(gid)
 
         # Records: the M and M_X outcomes in order, then one virtual record per T gate, read by its
@@ -1640,7 +1680,44 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         return _analyze(circuit, compress)
 
 
-def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True):
+def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int, n_axes: int, e: int):
+    """Raises the refusal of a circuit whose axes do not commute after merging (section 17 of the note)."""
+    report = sweep.merge_report
+    if report is not None and report.blocked is not None and report.commutes_without_faults:
+        first, second, gate = report.blocked
+        names = [_gate_name(circuit, i) for i in (first, second)]
+        raise MagicCircuitError(
+            "FAULT_BETWEEN_MERGED_GATES",
+            f"{names[0]} at instruction {first} and {names[1]} at instruction {second} have the same axis and would "
+            f"merge, and the axes of the circuit would then commute, but the noise gate at instruction {gate} between "
+            "them can fire a fault that does not commute with that axis. A fault between two merged gates gives a law "
+            "that is not uniform on a coset, so the gates are not merged. xtim refuses the same circuit "
+            "(NONCOMMUTING_MAGIC).",
+            gates=(first, second), noise_gates=(gate,))
+    g = int(np.searchsorted(ptr[:n_axes + 1], e, side="right")) - 1
+    h = int(tgt[e]) - n_real
+    names = ["T" if s > 0 else "T_INV" for s in (sweep.axis_sign[g], sweep.axis_sign[h])]
+    where = [(int(sweep.axis_instruction[a]), int(sweep.axis_qudit[a])) for a in (g, h)]
+    merged = report is not None and len(report.folded) > 0
+    raise MagicCircuitError(
+        "NONCOMMUTING_T_GATES",
+        f"{names[0]} at instruction {where[0][0]} (qudit {where[0][1]}) and {names[1]} at instruction "
+        f"{where[1][0]} (qudit {where[1][1]}) have axes that do not commute"
+        + (f", after {len(report.folded)} runs of gates about one axis were merged" if merged else "")
+        + ". sdim.magic needs the axes of all T and T_INV gates (the Z of each gate's qudit pushed through the later "
+        "Clifford gates) to commute pairwise. Gates about one axis are merged first when they multiply to a Clifford "
+        "gate and no gate or fault between them fails to commute with that axis.",
+        gates=(where[0][0], where[1][0]))
+
+
+def _gate_name(circuit: Circuit, index: int) -> str:
+    """The name of the gate at an instruction index, for messages."""
+    instr = circuit.operations[index]
+    return {_T: "T", _T_INV: "T_INV"}.get(instr.gate_id) or instr.name or instr.gate_name
+
+
+def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
+             merge: bool | None = False):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -1651,8 +1728,13 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
 
     With `chains=False` no axis gets a parent, so every chain has one axis and the chain rows are
     the per-axis rows of section 5. The law is the same. Tests compare the two forms.
+
+    A circuit whose gates as written fail the commutation test is analyzed again with
+    `merge=True`: the runs of gates about one axis whose net weight is Clifford become that
+    Clifford gate first (section 17 of the note). With `merge=None` it is refused as written, as
+    before merging existed, for tests that compare with reference code that does not merge.
     """
-    sweep = _Sweep(circuit)
+    sweep = _Sweep(circuit, merge=bool(merge))
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -1687,18 +1769,9 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     end = int(ptr[n_axes])
     clash = np.flatnonzero(tgt[:end] >= n_real)
     if len(clash):
-        e = int(clash[0])
-        g = int(np.searchsorted(ptr[:n_axes + 1], e, side="right")) - 1
-        h = int(tgt[e]) - n_real
-        names = ["T" if s > 0 else "T_INV" for s in (sweep.axis_sign[g], sweep.axis_sign[h])]
-        where = [(int(sweep.axis_instruction[a]), int(sweep.axis_qudit[a])) for a in (g, h)]
-        raise MagicCircuitError(
-            "NONCOMMUTING_T_GATES",
-            f"{names[0]} at instruction {where[0][0]} (qudit {where[0][1]}) and {names[1]} at instruction "
-            f"{where[1][0]} (qudit {where[1][1]}) have axes that do not commute. sdim.magic needs the axes of all "
-            "T and T_INV gates (the Z of each gate's qudit pushed through the later Clifford gates) to commute "
-            "pairwise. The test is on the gates as written: gates that multiply to a Clifford are not merged.",
-            gates=(where[0][0], where[1][0]))
+        if merge is False:
+            return _analyze(circuit, compress, check, noise, chains, merge=True)
+        _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, n_axes, int(clash[0]))
     img_ptr = ptr[:n_axes + 1].copy()
     img_tgt = tgt[:end].copy()
     img_val = val[:end].copy()

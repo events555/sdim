@@ -1,0 +1,357 @@
+"""
+Tests of the merging of T gates about one axis, section 17 of sdim/tableau/MAGIC.md.
+
+`sdim.magic` merges a run of gates about one axis whose net weight is Clifford, when no gate and no
+fault between them fails to commute with that axis, and only for a circuit whose gates as written
+fail the commutation test. The tests check the laws of merged circuits against the dense statevector
+tests/_statevector.py at q = 3, 5, 7 for every Pauli at every noise place and for random sets of
+several, the refusals that stay (a fault between merged gates, axes that do not commute after
+merging) with the statevector showing why, the closed form of the Clifford a run leaves, at q = 2,
+3, 5, 7 against dense matrices and at the three large primes, and that a circuit accepted without
+merging is not merged.
+"""
+from __future__ import annotations
+
+import itertools
+
+import numpy as np
+import pytest
+
+import sdim
+from sdim import _magic_merge as mm
+from sdim import magic
+
+from . import _magic_circuits as circuits
+from . import _magic_reference as ref
+from . import _magic_sparse as sparse
+from . import _statevector as sv
+from .test_magic_model import fault_totals, oracle_points, points, unit_rows
+
+SMALL = (3, 5, 7)
+LARGE = (65537, 1000003, 2147483629)
+INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "X": "X_INV", "X_INV": "X", "Z": "Z_INV",
+           "Z_INV": "Z", "T": "T_INV", "T_INV": "T", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT", "CZ": "CZ_INV",
+           "CZ_INV": "CZ", "SWAP": "SWAP"}
+
+
+def lam(d):
+    return 2 if d == 3 else 1
+
+
+def build(d, n, ops, detectors, noise_after=(), channel="d"):
+    """An sdim circuit from ops, with an N1 of `channel` on the qudits of op i for every i in noise_after (-1: start)."""
+    c = sdim.Circuit(n, d)
+    place = {}
+    if -1 in noise_after:
+        c.add_gate("N1", list(range(n)), prob=0.01, noise_channel=channel)
+    for i, op in enumerate(ops):
+        c.add_gate(op[0], *op[1:])
+        if i in noise_after and op[0] not in ("M", "M_X"):
+            place[i] = len(c.operations)
+            c.add_gate("N1", list(op[1:]), prob=0.01, noise_channel=channel)
+    for det in detectors:
+        c.add_gate("DETECTOR", expr=" + ".join(f"{v}*rec[{r}]" for r, v in det.items()))
+    return c
+
+
+def instr(circuit, op):
+    """The instruction index of op `op` of `build`, counting only the gates that are not noise or detectors."""
+    gates = [i for i, g in enumerate(circuit.operations) if g.name not in ("N1", "N2", "DETECTOR")]
+    return gates[op]
+
+
+def mirrored(rng, qudits, length):
+    """A random Clifford+T block on `qudits` with at least one T after an H, and its inverse."""
+    block = []
+    while not (any(op[0] in ("T", "T_INV") for op in block) and any(op[0] == "H" for op in block)):
+        block = []
+        for _ in range(length):
+            r = rng.random()
+            if r < 0.15 and len(qudits) > 1:
+                a, b = (int(x) for x in rng.choice(qudits, 2, replace=False))
+                block.append((str(rng.choice(["CNOT", "CZ", "SWAP"])), a, b))
+            else:
+                q = int(rng.choice(qudits))
+                block.append((str(rng.choice(["H", "H", "T", "T_INV", "P", "X", "Z"])), q))
+    inverse = [(INVERSE[op[0]],) + op[1:] for op in reversed(block)]
+    return block + inverse
+
+
+def merged_cases(d, count=3):
+    """
+    Accepted circuits of the theory tests with a random block W W^-1 inserted on qudits that hold
+    no measurement yet. The circuit is the same unitary, its T gates fail the commutation test as
+    written, and merging the block from its middle outwards removes it.
+    """
+    rng = np.random.default_rng(1000 + d)
+    out = [circuits.magic_protocol(d, commuting=False)]
+    bases = [circuits.worked_example(d), circuits.magic_protocol(d), circuits.phase_axis(d)]
+    while len(out) < count + 1:
+        base = bases[len(out) % len(bases)]
+        first_meas = min((i for i, op in enumerate(base.ops) if op[0] in ("M", "M_X")), default=len(base.ops))
+        at = int(rng.integers(1, first_meas + 1))
+        qudits = sorted({op[1] for op in base.ops if op[0] not in ("M", "M_X")})[:2]
+        ops = base.ops[:at] + mirrored(rng, qudits, 4) + base.ops[at:]
+        circ = ref.Circuit(d, base.n, ops, base.detectors, name=f"{base.name} + block at {at}")
+        if magic.analyze(ref.to_sdim(circ))._sweep.merge_report is not None:
+            out.append(circ)
+    return out
+
+
+def noisy_merged(circ):
+    """
+    The sdim circuit of `circ` with a depolarizing N1 after every op, except the noise gates that
+    split a merge: each one that `sdim.magic` names in a FAULT_BETWEEN_MERGED_GATES refusal is left
+    out, one at a time.
+    """
+    keep = set(range(-1, len(circ.ops)))
+    while True:
+        c = build(circ.d, circ.n, circ.ops, circ.detectors, keep)
+        try:
+            magic.analyze(c)
+            return c
+        except magic.MagicCircuitError as error:
+            assert error.code == "FAULT_BETWEEN_MERGED_GATES", (circ.name, str(error))
+            instr = error.noise_gates[0]
+            # The op that the named noise gate follows.
+            op = sum(1 for g in c.operations[:instr] if g.name != "N1") - 1
+            keep.discard(op)
+
+
+def check_laws(circuit, rng, singles=True, sets=8):
+    """Every Pauli at every noise place, and random sets of 2 and 3: the law of the model is the statevector law."""
+    d = circuit.dimension
+    model = magic.model(circuit, merge=False)
+    rows = unit_rows(model)
+    an = model.analysis
+    places = []
+    for g in range(len(model.noise_instruction)):
+        qs = [int(q) for q in model.noise_qudits[g] if q >= 0]
+        # The Paulis the channel can apply: any (code 0), X only (code 1) or Z only (code 2).
+        code = int(model.noise_code[g])
+        for q in qs:
+            places.append((g, q, code))
+    checked = 0
+
+    def law_points(faults):
+        F, T = {}, {}
+        for g, pauli in faults:
+            f, t = fault_totals(model, rows, g, pauli)
+            sparse.dict_add(F, f, 1, d)
+            sparse.dict_add(T, t, 1, d)
+        return points(model, an.law(F, T))
+
+    if singles:
+        for g, q, code in places:
+            for x, z in itertools.product(range(d), repeat=2):
+                if (x or z) and not (code == 1 and z) and not (code == 2 and x):
+                    faults = [(g, ((q, x, z),))]
+                    assert law_points(faults) == oracle_points(circuit, model, faults), faults
+                    checked += 1
+    for size in (2, 3):
+        for _ in range(sets):
+            picks = rng.choice(len(places), size=min(size, len(places)), replace=False)
+            faults = []
+            for i in picks.tolist():
+                g, q, code = places[i]
+                x, z = (int(v) for v in rng.integers(d, size=2))
+                x, z = (x or 1, z) if code != 2 else (0, z or 1)
+                faults.append((g, ((q, x, 0 if code == 1 else z),)))
+            assert law_points(faults) == oracle_points(circuit, model, faults), faults
+            checked += 1
+    return checked
+
+
+def verdicts(circuit):
+    """(deterministic, value) of each detector and observable without noise, from the statevector."""
+    law = sv.detector_law(circuit, [], with_noise=False, reference="zero")
+    out = []
+    for j in range(law.ndim):
+        marginal = law.sum(axis=tuple(k for k in range(law.ndim) if k != j))
+        out.append((bool(marginal.max() > 1 - 1e-9), int(marginal.argmax())))
+    return out
+
+
+# ------------------------------------------------------------------------------ the fold of a run
+@pytest.mark.parametrize("d", (2,) + SMALL)
+def test_fold_is_the_product_of_the_gates(d):
+    """
+    The diagonal of a run, prod_m t(k + c_m)^(w_m), is P^a Z^b up to a global phase exactly when
+    `fold` returns (a, b), for every run of up to three gates at q = 2, 3, 5, 7.
+    """
+    omega = np.exp(2j * np.pi / d)
+    k = np.arange(d)
+    if d == 2:
+        t, p = np.exp(1j * np.pi / 4 * k), 1j ** k            # xtim's T, and P = S at q = 2
+    elif d == 3:
+        t, p = np.exp(2j * np.pi / 9 * k ** 3), omega ** (k * (k - 1) // 2)
+    else:
+        t, p = omega ** (k ** 3 * pow(6, -1, d) % d), omega ** (k * (k - 1) // 2)
+    z = omega ** k
+    modulus = mm.weight_modulus(d)
+    for size in (1, 2, 3):
+        for weights in itertools.product((1, modulus - 1) + ((2,) if d > 2 else ()), repeat=size):
+            for phases in itertools.product(range(d), repeat=size - 1):
+                phases = (0,) + phases
+                diag = np.ones(d, dtype=complex)
+                for w, c in zip(weights, phases):
+                    diag = diag * np.roll(t, -c) ** w
+                result = mm.fold(d, list(weights), list(phases))
+                ratio = diag / diag[0]
+                if result is None:
+                    # Not a Clifford: no P^a Z^b matches it.
+                    assert not any(np.allclose(ratio, (p ** a * z ** b) / (p[0] ** a * z[0] ** b))
+                                   for a in range(4 if d == 2 else d) for b in range(d))
+                else:
+                    a, b = result
+                    clifford = p ** a * z ** b
+                    assert np.allclose(ratio, clifford / clifford[0]), (weights, phases, result)
+
+
+@pytest.mark.parametrize("d", LARGE)
+def test_fold_closed_form_at_large_q(d):
+    """T about Q and T_INV about w^c Q leave P^-c Z^(-(c^2 + c)/2), at any q >= 5."""
+    inv2 = (d + 1) // 2
+    for c in (0, 1, 2, d - 1, 123456 % d, d // 2):
+        a, b = mm.fold(d, [1, d - 1], [0, c])
+        assert a == -c % d and b == -(c * c + c) * inv2 % d
+    assert mm.fold(d, [1, 1], [0, 0]) is None
+    assert mm.fold(d, [1] * 3 + [d - 3], [0, 5, 7, 9]) is not None
+
+
+# ------------------------------------------------------------------------------ accepted after merging
+@pytest.mark.parametrize("d", SMALL)
+def test_merged_circuits_match_the_statevector(d):
+    """
+    Circuits that need merging, with noise after every op where it does not split a merge: their
+    verdicts and values without noise, and the law of every Pauli at every noise place and of random
+    sets of 2 and 3, are those of the statevector. Faults before a merged run meet it as one
+    Clifford gate, the case that xtim refuses as LAW_LIMITATION_PROPAGATION.
+    """
+    rng = np.random.default_rng(d)
+    merged = 0
+    for circ in merged_cases(d, count=2 if d == 7 else 3):
+        circuit = noisy_merged(circ)
+        an = magic.analyze(circuit)
+        assert an._sweep.merge_report is not None and an._sweep.merge_report.folded
+        merged += len(an._sweep.merge_report.folded)
+        expect = verdicts(circuit)
+        assert all(ok for ok, _ in expect), circ.name
+        assert an.reference.tolist() == [v for _, v in expect], circ.name
+        check_laws(circuit, rng)
+    assert merged >= 3
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_the_section_15_circuit_is_accepted_without_a_fault_between(d):
+    """
+    H; T; H; T; T_INV; H_INV; T_INV; H_INV; M (section 15.3): the middle pair merges, and the circuit
+    is accepted with noise everywhere except between them, also with a Z-only channel there. A
+    depolarizing or an X-only channel between them is refused as FAULT_BETWEEN_MERGED_GATES, and the
+    statevector shows why: a fault with an X part there gives a law that is not uniform on a coset.
+    """
+    ops = [("H", 0), ("T", 0), ("H", 0), ("T", 0), ("T_INV", 0), ("H_INV", 0), ("T_INV", 0), ("H_INV", 0),
+           ("M", 0)]
+    everywhere = set(range(-1, 8)) - {3}
+    accepted = build(d, 1, ops, [{0: 1}], everywhere)
+    an = magic.analyze(accepted)
+    assert an._sweep.merge_report.folded == ((instr(accepted, 3), instr(accepted, 4)),)
+    assert an.num_axes == 2 and an.reference.tolist() == [0]
+    check_laws(accepted, np.random.default_rng(d))
+    # A Z-only channel between the merged gates commutes with their axis.
+    c = build(d, 1, ops, [{0: 1}], everywhere)
+    z_only = sdim.Circuit(1, d)
+    z_only.add_gate("N1", 0, prob=0.02, noise_channel="p")
+    c.operations.insert(instr(c, 4), z_only.operations[0])
+    assert magic.analyze(c)._sweep.merge_report.folded
+    check_laws(c, np.random.default_rng(d + 1), singles=True, sets=4)
+    for channel in ("d", "f"):
+        bad = build(d, 1, ops, [{0: 1}], {3}, channel=channel)
+        with pytest.raises(magic.MagicCircuitError) as caught:
+            magic.model(bad)
+        error = caught.value
+        assert error.code == "FAULT_BETWEEN_MERGED_GATES" and error.twirl_class == "NONCOMMUTING_MAGIC"
+        assert error.gates == (3, 5) and error.noise_gates == (4,)
+        assert str(error).startswith("FAULT_BETWEEN_MERGED_GATES: T at instruction 3 and T_INV at instruction 5")
+    clean = build(d, 1, ops, [{0: 1}])
+    not_coset = sum(not sv.flat_on_coset(sv.detector_law(clean, [sv.Fault(3, 0, x, z)], with_noise=False,
+                                                         reference="zero"), d)[0]
+                    for x, z in itertools.product(range(d), repeat=2) if x)
+    assert not_coset > 0
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE)
+def test_a_run_with_a_phase_leaves_a_diagonal_clifford(d):
+    """
+    H; T; H; T; X; T_INV; K; H_INV; T_INV; H_INV; M with K = X_INV, Z^lam, P^lam: the run T; X; T_INV
+    is about Z and w^-1 Z and leaves P^-1 Z^-1 at q >= 5 (one DIAG op of the sweep), and K undoes
+    T^-1 X T, so the circuit is the identity. It is accepted with the noiseless value 0, at every q.
+    """
+    L = lam(d)
+    ops = ([("H", 0), ("T", 0), ("H", 0), ("T", 0), ("X", 0), ("T_INV", 0), ("X_INV", 0)] + [("Z", 0)] * L
+           + [("P", 0)] * L + [("H_INV", 0), ("T_INV", 0), ("H_INV", 0), ("M", 0)])
+    circuit = build(d, 1, ops, [{0: 1}])
+    an = magic.analyze(circuit)
+    assert an._sweep.merge_report.folded == ((3, 5),)
+    assert an.reference.tolist() == [0] and an.num_axes == 2
+    if d > 3:
+        assert magic._DIAG in an._sweep.gid.tolist()
+    if d in SMALL:
+        assert verdicts(circuit) == [(True, 0)]
+        noisy = build(d, 1, ops, [{0: 1}], set(range(-1, len(ops))) - {3, 4})
+        check_laws(noisy, np.random.default_rng(d), singles=d < 7)
+
+
+@pytest.mark.parametrize("d", (3,))
+def test_three_t_gates_merge_into_z_at_q3(d):
+    """At q = 3, T^3 = Z: H; T; H; T; T; T; Z_INV; H_INV; T_INV; H_INV; M is accepted, at q = 5 refused."""
+    ops = [("H", 0), ("T", 0), ("H", 0), ("T", 0), ("T", 0), ("T", 0), ("Z_INV", 0), ("H_INV", 0), ("T_INV", 0),
+           ("H_INV", 0), ("M", 0)]
+    circuit = build(d, 1, ops, [{0: 1}])
+    an = magic.analyze(circuit)
+    assert an._sweep.merge_report.folded == ((3, 4, 5),)
+    assert verdicts(circuit) == [(True, 0)] and an.reference.tolist() == [0]
+    noisy = build(d, 1, ops, [{0: 1}], set(range(-1, len(ops))) - {3, 4})
+    check_laws(noisy, np.random.default_rng(3))
+    with pytest.raises(magic.MagicCircuitError) as caught:
+        magic.analyze(build(5, 1, ops, [{0: 1}]))
+    assert caught.value.code == "NONCOMMUTING_T_GATES" and caught.value.twirl_class == "OUTSIDE_T_DEPTH_1"
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_equal_axes_on_different_qudits_merge(d):
+    """
+    T 0; SWAP 0 1; T_INV 1 are about one axis, Z_1, on two qudits, and the block H; T; H_INV; H;
+    T_INV; H_INV on qudit 1 after them has an axis that does not commute with Z_1. Both pairs merge.
+    """
+    ops = [("T", 0), ("SWAP", 0, 1), ("T_INV", 1), ("H", 1), ("T", 1), ("H_INV", 1), ("H", 1), ("T_INV", 1),
+           ("H_INV", 1), ("M", 1), ("M", 0)]
+    circ = ref.Circuit(d, 2, ops, [{0: 1}, {1: 1}], name="swap pair")
+    circuit = noisy_merged(circ)
+    an = magic.analyze(circuit)
+    # After that fold the two other gates are about one axis and commute, so the pass stops.
+    assert an._sweep.merge_report.folded == ((instr(circuit, 0), instr(circuit, 2)),)
+    assert an.num_axes == 2
+    assert verdicts(circuit) == [(True, 0), (True, 0)] and an.reference.tolist() == [0, 0]
+    check_laws(circuit, np.random.default_rng(d))
+
+
+# ------------------------------------------------------------------------------ what stays refused
+@pytest.mark.parametrize("d", SMALL + LARGE)
+def test_noncommuting_after_merging_is_refused_by_name(d):
+    """T; H; T on one qudit has nothing to merge, and T; H; T; T is refused at q >= 5 (T^2 is not Clifford)."""
+    for tail in (["T"], ["T", "T"]):
+        ops = [("T", 0), ("H", 0)] + [(name, 0) for name in tail] + [("M", 0)]
+        with pytest.raises(magic.MagicCircuitError) as caught:
+            magic.analyze(build(d, 1, ops, [{0: 1}]))
+        error = caught.value
+        assert error.code == "NONCOMMUTING_T_GATES" and error.twirl_class == "OUTSIDE_T_DEPTH_1"
+        assert error.gates == (0, 2)
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_accepted_circuits_are_not_merged(d):
+    """A circuit whose gates commute as written takes the path it took before merging existed."""
+    for circ in circuits.accepted_circuits(d) + [circuits.worked_example(d)]:
+        an = magic.analyze(ref.to_sdim(circ))
+        assert an._sweep.merge_report is None
