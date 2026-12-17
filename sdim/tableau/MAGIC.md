@@ -1282,12 +1282,12 @@ The pattern form and the erasure form both read every alternative of a rotating 
 | Section 21.5 | `test_erasure_lines_are_the_records` | 3, 5, 7 |
 | Proposition 21.3, its accuracy, and the refusal of a rotating channel of plain shifts | `test_solve_channel_recovers_independent_lines`, `test_solve_channel_keeps_small_lines_accurately`, `test_rotating_channel_of_plain_shifts_follows_stims_rule` | 2, 3, 5 |
 | (21.5) without cancellation | `test_omitted_probability_has_no_cancellation` | 2, 3, 7 and the three large primes |
-| Section 21.7 against Stim and xtim, from records and from circuits | `test_stim_text_of_clifford_circuits_is_stims_dem`, `test_detector_coordinates_are_stims`, `test_record_text_is_xtims_at_q2`, `test_circuit_text_is_xtims_at_q2` | 2 |
+| Section 21.7 against Stim and xtim, from records and from circuits | `test_stim_text_of_clifford_circuits_is_stims_dem`, `test_colliding_lines_of_a_table_and_a_subgroup_are_merged_as_stim_does`, `test_detector_coordinates_are_stims`, `test_record_text_is_xtims_at_q2`, `test_circuit_text_is_xtims_at_q2` | 2 |
 | Section 21.8 | `test_reject_list` | 3, 5 |
 | Section 21.9 against xtim, verdicts and reasons | `test_canonical_report_is_xtims`, `test_canonical_report_of_an_sdim_circuit_counts_its_operations` | 2, 3 |
 | Section 21.10 by hand, by the statevector, and in closed form | `test_absorbed_faults_by_hand`, `test_absorbed_alternatives_change_no_law`, `test_absorbed_faults_closed_form_at_large_q` | 3, 5, 7 and the three large primes |
 
-All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arrays over the span of the record, not by sampling.
+All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arrays over the span of the record, not by sampling. The tests from circuits at $q = 2$ (`test_circuit_text_is_xtims_at_q2`, 26 cases) need the $q = 2$ model of section 19, which came from the branch `parity-qubit-t`. The xdem writer of section 23.2 also needs the operator model of section 5.4 (`magic.operator_model`, from the branch `parity-corrections`), and its tests skip while that model is missing. The tests against a live xtim run when `SDIM_XTIM_PYTHON` names xtim's Python, and they compare with the stored files otherwise.
 
 ### 23. xtim's xdem files at q = 2
 

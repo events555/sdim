@@ -477,6 +477,23 @@ def test_stim_text_of_clifford_circuits_is_stims_dem(task):
     pm.Matching.from_detector_error_model(ours)
 
 
+def test_colliding_lines_of_a_table_and_a_subgroup_are_merged_as_stim_does():
+    """
+    The lines of a PAULI_CHANNEL_1 (a table) land on the vectors of the lines of the DEPOLARIZE1
+    and the X_ERROR after it. Two independent lines on one vector flip it with probability
+    p (1 - p') + p' (1 - p), which Stim gives to 1e-11. A plain sum of the two is off by 2 %.
+    """
+    stim = pytest.importorskip("stim")
+    from sdim.stim_io import from_stim
+
+    text = ("RX 0\nR 1\nCX 0 1\nPAULI_CHANNEL_1(0.01, 0.02, 0.03) 0\nDEPOLARIZE1(0.05) 0\nX_ERROR(0.04) 1\n"
+            "CX 0 1\nMX 0\nM 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n")
+    ours = _stim_errors(stim.DetectorErrorModel(ml.detector_error_model_text(from_stim(text))))
+    want = _stim_errors(stim.Circuit(text).detector_error_model())
+    assert set(ours) == set(want) == {("D0",), ("D0", "D1"), ("D1",)}
+    assert max(abs(ours[k] - want[k]) / want[k] for k in want) < 1e-11
+
+
 def _xtim_cases():
     path = TESTDATA / "dem_lines.json"
     if not path.exists():
