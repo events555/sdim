@@ -232,8 +232,8 @@ def fired_hypothesis(model, fired: FiredMechanisms):
     sub = np.flatnonzero(~is_table)
     if len(sub):
         n = cptr[sub + 1] - cptr[sub]
-        ents = np.concatenate([np.arange(cptr[e], cptr[e + 1]) for e in sub.tolist()]) if len(sub) else []
-        within = np.arange(len(ents), dtype=np.int64) - np.repeat(np.cumsum(n) - n, n)
+        within = np.arange(int(n.sum()), dtype=np.int64) - np.repeat(np.cumsum(n) - n, n)
+        ents = np.repeat(cptr[sub], n) + within
         rows.append(np.repeat(gptr[mech[sub]], n) + within)
         coefs.append(coef[ents])
         owners.append(np.repeat(shot_of[sub], n))
