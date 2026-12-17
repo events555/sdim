@@ -819,7 +819,10 @@ def _load_tile(words, c0, nc, w, tile):
 
 
 # Byte b spread to 8 bytes, bit i of b to byte i: the rows of 64 columns, 8 at a time.
-_SPREAD = np.array([sum(((b >> i) & 1) << (8 * i) for i in range(8)) for b in range(256)], dtype=np.uint64)
+_SPREAD = np.zeros(256, dtype=np.uint64)
+for _i in range(8):
+    _SPREAD |= ((np.arange(256, dtype=np.uint64) >> np.uint64(_i)) & np.uint64(1)) << np.uint64(8 * _i)
+del _i
 
 
 @_kernel

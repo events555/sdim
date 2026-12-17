@@ -4,7 +4,6 @@ import operator
 import os
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
-from .tableau.dataclasses import Tableau
 from typing import Optional
 
 # The non-Clifford gates, by name and by the id GateData gives them.  The stabilizer tableau, the
@@ -411,3 +410,13 @@ def _record_default_table() -> None:
 
 
 _record_default_table()
+
+
+def __getattr__(name):
+    # sdim.gatedata.Tableau, which this module named without using it: loaded when asked, since
+    # sdim.tableau.dataclasses costs a circuit's first build about a millisecond to import.
+    if name == "Tableau":
+        from .tableau.dataclasses import Tableau
+        globals()["Tableau"] = Tableau
+        return Tableau
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
