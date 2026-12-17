@@ -25,9 +25,15 @@ Opt-in outputs have separate keys: the fast DEM walk, the program's DEM method, 
 samples, and fast PyMatching predictions (including a shepherd even-distance memory with ties).
 
 shepherd's memory circuits (`Study` with the "ler" experiment) add their DEM text and task ids.
-Circuits with T gates, at every odd q of the list, add the text of their `sdim.magic` detector
-error model, the output of `sdim.magic.compile_sampler`, and their shepherd task ids (every
-decoder, and the exact correction where a decoder offers it).
+Circuits with T gates, at q = 2 and at every odd q of the list, add the text of their `sdim.magic`
+detector error model, the output of `sdim.magic.compile_sampler`, and their shepherd task ids
+(every decoder, and the exact correction where a decoder offers it).
+
+The features of the xtim parity work have keys under `q=<q>/parity/` at q = 2, 3, 5 and 2147483629
+(`parity_fingerprints`): a circuit with every new gate (its text, circuit file, `sdim.magic` model
+text, lines and samples), the decompositions of `sdim._magic_gates`, `sdim.attempts` and the
+segment port on the bundled examples, the bundled example files, and at q = 2 the Stim reader and
+writer. Every one of them hashes integers or exact text.
 
 Every hash covers the dtype and shape of an array as well as its bytes, so a change of dtype
 counts as a change. The random seeds are fixed, so two runs of this script on one checkout print
@@ -432,7 +438,7 @@ def magic_circuits(q: int) -> dict:
 
 
 def magic_fingerprints(q: int, out: dict) -> None:
-    """The magic DEM text, sampler output and task ids of the circuits with T gates at odd q."""
+    """The magic DEM text, sampler output and task ids of the circuits with T gates at q = 2 and odd q."""
     from shepherd.task import Task
     from sdim.magic import compile_sampler, to_dem
 
@@ -459,6 +465,164 @@ def magic_fingerprints(q: int, out: dict) -> None:
             put(f"task_id_exact/{decoder}",
                 lambda decoder=decoder: Task(circuit, decoder, json_metadata={"q": q}, detector_error_model=dem,
                                              correction="exact").strong_id())
+
+
+# ------------------------------------------------------------------------------- the parity features
+# Keys of the features of the xtim parity work, under q=<q>/parity/. Every value is integers or exact
+# text, so the digests are the same on every platform, backend and instruction set.
+#
+# Hooks for the features that land later (add their keys in parity_fingerprints once each one is on
+# the release branch):
+# - output fidelity: OUTPUT_QUBITS, the exact per-shot fidelity of the output register and the
+#   correction from predicted observables, as exact integers or fractions;
+# - decisions: the DECISION columns that the samplers return next to detectors and observables;
+# - correction scores: the per-shot pass values and the infidelity of the decoder in the loop;
+# - xdem text: xtim's xdem text at q = 2 written by sdim, and its reading back.
+
+PARITY_QS = (2, 3, 5, 2147483629)
+PARITY_ROWS = 2000
+
+# A Stim text with every instruction that sdim.stim_io.from_stim takes at q = 2, without its
+# one- and two-qubit Clifford gates, which _stim_parity_text adds from the reader's own tables.
+_STIM_PARITY_LINES = [
+    "QUBIT_COORDS(0, 0) 0", "QUBIT_COORDS(1, 0) 1", "QUBIT_COORDS(2, 0.5) 2",
+    "T 0", "T_DAG 1", "CS 0 1", "CS_DAG 1 2", "CCZ 0 1 2", "CH 0 1",
+    "TPP X0*!Y1*Z2", "TPP_DAG Z0*X1", "SPP X0*Y1", "SPP_DAG !Z0*Z2",
+    "X_ERROR(0.01) 0", "Y_ERROR(0.02) 1", "Z_ERROR(0.03) 2", "DEPOLARIZE1(0.01) 0 1", "DEPOLARIZE2(0.02) 0 1",
+    "PAULI_CHANNEL_1(0.01, 0.02, 0.03) 2", "PAULI_CHANNEL_2(" + ", ".join(["0.001"] * 15) + ") 0 1",
+    "E(0.01) X0 Y1 Z2", "E(0.01) X0", "ELSE_CORRELATED_ERROR(0.02) Z1", "I_ERROR(0.01) 0", "TICK",
+    "M 0", "M !1", "MX 2", "MY 0", "M(0.01) 1", "MR 0", "MRX 1", "MRY 2", "R 0", "RX 1", "RY 2",
+    "MPP X0*Z1 Y2", "MXX 0 1", "MYY 1 2", "MZZ 0 2", "MPAD 0 1",
+    "CX rec[-1] 2", "CZ rec[-2] 1", "CY rec[-3] 0",
+    "DETECTOR(0, 1) rec[-1]", "SHIFT_COORDS(0, 1)", "OBSERVABLE_INCLUDE(0) rec[-2]",
+    "REPEAT 2 {", "H 0", "M 0", "DETECTOR rec[-1]", "}", "OUTPUT_QUBITS out 0 1", "DECISION(0) rec[-1]",
+]
+
+
+def _stim_parity_text() -> str:
+    from sdim.stim_io import ONE_QUBIT, TWO_QUBIT
+    gates = [f"{g} 0" for g in sorted(ONE_QUBIT)] + [f"{g} 0 1" for g in sorted(TWO_QUBIT)]
+    return "\n".join(_STIM_PARITY_LINES[:3] + gates + _STIM_PARITY_LINES[3:]) + "\n"
+
+
+def parity_gate_circuit(q: int, p: float = 0.02):
+    """
+    A noisy circuit with CS, CS_INV, CCZ, CH, TPP, TPP_INV, SPP and SPP_INV that `sdim.magic` accepts
+    at every prime q. Each gate acts on a state that it leaves as it is, or is undone, with noise
+    between, and every qudit is read:
+
+    - qudits 0, 1, 2: CCZ on |0, 0, +>;
+    - qudits 3, 4: CS and CS_INV on |+, +>;
+    - qudit 5 in T_Y |0> (`TPP Y5`) checked by `CH 6 5` from qudit 6 in |+>, then `TPP_INV Y5`;
+    - qudits 7, 8, 9: a TPP pair about a product with a general factor around an SPP pair.
+    """
+    from sdim import Circuit
+    product = "X7*Z8*Y9" if q == 2 else "X7^2*Z7*Z8^-1*Y9^2"
+    rotation = "X7*Z9" if q == 2 else "X7^2*Z7*X9"
+    c = Circuit(10, q)
+    c.add_gate("H", 2)
+    c.add_gate("N1", [0, 1, 2], prob=p)
+    c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("H", [3, 4])
+    c.add_gate("CS", 3, 4)
+    c.add_gate("N1", [3, 4], prob=p)
+    c.add_gate("CS_INV", 3, 4)
+    c.add_gate("H_INV", [3, 4])
+    c.add_gate("TPP", "Y5")
+    c.add_gate("H", 6)
+    c.add_gate("N1", [5, 6], prob=p)
+    c.add_gate("CH", 6, 5)
+    c.add_gate("N1", 5, prob=p)
+    c.add_gate("M_X", 6)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("TPP_INV", "Y5")
+    c.add_gate("H", 7)
+    c.add_gate("TPP", product)
+    c.add_gate("N1", 8, prob=p)
+    c.add_gate("SPP", rotation)
+    c.add_gate("N1", 9, prob=p)
+    c.add_gate("SPP_INV", rotation)
+    c.add_gate("TPP_INV", product)
+    c.add_gate("H_INV", 7)
+    for qudit, gate in ((0, "M"), (1, "M"), (2, "M_X"), (3, "M"), (4, "M"), (5, "M"), (7, "M"), (8, "M"), (9, "M")):
+        c.add_gate(gate, qudit)
+        c.add_gate("LOGICAL_OBSERVABLE" if qudit == 9 else "DETECTOR", expr="rec[-1]")
+    return c
+
+
+def _chp_text(circuit) -> str:
+    """The circuit file text that `sdim.circuit_io.write_circuit` writes."""
+    import tempfile
+    from sdim.circuit_io import write_circuit
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "circuit.chp")
+        write_circuit(circuit, path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+
+def parity_fingerprints(q: int, out: dict) -> None:
+    """The keys of the xtim parity features at q (see the comment above PARITY_QS)."""
+    from sdim._magic_gates import DECOMPOSITIONS, decompose
+    from sdim.attempts import compile_attempts, sample_until_accept
+    from sdim.examples import example_path, example_stages, list_examples, load_example
+    from sdim.magic import compile_sampler, to_dem
+    from sdim.port import Consume, compile_segment
+
+    def put(key, fn):
+        try:
+            record(out, f"q={q}/parity/{key}", fn())
+        except Exception as error:  # a refusal is part of the behaviour that is fingerprinted
+            out[f"q={q}/parity/{key}"] = _reason(error)
+
+    # Every new gate in one circuit.
+    circuit = parity_gate_circuit(q)
+    put("gates/circuit_text", lambda: str(circuit))
+    put("gates/chp_text", lambda: _chp_text(circuit))
+    put("gates/dem/text", lambda: str(to_dem(circuit)))
+    put("gates/dem/to_generator_lines", lambda: line_model(to_dem(circuit).to_generator_lines(approximate=True)))
+    put("gates/sample", lambda: tuple(compile_sampler(circuit, seed=SEED).sample(MAGIC_SHOTS)))
+    put("gates/sample_auto", lambda: tuple(compile_sampler(circuit, seed=SEED + 1, dtype="auto").sample(MAGIC_SHOTS)))
+
+    # The decomposition of every gate that sdim.magic decomposes.
+    product = "X0*!Y1*Z2" if q == 2 else "X0^2*Z0*Y1^2*Z2^-1"
+    qudits = {"CS": (0, 1), "CS_INV": (1, 0), "CCZ": (2, 0, 1), "CH": (1, 0)}
+    for name in sorted(DECOMPOSITIONS):
+        params = {"pauli": product} if name in ("TPP", "TPP_INV", "SPP", "SPP_INV") else {}
+        put(f"decompose/{name}", lambda name=name, params=params: repr(decompose(name, qudits.get(name, ()), params, q)))
+
+    # sdim.attempts on the encoded magic state (its Clifford twin at q = 2), and the segment port.
+    name = "encoded_magic_state_clifford" if q == 2 else "encoded_magic_state"
+    example = load_example(name, dimension=q)
+
+    def attempts():
+        program = compile_attempts(example, example_stages(example), p_factor=10)
+        result = sample_until_accept(program, PARITY_ROWS, 3, min_round="auto")
+        return result.attempts, result.aborts, repr((int(result.drawn), int(result.calls))), repr(program.harmless)
+
+    put(f"attempts/{name}", attempts)
+    consume = Consume(detectors=True, observables=True, groups=True)
+
+    def port():
+        result = compile_segment(load_example("magic_state_verification", dimension=q), consume).run(PARITY_ROWS, seed=1)
+        return result.detectors, result.observables, result.group_id, tuple(result.group_keys)
+
+    put("port/magic_state_verification", port)
+
+    # The bundled examples: each file once (under q = 2), and each circuit at q.
+    for example_name in list_examples():
+        if q == 2:
+            put(f"examples/{example_name}/file", lambda example_name=example_name: open(example_path(example_name), "rb").read())
+        put(f"examples/{example_name}/circuit_text", lambda example_name=example_name: str(load_example(example_name, dimension=q)))
+
+    # The Stim reader and writer at q = 2.
+    if q == 2:
+        from sdim.stim_io import from_stim, to_stim
+        text = _stim_parity_text()
+        put("stim/from_stim", lambda: str(from_stim(text)))
+        put("stim/info", lambda: repr(from_stim(text, return_info=True)[1]))
+        put("stim/to_stim", lambda: to_stim(from_stim(text)))
+        put("stim/round_trip", lambda: str(from_stim(to_stim(from_stim(text)))))
 
 
 def _comparison_case(spec, dump_dir) -> dict:
@@ -489,8 +653,10 @@ def fingerprints(qs, log=None) -> dict:
             spec = Spec("surface", 4, d=q, rounds=3, p=0.03)
             circuit_fingerprints(to_sdim(build(spec)), out, f"q={q}/{spec.key()}", decode_shots=4096)
         shepherd_fingerprints(q, out)
-        if q % 2 == 1:
+        if q % 2 == 1 or q == 2:
             magic_fingerprints(q, out)
+        if q in PARITY_QS:
+            parity_fingerprints(q, out)
         if log:
             log(f"q = {q}: {time.perf_counter() - start:.1f} s")
     return dict(sorted(out.items()))
