@@ -293,3 +293,29 @@ def test_every_event_runs_the_tests_and_wheels_once(kind, ref, expected):
     and a push to main or dev once, inside the publish workflow. Every other branch, pull request
     and tag runs them directly, as before the publish workflows called them."""
     assert _runs(kind, ref) == expected
+
+
+def test_lint_job_audits_the_workflows():
+    """The lint job fails on any actionlint finding (with shellcheck) and any zizmor finding of
+    its offline audits at the default persona, except the rules .github/zizmor.yml accepts, each
+    with a comment that says why."""
+    lint = _workflow_jobs("tests.yml")["lint"]
+    runs = [s.strip() for s in re.findall(r"^      - run: (.*)$", lint, re.M)]
+    assert "actionlint" in runs and "zizmor --offline .github" in runs
+    install = next(r for r in runs if r.startswith("pip install"))
+    for tool in ("actionlint-py==", "shellcheck-py==", "zizmor=="):
+        assert tool in install
+    assert "--persona" not in lint and "--no-exit-codes" not in lint and "continue-on-error" not in lint
+    with open(os.path.join(REPO, ".github", "zizmor.yml"), encoding="utf-8") as f:
+        config = f.read()
+    rules = re.findall(r"^  ([\w-]+):$", config, re.M)
+    assert rules == ["use-trusted-publishing", "self-repository"]
+    for rule in rules:
+        assert re.search(r"^  # .*\n(?:  # .*\n)*  %s:$" % rule, config, re.M), rule
+    assert "disable" not in config
+
+
+def test_the_container_digest_says_who_updates_it():
+    wheels = _workflow("wheels.yml")
+    at = wheels.index("container: python:")
+    assert "Dependabot does not update" in wheels[wheels.rindex("\n\n", 0, at):at]
