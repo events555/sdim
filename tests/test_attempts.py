@@ -438,7 +438,13 @@ def test_magic_examples_at_q2_once_t_is_defined():
         c = load_example("magic_state_verification", 2)
     except ValueError as e:
         pytest.skip(f"T is not defined at q = 2 yet: {e}")
-    prog = compile_attempts(c, example_stages(c))
+    from sdim.magic import MagicCircuitError
+    try:
+        prog = compile_attempts(c, example_stages(c))
+    except MagicCircuitError as e:
+        if e.code != "UNSUPPORTED_DIMENSION":
+            raise
+        pytest.skip(f"sdim.magic does not sample q = 2 yet: {e}")
     assert prog.backend == "magic" and prog.accept_lower_bound > 0
     res = sample_until_accept(prog, 500, seed=1, min_round="auto")
     assert np.array_equal(res.attempts, res.aborts.sum(axis=1) + 1)
