@@ -1,6 +1,6 @@
 # Speed lead status
 
-Last updated 2026-12-17 07:35 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
+Last updated 2026-12-17 13:05 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
 
 ## Goal
 
@@ -63,7 +63,8 @@ First calls in a warm process (harness "first"), wins at p = 0.001 / 0.01: build
 
 Stim suite on this container: 148/192 default warm wins (build 23, dem 23, frame_compile 0,
 frame_sample 24, dem_compile 9, dem_sample 24, decoder_compile 21, decode 24, each of 24).
-QuickQudits baseline: rerunning (the container restarted during the first run).
+QuickQudits on this container: 128/128 (build 23, tableau_run 26, frame_compile 23, frame_sample 28,
+measure_sample 28; worst ratio 0.45). Data in `benchmarks/compare/results/speed/qq-base/`.
 
 ## Done (on speed-xtim)
 
@@ -79,6 +80,11 @@ QuickQudits baseline: rerunning (the container restarted during the first run).
   (xtim 7.6), rotated d=13 54 -> 19 ms (26.0), repetition d=81 98 -> 27 ms (36.6), repetition d=9
   2.2 -> 0.29 ms (0.38). All 19 lost DEM build cells win in spot checks; the full grid comes later.
 - Local test suites on speed-xtim 1ff3910: native 6337 passed, numba-only 5894 passed.
+- d6f1f93: COMPARISON.md uses q for the dimension and d for the distance throughout (the harness's
+  report strings changed; generated sections regenerated from the committed summaries, numbers
+  unchanged; fairness_lint clean).
+- d0aca29: release head de217c5 merged. fe4b532, 079a949: Stim and QuickQudits baselines.
+- `speed_grid_report.py --first` counts first calls (commit after fe4b532).
 
 ## In progress
 
@@ -86,7 +92,8 @@ QuickQudits baseline: rerunning (the container restarted during the first run).
 |---|---|---|---|
 | DEM sampler | session_012n4FDvMEggK4YmMgADyJE1 | speed-dem-sampler | new default DEM stream: mechanism-major walk (sdim/dem_chain.py and C++), exact-p chains, all CompiledDemSampler features on it; dem_compile |
 | Frame sampler | session_012n4FDv9QY65agRQkdcHfvG | speed-frame-sampler | EventRunner (native/src/frame_events.cpp) on the same stream; early result rotated d=19 biased packed 3172 -> 2190 ns |
-| First calls | session_012n4FDvbWfHYniEzpRfUpgh | speed-first-calls | first calls of all six steps, warm frame_compile losses |
+| First calls | session_012n4FDvbWfHYniEzpRfUpgh | speed-first-calls | first calls of all six steps, warm frame_compile losses, EventModel.build |
+| Output pool | session_012n4FDxbzk82fgWrU5XGqjJ | speed-output-pool | planner-approved pool for sampler outputs: `_backend.output_empty/zeros/empty_warm`, `numpy_output<T>`; SDIM_OUTPUT_POOL=0 plain numpy, =fresh for measurement |
 
 ## Next steps, in order
 
@@ -101,9 +108,20 @@ QuickQudits baseline: rerunning (the container restarted during the first run).
 5. Independent review session of speed-xtim. Then merge into wp7-release-2.0 with git merge -m,
    tell the ship lead, report to the planner.
 
+## Decisions
+
+- Output buffer pool approved by the planner (07:26) with six conditions: bounded (one buffer per
+  size class, 512 MB cap), capsule-return only after the last view dies, thread-safe, cleared in a
+  forked child, SDIM_OUTPUT_POOL=0 opt-out documented, identical bytes, tests including an ASan run
+  and an independent memory review, and COMPARISON.md showing affected default cells pool-on and
+  pool-off.
+- No moving work out of the harness's timer (eager imports, GC pauses that only defer a
+  collection, adapter changes). frame_sample first calls include sdim's lazy frame setup, which
+  xtim does before the timer; that stays and is written down.
+- Don't merge wp7-release-2.0 into speed-xtim while its CI is red (planner, 12:56).
+
 ## Open questions
 
-- Output buffer reuse (asked the planner at 07:25). Default one-byte output on the largest circuits
-  costs more in page zeroing alone (0.14-0.17 ns/byte) than xtim's whole packed call (repetition
-  d=81, rotated d=19 DEM). Without a bounded output pool those default cells stay lost.
-- The frame worker's container cannot clone xtim, so the lead measures its branch.
+- Frame sampler: whether the current stream can reach xtim on the repetition codes and the large
+  surface codes, or a per-group chain stream is needed (asked the frame worker).
+- Workers' containers mostly cannot clone xtim; the lead measures their branches.
