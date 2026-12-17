@@ -57,6 +57,7 @@ struct StreamBuf {
     Rng snap[kCap / kSnap];
     const LogTables* T;
     int want = kMin;
+    int most = kBuf;  // the largest batch (smaller where jumps come often: they drop the rest)
     int vec = 0;  // the batches: 0 scalar, 1 AVX2, 2 AVX-512 (as the runner's instruction set allows)
     alignas(64) uint64_t raw[kCap];
     alignas(64) double ln[kCap];
@@ -86,7 +87,7 @@ struct Stream {
         const int n = b->want;
         b->generate(len, n);
         len += n;
-        b->want = n < StreamBuf::kBuf ? 2 * n : n;
+        b->want = n < b->most ? 2 * n : n;
     }
 
     SDIM_FE_INLINE void ensure(int k) {
@@ -445,6 +446,75 @@ void spread_generic(const uint8_t* bits, char* out, int64_t n, int64_t stride_by
 }
 
 // --------------------------------------------------------------------------
+// The gates that fire in a block
+
+// Appends to fire, in order, the k < n with due[k] < bend, and returns how many (fire has room
+// for n + 8).
+int64_t scan_scalar(const int64_t* due, int64_t n, int64_t bend, int32_t* fire) {
+    int64_t nf = 0;
+    for (int64_t k = 0; k < n; ++k) {
+        fire[nf] = static_cast<int32_t>(k);
+        nf += due[k] < bend;
+    }
+    return nf;
+}
+
+#if SDIM_FE_X86
+SDIM_FE_TARGET("avx512f,avx512vl")
+int64_t scan_avx512(const int64_t* due, int64_t n, int64_t bend, int32_t* fire) {
+    const __m512i be = _mm512_set1_epi64(bend);
+    const __m256i eight = _mm256_set1_epi32(8);
+    __m256i idx = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    int64_t nf = 0, k = 0;
+    for (; k + 8 <= n; k += 8) {
+        const __mmask8 m = _mm512_cmplt_epi64_mask(_mm512_loadu_si512(due + k), be);
+        _mm256_mask_compressstoreu_epi32(fire + nf, m, idx);
+        nf += std::popcount(static_cast<unsigned>(m));
+        idx = _mm256_add_epi32(idx, eight);
+    }
+    for (; k < n; ++k) {
+        fire[nf] = static_cast<int32_t>(k);
+        nf += due[k] < bend;
+    }
+    return nf;
+}
+
+// The four lanes' indices of each 4-bit mask, packed to the front.
+struct ScanLut {
+    alignas(16) int32_t v[16][4];
+    ScanLut() {
+        for (int m = 0; m < 16; ++m) {
+            int n = 0;
+            for (int j = 0; j < 4; ++j) v[m][j] = 0;
+            for (int j = 0; j < 4; ++j) {
+                if ((m >> j) & 1) v[m][n++] = j;
+            }
+        }
+    }
+};
+
+SDIM_FE_TARGET("avx2")
+int64_t scan_avx2(const int64_t* due, int64_t n, int64_t bend, int32_t* fire) {
+    static const ScanLut lut;
+    const __m256i be = _mm256_set1_epi64x(bend);
+    int64_t nf = 0, k = 0;
+    for (; k + 4 <= n; k += 4) {
+        const __m256i lt = _mm256_cmpgt_epi64(be, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(due + k)));
+        const int m = _mm256_movemask_pd(_mm256_castsi256_pd(lt));
+        const __m128i at = _mm_add_epi32(_mm_load_si128(reinterpret_cast<const __m128i*>(lut.v[m])),
+                                         _mm_set1_epi32(static_cast<int>(k)));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(fire + nf), at);
+        nf += std::popcount(static_cast<unsigned>(m));
+    }
+    for (; k < n; ++k) {
+        fire[nf] = static_cast<int32_t>(k);
+        nf += due[k] < bend;
+    }
+    return nf;
+}
+#endif
+
+// --------------------------------------------------------------------------
 // The sampler
 
 // How the gates of one noise draw an event's Pauli (shared by every gate with the same noise),
@@ -526,6 +596,7 @@ struct Scratch {
     std::vector<uint64_t> ring, cur;
     std::vector<std::vector<int32_t>> lists;
     std::vector<int32_t> far, fire;
+    std::vector<int64_t> due;
     std::vector<uint64_t> det, obs;
     std::unique_ptr<StreamBuf> stream = std::make_unique<StreamBuf>();
 };
@@ -721,9 +792,10 @@ public:
         while (slots_ < 128 && slots_ * 2 * std::max<int64_t>(nwg_, 1) * 8 <= (int64_t{1} << 17)) slots_ *= 2;
         ring_ = slots_ * block >= 4096;
         if (!ring_) slots_ = 128;
-        // Without a schedule when the gates fire in 60% of the blocks or more, counting a gate of
-        // x = block * -log(1 - p) expected events per block as x / (1 + x), a little below its
-        // chance 1 - exp(-x).  Measured: the schedule wins at x near 0.5 and 1, scanning at x = 2.
+        // A scan of every gate's next hit in each block (`dense_`) unless the gates fire in under
+        // 2% of the blocks, counting a gate of x = block * -log(1 - p) expected events per block
+        // as x / (1 + x), a little below its chance 1 - exp(-x): the scan costs a compare per
+        // gate and block, the schedule a few memory updates per event.
         double fires = 0.0;
         for (int64_t k = 0; k < g; ++k) {
             const int mode = recs_[k].mode;
@@ -734,7 +806,7 @@ public:
                 fires += 1.0;
             }
         }
-        dense_ = fires >= 0.6 * static_cast<double>(g);
+        dense_ = fires >= 0.02 * static_cast<double>(g);
     }
 
     // Draws the shots first .. last - 1 of `shots` (see sdim.frame_events._event_run) into rows
@@ -770,11 +842,11 @@ public:
         {
             nb::gil_scoped_release release;
             if (dense_) {
-                run_blocks_t<true, false>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
+                run_blocks_t<kScan>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
             } else if (ring_) {
-                run_blocks_t<false, true>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
+                run_blocks_t<kRing>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
             } else {
-                run_blocks_t<false, false>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
+                run_blocks_t<kLists>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
             }
         }
         give(std::move(sc));
@@ -999,7 +1071,8 @@ private:
             s->cur.assign(static_cast<size_t>(std::max<int64_t>(nwg_, 1)), 0);
         }
         s->far.reserve(static_cast<size_t>(num_gates_));
-        s->fire.assign(static_cast<size_t>(std::max<int64_t>(num_gates_, 1)), 0);
+        s->fire.assign(static_cast<size_t>(num_gates_ + 8), 0);
+        s->due.assign(static_cast<size_t>(num_gates_ + 8), 0);
         // (Two words of padding after the last row: the spreads read 9 bytes from a row's last bit.)
         s->det.assign(static_cast<size_t>((block_ * nbd_ + 7) / 8 + 2), 0);
         s->obs.assign(static_cast<size_t>((block_ * nbo_ + 7) / 8 + 2), 0);
@@ -1250,13 +1323,27 @@ private:
         }
     }
 
-    template <bool Dense, bool Ring>
+    // How a block finds its gates: a scan of every gate's next hit, or the schedule (a ring of
+    // bitsets or lists, see Scratch).
+    static constexpr int kScan = 0, kRing = 1, kLists = 2;
+
+    // The gates of the block ending at bend in fire, in gate order (see scan_scalar).
+    int64_t scan(const int64_t* due, int64_t bend, int32_t* fire) const {
+#if SDIM_FE_X86
+        if (isa_ == Isa::avx512) return scan_avx512(due, num_gates_, bend, fire);
+        if (isa_ == Isa::avx2) return scan_avx2(due, num_gates_, bend, fire);
+#endif
+        return scan_scalar(due, num_gates_, bend, fire);
+    }
+
+    template <int Sched>
     void run_blocks_t(int64_t first, int64_t last, int64_t shots, uint64_t* state, int64_t* next,
                       const uint64_t* pl, const Out& det, const Out& obs, bool packed, bool tables,
                       Scratch& sc) const {
         StreamBuf& sbuf = *sc.stream;
         sbuf.gen = Rng{state[0], state[1], state[2], state[3]};
         sbuf.want = StreamBuf::kMin;
+        sbuf.most = num_runs_ ? 64 : StreamBuf::kBuf;
 #if SDIM_FE_X86
         sbuf.vec = isa_ == Isa::avx512 && has_avx512_ln() ? 2 : (isa_ == Isa::avx2 || isa_ == Isa::avx512) ? 1 : 0;
 #endif
@@ -1266,8 +1353,16 @@ private:
         const int64_t n_blocks = (last - first + block - 1) / block;
         int bshift = 0;
         while ((int64_t{1} << bshift) < block) ++bshift;
+        constexpr bool Ring = Sched == kRing;
         uint64_t* ring = sc.ring.data();
         int32_t* fire = sc.fire.data();
+        // The gates' next hits while the call runs (geometric gates; the others draw in every
+        // block or never), written back at the end.
+        int64_t* due = sc.due.data();
+        for (int64_t k = 0; k < num_gates_; ++k) {
+            const int mode = recs_[k].mode;
+            due[k] = mode == kGeometric ? next[k] : (mode == kNever ? INT64_MAX : INT64_MIN);
+        }
         const GRec* recs = recs_.data();
         const DrawCls* classes = cls_.data();
         const int32_t* run_gate = run_gate_.data();
@@ -1276,9 +1371,9 @@ private:
         uint8_t* obs_rows = reinterpret_cast<uint8_t*>(sc.obs.data());
         sc.far.clear();
         for (auto& v : sc.lists) v.clear();
-        if (!Dense) {
+        if (Sched != kScan) {
             for (int64_t k = 0; k < num_gates_; ++k) {
-                const int64_t h = next[k];
+                const int64_t h = due[k];
                 if (recs[k].mode == kGeometric && h < last) {
                     schedule<Ring>(sc, ring, static_cast<int32_t>(k), (h - first) >> bshift, 0);
                 }
@@ -1290,11 +1385,11 @@ private:
             const int64_t bend = b0 + width;
             const bool full = width == block;
             const uint64_t* polys = full ? polys_full_.data() : pl;
-            if (!Dense && bk && (bk & (slots / 2 - 1)) == 0 && !sc.far.empty()) {
+            if (Sched != kScan && bk && (bk & (slots / 2 - 1)) == 0 && !sc.far.empty()) {
                 size_t kept = 0;
                 for (size_t j = 0; j < sc.far.size(); ++j) {
                     const int32_t k = sc.far[j];
-                    const int64_t nb = (next[k] - first) >> bshift;
+                    const int64_t nb = (due[k] - first) >> bshift;
                     if (nb < bk + slots) {
                         if (Ring) {
                             ring[(nb & (slots - 1)) * nwg + (k >> 6)] |= uint64_t{1} << (k & 63);
@@ -1320,8 +1415,10 @@ private:
                 }
             };
             int64_t n_fire = 0;
-            constexpr int64_t kAhead = 12;
-            if (!Dense) {
+            constexpr int64_t kAhead = 16;
+            if (Sched == kScan) {
+                n_fire = scan(due, bend, fire);
+            } else {
                 // The block's gates, in gate order.
                 int64_t wlo = 0, whi = nwg;
                 uint64_t* slot;
@@ -1351,56 +1448,50 @@ private:
                         word &= word - 1;
                     } while (word);
                 }
-                for (int64_t j = 0; j < std::min(n_fire, kAhead); ++j) {
-                    SDIM_FE_PREFETCH(&recs[fire[j]]);
-                }
             }
-            // Dense: most gates fire in most blocks, so they are taken in turn, without the schedule.
-            const int64_t n_take = Dense ? num_gates_ : n_fire;
-            for (int64_t j = 0; j < n_take; ++j) {
-                int32_t k;
-                if (Dense) {
-                    k = static_cast<int32_t>(j);
-                    const GRec& Q = recs[k];
-                    if (Q.mode == kNever || (Q.mode == kGeometric && next[k] >= bend)) continue;
-                } else {
-                    if (j + kAhead < n_fire) {
-                        SDIM_FE_PREFETCH(&recs[fire[j + kAhead]]);
-                        SDIM_FE_PREFETCH(&next[fire[j + kAhead]]);
-                    }
-                    k = fire[j];
+            for (int64_t j = 0; j < std::min(n_fire, kAhead); ++j) {
+                SDIM_FE_PREFETCH(&recs[fire[j]]);
+            }
+            for (int64_t j = 0; j < n_fire; ++j) {
+                if (j + kAhead < n_fire) {
+                    SDIM_FE_PREFETCH(&recs[fire[j + kAhead]]);
+                    if (Sched != kScan) SDIM_FE_PREFETCH(&due[fire[j + kAhead]]);
                 }
+                const int32_t k = fire[j];
                 const GRec& R = recs[k];
                 jump_to(k);
                 const DrawCls& C = classes[R.cls];
                 const int mode = R.mode;
                 if (SDIM_FE_LIKELY(mode == kGeometric)) {
-                    int64_t h = next[k];
+                    int64_t h = due[k];
                     const double inv = C.inv;
                     const double ainv = inv < 0 ? -inv : inv;
                     while (true) {
                         rng.ensure(8);
                         const unsigned bits = draw(rng, C);
                         toggle(det_rows + (h - b0) * D, obs_rows + (h - b0) * O, R, bits);
-                        // The next hit, as next_hit_at: first whether it stays in the block, from
-                        // x alone, which is the floor's side of the block's end unless an integer
-                        // is within delta of x (then next_hit_at's own steps decide).
+                        // The next hit, as next_hit_at: when no integer is within delta of x, its
+                        // floor gi is the skip (and past the call's shots, the next hit is
+                        // `shots`); else next_hit_at's own steps decide.
                         const double x = rng.b->ln[rng.pos] * inv;
-                        if (x < static_cast<double>(bend - 1 - h)) {
-                            const int64_t gi = static_cast<int64_t>(x);
-                            const double f = static_cast<double>(gi);
-                            const double delta = (x + ainv) * kMargin;
-                            if (SDIM_FE_LIKELY(x - f > delta && (f + 1.0) - x > delta)) {
-                                ++rng.pos;
+                        const bool small = x < 4503599627370496.0;
+                        const int64_t gi = static_cast<int64_t>(small ? x : 0.0);
+                        const double f = static_cast<double>(gi);
+                        const double delta = (x + ainv) * kMargin;
+                        if (SDIM_FE_LIKELY(small & (x - f > delta) & ((f + 1.0) - x > delta))) {
+                            ++rng.pos;
+                            if (gi < bend - 1 - h) {
                                 h += 1 + gi;
                                 continue;
                             }
+                            h = gi >= shots - 1 - h ? shots : h + 1 + gi;
+                            break;
                         }
                         h = next_hit_at(rng, C, h, shots);
                         if (h >= bend) break;
                     }
-                    next[k] = h;
-                    if (!Dense && h < last) {
+                    due[k] = h;
+                    if (Sched != kScan && h < last) {
                         schedule<Ring>(sc, ring, k, (h - first) >> bshift, bk);
                     }
                 } else if (mode == kAlways) {
@@ -1432,6 +1523,9 @@ private:
             }
             jump_to(num_gates_);
             emit(det_rows, obs_rows, width, b0 - first, det, obs, packed);
+        }
+        for (int64_t k = 0; k < num_gates_; ++k) {
+            if (recs_[k].mode == kGeometric) next[k] = due[k];
         }
         const Rng end = rng.state();
         state[0] = end.s0;
