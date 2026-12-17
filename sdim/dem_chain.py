@@ -1083,6 +1083,25 @@ _walk_residues = _kernel(nogil=True)(_make_walk_residues(False))
 _walk_fired = _kernel(nogil=True)(_make_walk_residues(True))
 
 
+_native_module = None
+
+
+def _native():
+    """sdim._native with the tables of `sdim._geometric` handed to its chain walk, or None."""
+    global _native_module
+    if _native_module is None:
+        from . import _backend, _geometric
+        from .dem_fast import _INV_C, _LN2, _LN_C
+        native = _backend._native()
+        if native is None or not hasattr(native, "chain_walk"):
+            return None
+        native.chain_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
+                                 float(_LN2), float(_geometric._LN2_LO))
+        _native_module = native
+    from . import _backend
+    return _native_module if _backend._native() is not None else None
+
+
 class ChainWalk:
     """
     A model packed for the walk: its `ChainPlan` and the arrays of `sdim.dem._sampler_arrays` it reads.
@@ -1111,9 +1130,27 @@ class ChainWalk:
         self.chain_args = (p.ch_first, p.ch_n, p.ch_kind, p.ch_rank, p.ch_p, p.ch_lk, p.ch_binned, p.rec_off,
                            p.rec_thr)
         self.work_dtype = (np.uint8 if self.q <= 1 << 8 else np.uint16 if self.q <= 1 << 16 else np.uint32)
-        if self.q == 2:
-            self.q2 = q2_entries(pack, p.rec_off, tab_info, self.num_detectors)
-        self.qn = qn_entries(pack, p.rec_off, tab_info)
+        self._q2 = None
+        self._qn = None
+        native = _native()
+        self.native_plan = None if native is None else native.chain_walk_plan(
+            self.q, self.num_detectors, self.num_observables, p.ch_first, p.ch_n, p.ch_kind, p.ch_rank, p.ch_p,
+            p.ch_lk, p.ch_binned, p.rec_off, p.rec_thr, pack, tab_info, tab_keep, tab_alias, tab_coef,
+            int(self.nprime))
+
+    @property
+    def q2(self):
+        """`q2_entries` of the model, made on first use."""
+        if self._q2 is None:
+            self._q2 = q2_entries(self.pack, self.plan.rec_off, self.tables[0], self.num_detectors)
+        return self._q2
+
+    @property
+    def qn(self):
+        """`qn_entries` of the model, made on first use."""
+        if self._qn is None:
+            self._qn = qn_entries(self.pack, self.plan.rec_off, self.tables[0])
+        return self._qn
 
     def _tasks(self, shots: int):
         from .dem import _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD, _thread_count
@@ -1137,6 +1174,25 @@ class ChainWalk:
         states = stream.states(first, n_blocks)
         nd, no = self.num_detectors, self.num_observables
         tab_info, tab_keep, tab_alias, tab_coef = self.tables
+        plan = self.native_plan
+        if plan is not None:
+            from . import _backend
+            native = _native()
+            isa = _backend.native_isa()
+            if native is not None:
+                if n_tasks == 1:
+                    if native.chain_walk(plan, 0, n_blocks, states, det, obs, bool(bit_packed), isa):
+                        return first + n_blocks
+                else:
+                    done = [False] * n_tasks
+
+                    def task(i):
+                        done[i] = native.chain_walk(plan, bounds[i], bounds[i + 1], states, det, obs,
+                                                    bool(bit_packed), isa)
+
+                    _run_tasks(task, n_tasks, n_threads)
+                    if all(done):
+                        return first + n_blocks
         if self.q == 2:
             little = sys.byteorder == "little"
             if bit_packed:

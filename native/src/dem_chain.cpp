@@ -1,0 +1,1170 @@
+// The chain walk of the DEM sampler (sdim.dem_chain) in C++.
+//
+// The walk draws the random numbers of the numba kernels of sdim/dem_chain.py in the same order and
+// takes the same decisions, so it writes the same rows, byte for byte, on every platform and with
+// every instruction set. No step calls the C library's math functions: the skips use the
+// logarithm of sdim._geometric (geo_skip.hpp), whose tables Python hands over once
+// (`chain_walk_tables`), and this file is compiled with -ffp-contract=off.
+//
+// See the docstring of sdim/dem_chain.py for the stream. What differs here is how the numbers are
+// made: the skip stream's draws and their fast logarithms come 64 at a time (four lanes stepped
+// in vectors, the logarithms eight at a time with AVX-512 or four with AVX2), and a record's
+// entries at q = 2 sit in a fixed number of 32-bit slots per chain, the unused ones aimed at a
+// spare word of the row, so that a candidate flips its bits without a branch. At q != 2 a large
+// block of rows is summed shot by shot from a list of the block's firings, in a row that stays in
+// the L1 cache; sums mod q do not depend on the order of their terms.
+#include "dem_chain.hpp"
+
+#include "cpu.hpp"
+#include "geo_skip.hpp"
+
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#define SDIM_CHAIN_X86 1
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#define SDIM_CHAIN_TARGET(x) __attribute__((target(x)))
+#define SDIM_CHAIN_INLINE inline __attribute__((always_inline))
+#define SDIM_LIKELY(x) __builtin_expect(!!(x), 1)
+#define SDIM_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define SDIM_CHAIN_TARGET(x)
+#define SDIM_CHAIN_INLINE inline
+#define SDIM_LIKELY(x) (x)
+#define SDIM_UNLIKELY(x) (x)
+#endif
+
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/string.h>
+
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace sdim_chain {
+namespace {
+
+using sdim_geo::Tables;
+
+Tables g_tables;
+std::atomic<bool> g_tables_set{false};
+
+// The kinds of a chain (sdim.dem_chain).
+constexpr int kLine = 0, kBits = 1, kWide = 2, kTable = 3, kOne = 4, kMany = 5;
+constexpr int kBlock = 256;
+constexpr uint64_t kFull = uint64_t{1} << 53;
+constexpr uint64_t kGolden = 0x9E3779B97F4A7C15ull;
+constexpr uint64_t kLow32 = 0xFFFFFFFFull;
+constexpr int kAux = 5;
+// The skip stream's numbers made at once.
+constexpr int kBatch = 64;
+// The most entries a record keeps in fixed slots at q = 2.
+constexpr int kMaxSlots = 8;
+
+inline uint64_t rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
+
+inline uint64_t mix(uint64_t z) {
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+struct Rng {
+    uint64_t s0, s1, s2, s3;
+    SDIM_CHAIN_INLINE uint64_t next() {
+        const uint64_t result = rotl(s1 * 5, 7) * 9;
+        const uint64_t t = s1 << 17;
+        s2 ^= s0;
+        s3 ^= s1;
+        s1 ^= s2;
+        s0 ^= s3;
+        s2 ^= t;
+        s3 = rotl(s3, 45);
+        return result;
+    }
+    void seed(const uint64_t* state, int i) {
+        const uint64_t k = static_cast<uint64_t>(i) * kGolden;
+        s0 = mix(state[0] + k);
+        s1 = mix(state[1] + k);
+        s2 = mix(state[2] + k);
+        s3 = mix(state[3] + k);
+    }
+    // sdim.dem_chain._lemire32.
+    SDIM_CHAIN_INLINE uint64_t lemire(uint64_t n, uint64_t t) {
+        for (;;) {
+            const uint64_t m = (next() >> 32) * n;
+            if ((m & kLow32) >= t) return m >> 32;
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------------------------
+// The skip stream: four lanes, draw n from lane n % 4, made kBatch at a time with ln_fast of
+// n = 2 (d >> 11) + 1 for each.
+
+struct Lanes {
+    alignas(64) uint64_t s[4][4];  // s[word][lane]
+    void seed(const uint64_t* state) {
+        for (int lane = 0; lane < 4; ++lane) {
+            const uint64_t k = static_cast<uint64_t>(lane + 1) * kGolden;
+            for (int j = 0; j < 4; ++j) s[j][lane] = mix(state[j] + k);
+        }
+    }
+};
+
+SDIM_CHAIN_INLINE uint64_t unit_n(uint64_t d) { return ((d >> 11) << 1) | 1; }
+
+void fill_scalar(Lanes& L, uint64_t* r, double* ln, const Tables& g) {
+    for (int step = 0; step < kBatch / 4; ++step) {
+        for (int lane = 0; lane < 4; ++lane) {
+            uint64_t s0 = L.s[0][lane], s1 = L.s[1][lane], s2 = L.s[2][lane], s3 = L.s[3][lane];
+            r[4 * step + lane] = rotl(s1 * 5, 7) * 9;
+            const uint64_t t = s1 << 17;
+            s2 ^= s0;
+            s3 ^= s1;
+            s1 ^= s2;
+            s0 ^= s3;
+            s2 ^= t;
+            L.s[0][lane] = s0;
+            L.s[1][lane] = s1;
+            L.s[2][lane] = s2;
+            L.s[3][lane] = rotl(s3, 45);
+        }
+    }
+    for (int k = 0; k < kBatch; ++k) ln[k] = sdim_geo::ln_fast(g, unit_n(r[k]));
+}
+
+#if SDIM_CHAIN_X86
+SDIM_CHAIN_TARGET("avx2")
+inline __m256i rotl256(__m256i x, int k) {
+    return _mm256_or_si256(_mm256_slli_epi64(x, k), _mm256_srli_epi64(x, 64 - k));
+}
+
+// fill_scalar with the lanes in AVX2 vectors and the logarithms four at a time: the same operations
+// on each lane in the same order. AVX2 has no 64-bit integer <-> double conversions: clz64 reads
+// the exponent of an exact double of the high or the low 32 bits of n, and x - centre (|v| < 2**54)
+// is converted as (hi - 2**23) 2**32 + lo, from v + 2**55 = hi 2**32 + lo: two exact doubles whose
+// sum is v rounded once, as the scalar conversion rounds it.
+SDIM_CHAIN_TARGET("avx2")
+void fill_avx2(Lanes& L, uint64_t* r, double* ln, const Tables& g) {
+    __m256i s0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[0]));
+    __m256i s1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[1]));
+    __m256i s2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[2]));
+    __m256i s3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[3]));
+    for (int step = 0; step < kBatch / 4; ++step) {
+        const __m256i m = _mm256_add_epi64(_mm256_slli_epi64(s1, 2), s1);
+        const __m256i rr = rotl256(m, 7);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(r + 4 * step), _mm256_add_epi64(_mm256_slli_epi64(rr, 3), rr));
+        const __m256i t = _mm256_slli_epi64(s1, 17);
+        s2 = _mm256_xor_si256(s2, s0);
+        s3 = _mm256_xor_si256(s3, s1);
+        s1 = _mm256_xor_si256(s1, s2);
+        s0 = _mm256_xor_si256(s0, s3);
+        s2 = _mm256_xor_si256(s2, t);
+        s3 = rotl256(s3, 45);
+    }
+    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[0]), s0);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[1]), s1);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[2]), s2);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[3]), s3);
+    const __m256i one = _mm256_set1_epi64x(1);
+    const __m256i exp52 = _mm256_set1_epi64x(0x4330000000000000LL);
+    const __m256d d52 = _mm256_set1_pd(4503599627370496.0);
+    const __m256d d52_23 = _mm256_set1_pd(4503599627370496.0 + 8388608.0);
+    const __m256d d32 = _mm256_set1_pd(4294967296.0);
+    const __m256i low32 = _mm256_set1_epi64x(static_cast<int64_t>(kLow32));
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i c32 = _mm256_set1_epi64x(32);
+    const __m256i c1086 = _mm256_set1_epi64x(1086);
+    const __m256i bias = _mm256_set1_epi64x(static_cast<int64_t>(0x8000000000000000ull + 0x40000000000000ull));
+    const __m256i two55 = _mm256_set1_epi64x(int64_t{1} << 55);
+    const __m256i mask8 = _mm256_set1_epi64x(255);
+    const __m256d nine = _mm256_set1_pd(9.0);
+    const __m256d c_half = _mm256_set1_pd(-0.5);
+    const __m256d c_third = _mm256_set1_pd(0.3333333333333333);
+    const __m256d c_quarter = _mm256_set1_pd(-0.25);
+    const __m256d c_fifth = _mm256_set1_pd(0.2);
+    const __m256d ln2 = _mm256_set1_pd(g.ln2);
+    for (int j = 0; j < kBatch; j += 4) {
+        const __m256i d = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(r + j));
+        const __m256i n = _mm256_or_si256(_mm256_slli_epi64(_mm256_srli_epi64(d, 11), 1), one);
+        const __m256i hi = _mm256_srli_epi64(n, 32);
+        const __m256i hi_zero = _mm256_cmpeq_epi64(hi, zero);
+        const __m256i half = _mm256_blendv_epi8(hi, _mm256_and_si256(n, low32), hi_zero);
+        const __m256d half_d = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(half, exp52)), d52);
+        const __m256i lz = _mm256_sub_epi64(_mm256_sub_epi64(c1086, _mm256_srli_epi64(_mm256_castpd_si256(half_d), 52)),
+                                            _mm256_andnot_si256(hi_zero, c32));
+        const __m256i x = _mm256_sllv_epi64(n, lz);
+        const __m256i i = _mm256_and_si256(_mm256_srli_epi64(x, 55), mask8);
+        const __m256i centre = _mm256_add_epi64(bias, _mm256_slli_epi64(i, 55));
+        const __m256i u = _mm256_add_epi64(_mm256_sub_epi64(x, centre), two55);
+        const __m256d u_hi = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(u, 32), exp52)), d52_23);
+        const __m256d u_lo = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(u, low32), exp52)), d52);
+        const __m256d v = _mm256_add_pd(_mm256_mul_pd(u_hi, d32), u_lo);
+        const __m256d inv_c = _mm256_i64gather_pd(g.inv_c, i, 8);
+        const __m256d tt = _mm256_mul_pd(v, inv_c);
+        const __m256d t2 = _mm256_mul_pd(tt, tt);
+        const __m256d lo = _mm256_add_pd(tt, _mm256_mul_pd(t2, c_half));
+        const __m256d hi_p = _mm256_add_pd(_mm256_add_pd(c_third, _mm256_mul_pd(tt, c_quarter)), _mm256_mul_pd(t2, c_fifth));
+        const __m256d p = _mm256_add_pd(lo, _mm256_mul_pd(_mm256_mul_pd(t2, tt), hi_p));
+        const __m256d lz_d = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(lz, exp52)), d52);
+        const __m256d k = _mm256_sub_pd(nine, lz_d);
+        const __m256d ln_c = _mm256_i64gather_pd(g.ln_c, i, 8);
+        _mm256_storeu_pd(ln + j, _mm256_add_pd(_mm256_mul_pd(k, ln2), _mm256_add_pd(ln_c, p)));
+    }
+}
+
+// fill_scalar with the lanes in vectors and the logarithms eight at a time: the same operations on
+// each lane, in the same order.
+SDIM_CHAIN_TARGET("avx512f,avx512dq,avx512cd,avx512vl,avx512bw")
+void fill_avx512(Lanes& L, uint64_t* r, double* ln, const Tables& g) {
+    __m256i s0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[0]));
+    __m256i s1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[1]));
+    __m256i s2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[2]));
+    __m256i s3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[3]));
+    for (int step = 0; step < kBatch / 4; ++step) {
+        const __m256i m = _mm256_add_epi64(_mm256_slli_epi64(s1, 2), s1);
+        const __m256i rr = _mm256_rol_epi64(m, 7);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(r + 4 * step), _mm256_add_epi64(_mm256_slli_epi64(rr, 3), rr));
+        const __m256i t = _mm256_slli_epi64(s1, 17);
+        s2 = _mm256_xor_si256(s2, s0);
+        s3 = _mm256_xor_si256(s3, s1);
+        s1 = _mm256_xor_si256(s1, s2);
+        s0 = _mm256_xor_si256(s0, s3);
+        s2 = _mm256_xor_si256(s2, t);
+        s3 = _mm256_rol_epi64(s3, 45);
+    }
+    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[0]), s0);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[1]), s1);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[2]), s2);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[3]), s3);
+    const __m512i one = _mm512_set1_epi64(1);
+    const __m512i bias = _mm512_set1_epi64(static_cast<int64_t>(0x8000000000000000ull + 0x40000000000000ull));
+    const __m512i nine = _mm512_set1_epi64(9);
+    const __m512i mask8 = _mm512_set1_epi64(255);
+    const __m512d c_half = _mm512_set1_pd(-0.5);
+    const __m512d c_third = _mm512_set1_pd(0.3333333333333333);
+    const __m512d c_quarter = _mm512_set1_pd(-0.25);
+    const __m512d c_fifth = _mm512_set1_pd(0.2);
+    const __m512d ln2 = _mm512_set1_pd(g.ln2);
+    for (int j = 0; j < kBatch; j += 8) {
+        const __m512i d = _mm512_loadu_si512(r + j);
+        const __m512i n = _mm512_or_si512(_mm512_slli_epi64(_mm512_srli_epi64(d, 11), 1), one);
+        const __m512i lz = _mm512_lzcnt_epi64(n);
+        const __m512i x = _mm512_sllv_epi64(n, lz);
+        const __m512i i = _mm512_and_si512(_mm512_srli_epi64(x, 55), mask8);
+        const __m512i centre = _mm512_add_epi64(bias, _mm512_slli_epi64(i, 55));
+        const __m512d inv_c = _mm512_i64gather_pd(i, g.inv_c, 8);
+        const __m512d t = _mm512_mul_pd(_mm512_cvtepi64_pd(_mm512_sub_epi64(x, centre)), inv_c);
+        const __m512d t2 = _mm512_mul_pd(t, t);
+        const __m512d lo = _mm512_add_pd(t, _mm512_mul_pd(t2, c_half));
+        const __m512d hi = _mm512_add_pd(_mm512_add_pd(c_third, _mm512_mul_pd(t, c_quarter)), _mm512_mul_pd(t2, c_fifth));
+        const __m512d p = _mm512_add_pd(lo, _mm512_mul_pd(_mm512_mul_pd(t2, t), hi));
+        const __m512d k = _mm512_cvtepi64_pd(_mm512_sub_epi64(nine, lz));
+        const __m512d ln_c = _mm512_i64gather_pd(i, g.ln_c, 8);
+        _mm512_storeu_pd(ln + j, _mm512_add_pd(_mm512_mul_pd(k, ln2), _mm512_add_pd(ln_c, p)));
+    }
+}
+#endif
+
+// The skip stream of a block: its draws, ln_fast of each and, for the chain being walked, the skip
+// each gives when that is clear from ln alone (`pre_*`), else -1.
+struct Stream {
+    alignas(64) uint64_t r[kBatch];
+    alignas(64) double ln[kBatch];
+    alignas(64) int64_t sk[kBatch];
+    Lanes lanes;
+    int i = kBatch;
+    const Tables* g = nullptr;
+
+    void start(const uint64_t* state) {
+        lanes.seed(state);
+        i = kBatch;
+    }
+};
+
+// What a chain needs per block (sdim.dem_chain.ChainPlan, one row of its chain arrays).
+struct Chain {
+    int64_t first = 0, n = 0;
+    int kind = 0, rank = 0;
+    double p = 0, lk = 0, inv = 0, total = 0, dmax = 0;
+    int64_t total_i = 0;
+    bool binned = false;
+    int slots = 0;        // q = 2: entries per record in `codes`, or 0 for the general entries
+    int64_t code_off = 0; // q = 2: the first slot of the chain's records in `codes`
+};
+
+// sk[k] for k in [from, kBatch): floor(x), x = ln[k] * inv, when x <= total and no integer is within
+// dmax of x, else -1 (sdim.dem_chain._chain_skip). Then floor(x) is the skip of the draw.
+SDIM_CHAIN_INLINE void pre_scalar(const double* ln, int64_t* sk, int from, double inv, double total, double dmax) {
+    for (int k = from; k < kBatch; ++k) {
+        const double x = ln[k] * inv;
+        const double f = sdim_geo::floor_exact(x);
+        const double lo = x - f;
+        sk[k] = (x <= total && std::min(lo, 1.0 - lo) > dmax) ? static_cast<int64_t>(f) : -1;
+    }
+}
+
+#if SDIM_CHAIN_X86
+SDIM_CHAIN_TARGET("avx2") void pre_avx2(const double* ln, int64_t* sk, int from, double inv,
+                                                          double total, double dmax) {
+    const __m256d vinv = _mm256_set1_pd(inv), vtotal = _mm256_set1_pd(total), vdmax = _mm256_set1_pd(dmax);
+    const __m256d one = _mm256_set1_pd(1.0), d52 = _mm256_set1_pd(4503599627370496.0);
+    const __m256i none = _mm256_set1_epi64x(-1);
+    for (int k = from & ~3; k < kBatch; k += 4) {
+        const __m256d x = _mm256_mul_pd(_mm256_load_pd(ln + k), vinv);
+        const __m256d f = _mm256_round_pd(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+        const __m256d lo = _mm256_sub_pd(x, f);
+        const __m256d m = _mm256_min_pd(lo, _mm256_sub_pd(one, lo));
+        const __m256d ok = _mm256_and_pd(_mm256_cmp_pd(x, vtotal, _CMP_LE_OQ), _mm256_cmp_pd(m, vdmax, _CMP_GT_OQ));
+        // 0 <= f <= total < 2**52 where ok holds, so f + 2**52 holds f in its low bits.
+        const __m256i v = _mm256_sub_epi64(_mm256_castpd_si256(_mm256_add_pd(f, d52)), _mm256_castpd_si256(d52));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(sk + k), _mm256_blendv_epi8(none, v, _mm256_castpd_si256(ok)));
+    }
+}
+
+SDIM_CHAIN_TARGET("avx512f,avx512dq") void pre_avx512(const double* ln, int64_t* sk, int from,
+                                                                        double inv, double total, double dmax) {
+    const __m512d vinv = _mm512_set1_pd(inv), vtotal = _mm512_set1_pd(total), vdmax = _mm512_set1_pd(dmax);
+    const __m512d one = _mm512_set1_pd(1.0);
+    const __m512i none = _mm512_set1_epi64(-1);
+    for (int k = from & ~7; k < kBatch; k += 8) {
+        const __m512d x = _mm512_mul_pd(_mm512_load_pd(ln + k), vinv);
+        const __m512d f = _mm512_roundscale_pd(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+        const __m512d lo = _mm512_sub_pd(x, f);
+        const __m512d m = _mm512_min_pd(lo, _mm512_sub_pd(one, lo));
+        const __mmask8 ok = _mm512_cmp_pd_mask(x, vtotal, _CMP_LE_OQ) & _mm512_cmp_pd_mask(m, vdmax, _CMP_GT_OQ);
+        _mm512_store_si512(sk + k, _mm512_mask_mov_epi64(none, ok, _mm512_cvttpd_epi64(f)));
+    }
+}
+#endif
+
+// The skip of a draw whose precomputed skip was -1, from position pos: the positions to move past,
+// or -1 when the chain ends (sdim.dem_chain._skip_rest).
+#if defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+int64_t rare_skip(const Tables& g, const Chain& c, double ln, uint64_t d, int64_t pos) {
+    if (c.lk == -std::numeric_limits<double>::infinity()) return 0;
+    const double x = ln * c.inv;
+    const double delta = (x - c.inv) * sdim_geo::kMargin;
+    const double limit = c.total - 1.0 - static_cast<double>(pos);
+    if (x - delta >= limit) return -1;
+    const double f = sdim_geo::floor_exact(x);
+    double s;
+    if (x - f > delta && (f + 1.0) - x > delta)
+        s = f;
+    else
+        s = sdim_geo::skip_exact(g, unit_n(d), c.lk);
+    if (s >= limit) return -1;
+    return static_cast<int64_t>(s);
+}
+
+// Calls on(pos, d) for each candidate of chain c in the block, pos its position and d the draw of
+// its skip (the thinning of a binned chain is the caller's).
+template <class L, class F>
+SDIM_CHAIN_INLINE void each_candidate(const Chain& c, Stream& st, F&& on) {
+    const double inv = c.inv, total = c.total, dmax = c.dmax;
+    const int64_t total_i = c.total_i;
+    uint64_t* R = st.r;
+    double* LN = st.ln;
+    int64_t* SK = st.sk;
+    int i = st.i;
+    if (i < kBatch) L::pre(LN, SK, i, inv, total, dmax);
+    int64_t pos = -1;
+    for (;;) {
+        if (SDIM_UNLIKELY(i == kBatch)) {
+            L::fill(st.lanes, R, LN, *st.g);
+            L::pre(LN, SK, 0, inv, total, dmax);
+            i = 0;
+        }
+        int64_t sk = SK[i];
+        const uint64_t d = R[i];
+        if (SDIM_UNLIKELY(sk < 0)) {
+            sk = rare_skip(*st.g, c, LN[i], d, pos);
+            if (sk < 0) {
+                ++i;
+                break;
+            }
+        }
+        ++i;
+        pos += sk + 1;
+        if (pos >= total_i) break;
+        on(pos, d);
+    }
+    st.i = i;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The packed model.
+
+struct Plan {
+    int64_t q = 0, nd = 0, no = 0;
+    int64_t dw = 0, ow = 0, width = 0;  // q = 2: words per row: detectors, observables, one spare
+    uint64_t nprime = 0, t_q = 0, t_q1 = 0;
+    std::vector<Chain> chains;
+    std::vector<uint64_t> thr;
+    // q = 2: fixed slots per record (chains with slots > 0), and the general entries: for record j,
+    // gen_b[k] (the bit of the row) and gen_g[k] (the generator) for k in gen_ptr[j] .. gen_ptr[j + 1].
+    std::vector<uint32_t> codes;
+    std::vector<int64_t> gen_ptr;
+    std::vector<uint32_t> gen_b, gen_g;
+    std::vector<int32_t> rec_table;
+    int max_rank = 1;
+    // Tables.
+    std::vector<int64_t> tab_info;  // rows of 5
+    std::vector<uint64_t> tab_keep, tab_coef;
+    std::vector<int64_t> tab_alias;
+    // q != 2: rec_gen[j] .. rec_gen[j + 1] the generators of record j, gen_ent the entries of each,
+    // each a column (ent_tgt) and a value as in `pack` (ent_val).
+    std::vector<int64_t> rec_gen, gen_ent;
+    std::vector<uint32_t> ent_tgt;
+    std::vector<uint64_t> ent_val;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Coefficients.
+
+// sdim.dem_chain._wide_vector.
+SDIM_CHAIN_INLINE void wide_vector(int rank, Rng& aux, uint64_t* sw) {
+    const int nw = (rank + 63) >> 6;
+    const int tail = rank & 63;
+    for (;;) {
+        bool nonzero = false;
+        for (int i = 0; i < nw; ++i) {
+            uint64_t r = aux.next();
+            if (i == nw - 1 && tail != 0) r &= (uint64_t{1} << tail) - 1;
+            sw[i] = r;
+            nonzero |= r != 0;
+        }
+        if (nonzero) return;
+    }
+}
+
+// sdim.dem_chain._table_slot.
+SDIM_CHAIN_INLINE int64_t table_slot(const Plan& P, int64_t tb, Rng& aux) {
+    const int64_t* info = &P.tab_info[5 * tb];
+    const int64_t n_alt = info[1];
+    if (n_alt <= 1) return 0;
+    int64_t slot = static_cast<int64_t>(aux.lemire(static_cast<uint64_t>(n_alt), static_cast<uint64_t>(info[4])));
+    if (aux.next() >= P.tab_keep[info[0] + slot]) slot = P.tab_alias[info[0] + slot];
+    return slot;
+}
+
+// sdim.dem_chain._bits_vector.
+SDIM_CHAIN_INLINE uint64_t bits_vector(uint64_t d, int rank, Rng& aux) {
+    const uint64_t n = (uint64_t{1} << rank) - 1;
+    const uint64_t m = (d & 2047) * n;
+    if (SDIM_LIKELY((m & 2047) >= 2048 % n)) return (m >> 11) + 1;
+    return aux.lemire(n, (uint64_t{1} << 32) % n) + 1;
+}
+
+// Whether a binned chain's thinning drops the candidate of record j.
+SDIM_CHAIN_INLINE bool thinned(const Plan& P, const Chain& c, int64_t j, Rng& aux) {
+    if (!c.binned) return false;
+    const uint64_t th = P.thr[j];
+    return th != kFull && (aux.next() >> 11) >= th;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The walk at q = 2.
+
+template <class L, int K>
+SDIM_CHAIN_INLINE void walk_lines(const Plan& P, const Chain& c, Stream& st, Rng& aux, uint64_t* buf) {
+    const uint32_t* codes = P.codes.data() + c.code_off;
+    const int64_t width = P.width;
+    each_candidate<L>(c, st, [&](int64_t pos, uint64_t) {
+        const int64_t jl = pos >> 8;
+        if (SDIM_UNLIKELY(c.binned) && thinned(P, c, c.first + jl, aux)) return;
+        uint64_t* row = buf + (pos & 255) * width;
+        const uint32_t* rec = codes + jl * K;
+        for (int e = 0; e < K; ++e) {
+            const uint32_t b = rec[e];
+            row[b >> 6] ^= uint64_t{1} << (b & 63);
+        }
+    });
+}
+
+template <class L, int K>
+SDIM_CHAIN_INLINE void walk_bits(const Plan& P, const Chain& c, Stream& st, Rng& aux, uint64_t* buf) {
+    const uint32_t* codes = P.codes.data() + c.code_off;
+    const int64_t width = P.width;
+    const int rank = c.rank;
+    each_candidate<L>(c, st, [&](int64_t pos, uint64_t d) {
+        const int64_t jl = pos >> 8;
+        if (SDIM_UNLIKELY(c.binned) && thinned(P, c, c.first + jl, aux)) return;
+        const uint64_t v = bits_vector(d, rank, aux);
+        uint64_t* row = buf + (pos & 255) * width;
+        const uint32_t* rec = codes + jl * K;
+        for (int e = 0; e < K; ++e) {
+            const uint32_t code = rec[e];
+            const uint32_t b = code >> 5;
+            row[b >> 6] ^= ((v >> (code & 31)) & 1) << (b & 63);
+        }
+    });
+}
+
+// Any chain at q = 2 from the general entries: LINE and BITS chains whose records have too many
+// entries for slots, WIDE and TABLE chains.
+template <class L>
+SDIM_CHAIN_INLINE void walk_general(const Plan& P, const Chain& c, Stream& st, Rng& aux, uint64_t* buf, uint64_t* sw) {
+    const int64_t width = P.width;
+    each_candidate<L>(c, st, [&](int64_t pos, uint64_t d) {
+        const int64_t j = c.first + (pos >> 8);
+        if (thinned(P, c, j, aux)) return;
+        if (c.kind == kLine) {
+            sw[0] = 1;
+        } else if (c.kind == kBits) {
+            sw[0] = bits_vector(d, c.rank, aux);
+        } else if (c.kind == kWide) {
+            wide_vector(c.rank, aux, sw);
+        } else {
+            const int64_t tb = P.rec_table[j];
+            const int64_t slot = table_slot(P, tb, aux);
+            const int64_t* info = &P.tab_info[5 * tb];
+            const int64_t base = info[2] + slot * info[3];
+            for (int64_t i = 0; i < ((info[3] + 63) >> 6); ++i) sw[i] = 0;
+            for (int64_t gi = 0; gi < info[3]; ++gi)
+                if (P.tab_coef[base + gi] & 1) sw[gi >> 6] |= uint64_t{1} << (gi & 63);
+        }
+        uint64_t* row = buf + (pos & 255) * width;
+        for (int64_t k = P.gen_ptr[j]; k < P.gen_ptr[j + 1]; ++k) {
+            const uint32_t b = P.gen_b[k];
+            const uint32_t gi = P.gen_g[k];
+            row[b >> 6] ^= ((sw[gi >> 6] >> (gi & 63)) & 1) << (b & 63);
+        }
+    });
+}
+
+template <class L>
+SDIM_CHAIN_INLINE void walk_chain_q2(const Plan& P, const Chain& c, Stream& st, Rng& aux, uint64_t* buf, uint64_t* sw) {
+    if (c.kind == kLine) {
+        switch (c.slots) {
+            case 1: return walk_lines<L, 1>(P, c, st, aux, buf);
+            case 2: return walk_lines<L, 2>(P, c, st, aux, buf);
+            case 3: return walk_lines<L, 3>(P, c, st, aux, buf);
+            case 4: return walk_lines<L, 4>(P, c, st, aux, buf);
+            case 6: return walk_lines<L, 6>(P, c, st, aux, buf);
+            case 8: return walk_lines<L, 8>(P, c, st, aux, buf);
+            default: break;
+        }
+    } else if (c.kind == kBits) {
+        switch (c.slots) {
+            case 2: return walk_bits<L, 2>(P, c, st, aux, buf);
+            case 3: return walk_bits<L, 3>(P, c, st, aux, buf);
+            case 4: return walk_bits<L, 4>(P, c, st, aux, buf);
+            case 6: return walk_bits<L, 6>(P, c, st, aux, buf);
+            case 8: return walk_bits<L, 8>(P, c, st, aux, buf);
+            default: break;
+        }
+    }
+    walk_general<L>(P, c, st, aux, buf, sw);
+}
+
+// ---- Rows out at q = 2.
+
+SDIM_CHAIN_INLINE uint64_t spread8(uint64_t b) {
+    const uint64_t x = (b * 0x0101010101010101ull) & 0x8040201008040201ull;
+    return ((x + 0x7F7F7F7F7F7F7F7Full) >> 7) & 0x0101010101010101ull;
+}
+
+// Bits t0 .. n - 1 of the words at w as bytes 0 or 1 at out + t0 .. out + n - 1 (t0 a multiple of 8).
+SDIM_CHAIN_INLINE void spread_from(const uint64_t* w, uint8_t* out, int64_t t0, int64_t n) {
+    int64_t t = t0;
+    for (; t + 8 <= n; t += 8) {
+        const uint64_t v = spread8((w[t >> 6] >> (t & 63)) & 255);
+        std::memcpy(out + t, &v, 8);
+    }
+    for (; t < n; ++t) out[t] = static_cast<uint8_t>((w[t >> 6] >> (t & 63)) & 1);
+}
+
+SDIM_CHAIN_INLINE void spread_scalar(const uint64_t* w, uint8_t* out, int64_t n) { spread_from(w, out, 0, n); }
+
+#if SDIM_CHAIN_X86
+SDIM_CHAIN_TARGET("avx2") void spread_avx2(const uint64_t* w, uint8_t* out, int64_t n) {
+    const __m256i shuffle = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3,
+                                             3, 3, 3, 3, 3, 3, 3);
+    const __m256i bits = _mm256_set1_epi64x(static_cast<int64_t>(0x8040201008040201ull));
+    const __m256i one = _mm256_set1_epi8(1);
+    int64_t t = 0;
+    for (; t + 32 <= n; t += 32) {
+        uint32_t word;
+        std::memcpy(&word, reinterpret_cast<const uint8_t*>(w) + (t >> 3), 4);
+        const __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(word)), shuffle);
+        const __m256i m = _mm256_cmpeq_epi8(_mm256_and_si256(v, bits), bits);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + t), _mm256_and_si256(m, one));
+    }
+    spread_from(w, out, t, n);
+}
+
+SDIM_CHAIN_TARGET("avx512f,avx512bw") void spread_avx512(const uint64_t* w, uint8_t* out, int64_t n) {
+    const __m512i one = _mm512_set1_epi8(1);
+    int64_t t = 0;
+    for (; t + 64 <= n; t += 64) _mm512_storeu_si512(out + t, _mm512_maskz_mov_epi8(w[t >> 6], one));
+    if (t < n) {
+        const __mmask64 keep = (__mmask64{1} << (n - t)) - 1;
+        _mm512_mask_storeu_epi8(out + t, keep, _mm512_maskz_mov_epi8(w[t >> 6] & keep, one));
+    }
+}
+#endif
+
+// Rows 0 .. n_rows - 1 of a block's buffer into rows row0 onwards of the outputs.
+struct Out {
+    uint8_t* det = nullptr;
+    uint8_t* obs = nullptr;
+    nb::dlpack::dtype dt;
+    int64_t itemsize = 1;
+    bool packed = false;
+};
+
+template <typename T>
+void write_values(const uint64_t* w, T* out, int64_t n) {
+    for (int64_t t = 0; t < n; ++t) out[t] = static_cast<T>((w[t >> 6] >> (t & 63)) & 1);
+}
+
+void write_dense_any(const uint64_t* w, uint8_t* out, int64_t n, int bytes) {
+    switch (bytes) {
+        case 2: return write_values(w, reinterpret_cast<uint16_t*>(out), n);
+        case 4: return write_values(w, reinterpret_cast<uint32_t*>(out), n);
+        case 8: return write_values(w, reinterpret_cast<uint64_t*>(out), n);
+        default: return write_values(w, out, n);
+    }
+}
+
+// n bytes from src to dst, eight at a time (the last eight may overlap the ones before).
+SDIM_CHAIN_INLINE void copy_bytes(uint8_t* dst, const uint8_t* src, int64_t n) {
+    if (n >= 8) {
+        int64_t k = 0;
+        for (; k + 8 < n; k += 8) std::memcpy(dst + k, src + k, 8);
+        std::memcpy(dst + n - 8, src + n - 8, 8);
+    } else {
+        for (int64_t k = 0; k < n; ++k) dst[k] = src[k];
+    }
+}
+
+template <class L>
+SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t row0, int64_t n_rows, const Out& o) {
+    const int64_t nd = P.nd, no = P.no, W = P.width;
+    if (o.packed) {
+        const int64_t nbd = (nd + 7) >> 3, nbo = (no + 7) >> 3;
+        for (int64_t s = 0; s < n_rows; ++s) {
+            const uint8_t* row = reinterpret_cast<const uint8_t*>(buf + s * W);
+            copy_bytes(o.det + (row0 + s) * nbd, row, nbd);
+            copy_bytes(o.obs + (row0 + s) * nbo, row + 8 * P.dw, nbo);
+        }
+        return;
+    }
+    const int64_t isz = o.itemsize;
+    for (int64_t s = 0; s < n_rows; ++s) {
+        const uint64_t* row = buf + s * W;
+        uint8_t* drow = o.det + (row0 + s) * nd * isz;
+        uint8_t* orow = o.obs + (row0 + s) * no * isz;
+        if (isz == 1) {
+            L::spread(row, drow, nd);
+            L::spread(row + P.dw, orow, no);
+        } else {
+            write_dense_any(row, drow, nd, static_cast<int>(isz));
+            write_dense_any(row + P.dw, orow, no, static_cast<int>(isz));
+        }
+    }
+}
+
+template <class L>
+SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows,
+                                 const Out& o) {
+    const int64_t W = P.width;
+    std::vector<uint64_t> buf_v(static_cast<size_t>(kBlock * W) + 8);
+    uint64_t* buf = buf_v.data();
+    std::vector<uint64_t> sw(static_cast<size_t>((P.max_rank + 63) >> 6) + 1);
+    Stream st;
+    st.g = &g_tables;
+    Rng aux;
+    for (int64_t c = c_lo; c < c_hi; ++c) {
+        const uint64_t* state = states + 4 * c;
+        st.start(state);
+        aux.seed(state, kAux);
+        std::memset(buf, 0, sizeof(uint64_t) * static_cast<size_t>(kBlock * W));
+        for (const Chain& ch : P.chains) {
+            if (ch.p <= 0.0) continue;
+            walk_chain_q2<L>(P, ch, st, aux, buf, sw.data());
+        }
+        const int64_t row0 = c * kBlock;
+        const int64_t n_rows = std::min<int64_t>(kBlock, rows - row0);
+        if (n_rows > 0) rows_out_q2<L>(P, buf, row0, n_rows, o);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The walk at q != 2 (sdim.dem_chain._walk_residues).
+
+SDIM_CHAIN_INLINE int64_t vector_q(const Plan& P, const Chain& c, int64_t j, Rng& aux, uint64_t* coef) {
+    if (c.kind == kOne) {
+        coef[0] = aux.lemire(static_cast<uint64_t>(P.q - 1), P.t_q1) + 1;
+    } else if (c.kind == kMany) {
+        const uint64_t qu = static_cast<uint64_t>(P.q);
+        for (;;) {
+            bool nonzero = false;
+            for (int g = 0; g < c.rank; ++g) {
+                const uint64_t a = aux.lemire(qu, P.t_q);
+                coef[g] = a;
+                nonzero |= a != 0;
+            }
+            if (nonzero) break;
+        }
+    } else {
+        const int64_t tb = P.rec_table[j];
+        const int64_t slot = table_slot(P, tb, aux);
+        const int64_t* info = &P.tab_info[5 * tb];
+        const int64_t base = info[2] + slot * info[3];
+        for (int64_t g = 0; g < info[3]; ++g) coef[g] = P.tab_coef[base + g];
+        return slot;
+    }
+    return -1;
+}
+
+template <typename W>
+SDIM_CHAIN_INLINE void add_gens(const Plan& P, int64_t j, const uint64_t* coef, W* row) {
+    const uint64_t qu = static_cast<uint64_t>(P.q);
+    const uint64_t nprime = P.nprime;
+    const int64_t g0 = P.rec_gen[j], g1 = P.rec_gen[j + 1];
+    for (int64_t g = g0; g < g1; ++g) {
+        const uint64_t a = coef[g - g0];
+        if (a == 0) continue;
+        for (int64_t e = P.gen_ent[g]; e < P.gen_ent[g + 1]; ++e) {
+            const uint64_t v = P.ent_val[e];
+            uint64_t inc;
+            if (nprime != 0) {
+                const uint64_t prod = a * v;
+                const uint64_t m = ((prod & kLow32) * nprime) & kLow32;
+                const uint64_t x = (prod + m * qu) >> 32;
+                inc = x >= qu ? x - qu : x;
+            } else {
+                inc = (a * v) % qu;
+            }
+            W& cell = row[P.ent_tgt[e]];
+            const uint64_t y = static_cast<uint64_t>(cell) + inc;
+            cell = static_cast<W>(y >= qu ? y - qu : y);
+        }
+    }
+}
+
+template <typename W, typename T>
+void copy_row(const W* row, uint8_t* det, uint8_t* obs, int64_t nd, int64_t no) {
+    T* d = reinterpret_cast<T*>(det);
+    T* o = reinterpret_cast<T*>(obs);
+    for (int64_t t = 0; t < nd; ++t) d[t] = static_cast<T>(row[t]);
+    for (int64_t t = 0; t < no; ++t) o[t] = static_cast<T>(row[nd + t]);
+}
+
+template <typename W>
+void copy_row_any(const W* row, uint8_t* det, uint8_t* obs, int64_t nd, int64_t no, int bytes) {
+    switch (bytes) {
+        case 1: return copy_row<W, uint8_t>(row, det, obs, nd, no);
+        case 2: return copy_row<W, uint16_t>(row, det, obs, nd, no);
+        case 4: return copy_row<W, uint32_t>(row, det, obs, nd, no);
+        default: return copy_row<W, uint64_t>(row, det, obs, nd, no);
+    }
+}
+
+// An event of a block at q != 2: the record of a firing and its first coefficient in a list of
+// coefficients.
+struct Event {
+    uint32_t j;
+    uint32_t c;
+};
+
+template <class L, typename W>
+SDIM_CHAIN_INLINE void walk_q_t(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows,
+                                const Out& o, bool by_shot) {
+    const int64_t cols = P.nd + P.no;
+    const int bytes = o.dt.bits / 8;
+    std::vector<W> buf(static_cast<size_t>((by_shot ? 1 : kBlock) * cols) + 1);
+    std::vector<uint64_t> coef(static_cast<size_t>(P.max_rank) + 1);
+    std::vector<Event> events;
+    std::vector<uint64_t> ev_coef;
+    std::vector<uint32_t> ev_shot, order;
+    int64_t per_shot[kBlock + 1];
+    Stream st;
+    st.g = &g_tables;
+    Rng aux;
+    for (int64_t c = c_lo; c < c_hi; ++c) {
+        const uint64_t* state = states + 4 * c;
+        st.start(state);
+        aux.seed(state, kAux);
+        const int64_t row0 = c * kBlock;
+        const int64_t n_rows = std::min<int64_t>(kBlock, rows - row0);
+        if (!by_shot) std::fill(buf.begin(), buf.end(), W{0});
+        events.clear();
+        ev_coef.clear();
+        ev_shot.clear();
+        for (const Chain& ch : P.chains) {
+            if (ch.p <= 0.0) continue;
+            each_candidate<L>(ch, st, [&](int64_t pos, uint64_t) {
+                const int64_t j = ch.first + (pos >> 8);
+                const int64_t s = pos & 255;
+                if (thinned(P, ch, j, aux)) return;
+                vector_q(P, ch, j, aux, coef.data());
+                if (!by_shot) {
+                    add_gens(P, j, coef.data(), buf.data() + s * cols);
+                } else if (s < n_rows) {
+                    const int64_t ng = P.rec_gen[j + 1] - P.rec_gen[j];
+                    events.push_back({static_cast<uint32_t>(j), static_cast<uint32_t>(ev_coef.size())});
+                    ev_shot.push_back(static_cast<uint32_t>(s));
+                    ev_coef.insert(ev_coef.end(), coef.begin(), coef.begin() + ng);
+                }
+            });
+        }
+        if (n_rows <= 0) continue;
+        if (!by_shot) {
+            for (int64_t s = 0; s < n_rows; ++s)
+                copy_row_any(buf.data() + s * cols, o.det + (row0 + s) * P.nd * bytes, o.obs + (row0 + s) * P.no * bytes,
+                             P.nd, P.no, bytes);
+            continue;
+        }
+        std::fill(per_shot, per_shot + kBlock + 1, 0);
+        for (uint32_t s : ev_shot) ++per_shot[s + 1];
+        for (int s = 0; s < kBlock; ++s) per_shot[s + 1] += per_shot[s];
+        order.resize(events.size());
+        {
+            int64_t place[kBlock];
+            std::copy(per_shot, per_shot + kBlock, place);
+            for (size_t e = 0; e < events.size(); ++e) order[static_cast<size_t>(place[ev_shot[e]]++)] = static_cast<uint32_t>(e);
+        }
+        W* row = buf.data();
+        for (int64_t s = 0; s < n_rows; ++s) {
+            std::fill(buf.begin(), buf.end(), W{0});
+            for (int64_t x = per_shot[s]; x < per_shot[s + 1]; ++x) {
+                const Event& ev = events[order[static_cast<size_t>(x)]];
+                add_gens(P, ev.j, ev_coef.data() + ev.c, row);
+            }
+            copy_row_any(row, o.det + (row0 + s) * P.nd * bytes, o.obs + (row0 + s) * P.no * bytes, P.nd, P.no, bytes);
+        }
+    }
+}
+
+template <class L>
+SDIM_CHAIN_INLINE void walk_any_t(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows,
+                                  const Out& o) {
+    if (P.q == 2) return walk_q2_t<L>(P, c_lo, c_hi, states, rows, o);
+    const int64_t cols = P.nd + P.no;
+    const int wbytes = P.q <= 256 ? 1 : P.q <= 65536 ? 2 : 4;
+    const bool by_shot = static_cast<int64_t>(kBlock) * cols * wbytes > (int64_t{1} << 15);
+    if (wbytes == 1) return walk_q_t<L, uint8_t>(P, c_lo, c_hi, states, rows, o, by_shot);
+    if (wbytes == 2) return walk_q_t<L, uint16_t>(P, c_lo, c_hi, states, rows, o, by_shot);
+    walk_q_t<L, uint32_t>(P, c_lo, c_hi, states, rows, o, by_shot);
+}
+
+// The levels: what fills the skip stream, precomputes skips and spreads bits into bytes.
+struct LScalar {
+    static SDIM_CHAIN_INLINE void fill(Lanes& l, uint64_t* r, double* ln, const Tables& g) { fill_scalar(l, r, ln, g); }
+    static SDIM_CHAIN_INLINE void pre(const double* ln, int64_t* sk, int from, double inv, double total, double dmax) {
+        pre_scalar(ln, sk, from, inv, total, dmax);
+    }
+    static SDIM_CHAIN_INLINE void spread(const uint64_t* w, uint8_t* out, int64_t n) { spread_scalar(w, out, n); }
+};
+
+void walk_scalar(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows, const Out& o) {
+    walk_any_t<LScalar>(P, c_lo, c_hi, states, rows, o);
+}
+
+#if SDIM_CHAIN_X86
+struct LAvx2 {
+    static SDIM_CHAIN_INLINE void fill(Lanes& l, uint64_t* r, double* ln, const Tables& g) { fill_avx2(l, r, ln, g); }
+    static SDIM_CHAIN_INLINE void pre(const double* ln, int64_t* sk, int from, double inv, double total, double dmax) {
+        pre_avx2(ln, sk, from, inv, total, dmax);
+    }
+    static SDIM_CHAIN_INLINE void spread(const uint64_t* w, uint8_t* out, int64_t n) { spread_avx2(w, out, n); }
+};
+
+struct LAvx512 {
+    static SDIM_CHAIN_INLINE void fill(Lanes& l, uint64_t* r, double* ln, const Tables& g) { fill_avx512(l, r, ln, g); }
+    static SDIM_CHAIN_INLINE void pre(const double* ln, int64_t* sk, int from, double inv, double total, double dmax) {
+        pre_avx512(ln, sk, from, inv, total, dmax);
+    }
+    static SDIM_CHAIN_INLINE void spread(const uint64_t* w, uint8_t* out, int64_t n) { spread_avx512(w, out, n); }
+};
+
+SDIM_CHAIN_TARGET("avx2,bmi,bmi2,lzcnt,popcnt")
+void walk_avx2(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows, const Out& o) {
+    walk_any_t<LAvx2>(P, c_lo, c_hi, states, rows, o);
+}
+
+SDIM_CHAIN_TARGET("avx512f,avx512dq,avx512cd,avx512vl,avx512bw,avx2,bmi,bmi2,lzcnt,popcnt")
+void walk_avx512(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows, const Out& o) {
+    walk_any_t<LAvx512>(P, c_lo, c_hi, states, rows, o);
+}
+#endif
+
+using WalkFn = void (*)(const Plan&, int64_t, int64_t, const uint64_t*, int64_t, const Out&);
+
+// ---------------------------------------------------------------------------------------------
+// Python interface.
+
+using CI64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using CI64_2 = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using CU64 = nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using CU64_2 = nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using CF64 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using AnyPack = nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using AnyRows = nb::ndarray<nb::ndim<2>, nb::device::cpu>;
+
+struct ChainWalkPlan {
+    Plan p;
+};
+
+template <typename T>
+int64_t pack_at(const void* pack, int64_t k) {
+    return static_cast<int64_t>(static_cast<const T*>(pack)[k]);
+}
+
+// The q = 2 entries of a plan (Plan::codes, gen_*) from `pack`.
+template <typename T>
+bool fill_q2(Plan& P, const T* pack, const int64_t* rec_off, int64_t n_rec) {
+    const int64_t nd = P.nd;
+    const int64_t obs_bit = 64 * P.dw;
+    const uint32_t junk = static_cast<uint32_t>(64 * (P.dw + P.ow));
+    if (64 * P.width >= (int64_t{1} << 27)) return false;
+    P.gen_ptr.assign(static_cast<size_t>(n_rec) + 1, 0);
+    P.rec_table.assign(static_cast<size_t>(n_rec), -1);
+    // The general entries of every record (also those of slotted chains, which the slots copy).
+    for (int64_t j = 0; j < n_rec; ++j) {
+        const int64_t off = rec_off[j];
+        const int64_t head = static_cast<int64_t>(pack[off]);
+        int64_t ng = head;
+        if (head < 0) {
+            const int64_t tb = -head - 1;
+            if (tb >= static_cast<int64_t>(P.tab_info.size() / 5)) return false;
+            P.rec_table[static_cast<size_t>(j)] = static_cast<int32_t>(tb);
+            ng = P.tab_info[5 * tb + 3];
+        }
+        int64_t p = off + 1;
+        for (int64_t g = 0; g < ng; ++g) {
+            const int64_t size = static_cast<int64_t>(pack[p++]);
+            for (int64_t e = 0; e < size; ++e, p += 2) {
+                if (!(static_cast<int64_t>(pack[p + 1]) & 1)) continue;
+                const int64_t t = static_cast<int64_t>(pack[p]);
+                const int64_t b = t < nd ? t : obs_bit + t - nd;
+                P.gen_b.push_back(static_cast<uint32_t>(b));
+                P.gen_g.push_back(static_cast<uint32_t>(g));
+            }
+        }
+        P.gen_ptr[static_cast<size_t>(j) + 1] = static_cast<int64_t>(P.gen_b.size());
+        P.max_rank = std::max<int64_t>(P.max_rank, ng);
+    }
+    // Slots: LINE chains (codes are bits) and BITS chains (bit << 5 | generator) of at most kMaxSlots entries.
+    for (Chain& c : P.chains) {
+        c.slots = 0;
+        if (c.kind != kLine && c.kind != kBits) continue;
+        int64_t most = 1;
+        for (int64_t j = c.first; j < c.first + c.n; ++j) most = std::max(most, P.gen_ptr[j + 1] - P.gen_ptr[j]);
+        if (most > kMaxSlots) continue;
+        int k = static_cast<int>(most);
+        if (c.kind == kBits && k < 2) k = 2;
+        if (k == 5) k = 6;
+        if (k == 7) k = 8;
+        c.slots = k;
+        c.code_off = static_cast<int64_t>(P.codes.size());
+        for (int64_t j = c.first; j < c.first + c.n; ++j) {
+            int e = 0;
+            for (int64_t x = P.gen_ptr[j]; x < P.gen_ptr[j + 1]; ++x, ++e)
+                P.codes.push_back(c.kind == kLine ? P.gen_b[x] : (P.gen_b[x] << 5) | P.gen_g[x]);
+            for (; e < k; ++e) P.codes.push_back(c.kind == kLine ? junk : junk << 5);
+        }
+    }
+    return true;
+}
+
+template <typename T>
+bool fill_q(Plan& P, const T* pack, const int64_t* rec_off, int64_t n_rec) {
+    P.rec_gen.assign(static_cast<size_t>(n_rec) + 1, 0);
+    P.rec_table.assign(static_cast<size_t>(n_rec), -1);
+    P.gen_ent.assign(1, 0);
+    const int64_t cols = P.nd + P.no;
+    for (int64_t j = 0; j < n_rec; ++j) {
+        const int64_t off = rec_off[j];
+        const int64_t head = static_cast<int64_t>(pack[off]);
+        int64_t ng = head;
+        if (head < 0) {
+            const int64_t tb = -head - 1;
+            if (tb >= static_cast<int64_t>(P.tab_info.size() / 5)) return false;
+            P.rec_table[static_cast<size_t>(j)] = static_cast<int32_t>(tb);
+            ng = P.tab_info[5 * tb + 3];
+        }
+        int64_t p = off + 1;
+        for (int64_t g = 0; g < ng; ++g) {
+            const int64_t size = static_cast<int64_t>(pack[p++]);
+            for (int64_t e = 0; e < size; ++e, p += 2) {
+                const int64_t t = static_cast<int64_t>(pack[p]);
+                if (t < 0 || t >= cols) return false;
+                P.ent_tgt.push_back(static_cast<uint32_t>(t));
+                P.ent_val.push_back(static_cast<uint64_t>(pack[p + 1]));
+            }
+            P.gen_ent.push_back(static_cast<int64_t>(P.ent_tgt.size()));
+        }
+        P.rec_gen[static_cast<size_t>(j) + 1] = P.rec_gen[static_cast<size_t>(j)] + ng;
+        P.max_rank = std::max<int64_t>(P.max_rank, ng);
+    }
+    return true;
+}
+
+nb::object chain_walk_plan(int64_t q, int64_t nd, int64_t no, CI64 ch_first, CI64 ch_n, CI64 ch_kind, CI64 ch_rank,
+                           CF64 ch_p, CF64 ch_lk, CI64 ch_binned, CI64 rec_off, CI64 rec_thr, AnyPack pack,
+                           CI64_2 tab_info, CU64 tab_keep, CI64 tab_alias, CU64 tab_coef, uint64_t nprime) {
+    if (std::endian::native != std::endian::little || q < 1 || q > 2147483647 || nd < 0 || no < 0) return nb::none();
+    const size_t n_chains = ch_first.shape(0);
+    const int64_t n_rec = static_cast<int64_t>(rec_off.shape(0));
+    if (ch_n.shape(0) != n_chains || ch_kind.shape(0) != n_chains || ch_rank.shape(0) != n_chains
+        || ch_p.shape(0) != n_chains || ch_lk.shape(0) != n_chains || ch_binned.shape(0) != n_chains
+        || rec_thr.shape(0) != static_cast<size_t>(n_rec) || (tab_info.shape(0) && tab_info.shape(1) != 5))
+        return nb::none();
+    auto plan = std::make_unique<ChainWalkPlan>();
+    Plan& P = plan->p;
+    P.q = q;
+    P.nd = nd;
+    P.no = no;
+    P.dw = (nd + 63) >> 6;
+    P.ow = (no + 63) >> 6;
+    P.width = P.dw + P.ow + 1;
+    P.nprime = nprime;
+    P.t_q = (uint64_t{1} << 32) % static_cast<uint64_t>(q);
+    P.t_q1 = q > 2 ? (uint64_t{1} << 32) % static_cast<uint64_t>(q - 1) : 0;
+    P.tab_info.assign(tab_info.data(), tab_info.data() + tab_info.shape(0) * 5);
+    P.tab_keep.assign(tab_keep.data(), tab_keep.data() + tab_keep.shape(0));
+    P.tab_alias.assign(tab_alias.data(), tab_alias.data() + tab_alias.shape(0));
+    P.tab_coef.assign(tab_coef.data(), tab_coef.data() + tab_coef.shape(0));
+    P.thr.resize(static_cast<size_t>(n_rec));
+    for (int64_t j = 0; j < n_rec; ++j) P.thr[static_cast<size_t>(j)] = static_cast<uint64_t>(rec_thr.data()[j]);
+    for (size_t k = 0; k < n_chains; ++k) {
+        Chain c;
+        c.first = ch_first.data()[k];
+        c.n = ch_n.data()[k];
+        c.kind = static_cast<int>(ch_kind.data()[k]);
+        c.rank = static_cast<int>(ch_rank.data()[k]);
+        c.p = ch_p.data()[k];
+        c.lk = ch_lk.data()[k];
+        c.inv = 1.0 / c.lk;
+        c.total_i = c.n * kBlock;
+        c.total = static_cast<double>(c.total_i);
+        c.dmax = (c.total - c.inv) * sdim_geo::kMargin;
+        c.binned = ch_binned.data()[k] != 0;
+        if (c.first < 0 || c.n < 0 || c.first + c.n > n_rec || c.kind < 0 || c.kind > kMany) return nb::none();
+        if (q == 2 ? (c.kind == kOne || c.kind == kMany) : (c.kind == kLine || c.kind == kBits || c.kind == kWide))
+            return nb::none();
+        if (c.kind == kBits && (c.rank < 2 || c.rank > 11)) return nb::none();
+        P.chains.push_back(c);
+    }
+    const int64_t* off = rec_off.data();
+    const int64_t pack_len = static_cast<int64_t>(pack.shape(0));
+    for (int64_t j = 0; j < n_rec; ++j)
+        if (off[j] < 0 || off[j] >= pack_len) return nb::none();
+    bool ok;
+    const auto dt = pack.dtype();
+    if (dt == nb::dtype<int32_t>()) {
+        const auto* pk = static_cast<const int32_t*>(pack.data());
+        ok = q == 2 ? fill_q2(P, pk, off, n_rec) : fill_q(P, pk, off, n_rec);
+    } else if (dt == nb::dtype<int64_t>()) {
+        const auto* pk = static_cast<const int64_t*>(pack.data());
+        ok = q == 2 ? fill_q2(P, pk, off, n_rec) : fill_q(P, pk, off, n_rec);
+    } else {
+        return nb::none();
+    }
+    if (!ok) return nb::none();
+    return nb::cast(plan.release(), nb::rv_policy::take_ownership);
+}
+
+WalkFn walk_of(const std::string& isa) {
+#if SDIM_CHAIN_X86
+    if (isa == "avx512" && sdim_native::isa_supported(sdim_native::Isa::avx512)) return walk_avx512;
+    if ((isa == "avx2" || isa == "avx512") && sdim_native::isa_supported(sdim_native::Isa::avx2)) return walk_avx2;
+#else
+    (void)isa;
+#endif
+    return walk_scalar;
+}
+
+bool int_dtype(const nb::dlpack::dtype& dt) {
+    return (dt.code == static_cast<uint8_t>(nb::dlpack::dtype_code::Int)
+            || dt.code == static_cast<uint8_t>(nb::dlpack::dtype_code::UInt))
+           && dt.lanes == 1 && (dt.bits == 8 || dt.bits == 16 || dt.bits == 32 || dt.bits == 64);
+}
+
+bool c_contiguous(const AnyRows& a) {
+    return a.shape(1) == 0 || a.shape(0) <= 1 || (a.stride(1) == 1 && a.stride(0) == static_cast<int64_t>(a.shape(1)));
+}
+
+// Blocks c_lo .. c_hi - 1 of the plan's model into rows 256 c onwards of det and obs (those that
+// exist), from the states states[c]: bit-packed uint8 rows at q = 2 with `packed`, one value per
+// entry otherwise. False, with nothing written, for outputs it does not take (not C-contiguous,
+// not of an integer dtype, or rows that do not fit the model).
+bool chain_walk(const ChainWalkPlan& plan, int64_t c_lo, int64_t c_hi, CU64_2 states, AnyRows det, AnyRows obs,
+                bool packed, const std::string& isa) {
+    const Plan& P = plan.p;
+    if (!g_tables_set.load(std::memory_order_acquire)) return false;
+    if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<size_t>(c_hi) > states.shape(0)) return false;
+    if (det.shape(0) != obs.shape(0) || !c_contiguous(det) || !c_contiguous(obs)) return false;
+    if (!(det.dtype() == obs.dtype()) || !int_dtype(det.dtype())) return false;
+    if (packed) {
+        if (P.q != 2 || det.dtype().bits != 8 || det.shape(1) != static_cast<size_t>((P.nd + 7) >> 3)
+            || obs.shape(1) != static_cast<size_t>((P.no + 7) >> 3))
+            return false;
+    } else if (det.shape(1) != static_cast<size_t>(P.nd) || obs.shape(1) != static_cast<size_t>(P.no)) {
+        return false;
+    }
+    const int64_t rows = static_cast<int64_t>(det.shape(0));
+    Out o;
+    o.det = static_cast<uint8_t*>(det.data());
+    o.obs = static_cast<uint8_t*>(obs.data());
+    o.dt = det.dtype();
+    o.itemsize = det.dtype().bits / 8;
+    o.packed = packed;
+    const WalkFn walk = walk_of(isa);
+    const uint64_t* st = states.data();
+    {
+        nb::gil_scoped_release release;
+        walk(P, c_lo, c_hi, st, rows, o);
+    }
+    return true;
+}
+
+void chain_walk_tables(CF64 ln_c, CF64 ln_c_lo, CF64 inv_c, CF64 inv_k_hi, CF64 inv_k_lo, double ln2, double ln2_lo) {
+    if (ln_c.shape(0) != 256 || ln_c_lo.shape(0) != 256 || inv_c.shape(0) != 256 || inv_k_hi.shape(0) != 12
+        || inv_k_lo.shape(0) != 12)
+        throw nb::value_error("chain_walk_tables: tables of the wrong size");
+    if (g_tables_set.load(std::memory_order_acquire)) return;
+    std::memcpy(g_tables.ln_c, ln_c.data(), sizeof(g_tables.ln_c));
+    std::memcpy(g_tables.ln_c_lo, ln_c_lo.data(), sizeof(g_tables.ln_c_lo));
+    std::memcpy(g_tables.inv_c, inv_c.data(), sizeof(g_tables.inv_c));
+    std::memcpy(g_tables.inv_k_hi, inv_k_hi.data(), sizeof(g_tables.inv_k_hi));
+    std::memcpy(g_tables.inv_k_lo, inv_k_lo.data(), sizeof(g_tables.inv_k_lo));
+    g_tables.ln2 = ln2;
+    g_tables.ln2_lo = ln2_lo;
+    g_tables_set.store(true, std::memory_order_release);
+}
+
+}  // namespace
+}  // namespace sdim_chain
+
+void register_dem_chain(nb::module_& m) {
+    using namespace sdim_chain;
+    nb::class_<ChainWalkPlan>(m, "ChainWalkPlan", "A model packed for the chain walk of the DEM sampler.");
+    m.def("chain_walk_tables", &chain_walk_tables, "ln_c"_a, "ln_c_lo"_a, "inv_c"_a, "inv_k_hi"_a, "inv_k_lo"_a,
+          "ln2"_a, "ln2_lo"_a);
+    m.def("chain_walk_plan", &chain_walk_plan, "q"_a, "nd"_a, "no"_a, "ch_first"_a.noconvert(), "ch_n"_a.noconvert(),
+          "ch_kind"_a.noconvert(), "ch_rank"_a.noconvert(), "ch_p"_a.noconvert(), "ch_lk"_a.noconvert(),
+          "ch_binned"_a.noconvert(), "rec_off"_a.noconvert(), "rec_thr"_a.noconvert(), "pack"_a.noconvert(),
+          "tab_info"_a.noconvert(), "tab_keep"_a.noconvert(), "tab_alias"_a.noconvert(), "tab_coef"_a.noconvert(),
+          "nprime"_a);
+    m.def("chain_walk", &chain_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "states"_a.noconvert(), "det"_a.noconvert(),
+          "obs"_a.noconvert(), "packed"_a, "isa"_a);
+}
