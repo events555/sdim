@@ -15,8 +15,9 @@ one() {
       --import-mode=append --durations=5 $f > $OUT/$b.log 2>&1
   rc=$?
   last=$(grep -E "(passed|failed|error|skipped|no tests ran)" $OUT/$b.log | tail -1)
-  # proot exits with the status of the last process to end; no pytest summary line is a failure.
-  grep -qE "^(=+ )?[0-9]+ (passed|failed|error|skipped)|no tests ran" <<< "$(tail -n 1 $OUT/$b.log)" || [ $rc -ne 0 ] || rc=99
+  # proot can exit 0 although pytest failed: the status comes from pytest's summary line (results.sh).
+  . $T/results.sh
+  rc=$(pytest_status $OUT/$b.log $rc)
   echo "$b rc=$rc $(( $(date +%s) - s ))s $last" >> $OUT/summary.txt
 }
 export -f one
