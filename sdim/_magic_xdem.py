@@ -279,6 +279,122 @@ class XdemModel:
         all_zero = 0.0 if _reduce_into(kl, x0 & obs_mask) else 2.0 ** -len(kl)
         return XdemLaw(off, cmat, acceptance, marg, all_zero)
 
+    # -------------------------------------------------------------- sdim's model
+    def virtual_gates(self) -> tuple:
+        """
+        One gate per rotation of the file: (axis of each gate, weight of each gate, gates after each line).
+
+        xtim writes one axis per Pauli, and gates about the same Pauli share it. A line then rotates
+        an axis by the net weight of its gates after the line. sdim's model has one axis per gate.
+        For each axis a and each side of t_c, let l_1 < ... < l_k be the lines that shift a (their
+        field `x` holds a), with exponents E_1, ..., E_k on that side. We put a gate of weight
+        E_i - E_(i+1) (E_(k+1) = 0) right after l_i, as one gate of weight +1 or -1, or two of
+        weight +1 for 2, and none for 0. Then every line has, on that side, the exponent of the
+        sum of the weights of the gates after it, and every set of fired lines has the composite
+        of the file (section 23.3 of `MAGIC.md`). The gates of axis a keep its row img, gauge row
+        and sign.
+
+        Returns:
+            tuple: (gate_axis, gate_weight, after): the file axis and the weight of each gate, and
+                for each line the gates that come after it on the axes it shifts.
+
+        Raises:
+            ValueError: If a line rotates an axis that its field `x` does not shift. This happens
+                for the faults between two CCZ gates, whose residue is a CZ: sdim's model writes a
+                rotation only for an axis that the fault shifts, so the file has no form there,
+                and `law` and `sample` of this model are the only route for it.
+        """
+        shifting: dict = {}
+        for j, line in enumerate(self.lines):
+            for a in set(line.rot) | set(line.late):
+                if line.exponent(a) and a not in line.x and (line.rot.get(a) or line.late.get(a)):
+                    raise XdemError(f"error line {j} rotates axis Q{a} without shifting it (a CZ residue, as between "
+                                    "two CCZ gates): sdim's model has no form for it. Use the law and sample of "
+                                    "XdemModel")
+            for a in line.x:
+                shifting.setdefault(a, []).append(j)
+        gate_axis, gate_weight = [], []
+        after: list = [[] for _ in self.lines]
+        for a in range(self.num_axes):
+            lines = shifting.get(a, [])
+            for side in ("rot", "late"):
+                exps = [getattr(self.lines[j], side).get(a, 0) % 4 for j in lines] + [0]
+                for i, j in enumerate(lines):
+                    w = (exps[i] - exps[i + 1]) % 4
+                    weights = {0: [], 1: [1], 2: [1, 1], 3: [-1]}[w]
+                    for weight in weights:
+                        g = len(gate_axis)
+                        gate_axis.append(a)
+                        gate_weight.append(weight)
+                        for jj in lines[:i + 1]:
+                            after[jj].append(g)
+        return gate_axis, gate_weight, after
+
+    def to_model(self):
+        """
+        The file as sdim's model at q = 2, a `MagicDetectorErrorModel` (section 23.3 of `MAGIC.md`).
+
+        Each gate of `virtual_gates` is an axis with the row img, the gauge row kappa over the gauge
+        qubits of the file and the sign (as the phase b) of its file axis, and its weight. Each error
+        line becomes a rank-1 mechanism with probability 2 p (a line of sdim flips its row with half
+        its probability), whose row is the line's targets and whose shift tau is the set of gates
+        after it. The hidden qubits are not needed by the law and are left out. Every set of lines
+        has the law of the file, which the tests check against `law`.
+
+        Raises:
+            ValueError: As `virtual_gates` raises, and for a line probability above 1/2.
+        """
+        from .magic import MagicDetectorErrorModel
+
+        gate_axis, gate_weight, after = self.virtual_gates()
+        nd = self.num_detectors
+
+        def csr(rows):
+            ptr = np.zeros(len(rows) + 1, dtype=np.int64)
+            idx = []
+            for i, row in enumerate(rows):
+                idx.extend(sorted(row))
+                ptr[i + 1] = len(idx)
+            return ptr, np.array(idx, dtype=np.int64), np.ones(len(idx), dtype=np.int64)
+
+        img = csr([self.axes[a].img for a in gate_axis])
+        kap = csr([self.axes[a].gauge for a in gate_axis])
+        prob = []
+        for i, line in enumerate(self.lines):
+            if line.p > 0.5:
+                raise XdemError(f"error line {i} has p = {line.p} above 1/2, which no line of sdim holds")
+            prob.append(2.0 * line.p)
+        f = csr([line.targets for line in self.lines])
+        tau = csr(after)
+        nl = len(self.lines)
+        return MagicDetectorErrorModel(
+            2, nd, self.num_observables, self.num_gauge, np.array(gate_weight, dtype=np.int64),
+            np.array([self.axes[a].sign for a in gate_axis], dtype=np.int64), *img, *kap,
+            np.array(prob, dtype=np.float64), np.arange(nl + 1, dtype=np.int64), np.full(nl, -1, dtype=np.int64), [],
+            *f, *tau, sources=[f"line {i}" for i in range(nl)])
+
+    def to_dem(self):
+        """
+        The lines as a `DetectorErrorModel` of `sdim.dem` at q = 2, for a file whose lines rotate nothing.
+
+        Each line is a rank-1 mechanism with probability 2 p. A plain Stim DEM read by `read_xdem`
+        is such a file.
+
+        Raises:
+            ValueError: If a line has an `x`, `rot` or `late` field, or p above 1/2.
+        """
+        from .dem import DetectorErrorModel, ErrorMechanism
+
+        mechanisms = []
+        for i, line in enumerate(self.lines):
+            if line.x or line.rot or line.late:
+                raise XdemError(f"error line {i} has an x, rot or late field: use to_model for an extended file")
+            if line.p > 0.5:
+                raise XdemError(f"error line {i} has p = {line.p} above 1/2, which no line of sdim holds")
+            if line.targets:
+                mechanisms.append(ErrorMechanism(2.0 * line.p, [{t: 1 for t in sorted(line.targets)}], f"line {i}"))
+        return DetectorErrorModel(2, self.num_detectors, self.num_observables, mechanisms)
+
     # -------------------------------------------------------------- sampling
     def sample(self, shots: int, *, seed=None, postselect=None):
         """

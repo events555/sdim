@@ -149,3 +149,72 @@ def test_sampler_draws_the_exact_law(name):
         assert abs(z) < 5, (x, p, got.get(x, 0))
     kept_dets, kept_obs, counts = model.sample(1000, seed=6, postselect=range(model.num_detectors))
     assert counts["attempts"] == 1000 and counts["passed"] == len(kept_dets) and not kept_dets.any()
+
+
+def _q2_magic_available() -> bool:
+    from sdim import magic
+    from sdim.stim_io import from_stim
+
+    try:
+        magic.model(from_stim("RX 0\nT 0\nX_ERROR(0.01) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"))
+    except magic.MagicCircuitError as err:
+        if err.code == "UNSUPPORTED_DIMENSION":
+            return False
+        raise
+    return True
+
+
+def _sdim_law(model, lines):
+    """The law of sdim's model when the mechanisms of `lines` fire once each (repeats cancel)."""
+    count: dict = {}
+    for i in lines:
+        count[i] = count.get(i, 0) ^ 1
+    law = model.law([(i, (1,)) for i, c in count.items() if c])
+    n = model.num_targets
+
+    def bits(v):
+        return [int(v.get(j, 0) % 2) for j in range(n)]
+
+    return bits(law.offset), [bits(b) for b in law.basis]
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_file_as_sdims_model_has_the_same_law(name):
+    """
+    A file of xtim becomes sdim's model at q = 2 (one axis per gate, section 23.3), and every set of
+    its lines has the file's law. Files whose lines rotate an axis they do not shift (the CZ residue
+    between two CCZ gates) have no such form and are refused by name.
+    """
+    if not _q2_magic_available():
+        pytest.skip("sdim.magic does not model T gates at q = 2 on this branch yet")
+    xdem = mx.read_xdem((TESTDATA / "xdem" / f"{name}.xdem").read_text())
+    if name.startswith("ccz_toy"):
+        with pytest.raises(ValueError, match="without shifting"):
+            xdem.to_model()
+        return
+    model = xdem.to_model()
+    rng = random.Random(9)
+    sets = [[i] for i in range(xdem.num_lines)][:60]
+    sets += [[rng.randrange(xdem.num_lines) for _ in range(rng.randint(2, 6))] for _ in range(60)]
+    for lines in sets:
+        law = xdem.law(lines)
+        assert canonical(*_sdim_law(model, lines)) == canonical(law.offset, law.coins), lines
+
+
+def test_virtual_gates_of_merged_axes():
+    """
+    xtim's tdag_cycle file has one axis for T, T_DAG, T, T_DAG on one qubit. The virtual gates read
+    from its lines are those four gates, with weights +1, -1, +1, -1.
+    """
+    xdem = mx.read_xdem((TESTDATA / "xdem" / "tdag_cycle.xdem").read_text())
+    gate_axis, gate_weight, after = xdem.virtual_gates()
+    assert gate_axis == [0, 0, 0, 0] and gate_weight == [1, -1, 1, -1]
+    assert after == [[0, 1, 2, 3], [1, 2, 3], [2, 3], [3]]
+
+
+def test_plain_dem_to_sdim_lines():
+    """A plain Stim DEM is sdim's lines at q = 2, each with probability 2 p."""
+    model = mx.read_xdem("error(0.1) D0 L0\nerror(0.25) D0 D1\ndetector D2\n")
+    dem = model.to_dem()
+    assert (dem.dimension, dem.num_detectors, dem.num_observables) == (2, 3, 1)
+    assert [(m.probability, m.generators) for m in dem.mechanisms] == [(0.2, [{0: 1, 3: 1}]), (0.5, [{0: 1, 1: 1}])]
