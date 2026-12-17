@@ -430,3 +430,15 @@ def test_agrees_with_xtim_live(case):
     text = (TESTDATA / f"attempts_{case['example']}.stim").read_text()
     fresh = run_xtim(_XTIM_RUN, text=text, stages=case["stages"], rows=case["rows"], seed=case["seed"] + 1)
     _compare(case, fresh)
+
+
+def test_magic_examples_at_q2_once_t_is_defined():
+    """The magic forms at q = 2: skipped until T is defined there, then run as at odd q."""
+    try:
+        c = load_example("magic_state_verification", 2)
+    except ValueError as e:
+        pytest.skip(f"T is not defined at q = 2 yet: {e}")
+    prog = compile_attempts(c, example_stages(c))
+    assert prog.backend == "magic" and prog.accept_lower_bound > 0
+    res = sample_until_accept(prog, 500, seed=1, min_round="auto")
+    assert np.array_equal(res.attempts, res.aborts.sum(axis=1) + 1)
