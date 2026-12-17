@@ -521,6 +521,17 @@ class _gc_paused:
         return False
 
 
+def _output_empty(shape, dtype) -> tuple:
+    """
+    (np.empty(shape, dtype), False) for rows a sampler returns and writes in full, or, when
+    sdim._backend has an output pool, its array and whether every page of it was touched before.
+    """
+    take = getattr(_backend, "output_empty_warm", None)
+    if take is None:
+        return np.empty(shape, dtype), False
+    return take(shape, dtype)
+
+
 def _padded_labels(labels, count) -> list:
     """`labels` (None counts as empty) padded with "" up to `count` entries."""
     labels = [] if labels is None else labels
@@ -1859,18 +1870,18 @@ class DetectorErrorModel:
             if postselect is not None:
                 det, obs, discarded = self.sample(shots, seed, dtype, postselect=postselect)
                 return _bit_packed_rows(det), _bit_packed_rows(obs), discarded
-            det = np.empty((shots, (self.num_detectors + 7) // 8), dtype=np.uint8)
-            obs = np.empty((shots, (self.num_observables + 7) // 8), dtype=np.uint8)
+            det, warm = _output_empty((shots, (self.num_detectors + 7) // 8), np.uint8)
+            obs = _output_empty((shots, (self.num_observables + 7) // 8), np.uint8)[0]
         else:
             if postselect is not None:
                 mask = _postselect_indices(postselect, self.num_detectors)
                 return _postselected(self.sample(shots, seed, dtype), mask)
-            det = np.empty((shots, self.num_detectors), dtype=dtype)
-            obs = np.empty((shots, self.num_observables), dtype=dtype)
+            det, warm = _output_empty((shots, self.num_detectors), dtype)
+            obs = _output_empty((shots, self.num_observables), dtype)[0]
         from .dem_chain import ChainWalk
         walk = ChainWalk.of_model(self)
         if shots:
-            walk.draw(_BlockStream(seed), 0, det, obs, bit_packed)
+            walk.draw(_BlockStream(seed), 0, det, obs, bit_packed, warm)
         return det, obs
 
     def apply_fired(self, fired, dtype=np.int64):
@@ -3158,7 +3169,7 @@ class CompiledDemSampler:
         """The `_Rest` of the last block, or None. Call with the lock."""
         return self._rest
 
-    def _draw(self, block: int, det, obs, packed) -> int:
+    def _draw(self, block: int, det, obs, packed, warm: bool = False) -> int:
         """
         Writes every row of det and obs from blocks block, block + 1, ... of the stream with the
         sampler's chain walk (bit-packed rows when `packed` is not None). Returns the next block.
@@ -3173,7 +3184,7 @@ class CompiledDemSampler:
             if native is not None and native.chain_walk(plan, block, 0, 1, self._stream.states(block, 1), det, obs,
                                                         packed is not None, _backend.native_isa()):
                 return block + 1
-        return self._chain().draw(self._stream, block, det, obs, packed is not None)
+        return self._chain().draw(self._stream, block, det, obs, packed is not None, warm)
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
         """
@@ -3273,9 +3284,9 @@ class CompiledDemSampler:
         if not self._live:
             return np.zeros((shots, nd), dtype=dtype), np.zeros((shots, no), dtype=dtype)
         # The walk writes every row.
-        det = np.empty((shots, nd), dtype=dtype)
-        obs = np.empty((shots, no), dtype=dtype)
-        self._sample_rows(det, obs, packed)
+        det, warm = _output_empty((shots, nd), dtype)
+        obs = _output_empty((shots, no), dtype)[0]
+        self._sample_rows(det, obs, packed, warm)
         return det, obs
 
     def sample_into(self, detectors: np.ndarray, observables: np.ndarray) -> None:
@@ -3304,8 +3315,11 @@ class CompiledDemSampler:
         observables.fill(0)
         self._sample_rows(detectors, observables, None)
 
-    def _sample_rows(self, det, obs, packed) -> None:
-        """Fill zeroed output rows, keeping only the unused part of the last block."""
+    def _sample_rows(self, det, obs, packed, warm: bool = False) -> None:
+        """
+        Fill the output rows, keeping only the unused part of the last block. `warm` says that every
+        page of det was touched before (see `_output_empty`).
+        """
         shots = len(det)
         if not self._live or shots == 0:
             return
@@ -3318,10 +3332,10 @@ class CompiledDemSampler:
                 rest = rest.advanced(done)
             whole = whole_rows(block, shots - done)
             if whole == shots:
-                block = self._draw(block, det, obs, packed)
+                block = self._draw(block, det, obs, packed, warm)
                 done = shots
             elif whole:
-                block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed)
+                block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed, warm)
                 done += whole
             if done < shots:
                 rest_det = np.empty((block_rows(block), det.shape[1]), dtype=det.dtype)

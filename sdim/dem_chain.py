@@ -1306,12 +1306,13 @@ class ChainWalk:
         n_tasks = min(n_blocks, n_threads * dem._SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
         return n_blocks, n_threads, n_tasks, [n_blocks * i // n_tasks for i in range(n_tasks + 1)]
 
-    def draw(self, stream, first: int, det, obs, bit_packed: bool) -> int:
+    def draw(self, stream, first: int, det, obs, bit_packed: bool, warm: bool = False) -> int:
         """
         Fills det and obs with the rows of blocks first, first + 1, ... of `stream`: bit-packed uint8
         rows at q = 2 with `bit_packed`, one value per entry otherwise.  A last block with room for
-        k rows fewer than its own gets its first k rows.  Every row is written.  Returns the block
-        after the last one used.
+        k rows fewer than its own gets its first k rows.  Every row is written.  `warm` says that
+        every page of det was touched before, which lets the native walk write large dense rows
+        with streaming stores.  Returns the block after the last one used.
         """
         shots = det.shape[0]
         n_blocks, n_threads, n_tasks, bounds = self._tasks(first, shots)
@@ -1326,14 +1327,14 @@ class ChainWalk:
             if native is not None:
                 isa = _backend.native_isa()
                 if n_tasks == 1:
-                    if native.chain_walk(plan, first, 0, n_blocks, states, det, obs, bool(bit_packed), isa):
+                    if native.chain_walk(plan, first, 0, n_blocks, states, det, obs, bool(bit_packed), isa, warm):
                         return first + n_blocks
                 else:
                     done = [False] * n_tasks
 
                     def task(i):
                         done[i] = native.chain_walk(plan, first, bounds[i], bounds[i + 1], states, det, obs,
-                                                    bool(bit_packed), isa)
+                                                    bool(bit_packed), isa, warm)
 
                     _run_tasks(task, n_tasks, n_threads)
                     if all(done):

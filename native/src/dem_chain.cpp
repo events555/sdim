@@ -676,8 +676,9 @@ SDIM_CHAIN_TARGET("avx512f") void stream_copy_avx512(uint8_t* dst, const uint8_t
 }
 #endif
 
-// Outputs of this many bytes or more are written with non-temporal stores: they do not fit in the
-// cache, so the stores skip reading the lines they fill.
+// Outputs of this many bytes or more whose pages are in place (`warm`) are written with
+// non-temporal stores: they do not fit in the cache, so the stores skip reading the lines they
+// fill. On fresh pages, which the kernel has just cleared through the cache, plain stores win.
 constexpr int64_t kStreamBytes = int64_t{1} << 25;
 
 // Rows 0 .. n_rows - 1 of a block's buffer into rows row0 onwards of the outputs.
@@ -688,7 +689,8 @@ struct Out {
     nb::dlpack::dtype dt;
     int64_t itemsize = 1;
     bool packed = false;
-    bool stream = false;  // dense uint8 rows of kStreamBytes or more: det goes through `stage`
+    bool warm = false;    // every page of the outputs was touched before
+    bool stream = false;  // warm dense uint8 rows of kStreamBytes or more: det goes through `stage`
     uint8_t* stage = nullptr;
 };
 
@@ -782,7 +784,7 @@ SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, cons
     const int64_t start0 = block_start(o.b0);
     Out out = o;
     std::vector<uint8_t> stage;
-    if (!o.packed && o.itemsize == 1 && rows * (P.nd + P.no) >= kStreamBytes) {
+    if (o.warm && !o.packed && o.itemsize == 1 && rows * (P.nd + P.no) >= kStreamBytes) {
         stage.resize(static_cast<size_t>(kBlock * P.nd) + 64);
         out.stream = true;
         out.stage = stage.data();
@@ -1277,7 +1279,7 @@ bool c_contiguous(const AnyRows& a) {
 // entry otherwise. False, with nothing written, for outputs it does not take (not C-contiguous,
 // not of an integer dtype, or rows that do not fit the model).
 bool chain_walk(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo, int64_t c_hi, CU64_2 states, AnyRows det,
-                AnyRows obs, bool packed, const std::string& isa) {
+                AnyRows obs, bool packed, const std::string& isa, bool warm) {
     const Plan& P = plan.p;
     if (!g_tables_set.load(std::memory_order_acquire)) return false;
     if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<size_t>(c_hi) > states.shape(0)) return false;
@@ -1294,6 +1296,7 @@ bool chain_walk(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo, int64_t c_h
     const int64_t rows = static_cast<int64_t>(det.shape(0));
     Out o;
     o.b0 = b0;
+    o.warm = warm;
     o.det = static_cast<uint8_t*>(det.data());
     o.obs = static_cast<uint8_t*>(obs.data());
     o.dt = det.dtype();
@@ -1594,5 +1597,5 @@ void register_dem_chain(nb::module_& m) {
           "tab_info"_a.noconvert(), "tab_keep"_a.noconvert(), "tab_alias"_a.noconvert(), "tab_coef"_a.noconvert(),
           "nprime"_a);
     m.def("chain_walk", &chain_walk, "plan"_a, "b0"_a, "c_lo"_a, "c_hi"_a, "states"_a.noconvert(), "det"_a.noconvert(),
-          "obs"_a.noconvert(), "packed"_a, "isa"_a);
+          "obs"_a.noconvert(), "packed"_a, "isa"_a, "warm"_a = false);
 }
