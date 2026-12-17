@@ -57,7 +57,7 @@ _TWO_QUDIT = {"CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP", "CS", "CS_INV", "CH"}
 _PAULI_PRODUCT = {"TPP", "TPP_INV", "SPP", "SPP_INV"}
 # The Pauli (x, z) of FEEDBACK per unit of its record, in Weyl form (Y = W(1, 1)); -1 is q - 1.
 _FEEDBACK = {"X": (1, 0), "X_INV": (-1, 0), "Z": (0, 1), "Z_INV": (0, -1), "Y": (1, 1)}
-_NO_STATE = {"TICK", "DETECTOR", "LOGICAL_OBSERVABLE"}
+_NO_STATE = {"TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION"}
 _PRUNE = 1e-12            # outcome probabilities below this (relative to the branch) are dropped
 MAX_ENTRIES = 2 ** 22     # largest statevector or gate matrix, in complex entries (64 MiB)
 

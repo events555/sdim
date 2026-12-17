@@ -50,7 +50,7 @@ def test_section_names_every_magic_refusal_code():
     from sdim.magic import MagicCircuitError
     doc = MagicCircuitError.__doc__
     codes = re.findall(r"^\s*- `([A-Z_]+)`:", doc, flags=re.M)
-    assert codes == ["UNSUPPORTED_DIMENSION", "NONCOMMUTING_T_GATES", "NONDETERMINISTIC_DETECTOR"]
+    assert codes == ["UNSUPPORTED_DIMENSION", "NONCOMMUTING_T_GATES", "NONDETERMINISTIC_DETECTOR", "UNSUPPORTED_GATE"]
     text = section()
     for code in codes:
         assert f"`{code}`" in text

@@ -7,6 +7,8 @@ statevector oracle's own, the Cirq export, and the refusals of the stabilizer si
 DEM builders.
 """
 
+import random
+
 import cirq
 import numpy as np
 import pytest
@@ -18,8 +20,8 @@ from sdim.gatedata import (GateData, MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GAT
                            parse_pauli_product, t_phase_exponent, t_phase_order)
 from sdim.unitary import (generate_ccz_matrix, generate_ch_matrix, generate_cs_matrix, generate_h_matrix,
                           generate_p_matrix, generate_pauli_rotation_matrix, generate_t_matrix, weyl_matrix)
-from tests._statevector import branches, gate_matrix, p_phases, pauli_matrix, pauli_product, rotation_matrix, \
-    record_law, t_phases
+from tests._statevector import branches, detector_law, gate_matrix, p_phases, pauli_matrix, pauli_product, \
+    record_law, rotation_matrix, t_phases
 
 SMALL = (2, 3, 5, 7)
 LARGE = (65537, 1000003, 2147483629)
@@ -739,3 +741,427 @@ def test_a_clifford_weight_is_not_an_axis():
         with pytest.raises(ValueError, match="axis_sign must hold the weight"):
             MagicDetectorErrorModel(d, 1, 0, 0, [weight], [0], [0, 0], [], [], [0, 0], [], [], [], [0], [], [], [0], [],
                                     [], [0], [], [])
+
+
+# --------------------------------------------------------------------------
+# OUTPUT_QUBITS and DECISION: annotations that every simulator skips
+
+
+def _annotated(d, annotate):
+    """A noisy circuit with OUTPUT_QUBITS and DECISION, or with TICK at their places (annotate=False)."""
+    c = Circuit(3, d)
+    c.add_gate("H", 0)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("N1", [0, 1], prob=0.1)
+    if annotate:
+        c.add_gate("OUTPUT_QUBITS", name="out", qudits=[2, -2])
+    else:
+        c.add_gate("TICK")
+    c.add_gate("M", [0, 1])
+    if annotate:
+        c.add_gate("DECISION", index=0, rec="rec[-1]")
+        c.add_gate("DECISION", index=3, rec=0)
+    else:
+        c.add_gate("TICK")
+        c.add_gate("TICK")
+    c.add_gate("DETECTOR", expr="rec[0] - rec[1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[1] - rec[0]")
+    return c
+
+
+def _same(a, b) -> bool:
+    """Equality of simulation results: tuples, lists, dicts and arrays entry by entry, other objects by repr."""
+    if isinstance(a, (tuple, list)):
+        return type(a) is type(b) and len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return type(b) is dict and a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, np.ndarray):
+        return isinstance(b, np.ndarray) and a.dtype == b.dtype and np.array_equal(a, b)
+    return repr(a) == repr(b)
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 2147483629))
+def test_annotations_change_no_output(d, tmp_path):
+    """Every simulator treats OUTPUT_QUBITS and DECISION as a TICK at the same place: the same samples, models and laws."""
+    from sdim import magic
+    plain, annotated = _annotated(d, False), _annotated(d, True)
+    assert _key(annotated)[4] == ("OUTPUT_QUBITS", None, None, {"name": "out", "qudits": (2, 1)})
+    assert _key(annotated)[7:9] == [("DECISION", None, None, {"index": 0, "rec": -1}),
+                                    ("DECISION", None, None, {"index": 3, "rec": 0})]
+    assert [op.gate_id for op in annotated.operations if op.name in ("OUTPUT_QUBITS", "DECISION")] == [34, 35, 35]
+    assert "\n34 out 2 1\n" in str(annotated) and "\n35 0 rec[-1]\n" in str(annotated)
+    for kwargs in ({"shots": 64}, {"shots": 8, "force_tableau": True}):
+        # Program draws random outcomes from Python's random and noise from NumPy's generator.
+        np.random.seed(7)
+        random.seed(7)
+        a = Program(plain).simulate(**kwargs)
+        np.random.seed(7)
+        random.seed(7)
+        b = Program(annotated).simulate(**kwargs)
+        assert _same(a, b), kwargs
+    assert str(DetectorErrorModel.from_circuit(plain)) == str(DetectorErrorModel.from_circuit(annotated))
+    if d > 2:
+        assert str(magic.to_dem(plain)) == str(magic.to_dem(annotated))
+    if d < 7:
+        assert record_law(plain) == record_law(annotated)
+    path = write_circuit(annotated, "annotated.chp", directory=str(tmp_path))
+    text = open(path, encoding="utf-8").read()
+    assert "\nOUTPUT_QUBITS out 2 1\n" in text and "\nDECISION 0 rec[-1]\nDECISION 3 rec[0]\n" in text
+    assert _key(read_circuit(path)) == _key(annotated)
+
+
+@pytest.mark.parametrize("call, message", [
+    (lambda c: c.add_gate("OUTPUT_QUBITS", 0, name="out", qudits=[0]), "without qudit arguments"),
+    (lambda c: c.add_gate("OUTPUT_QUBITS", qudits=[0]), "without qudit arguments"),
+    (lambda c: c.add_gate("OUTPUT_QUBITS", name="a b", qudits=[0]), "a word without spaces"),
+    (lambda c: c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 0]), "names a qudit twice"),
+    (lambda c: c.add_gate("OUTPUT_QUBITS", name="out", qudits=[5]), "qudits of the circuit's 3 qudits"),
+    (lambda c: c.add_gate("DECISION", index=-1, rec=0), "non-negative integer"),
+    (lambda c: c.add_gate("DECISION", index=0, rec="r[0]"), "record index or rec"),
+    (lambda c: c.add_gate("DECISION", index=0), "without qudit arguments"),
+])
+def test_annotation_refusals(call, message):
+    c = Circuit(3, 3)
+    with pytest.raises(ValueError, match=message):
+        call(c)
+    assert c.operations == []
+
+
+# --------------------------------------------------------------------------
+# CS and CCZ in sdim.magic at the large primes, against the sparse reference (no statevector)
+
+
+def _expanded(circuit):
+    """
+    The op list of tests/_magic_sparse.py for a circuit, CS, CS_INV and CCZ expanded by
+    sdim._magic_gates.decompose (weighted T ops as ("T", q, w)), and the instruction of each op.
+    """
+    from sdim._magic_gates import decompose
+    ops, where = [], []
+    d = circuit.dimension
+    for index, op in enumerate(circuit.operations):
+        if op.name in ("CS", "CS_INV", "CCZ"):
+            qudits = op.params["qudits"] if op.name == "CCZ" else (op.qudit_index, op.target_index)
+            for item in decompose(op.name, tuple(qudits), op.params, d):
+                if item[0] == "T":
+                    ops.append(item)
+                elif item[0] == "MUL":
+                    ops.append(("MUL", item[1], item[3]["a"]))
+                elif item[2] is None:
+                    ops.append((item[0], item[1]))
+                else:
+                    ops.append((item[0], item[1], item[2]))
+                where.append(index)
+        elif op.name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+            continue
+        elif op.target_index is not None:
+            ops.append((op.name, op.qudit_index, op.target_index))
+            where.append(index)
+        else:
+            ops.append((op.name, op.qudit_index))
+            where.append(index)
+    return ops, where
+
+
+def _diagonal_cases(d):
+    """Accepted circuits with CS, CS_INV and CCZ at any q, with their detectors as {record: coefficient}."""
+    cases = []
+    c = Circuit(2, d)
+    c.add_gate("H", [0, 1])
+    c.add_gate("CS", 0, 1)
+    c.add_gate("T", 1)
+    c.add_gate("CS_DAG", 0, 1)
+    c.add_gate("T_DAG", 1)
+    c.add_gate("H_INV", [0, 1])
+    c.add_gate("M", [0, 1])
+    cases.append((c, [{0: 1}, {1: 1}]))
+    c = Circuit(3, d)
+    c.add_gate("H", [1, 2])
+    c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("CS", 2, 0)
+    c.add_gate("M", 0)
+    c.add_gate("M_X", [1, 2])
+    cases.append((c, [{0: 1}, {1: 1}, {2: 1, 0: 1}]))
+    c = Circuit(3, d)
+    c.add_gate("H", [0, 1, 2])
+    c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("CS_DAG", 1, 2)
+    c.add_gate("M", [0, 1, 2])
+    c.add_gate("RESET", [0, 2])
+    c.add_gate("H", 2)
+    c.add_gate("T", 1)
+    c.add_gate("CCZ", [1, 0, 2])
+    c.add_gate("M_X", 2)
+    cases.append((c, [{3: 1}]))
+    for circuit, detectors in cases:
+        for det in detectors:
+            circuit.add_gate("DETECTOR", expr=" + ".join(f"{v}*rec[{r}]" for r, v in det.items()))
+    return cases
+
+
+@pytest.mark.parametrize("d", (3, 5, 7) + LARGE)
+def test_diagonal_gates_match_the_sparse_reference(d):
+    """
+    The analysis of circuits with CS, CS_INV and CCZ equals the sparse reference run on the expanded
+    op list: weights, rows img, gauge rows, phases, the determinism verdicts and noiseless values,
+    and the law of random totals.  The reference has no cost in q.
+    """
+    from sdim import magic
+    from tests import _magic_sparse as sparse
+    from tests.test_magic_analysis import as_sparse
+    rng = np.random.default_rng(d)
+    verdicts_seen = set()
+    for circuit, detectors in _diagonal_cases(d):
+        ops, where = _expanded(circuit)
+        expect = sparse.analyze(d, circuit.num_qudits, ops, detectors, compress=False)
+        assert not expect.clashes
+        raw = magic._analyze(circuit, False, check=False)
+        assert raw.axis_sign.tolist() == expect.axis_sign
+        assert raw.axis_instruction.tolist() == [where[i] for i in expect.axis_pos]
+        assert [raw.img(g) for g in range(raw.num_axes)] == expect.img
+        assert raw.axis_phase.tolist() == expect.b
+        assert raw.target_phase.tolist() == expect.c_det
+
+        def key(k, an=raw):
+            kind, instruction, qudit = an.gauge_event(k)
+            return ("start", qudit) if kind == "start" else (kind, instruction)
+
+        def mapped(row):
+            return {(event[0], event[1] if event[0] == "start" else where[event[1]]): v for event, v in row.items()}
+
+        assert [{key(k): v for k, v in raw.kappa(g).items()} for g in range(raw.num_axes)] == \
+               [mapped(row) for row in expect.kappa]
+        verdicts = [sparse.determinism(expect, j) for j in range(expect.n_det)]
+        assert [sparse.determinism(as_sparse(raw), j) for j in range(expect.n_det)] == verdicts
+        assert all(ok for ok, _ in verdicts)
+        analysis = magic.analyze(circuit)
+        assert analysis.reference.tolist() == [value for _, value in verdicts]
+        verdicts_seen.add(tuple(value for _, value in verdicts))
+        mine = as_sparse(analysis)
+        for _ in range(10):
+            F = {j: int(rng.integers(1, d)) for j in range(expect.n_det) if rng.random() < 0.5}
+            T = {g: int(rng.integers(1, d)) for g in range(expect.N) if rng.random() < 0.4}
+            assert sparse.law_from_totals(mine, F, T) == sparse.law_from_totals(expect, F, T)
+
+
+def _basis_phase(ops, state, d):
+    """
+    The phase exponent of the ops on a computational basis state, with exact integers: the state
+    after the ops and the exponent of exp(2 pi i / m), m = 8, 9 or q.  Valid for ops that permute
+    the basis with phases (CNOT, CNOT_INV, CZ, CZ_INV, MUL, T, Z), as the diagonal gates are.
+    """
+    from sdim.gatedata import t_phase_exponent, t_phase_order
+    m = t_phase_order(d)
+    per_omega = m // d           # omega = exp(2 pi i / q) is this power of the unit
+    state, phase = list(state), 0
+    for op in ops:
+        name = op[0]
+        if name == "T":
+            phase += op[2] * t_phase_exponent(state[op[1]], d)
+        elif name == "MUL":
+            state[op[1]] = state[op[1]] * op[3]["a"] % d
+        elif name in ("CNOT", "CNOT_INV"):
+            state[op[2]] = (state[op[2]] + (1 if name == "CNOT" else -1) * state[op[1]]) % d
+        elif name in ("CZ", "CZ_INV"):
+            phase += (1 if name == "CZ" else -1) * per_omega * state[op[1]] * state[op[2]]
+        else:
+            raise ValueError(name)
+    return state, phase % m
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE)
+def test_diagonal_decompositions_in_closed_form(d):
+    """
+    On random basis states the ops of CS, CS_INV and CCZ give back the state and the phase of the gate:
+    w^(j k (k - 1) / 2) for CS (i^(j k) at q = 2), its inverse for CS_INV, and w^(a b c) for CCZ.
+    Exact integers at every q; at q = 3 the T phases are ninth roots, so this checks the weights mod 9.
+    """
+    from sdim._magic_gates import decompose
+    from sdim.gatedata import t_phase_order
+    m = t_phase_order(d)
+    per_omega = m // d
+    rng = np.random.default_rng(d)
+    for _ in range(200 if d > 7 else 50):
+        j, k, c = (int(v) for v in rng.integers(d, size=3))
+        cs_phase = (j * (k * k - k) // 2 * per_omega) if d > 2 else (j * k * 2)
+        for name, expected in (("CS", cs_phase), ("CS_INV", -cs_phase)):
+            state, phase = _basis_phase(decompose(name, (0, 1), {}, d), (j, k), d)
+            assert state == [j, k] and phase == expected % m, (name, j, k)
+        state, phase = _basis_phase(decompose("CCZ", (0, 1, 2), {}, d), (j, k, c), d)
+        assert state == [j, k, c] and phase == j * k % d * c % d * per_omega % m
+
+
+# --------------------------------------------------------------------------
+# q = 2: the exact laws of small noisy circuits with the new gates, against xtim
+
+
+def _stim_circuit(text):
+    """
+    The sdim circuit at q = 2 of the Stim text of tests/testdata/xtim/make_gate_laws.py, with the
+    new gates as sdim gates (TPP, SPP, CH, CS, CCZ, FEEDBACK), not expanded.
+    """
+    import re
+    lines = [line.split() for line in text.strip().splitlines()]
+    n = 1 + max(int(q) for line in lines for q in re.findall(r"(?<![\[\-0-9])(\d+)(?![\]0-9])", " ".join(line[1:]))
+                if not line[0].startswith(("DETECTOR", "OBSERVABLE")))
+    c = Circuit(n, 2)
+    records = 0
+    for name, *args in lines:
+        base, _, arg = name.partition("(")
+        p = float(arg.rstrip(")")) if arg and not base.startswith("OBSERVABLE") else None
+        if base in ("R", "RX"):
+            if records or any(op.name != "RESET" for op in c.operations):
+                c.add_gate("RESET", [int(q) for q in args])
+            if base == "RX":
+                c.add_gate("H", [int(q) for q in args])
+        elif base in ("M", "MX"):
+            c.add_gate("M" if base == "M" else "M_X", [int(q) for q in args])
+            records += len(args)
+        elif base in ("H", "T", "T_DAG"):
+            c.add_gate(base, [int(q) for q in args])
+        elif base in ("CS", "CS_DAG", "CH"):
+            c.add_gate(base, int(args[0]), int(args[1]))
+        elif base == "CCZ":
+            c.add_gate("CCZ", [int(q) for q in args])
+        elif base in ("TPP", "TPP_DAG", "SPP", "SPP_DAG"):
+            c.add_gate(base, args)
+        elif base == "CX" and args[0].startswith("rec"):
+            c.add_gate("CNOT", args[0], int(args[1]))
+        elif base in ("DEPOLARIZE1", "X_ERROR", "Z_ERROR"):
+            c.add_gate("N1", [int(q) for q in args], prob=p, noise_channel={"DEPOLARIZE1": "d", "X_ERROR": "f",
+                                                                             "Z_ERROR": "p"}[base])
+        elif base == "DETECTOR":
+            c.add_gate("DETECTOR", expr=" + ".join(args))
+        elif base == "OBSERVABLE_INCLUDE":
+            c.add_gate("LOGICAL_OBSERVABLE", expr=" + ".join(args))
+        else:
+            raise ValueError(name)
+    return c
+
+
+def _law_dict(law):
+    return {"".join(map(str, idx)): float(law[idx]) for idx in np.ndindex(law.shape) if law[idx] > 1e-15}
+
+
+def _xtim_gate_laws():
+    import json
+    import pathlib
+    return json.loads((pathlib.Path(__file__).parent / "testdata" / "xtim" / "gate_laws.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("name", sorted(_xtim_gate_laws()["circuits"]))
+def test_qubit_laws_match_xtim(name):
+    """
+    The statevector law of each circuit, with sdim's own CS, CS_DAG, CCZ, CH, TPP, SPP and feedback, equals
+    the exact law that xtim computed (stored by tests/testdata/xtim/make_gate_laws.py), to 1e-12.
+    """
+    from sdim.stim_io import from_stim
+    entry = _xtim_gate_laws()["circuits"][name]
+    for circuit in (_stim_circuit(entry["stim"]), from_stim(entry["stim"])):
+        ours = _law_dict(detector_law(circuit))
+        assert set(ours) == set(entry["law"])
+        assert max(abs(ours[k] - entry["law"][k]) for k in ours) < 1e-12
+
+
+def test_qubit_laws_match_xtim_live():
+    """The stored laws are what xtim computes now (runs only with SDIM_XTIM_PYTHON set)."""
+    from tests._xtim import require_xtim, run_xtim
+    require_xtim()
+    import importlib.util
+    import pathlib
+    path = pathlib.Path(__file__).parent / "testdata" / "xtim" / "make_gate_laws.py"
+    spec = importlib.util.spec_from_file_location("make_gate_laws", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    stored = _xtim_gate_laws()["circuits"]
+    for name, text in module.CIRCUITS.items():
+        law = run_xtim(module.LAW, text=text)["law"]
+        assert set(law) == set(stored[name]["law"])
+        assert max(abs(law[k] - stored[name]["law"][k]) for k in law) < 1e-12
+
+
+# --------------------------------------------------------------------------
+# The sampler, the first-order lines and the corrector read weighted axes
+
+
+def _weighted_noisy(d):
+    """A noisy circuit with CS, CS_INV, CCZ and T, whose axes have weights other than +-1."""
+    c = Circuit(3, d)
+    c.add_gate("H", [0, 1, 2])
+    c.add_gate("CS", 0, 1)
+    c.add_gate("N1", [0, 1, 2], prob=0.02)
+    if d <= 7:
+        c.add_gate("CCZ", [0, 1, 2])          # CCZ^q = 1: the other q - 1 come below
+    c.add_gate("N1", [1, 2], prob=0.01, noise_channel="f")
+    c.add_gate("CS_DAG", 0, 1)
+    c.add_gate("T", 2)
+    c.add_gate("N1", 2, prob=0.01)
+    c.add_gate("T_DAG", 2)
+    if d <= 7:
+        for _ in range(d - 1):
+            c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("CS", 1, 2)
+    c.add_gate("CS_DAG", 1, 2)
+    c.add_gate("H_INV", [0, 1, 2])
+    c.add_gate("M", [0, 1, 2])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[2]")
+    return c
+
+
+@pytest.mark.parametrize("d", (3, 5))
+def test_shot_law_of_the_sampler_with_weights(d):
+    """The per-shot code of the sampler, over every coin value it reads, is uniform on the law, with weighted axes."""
+    import itertools
+    from sdim import magic
+    from tests import _magic_reference as ref
+    circuit = _weighted_noisy(d)
+    if d > 3:
+        circuit = None
+        c = Circuit(3, d)
+        c.add_gate("H", [0, 1, 2])
+        c.add_gate("CS", 0, 1)
+        c.add_gate("N1", [0, 1], prob=0.02)
+        c.add_gate("CS_DAG", 0, 1)
+        c.add_gate("H_INV", [0, 1, 2])
+        c.add_gate("M", [0, 1, 2])
+        c.add_gate("DETECTOR", expr="rec[0]")
+        c.add_gate("DETECTOR", expr="rec[1]")
+        circuit = c
+    model = magic.model(circuit, merge=False)
+    assert (np.abs(model.analysis.axis_sign) != 1).any()
+    sampler = magic.compile_sampler(model, seed=1)
+    n = model.analysis.num_targets
+    rng = np.random.default_rng(d)
+    for _ in range(20):
+        ms = rng.choice(model.num_mechanisms, size=min(int(rng.integers(1, 3)), model.num_mechanisms), replace=False)
+        faults = [(int(m), [int(v) for v in rng.integers(d, size=len(model.rows(int(m))))]) for m in ms]
+        law = model.law(faults)
+        _, columns = sampler._shot(faults)
+        seen = set()
+        for values in itertools.product(range(d), repeat=len(columns)):
+            x, _ = sampler._shot(faults, dict(zip(columns, values)))
+            seen.add(tuple(int(v) for v in x))
+        span = ref.span_points([[row.get(j, 0) for j in range(n)] for row in law.basis], d, n)
+        assert seen == {tuple((law.offset.get(j, 0) + c[j]) % d for j in range(n)) for c in span}
+
+
+@pytest.mark.parametrize("d", (3, 5, 65537, 2147483629))
+def test_lines_and_corrections_read_weighted_axes(d):
+    """The model of a circuit with weighted axes samples, gives its first-order lines and corrects, at any q."""
+    from sdim import magic
+    circuit = _weighted_noisy(d)
+    dem = magic.to_dem(circuit)
+    assert (np.abs(dem.axis_sign) != 1).any()
+    lines = dem.to_generator_lines(approximate=True)
+    assert lines.num_detectors == 2
+    det, obs = dem.sample(2000, seed=3)
+    assert det.shape == (2000, 2) and obs.shape == (2000, 1)
+    again = magic.compile_sampler(circuit, seed=3).sample(2000)
+    assert np.array_equal(det, again[0]) and np.array_equal(obs, again[1])
+    corrector = magic.compile_corrector(dem)
+    hypothesis = magic.Hypothesis(np.zeros(2001, dtype=np.int64), np.zeros(0, dtype=np.int64),
+                                  np.zeros(0, dtype=np.int64))
+    result = corrector.correct(det, hypothesis)
+    assert result.predictions.shape == (2000, 1)

@@ -236,6 +236,12 @@ def test_coordinates_output_qubits_decisions_and_repeat():
     assert info.decisions == {0: 1}
     assert info.num_measurements == 3 and info.num_detectors == 3 and info.ancilla is None
     assert circuit.num_qudits == 5
+    out = [op.params for op in circuit.operations if op.name == "OUTPUT_QUBITS"]
+    dec = [op.params for op in circuit.operations if op.name == "DECISION"]
+    assert out == [{"name": "out", "qudits": (1, 4)}] and dec == [{"index": 0, "rec": 1}]
+    written = to_stim(circuit)
+    assert "OUTPUT_QUBITS out 1 4" in written and "DECISION(0) rec[-2]" in written
+    assert to_stim(from_stim(written)) == written
 
 
 @pytest.mark.parametrize("text, words", [
