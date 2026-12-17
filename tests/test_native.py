@@ -1148,3 +1148,46 @@ def test_native_flat_generators_match_the_python_path():
         native = dem._flat_generators(mechanisms)
         assert _same_arrays(native, _python_path(dem._flat_generators, mechanisms))
         assert (native is not None) == plain
+
+
+# One generator dict of 10**5 entries listed 10**6 times: 10**11 entries, whose 800 GB arrays cannot
+# be allocated under the address-space limit, after the 8 MB array of the generator sizes was.
+# Prints the growth of the process's address space over 30 such calls, in KiB.
+_FLAT_GENERATORS_ALLOCATION_SCRIPT = r"""
+import resource, types
+from sdim import _backend
+
+def vm_kib():
+    with open("/proc/self/status") as status:
+        return next(int(line.split()[1]) for line in status if line.startswith("VmSize:"))
+
+native = _backend._native()
+generator = {i: 1 for i in range(100_000)}
+mechanisms = [types.SimpleNamespace(generators=[generator] * 1_000_000)]
+resource.setrlimit(resource.RLIMIT_AS, ((vm_kib() + (1 << 20)) * 1024, resource.getrlimit(resource.RLIMIT_AS)[1]))
+
+def attempt():
+    try:
+        native.flat_generators(mechanisms)
+    except MemoryError:
+        return
+    raise SystemExit("flat_generators did not raise MemoryError")
+
+attempt()
+before = vm_kib()
+for _ in range(30):
+    attempt()
+print(vm_kib() - before)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc and sets RLIMIT_AS")
+@pytest.mark.skipif("san." in os.environ.get("LD_PRELOAD", ""), reason="a sanitizer's allocator aborts on 800 GB")
+def test_native_flat_generators_frees_its_arrays_when_an_allocation_fails():
+    """A MemoryError from the third of the four arrays frees the two made before it (it leaked them)."""
+    _require_native()
+    out = subprocess.run([sys.executable, "-c", _FLAT_GENERATORS_ALLOCATION_SCRIPT], capture_output=True, text=True,
+                         timeout=120)
+    assert out.returncode == 0, out.stderr
+    # 30 leaks of the 8 MB array would be 240 MB; without them the heap may keep one array's worth.
+    assert int(out.stdout) < 64 * 1024, out.stdout
