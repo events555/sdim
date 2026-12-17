@@ -177,87 +177,150 @@ def split_one_qudit(d: int, rows, probs):
     return out
 
 
-def mechanisms(d, kinds, modes, log_q, cdf_offset, table_offset, table_size, table_exponents, table_probs,
-               num_gates: int) -> list:
+def mechanism_keys(d, kinds, modes, log_q, cdf_offset, table_offset, table_size, table_exponents, table_probs,
+                   num_gates: int) -> tuple:
     """
-    The mechanisms of noise gates 0 .. num_gates - 1 (see the module docstring), each
-    (gate, key), key = (mode, type, coords, kind, log(1 - p) bits, table offset, table size,
-    cdf offset), in gate order.
+    The mechanisms of noise gates 0 .. num_gates - 1 (see the module docstring), in gate order and
+    within a gate in the order of its split: (keys, count, split, split_keys), with keys an
+    (num_gates, 8) int64 array of each gate's (mode, type, coords, kind, bits of log(1 - p), table
+    offset, table size, cdf offset), count[k] gate k's number of mechanisms, and split[k] = t >= 0
+    where gate k's mechanisms are the rows of split_keys[t] instead (its table's split).
     """
-    out = []
-    splits = {}
-    for k in range(num_gates):
-        mode = int(modes[k])
-        if mode == _NOISE_NEVER:
-            continue
-        kind = int(kinds[k])
-        lq_bits = int(np.float64(log_q[k]).view(np.uint64)) if mode == _NOISE_GEOMETRIC else 0
-        if mode == _NOISE_PER_SHOT:
-            out.append((k, (mode, DISTRIBUTION, 0b1111, kind, 0, -1, 0, int(cdf_offset[k]))))
-            continue
-        if kind == _NOISE_PAULI_TABLE or kind == _NOISE_PAULI_CLASS:
-            toff, tsize = int(table_offset[k]), int(table_size[k])
-            split = None
-            if mode == _NOISE_GEOMETRIC and table_probs is not None and (kind == _NOISE_PAULI_CLASS or d == 2):
-                key = (kind, toff, tsize)
-                if key not in splits:
-                    splits[key] = split_one_qudit(d, table_exponents[toff:toff + tsize],
-                                                  table_probs[toff:toff + tsize])
-                split = splits[key]
-            if split is None:
-                out.append((k, (mode, TABLE, 0b1111, kind, lq_bits, toff, tsize, -1)))
-                continue
-            for mask, p in split:
-                m, lq = _event_probability_mode(p)
-                if m == _NOISE_NEVER:
-                    continue
-                bits = int(np.float64(lq).view(np.uint64)) if m == _NOISE_GEOMETRIC else 0
-                out.append((k, (m, SUBGROUP, mask, 0, bits, -1, 0, -1)))
-            continue
-        coords = _KIND_COORDS.get(kind, 0b1111)
-        out.append((k, (mode, SUBGROUP, coords, 0, lq_bits, -1, 0, -1)))
-    return out
+    n = int(num_gates)
+    kinds = np.asarray(kinds[:n], dtype=np.int64)
+    modes = np.asarray(modes[:n], dtype=np.int64)
+    geometric = modes == _NOISE_GEOMETRIC
+    per_shot = modes == _NOISE_PER_SHOT
+    tables = ((kinds == _NOISE_PAULI_TABLE) | (kinds == _NOISE_PAULI_CLASS)) & ~per_shot
+    typ = np.where(per_shot, DISTRIBUTION, np.where(tables, TABLE, SUBGROUP)).astype(np.int64)
+    coords = np.full(n, 0b1111, dtype=np.int64)
+    for kind, mask in _KIND_COORDS.items():
+        coords[(kinds == kind) & (typ == SUBGROUP)] = mask
+    keys = np.zeros((n, 8), dtype=np.int64)
+    keys[:, 0] = modes
+    keys[:, 1] = typ
+    keys[:, 2] = coords
+    keys[:, 3] = np.where(typ == SUBGROUP, 0, kinds)
+    keys[:, 4] = np.where(geometric & ~per_shot, np.ascontiguousarray(log_q[:n], dtype=np.float64).view(np.int64), 0)
+    keys[:, 5] = np.where(typ == TABLE, np.asarray(table_offset[:n], dtype=np.int64), -1)
+    keys[:, 6] = np.where(typ == TABLE, np.asarray(table_size[:n], dtype=np.int64), 0)
+    keys[:, 7] = np.where(per_shot, np.asarray(cdf_offset[:n], dtype=np.int64), -1)
+    count = (modes != _NOISE_NEVER).astype(np.int64)
+    # The tables that split, by (kind, offset, size): their mechanisms' keys.
+    split_of = np.full(n, -1, dtype=np.int64)
+    split_keys = []
+    if table_probs is not None and n:
+        candidates = tables & geometric
+        if d != 2:
+            candidates &= kinds == _NOISE_PAULI_CLASS
+        if candidates.any():
+            at = np.flatnonzero(candidates)
+            distinct, inverse = _distinct_rows(np.stack([kinds[at], keys[at, 5], keys[at, 6]], axis=1))
+            ids = np.full(distinct.shape[0], -1, dtype=np.int64)
+            for i, (kind, toff, tsize) in enumerate(distinct.tolist()):
+                rows = _split_rows(d, kind, toff, tsize, table_exponents, table_probs)
+                if rows is not None:
+                    ids[i] = len(split_keys)
+                    split_keys.append(rows)
+            split_of[at] = ids[inverse.reshape(-1)]
+            has = split_of >= 0
+            sizes = np.array([rows.shape[0] for rows in split_keys] + [0], dtype=np.int64)
+            count[has] = sizes[split_of[has]]
+    return keys, count, split_of, split_keys
+
+
+def _expand(keys, count, split_of, split_keys) -> tuple:
+    """(gate, keys) of every mechanism, from mechanism_keys."""
+    n = keys.shape[0]
+    gate = np.repeat(np.arange(n, dtype=np.int64), count)
+    out = keys[gate]
+    if split_keys:
+        starts = np.zeros(n + 1, dtype=np.int64)
+        np.cumsum(count, out=starts[1:])
+        within = np.arange(gate.shape[0], dtype=np.int64) - starts[gate]
+        which = split_of[gate]
+        for t, rows in enumerate(split_keys):
+            at = which == t
+            out[at] = rows[within[at]]
+    return gate, out
+
+
+def _row_codes(rows: np.ndarray):
+    """One int64 per row of an int64 array, equal exactly for equal rows, or None where the codes
+    would not fit: each column's values by rank among its distinct ones, in mixed radix.  A
+    column of few distinct values in a small range is ranked by an offset, without a sort."""
+    code = np.zeros(rows.shape[0], dtype=np.int64)
+    radix = 1
+    for c in range(rows.shape[1]):
+        col = rows[:, c]
+        lo, hi = int(col.min()), int(col.max())
+        if hi - lo < 1 << 16:
+            rank, size = col - lo, hi - lo + 1
+        else:
+            values, rank = np.unique(col, return_inverse=True)
+            rank, size = rank.reshape(-1), values.shape[0]
+        if radix * size >= 1 << 62:
+            return None
+        code = code * size + rank
+        radix *= size
+    return code
+
+
+def _first_rows(rows: np.ndarray) -> tuple:
+    """(first, inverse) of the distinct rows of an int64 array, as np.unique(axis=0) gives them."""
+    code = _row_codes(rows)
+    if code is None:
+        view = np.ascontiguousarray(rows).view(np.dtype((np.void, 8 * rows.shape[1]))).ravel()
+        _, first, inverse = np.unique(view, return_index=True, return_inverse=True)
+    else:
+        _, first, inverse = np.unique(code, return_index=True, return_inverse=True)
+    return first, inverse.reshape(-1)
+
+
+def _distinct_rows(rows: np.ndarray) -> tuple:
+    """(distinct rows, inverse) of an int64 array."""
+    first, inverse = _first_rows(rows)
+    return rows[first], inverse
 
 
 class Groups:
     """
     The groups of a noise model's mechanisms, as arrays for the kernels: the mechanisms of group
     i are start[i] .. start[i + 1] - 1, mechanism j on noise gate gate[j], and each other field
-    an array over the groups.
+    an array over the groups.  The groups are in the order of their first mechanism, and the
+    mechanisms of a group in mechanism order (see mechanism_keys).
     """
 
     __slots__ = ("start", "gate", "mode", "typ", "coords", "kind", "lq", "toff", "tsize", "coff", "num_gates")
 
-    def __init__(self, mechs: list, num_gates: int):
-        order = {}
-        members = []
-        for k, key in mechs:
-            i = order.get(key)
-            if i is None:
-                i = order[key] = len(members)
-                members.append((key, []))
-            members[i][1].append(k)
-        count = len(members)
-        self.start = np.zeros(count + 1, dtype=np.int64)
-        self.gate = np.zeros(len(mechs), dtype=np.int64)
-        self.mode = np.zeros(count, dtype=np.int64)
-        self.typ = np.zeros(count, dtype=np.int64)
-        self.coords = np.zeros(count, dtype=np.int64)
-        self.kind = np.zeros(count, dtype=np.int64)
-        self.lq = np.zeros(count, dtype=np.float64)
-        self.toff = np.zeros(count, dtype=np.int64)
-        self.tsize = np.zeros(count, dtype=np.int64)
-        self.coff = np.zeros(count, dtype=np.int64)
-        at = 0
-        for i, (key, ks) in enumerate(members):
-            self.start[i] = at
-            self.gate[at:at + len(ks)] = ks
-            at += len(ks)
-            self.mode[i], self.typ[i], self.coords[i], self.kind[i] = key[0], key[1], key[2], key[3]
-            self.lq[i] = np.uint64(key[4]).view(np.float64)
-            self.toff[i], self.tsize[i], self.coff[i] = key[5], key[6], key[7]
-        self.start[count] = at
+    def __init__(self, gate: np.ndarray, keys: np.ndarray, num_gates: int, head=None, start=None):
         self.num_gates = num_gates
+        if head is not None:
+            self.gate, self.start = gate, start
+        elif gate.shape[0]:
+            first, inverse = _first_rows(keys)
+            order = np.argsort(first, kind="stable")
+            rank = np.empty_like(order)
+            rank[order] = np.arange(order.shape[0])
+            group = rank[inverse.reshape(-1)]
+            perm = np.argsort(group, kind="stable")
+            self.gate = np.ascontiguousarray(gate[perm], dtype=np.int64)
+            self.start = np.zeros(order.shape[0] + 1, dtype=np.int64)
+            np.cumsum(np.bincount(group, minlength=order.shape[0]), out=self.start[1:])
+            head = keys[first[order]]
+        else:
+            self.gate = np.zeros(0, dtype=np.int64)
+            self.start = np.zeros(1, dtype=np.int64)
+            head = np.zeros((0, 8), dtype=np.int64)
+        head = np.asarray(head, dtype=np.int64)
+        self.mode = np.ascontiguousarray(head[:, 0])
+        self.typ = np.ascontiguousarray(head[:, 1])
+        self.coords = np.ascontiguousarray(head[:, 2])
+        self.kind = np.ascontiguousarray(head[:, 3])
+        self.lq = np.ascontiguousarray(head[:, 4]).view(np.float64)
+        self.toff = np.ascontiguousarray(head[:, 5])
+        self.tsize = np.ascontiguousarray(head[:, 6])
+        self.coff = np.ascontiguousarray(head[:, 7])
 
     @property
     def arrays(self) -> tuple:
@@ -266,14 +329,49 @@ class Groups:
 
     def expected_events(self, width: int) -> float:
         """The expected number of events of a block of `width` shots."""
-        total = 0.0
-        for i in range(self.mode.shape[0]):
-            n = int(self.start[i + 1] - self.start[i])
-            if self.mode[i] == _NOISE_GEOMETRIC:
-                total += n * width * -np.expm1(self.lq[i])
-            else:
-                total += n * width
-        return total
+        sizes = np.diff(self.start).astype(np.float64)
+        rate = np.where(self.mode == _NOISE_GEOMETRIC, -np.expm1(self.lq), 1.0)
+        return float((sizes * rate).sum()) * width
+
+
+def _split_rows(d, kind, toff, tsize, table_exponents, table_probs):
+    """The mechanism keys (an (m, 8) int64 array) of a table's split, or None where it has none."""
+    split = split_one_qudit(d, table_exponents[toff:toff + tsize], table_probs[toff:toff + tsize])
+    if split is None:
+        return None
+    rows = []
+    for mask, p in split:
+        m, lq = _event_probability_mode(p)
+        if m == _NOISE_NEVER:
+            continue
+        bits = int(np.float64(lq).view(np.int64)) if m == _NOISE_GEOMETRIC else 0
+        rows.append((m, SUBGROUP, mask, 0, bits, -1, 0, -1))
+    return np.array(rows, dtype=np.int64).reshape(-1, 8)
+
+
+def _native_groups(native, d, stream, num_gates: int):
+    """groups_of by sdim._native's chain_split_tables and chain_groups_noise, or None without them."""
+    if not hasattr(native, "chain_groups_noise"):
+        return None
+    i64 = lambda a: np.ascontiguousarray(a, dtype=np.int64)  # noqa: E731
+    kinds, modes = i64(stream.kinds), i64(stream.modes)
+    toffs, tsizes = i64(stream.table_offset), i64(stream.table_size)
+    probs = stream.memo.get("table_probs")
+    tables, rows = [], []
+    if probs is not None:
+        for kind, toff, tsize in native.chain_split_tables(kinds, modes, toffs, tsizes, num_gates, d).tolist():
+            split = _split_rows(d, kind, toff, tsize, stream.table_exponents, probs)
+            if split is not None:
+                tables.append((kind, toff, tsize))
+                rows.append(split)
+    split_tables = np.array(tables, dtype=np.int64).reshape(-1, 3)
+    split_rows = np.concatenate(rows) if rows else np.zeros((0, 8), dtype=np.int64)
+    starts = np.zeros(len(rows) + 1, dtype=np.int64)
+    np.cumsum([r.shape[0] for r in rows], out=starts[1:])
+    start, gate, head = native.chain_groups_noise(kinds, modes, np.ascontiguousarray(stream.log_q, dtype=np.float64),
+                                                  i64(stream.cdf_offset), toffs, tsizes, num_gates, d, split_tables,
+                                                  split_rows, starts)
+    return Groups(gate, head, num_gates, head=head, start=start)
 
 
 def groups_of(stream) -> Groups:
@@ -281,11 +379,33 @@ def groups_of(stream) -> Groups:
     groups = stream.memo.get("chain_groups")
     if groups is None:
         num_gates = stream.kinds.shape[0]
-        mechs = mechanisms(int(stream.plan.dimension), stream.kinds, stream.modes, stream.log_q, stream.cdf_offset,
-                           stream.table_offset, stream.table_size, stream.table_exponents,
-                           stream.memo.get("table_probs"), num_gates)
-        groups = stream.memo["chain_groups"] = Groups(mechs, num_gates)
+        from ._backend import _native
+        native = _native()
+        if native is not None:
+            groups = _native_groups(native, int(stream.plan.dimension), stream, num_gates)
+            if groups is not None:
+                stream.memo["chain_groups"] = groups
+                return groups
+        parts = mechanism_keys(int(stream.plan.dimension), stream.kinds, stream.modes, stream.log_q,
+                               stream.cdf_offset, stream.table_offset, stream.table_size, stream.table_exponents,
+                               stream.memo.get("table_probs"), num_gates)
+        groups = stream.memo["chain_groups"] = make_groups(parts, num_gates)
     return groups
+
+
+def make_groups(parts: tuple, num_gates: int) -> Groups:
+    """The Groups of mechanism_keys's parts, by sdim._native's chain_groups where it has it."""
+    from ._backend import _native
+    native = _native()
+    keys, count, split_of, split_keys = parts
+    if native is not None and hasattr(native, "chain_groups"):
+        rows = np.concatenate(split_keys) if split_keys else np.zeros((0, 8), dtype=np.int64)
+        starts = np.zeros(len(split_keys) + 1, dtype=np.int64)
+        np.cumsum([r.shape[0] for r in split_keys], out=starts[1:])
+        start, gate, head = native.chain_groups(np.ascontiguousarray(keys), np.ascontiguousarray(split_of), rows, starts)
+        return Groups(gate, head, num_gates, head=head, start=start)
+    gate, mech = _expand(*parts)
+    return Groups(gate, mech, num_gates)
 
 
 # --------------------------------------------------------------------------

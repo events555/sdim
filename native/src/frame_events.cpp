@@ -29,6 +29,7 @@
 #include <string>
 #include <cmath>
 #include <map>
+#include <unordered_map>
 #include <vector>
 
 #include "frame_events_shared.hpp"
@@ -2760,7 +2761,196 @@ void gate_columns(I64 off, Cols32 comp_cols, bool inline_ok, Gates gate) {
 
 }  // namespace
 
+// sdim.frame_chain.Groups of the mechanisms of noise gates with per-gate keys `keys` (n, 8): gate k
+// is one mechanism of key keys[k] unless split[k] >= 0, which makes it the mechanisms of the rows
+// split_rows[split_start[t] .. split_start[t + 1]) for t = split[k]; a key whose mode (column 0)
+// is 0 (never fires) is no mechanism.  The groups are the distinct keys in the order of their first
+// mechanism, and a group's gates are in mechanism order.  Returns (start, gate, head), head the
+// groups' keys.
+nb::tuple chain_groups(nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> keys,
+                       nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> split,
+                       nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> split_rows,
+                       nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> split_start) {
+    const size_t n = keys.shape(0);
+    const size_t ns = split_start.shape(0);
+    if (keys.shape(1) != 8 || split.shape(0) != n || split_rows.shape(1) != 8 || ns < 1 ||
+        split_start.data()[0] != 0 || split_start.data()[ns - 1] != static_cast<int64_t>(split_rows.shape(0))) {
+        throw nb::value_error("chain_groups: inconsistent arguments");
+    }
+    for (size_t t = 0; t + 1 < ns; ++t) {
+        if (split_start.data()[t] > split_start.data()[t + 1]) throw nb::value_error("chain_groups: inconsistent arguments");
+    }
+    using Key = std::array<int64_t, 8>;
+    struct Hash {
+        size_t operator()(const Key& k) const {
+            uint64_t h = 0x9E3779B97F4A7C15ull;
+            for (int64_t v : k) h = (h ^ static_cast<uint64_t>(v)) * 0xBF58476D1CE4E5B9ull, h ^= h >> 29;
+            return static_cast<size_t>(h);
+        }
+    };
+    std::unordered_map<Key, int64_t, Hash> ids;
+    std::vector<Key> heads;
+    std::vector<std::vector<int64_t>> members;
+    {
+        nb::gil_scoped_release release;
+        auto add = [&](const int64_t* row, int64_t k) {
+            if (row[0] == 0) return;
+            Key key;
+            std::memcpy(key.data(), row, sizeof(Key));
+            auto [it, fresh] = ids.try_emplace(key, static_cast<int64_t>(heads.size()));
+            if (fresh) {
+                heads.push_back(key);
+                members.emplace_back();
+            }
+            members[it->second].push_back(k);
+        };
+        for (size_t k = 0; k < n; ++k) {
+            const int64_t t = split.data()[k];
+            if (t < 0) {
+                add(keys.data() + 8 * k, static_cast<int64_t>(k));
+                continue;
+            }
+            if (static_cast<size_t>(t) + 1 >= ns) throw std::out_of_range("chain_groups: a split is out of range");
+            for (int64_t r = split_start.data()[t]; r < split_start.data()[t + 1]; ++r) {
+                add(split_rows.data() + 8 * r, static_cast<int64_t>(k));
+            }
+        }
+    }
+    const size_t g = heads.size();
+    size_t total = 0;
+    for (const auto& m : members) total += m.size();
+    int64_t* start = new int64_t[g + 1];
+    int64_t* gate = new int64_t[std::max<size_t>(total, 1)];
+    int64_t* head = new int64_t[std::max<size_t>(8 * g, 1)];
+    size_t at = 0;
+    for (size_t i = 0; i < g; ++i) {
+        start[i] = static_cast<int64_t>(at);
+        std::memcpy(gate + at, members[i].data(), members[i].size() * sizeof(int64_t));
+        at += members[i].size();
+        std::memcpy(head + 8 * i, heads[i].data(), sizeof(Key));
+    }
+    start[g] = static_cast<int64_t>(at);
+    nb::capsule own_start(start, [](void* p) noexcept { delete[] static_cast<int64_t*>(p); });
+    nb::capsule own_gate(gate, [](void* p) noexcept { delete[] static_cast<int64_t*>(p); });
+    nb::capsule own_head(head, [](void* p) noexcept { delete[] static_cast<int64_t*>(p); });
+    return nb::make_tuple(nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(start, {g + 1}, own_start),
+                          nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(gate, {total}, own_gate),
+                          nb::ndarray<nb::numpy, int64_t, nb::ndim<2>>(head, {g, 8}, own_head));
+}
+
+using CI64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using CF64 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+// The tables of noise gates 0 .. n - 1 that sdim.frame_chain may split: the distinct (kind, offset,
+// size) of the table gates (kind 5 or 6, kind 6 only at q > 2) that fire by geometric skipping,
+// in the order of their first gate, as an (m, 3) int64 array.
+nb::ndarray<nb::numpy, int64_t, nb::ndim<2>> chain_split_tables(CI64 kinds, CI64 modes, CI64 table_offset,
+                                                                CI64 table_size, int64_t n, int64_t d) {
+    if (n < 0 || static_cast<int64_t>(kinds.shape(0)) < n || static_cast<int64_t>(modes.shape(0)) < n ||
+        static_cast<int64_t>(table_offset.shape(0)) < n || static_cast<int64_t>(table_size.shape(0)) < n) {
+        throw nb::value_error("chain_split_tables: inconsistent arguments");
+    }
+    std::vector<int64_t> out;
+    std::unordered_map<uint64_t, std::vector<size_t>> seen;  // offset -> rows of out with it
+    for (int64_t k = 0; k < n; ++k) {
+        const int64_t kind = kinds.data()[k];
+        if (modes.data()[k] != kGeometric || (kind != kPauliClass && (kind != kPauliTable || d != 2))) continue;
+        const int64_t toff = table_offset.data()[k], tsize = table_size.data()[k];
+        auto& rows = seen[static_cast<uint64_t>(toff)];
+        bool found = false;
+        for (size_t r : rows) found = found || (out[3 * r] == kind && out[3 * r + 2] == tsize);
+        if (found) continue;
+        rows.push_back(out.size() / 3);
+        out.insert(out.end(), {kind, toff, tsize});
+    }
+    const size_t m = out.size() / 3;
+    int64_t* data = new int64_t[std::max<size_t>(out.size(), 1)];
+    std::memcpy(data, out.data(), out.size() * sizeof(int64_t));
+    nb::capsule own(data, [](void* p) noexcept { delete[] static_cast<int64_t*>(p); });
+    return nb::ndarray<nb::numpy, int64_t, nb::ndim<2>>(data, {m, 3}, own);
+}
+
+// sdim.frame_chain.Groups straight from the noise arrays of gates 0 .. n - 1: each gate's key as
+// frame_chain.mechanism_keys makes it, a table gate of split_tables[t] (kind, offset, size) with
+// the rows split_rows[split_start[t] .. split_start[t + 1]) instead; then as chain_groups.
+nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset, CI64 table_offset,
+                             CI64 table_size, int64_t n, int64_t d,
+                             nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> split_tables,
+                             nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> split_rows,
+                             CI64 split_start) {
+    if (n < 0 || static_cast<int64_t>(kinds.shape(0)) < n || static_cast<int64_t>(modes.shape(0)) < n ||
+        static_cast<int64_t>(log_q.shape(0)) < n || static_cast<int64_t>(cdf_offset.shape(0)) < n ||
+        static_cast<int64_t>(table_offset.shape(0)) < n || static_cast<int64_t>(table_size.shape(0)) < n ||
+        split_tables.shape(1) != 3 || split_rows.shape(1) != 8 || split_start.shape(0) != split_tables.shape(0) + 1 ||
+        split_start.data()[0] != 0 ||
+        split_start.data()[split_tables.shape(0)] != static_cast<int64_t>(split_rows.shape(0))) {
+        throw nb::value_error("chain_groups_noise: inconsistent arguments");
+    }
+    for (size_t t = 0; t < split_tables.shape(0); ++t) {
+        if (split_start.data()[t] > split_start.data()[t + 1]) throw nb::value_error("chain_groups_noise: inconsistent arguments");
+    }
+    std::vector<int64_t> keys(static_cast<size_t>(8 * n));
+    std::vector<int64_t> split(static_cast<size_t>(n), -1);
+    std::unordered_map<uint64_t, std::vector<size_t>> tables;  // offset -> split tables with it
+    for (size_t t = 0; t < split_tables.shape(0); ++t) tables[static_cast<uint64_t>(split_tables.data()[3 * t + 1])].push_back(t);
+    for (int64_t k = 0; k < n; ++k) {
+        int64_t* key = keys.data() + 8 * k;
+        const int64_t mode = modes.data()[k], kind = kinds.data()[k];
+        int64_t bits = 0;
+        if (mode == kGeometric) std::memcpy(&bits, log_q.data() + k, 8);
+        key[0] = mode;
+        if (mode == kPerShot) {
+            key[1] = 2;
+            key[2] = 15;
+            key[3] = kind;
+            key[4] = 0;
+            key[5] = -1;
+            key[6] = 0;
+            key[7] = cdf_offset.data()[k];
+        } else if (kind == kPauliTable || kind == kPauliClass) {
+            key[1] = 1;
+            key[2] = 15;
+            key[3] = kind;
+            key[4] = bits;
+            key[5] = table_offset.data()[k];
+            key[6] = table_size.data()[k];
+            key[7] = -1;
+            auto it = tables.find(static_cast<uint64_t>(key[5]));
+            if (it != tables.end() && mode == kGeometric) {
+                for (size_t t : it->second) {
+                    if (split_tables.data()[3 * t] == kind && split_tables.data()[3 * t + 2] == key[6]) {
+                        split[k] = static_cast<int64_t>(t);
+                    }
+                }
+            }
+        } else {
+            key[1] = 0;
+            key[2] = kind == kN1D ? 3 : (kind == kN1F ? 1 : (kind == kN1P ? 2 : 15));
+            key[3] = 0;
+            key[4] = bits;
+            key[5] = -1;
+            key[6] = 0;
+            key[7] = -1;
+        }
+    }
+    const size_t shape[2] = {static_cast<size_t>(n), 8};
+    nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> kv(keys.data(), 2, shape, nb::handle());
+    nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> sv(split.data(), {static_cast<size_t>(n)}, nb::handle());
+    return chain_groups(kv, sv, split_rows, split_start);
+}
+
 void bind_frame_events(nb::module_& m) {
+    m.def("chain_split_tables", &chain_split_tables, "kinds"_a.noconvert(), "modes"_a.noconvert(),
+          "table_offset"_a.noconvert(), "table_size"_a.noconvert(), "n"_a, "d"_a,
+          "The (kind, offset, size) of the tables sdim.frame_chain may split, in the order of their first gate.");
+    m.def("chain_groups_noise", &chain_groups_noise, "kinds"_a.noconvert(), "modes"_a.noconvert(),
+          "log_q"_a.noconvert(), "cdf_offset"_a.noconvert(), "table_offset"_a.noconvert(),
+          "table_size"_a.noconvert(), "n"_a, "d"_a, "split_tables"_a.noconvert(), "split_rows"_a.noconvert(),
+          "split_start"_a.noconvert(),
+          "sdim.frame_chain.Groups straight from the noise arrays: (start, gate, head).");
+    m.def("chain_groups", &chain_groups, "keys"_a.noconvert(), "split"_a.noconvert(), "split_rows"_a.noconvert(),
+          "split_start"_a.noconvert(),
+          "sdim.frame_chain.Groups of per-gate mechanism keys: (start, gate, head), as the numpy build gives them.");
     m.def("jump_polys", &jump_polys, "steps"_a.noconvert(), "p"_a.noconvert(), "out"_a.noconvert());
     m.def("frame_events_analyze_bits", &analyze_bits, "op"_a.noconvert(), "qa"_a.noconvert(),
           "qb"_a.noconvert(), "pa"_a.noconvert(), "zf"_a.noconvert(), "qudits"_a, "words"_a,
