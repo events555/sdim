@@ -1226,18 +1226,13 @@ def _model_of(source):
     if isinstance(source, Circuit):
         from . import magic
 
-        try:
-            return magic.model(source, merge=False), source
-        except magic.MagicCircuitError as err:
-            if err.code != "UNSUPPORTED_DIMENSION" or source.dimension != 2:
-                raise
-            refusal = err
-        # q = 2 without a model of sdim.magic: a Clifford circuit is the detector error model of sdim.dem,
-        # and any other circuit keeps the refusal of sdim.magic.
+        # A circuit that sdim.dem takes has no gate of sdim.magic, so its faults rotate nothing: its
+        # detector error model gives the same lines, without the per-mechanism work of sdim.magic.
         try:
             return _CliffordModel(DetectorErrorModel.from_circuit(source, merge=False)), source
         except ValueError:
-            raise refusal from None
+            pass
+        return magic.model(source, merge=False), source
     if isinstance(source, DetectorErrorModel):
         return _CliffordModel(source), None
     return source, None

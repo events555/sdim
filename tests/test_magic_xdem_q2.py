@@ -218,19 +218,6 @@ def test_sampler_draws_the_exact_law(name):
     assert counts["attempts"] == 1000 and counts["passed"] == len(kept_dets) and not kept_dets.any()
 
 
-def _q2_magic_available() -> bool:
-    from sdim import magic
-    from sdim.stim_io import from_stim
-
-    try:
-        magic.model(from_stim("RX 0\nT 0\nX_ERROR(0.01) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"))
-    except magic.MagicCircuitError as err:
-        if err.code == "UNSUPPORTED_DIMENSION":
-            return False
-        raise
-    return True
-
-
 def _sdim_law(model, lines):
     """The law of sdim's model when the mechanisms of `lines` fire once each (repeats cancel)."""
     count: dict = {}
@@ -252,8 +239,6 @@ def test_file_as_sdims_model_has_the_same_law(name):
     its lines has the file's law. Files whose lines rotate an axis they do not shift (the CZ residue
     between two CCZ gates) have no such form and are refused by name.
     """
-    if not _q2_magic_available():
-        pytest.skip("sdim.magic does not model T gates at q = 2 on this branch yet")
     xdem = mx.read_xdem((TESTDATA / "xdem" / f"{name}.xdem").read_text())
     if name.startswith("ccz_toy"):
         with pytest.raises(ValueError, match="without shifting"):
@@ -291,7 +276,7 @@ def test_plain_dem_to_sdim_lines():
 def _writer_available() -> bool:
     from sdim import magic
 
-    return _q2_magic_available() and hasattr(magic, "operator_model")
+    return hasattr(magic, "operator_model")
 
 
 WRITTEN = ["tdag_cycle", "ex422_obs", "ch_cultivation", "ccz_toy", "ccz_toy_obs", "toy2obs"]
@@ -309,7 +294,7 @@ def test_written_file_has_the_law_of_xtims_file(name):
     from sdim.stim_io import from_stim
 
     if not _writer_available():
-        pytest.skip("sdim.magic does not model T gates at q = 2 with its operator model on this branch yet")
+        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     circuit = from_stim((TESTDATA / "xdem" / f"{name}.stim").read_text())
     text = magic.detector_error_model_text(circuit, format="xdem")
     ours = mx.read_xdem(text)
@@ -336,7 +321,7 @@ def test_writer_options_and_refusals():
     with pytest.raises(ValueError, match='format="xdem" options'):
         magic.detector_error_model_text(odd, provenance=True)
     if not _writer_available():
-        pytest.skip("sdim.magic does not model T gates at q = 2 with its operator model on this branch yet")
+        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     # Noise between t_c and the last T gate, which rotates: not canonical, and the file is extended.
     bad = from_stim("RX 0 1\nMX 0\nDETECTOR rec[-1]\nT 1\nX_ERROR(0.1) 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
     with pytest.raises(ValueError, match="canonical"):
@@ -358,7 +343,7 @@ def test_live_xtim_reads_sdims_files():
 
     _xtim.require_xtim()
     if not _writer_available():
-        pytest.skip("sdim.magic does not model T gates at q = 2 with its operator model on this branch yet")
+        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     for name in WRITTEN:
         text = magic.detector_error_model_text(from_stim((TESTDATA / "xdem" / f"{name}.stim").read_text()),
                                                format="xdem")

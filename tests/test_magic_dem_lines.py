@@ -716,18 +716,6 @@ def test_live_canonical_report_is_xtims():
 
 
 # ------------------------------------------------------------------------------ q = 2 circuits with T gates
-def _q2_magic_available() -> bool:
-    from sdim.stim_io import from_stim
-
-    try:
-        magic.model(from_stim("RX 0\nT 0\nX_ERROR(0.01) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"))
-    except magic.MagicCircuitError as err:
-        if err.code == "UNSUPPORTED_DIMENSION":
-            return False
-        raise
-    return True
-
-
 def _circuit_cases():
     path = TESTDATA / "dem_lines.json"
     if not path.exists():
@@ -750,8 +738,6 @@ def test_circuit_text_is_xtims_at_q2(name, cutoff, circuit, want):
 
     from sdim.stim_io import from_stim
 
-    if not _q2_magic_available():
-        pytest.skip("sdim.magic does not model T gates at q = 2 on this branch yet")
     c = from_stim(circuit)
     if cutoff == "erasure":
         got = magic.detector_error_model_text(c, erasure=True)
