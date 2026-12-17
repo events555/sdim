@@ -5,13 +5,16 @@ CH, TPP, TPP_INV, SPP and SPP_INV in sdim.magic (sections 16.4 to 16.6 of `sdim/
   5 and 7: the controlled power form of CH, the short gate list (16.4.2), the two forms (16.4.3),
   the Clifford error of a fault that crosses a CH, and the lowered ops of `sdim._magic_gates`.
 - The shifts (16.4.4) of the two rotations of a CH, and [u, p] for a TPP, in the model at every q.
-- Exact laws of small noisy circuits over every fault set, against the statevector at q = 3, 5, 7:
-  the model's mixture over every combination of the Paulis of its noise gates equals the
+- Exact laws of small noisy circuits over every fault set, against the statevector at q = 2, 3, 5
+  and 7: the model's mixture over every combination of the Paulis of its noise gates equals the
   oracle's law of the noisy circuit, probability for probability.
 - Closed forms at q = 65537, 1000003 and 2147483629, where no statevector exists.
 - The refusals that name a CH or a TPP.
 - xtim at q = 2, from `tests/testdata/xtim/ch_tpp.json` (made by `make_ch_tpp.py` there): xtim's
-  exact laws against the statevector on the same Stim text, and live when `SDIM_XTIM_PYTHON` is set.
+  exact laws against the statevector and against sdim.magic on the same Stim text, xtim's samples
+  against sdim's, and live when `SDIM_XTIM_PYTHON` is set.
+
+The tests of sdim.magic at q = 2 skip while sdim.magic refuses q = 2 (`Q2` below).
 """
 import functools
 import itertools
@@ -30,10 +33,30 @@ from tests import _statevector as sv
 from tests._statevector import gate_matrix, p_phases, rotation_matrix, t_phases
 from tests.test_magic_model import fault_totals, oracle_points, points, unit_rows
 
+XTIM_DATA = Path(__file__).parent / "testdata" / "xtim" / "ch_tpp.json"
+
+
+def _qubit_magic() -> bool:
+    """Whether sdim.magic analyzes circuits at q = 2 (it does once the qubit work is merged)."""
+    c = Circuit(1, 2)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    try:
+        magic.analyze(c)
+    except MagicCircuitError as err:
+        if err.code == "UNSUPPORTED_DIMENSION":
+            return False
+        raise
+    return True
+
+
+QUBIT_MAGIC = _qubit_magic()
+needs_qubit_magic = pytest.mark.skipif(not QUBIT_MAGIC, reason="sdim.magic at q = 2 comes with the qubit work")
+Q2 = pytest.param(2, marks=needs_qubit_magic)
 SMALL = (2, 3, 5, 7)
 ODD = (3, 5, 7)
+MAGIC_SMALL = (Q2,) + ODD
 LARGE = (65537, 1000003, 2147483629)
-XTIM_DATA = Path(__file__).parent / "testdata" / "xtim" / "ch_tpp.json"
 
 
 # --------------------------------------------------------------------------
@@ -295,6 +318,21 @@ def test_fault_crossing_a_ch_leaves_the_clifford_of_the_note(d):
         assert is_pauli == (xc == 0 and xt == zt)
 
 
+def test_fault_crossing_a_ch_at_q2():
+    """At q = 2 the error is W(p') S_{Z_c Y_t}(tau_1) S_{Y_t}(-tau_2), with S_Q(e) = sum_j i^(e j) Pi_j (section 19)."""
+    ch, cz = generate_ch_matrix(2), gate_matrix("CZ", 2)
+    y_t, zc_yt = _weyl(2, [(1, 1, 1)], 2), _weyl(2, [(0, 0, 1), (1, 1, 1)], 2)
+
+    def s_q(q, e):
+        return sum(1j ** (e * j % 4) * pj for j, pj in enumerate(sv_projectors(q, 2)))
+
+    for xc, zc, xt, zt in itertools.product(range(2), repeat=4):
+        w = np.kron(sv.pauli_matrix(2, xc, zc), sv.pauli_matrix(2, xt, zt))
+        tau1, tau2 = (xt + zt) % 2, (xt + zt + xc) % 2
+        error = cz @ w @ cz.conj().T @ s_q(zc_yt, tau1) @ s_q(y_t, -tau2)
+        assert _proportional(ch @ w @ ch.conj().T, error), (xc, zc, xt, zt)
+
+
 def sv_projectors(q, d):
     powers = [np.eye(q.shape[0], dtype=complex)]
     for _ in range(d - 1):
@@ -375,7 +413,7 @@ def _rows_by_place(model):
     return {(int(g), int(q), int(k)): r for (g, q, k), r in unit_rows(model).items()}
 
 
-@pytest.mark.parametrize("d", ODD + LARGE)
+@pytest.mark.parametrize("d", MAGIC_SMALL + LARGE)
 def test_shifts_of_the_two_rotations_of_a_ch(d):
     """(16.4.4): tau_1 = x_t - z_t and tau_2 = x_t - z_t - x_c, read from the model's rows."""
     model = magic.model(hadamard_test(d, entangled=True), merge=False)
@@ -390,11 +428,11 @@ def test_shifts_of_the_two_rotations_of_a_ch(d):
         assert model.tau(rows[place]) == tau, place
 
 
-@pytest.mark.parametrize("d", ODD + LARGE)
+@pytest.mark.parametrize("d", MAGIC_SMALL + LARGE)
 def test_shift_of_a_tpp_is_the_symplectic_product(d):
     """A fault right before TPP Q shifts its axis by [u, p], and the TPP_INV after it by the same."""
-    a, b, g, h = (2, 3, 4, 5) if d > 5 else (1, 2, 1, 1)
-    text = f"X0^{a}*Z0^{b}*X1^{g}*Z1^{h}"
+    a, b, g, h = (2, 3, 4, 5) if d > 5 else (1, 2, 1, 1) if d > 2 else (1, 1, 1, 0)
+    text = _factor_text(0, a, b) + "*" + _factor_text(1, g, h)
     c = Circuit(2, d)
     c.add_gate("H", 0)
     c.add_gate("CNOT", 0, 1)              # no single-qudit Pauli is a gauge shift on this state
@@ -420,11 +458,12 @@ def test_shift_of_a_tpp_is_the_symplectic_product(d):
 # Exact laws over every fault set (statevector, q = 3, 5, 7)
 
 
-def _model_mixture(circuit, model):
+def _model_mixture(circuit, model, relative=False):
     """
     The law of the noisy circuit from the model: the sum over every combination of the Paulis of
     its noise gates (with the oracle's channel probabilities) of the probability of the
-    combination times the coset law of its totals (F, T), uniform on its points.
+    combination times the coset law of its totals (F, T), uniform on its points. The outcomes are
+    absolute, or shifts from the noiseless values with `relative`.
     """
     d = model.dimension
     an = model.analysis
@@ -447,6 +486,8 @@ def _model_mixture(circuit, model):
             sparse.dict_add(T, tau, 1, d)
         support = points(model, an.law(F, T))
         for point in support:
+            if relative:
+                point = tuple((v - int(r)) % d for v, r in zip(point, an.reference))
             law[point] += probability / len(support)
     return law
 
@@ -458,7 +499,7 @@ def _law_cases(d):
     return cases
 
 
-@pytest.mark.parametrize("d", ODD)
+@pytest.mark.parametrize("d", MAGIC_SMALL)
 def test_laws_over_every_fault_set_match_the_statevector(d):
     for name, circuit in _law_cases(d):
         model = magic.model(circuit, merge=False)
@@ -468,7 +509,7 @@ def test_laws_over_every_fault_set_match_the_statevector(d):
         assert any(model.tau(r) for r in range(model.num_rows)), name
 
 
-@pytest.mark.parametrize("d", ODD)
+@pytest.mark.parametrize("d", MAGIC_SMALL)
 def test_ch_rounds_with_noise_between_have_the_statevector_law(d):
     """
     Three CH checks of one target (16.4.5, rounds), noise before and after each CH: every single
@@ -499,7 +540,7 @@ def test_ch_rounds_with_noise_between_have_the_statevector_law(d):
         assert points(model, an.law(F, T)) == oracle_points(circuit, model, faults), faults
 
 
-@pytest.mark.parametrize("d", (3, 2147483629))
+@pytest.mark.parametrize("d", (Q2, 3, 2147483629))
 def test_ch_rounds_are_linear_in_rounds(d):
     """16.4.5: the chain rows of the target stay short, so the stored rows grow linearly in the rounds."""
     sizes = []
@@ -561,7 +602,7 @@ def _canonical_of(offset, basis, d):
     return _canonical(law, d)
 
 
-@pytest.mark.parametrize("d", ODD + LARGE)
+@pytest.mark.parametrize("d", MAGIC_SMALL + LARGE)
 def test_hadamard_test_single_faults_in_closed_form(d):
     model = magic.model(hadamard_test(d), merge=False)
     rows = unit_rows(model)
@@ -600,12 +641,13 @@ def tpp_closed_form(d, alpha, beta, gamma, x, z):
     return _canonical_of({0: x % d}, [], d)
 
 
-@pytest.mark.parametrize("d", ODD + LARGE)
+@pytest.mark.parametrize("d", MAGIC_SMALL + LARGE)
 def test_tpp_sandwich_single_faults_in_closed_form(d):
     rng = np.random.default_rng(d % 997)
-    for _ in range(3):
-        alpha, beta, gamma, delta = (int(v) for v in rng.integers(1, d, size=4))
-        text = f"X0^{alpha}*Z0^{beta}*X1^{gamma}*Z1^{delta}"
+    products = [(1, 1, 1, 0), (1, 0, 1, 1), (1, 1, 0, 1)] if d == 2 else \
+        [tuple(int(v) for v in rng.integers(1, d, size=4)) for _ in range(3)]
+    for alpha, beta, gamma, delta in products:
+        text = _factor_text(0, alpha, beta) + "*" + _factor_text(1, gamma, delta)
         model = magic.model(tpp_sandwich(d, text), merge=False)
         rows = unit_rows(model)
         values = [0, 1, d - 1, int(rng.integers(d)), (beta * pow(alpha, -1, d)) % d]
@@ -618,7 +660,7 @@ def test_tpp_sandwich_single_faults_in_closed_form(d):
 # Refusals
 
 
-@pytest.mark.parametrize("d", (3, 5, 2147483629))
+@pytest.mark.parametrize("d", (Q2, 3, 5, 2147483629))
 def test_a_t_before_a_ch_on_its_target_is_refused_naming_the_ch(d):
     c = Circuit(2, d)
     c.add_gate("H", 0)
@@ -634,7 +676,7 @@ def test_a_t_before_a_ch_on_its_target_is_refused_naming_the_ch(d):
     assert "CH" in str(info.value)
 
 
-@pytest.mark.parametrize("d", (3, 5, 2147483629))
+@pytest.mark.parametrize("d", (Q2, 3, 5, 2147483629))
 def test_a_tpp_that_does_not_commute_with_a_t_is_refused_naming_the_tpp(d):
     c = Circuit(1, d)
     c.add_gate("H", 0)
@@ -648,7 +690,7 @@ def test_a_tpp_that_does_not_commute_with_a_t_is_refused_naming_the_tpp(d):
     assert "TPP" in str(info.value)
 
 
-@pytest.mark.parametrize("d", ODD + LARGE)
+@pytest.mark.parametrize("d", MAGIC_SMALL + LARGE)
 def test_aligned_preps_and_ch_rounds_are_accepted(d):
     for circuit in (hadamard_test(d, rounds=3, between=True), ch_with_tpp_prep(d)):
         an = magic.analyze(circuit)
@@ -707,6 +749,51 @@ def test_xtim_laws_match_the_statevector_at_q2(name):
     law = sv.detector_law(circuit, with_noise=True)
     assert law.shape == (2,) * (entry["num_detectors"] + entry["num_observables"])
     assert np.allclose(law, _law_from_data(entry), atol=1e-12), name
+
+
+@needs_qubit_magic
+@pytest.mark.parametrize("name", sorted(json.load(open(XTIM_DATA))["circuits"]) if XTIM_DATA.exists() else [])
+def test_xtim_laws_match_sdim_magic_at_q2(name):
+    """xtim's exact law (stored) against sdim.magic's law over every fault set of the same circuit."""
+    entry = _xtim_data()["circuits"][name]
+    circuit = _sdim_circuit(name, entry["text"])
+    model = magic.model(circuit, merge=False)
+    assert np.allclose(_model_mixture(circuit, model, relative=True), _law_from_data(entry), atol=1e-12), name
+
+
+def _two_sample_chi_square(a, b):
+    """The p-value of a chi-square test that two count vectors come from one law (cells with a pooled count of 10 or more)."""
+    from tests._law import chi_square_survival
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    keep = (a + b) >= 10
+    na, nb = a.sum(), b.sum()
+    pooled = (a[keep] + b[keep]) / (na + nb)
+    statistic = float((((a[keep] - na * pooled) ** 2) / (na * pooled)).sum()
+                      + (((b[keep] - nb * pooled) ** 2) / (nb * pooled)).sum())
+    return chi_square_survival(statistic, max(int(keep.sum()) - 1, 1))
+
+
+@needs_qubit_magic
+def test_sdim_samples_match_xtim_samples_at_q2():
+    """
+    sdim's exact sampler against xtim's stored samples of the H cultivation circuits, the same number
+    of shots: a two-sample chi-square test at significance 1e-6 per circuit, so a false alarm has
+    probability below 2e-6 for the two circuits.
+    """
+    data = _xtim_data()
+    for name, entry in data["circuits"].items():
+        if "counts" not in entry:
+            continue
+        circuit = _sdim_circuit(name, entry["text"])
+        dets, obs = magic.compile_sampler(circuit, seed=20261217).sample(data["shots"])
+        bits = np.concatenate((np.asarray(dets), np.asarray(obs)), axis=1).astype(np.int64)
+        keys = bits @ (1 << np.arange(bits.shape[1], dtype=np.int64))
+        size = 1 << bits.shape[1]
+        ours = np.bincount(keys, minlength=size)
+        theirs = np.zeros(size)
+        for key, number in entry["counts"]:
+            theirs[key] += number
+        assert _two_sample_chi_square(ours, theirs) > 1e-6, name
 
 
 def test_xtim_samples_follow_the_exact_law_at_q2():
