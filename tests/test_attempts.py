@@ -190,9 +190,8 @@ def _h_of(p, table, r, d, harmful) -> Fraction:
 
 @pytest.mark.parametrize("d", [2, 3, 5, 7])
 def test_harmless_probability_matches_enumeration(d):
-    circuits = [load_example("magic_state_verification_clifford", d)]
-    if d > 2:
-        circuits += [load_example("magic_state_verification", d), encoded_magic_state(d, size=2, rounds=1)]
+    circuits = [load_example("magic_state_verification_clifford", d), load_example("magic_state_verification", d),
+                encoded_magic_state(d, size=2, rounds=1)]
     # A general Pauli channel gives a table mechanism.
     t = magic_state_verification(d, rounds=2, p=0, clifford=d == 2)
     names = [op.name for op in t.operations]
@@ -208,7 +207,7 @@ def test_harmless_probability_matches_enumeration(d):
 
 @pytest.mark.parametrize("d", [2, 3, 5, 7])
 def test_bound_is_below_the_exact_acceptance(d):
-    for clifford in ((True,) if d == 2 else (True, False)):
+    for clifford in (True, False):
         c, law = _small_law(d, clifford)
         stage = [0, 1]
         prog = compile_attempts(c, stage)
@@ -253,7 +252,7 @@ def test_forced_subgroup_is_accepted(d):
 @pytest.mark.parametrize("d", [2, 3, 5, 7])
 def test_attempts_follow_the_exact_law(d):
     rows = 20_000
-    for clifford in ((True,) if d == 2 else (True, False)):
+    for clifford in (True, False):
         c, law = _small_law(d, clifford)
         stage = [0, 1]
         a, ab = _stage_law(law, stage, 2)
@@ -432,19 +431,15 @@ def test_agrees_with_xtim_live(case):
     _compare(case, fresh)
 
 
-def test_magic_examples_at_q2_once_t_is_defined():
-    """The magic forms at q = 2: skipped until T is defined there, then run as at odd q."""
-    try:
-        c = load_example("magic_state_verification", 2)
-    except ValueError as e:
-        pytest.skip(f"T is not defined at q = 2 yet: {e}")
-    from sdim.magic import MagicCircuitError
-    try:
-        prog = compile_attempts(c, example_stages(c))
-    except MagicCircuitError as e:
-        if e.code != "UNSUPPORTED_DIMENSION":
-            raise
-        pytest.skip(f"sdim.magic does not sample q = 2 yet: {e}")
+@pytest.mark.parametrize("name", ["magic_state_verification", "encoded_magic_state", "surface_memory_t_layer"])
+def test_magic_examples_at_q2(name):
+    """The magic forms at q = 2 run through sdim.magic, with the bound below the sampled acceptance."""
+    c = load_example(name, 2)
+    prog = compile_attempts(c, example_stages(c), p_factor=10.0)
     assert prog.backend == "magic" and prog.accept_lower_bound > 0
-    res = sample_until_accept(prog, 500, seed=1, min_round="auto")
+    rows = 4000
+    res = sample_until_accept(prog, rows, seed=1, min_round="auto")
     assert np.array_equal(res.attempts, res.aborts.sum(axis=1) + 1)
+    # P(accept) >= bound, so the mean of the attempts, 1 / P(accept), is at most 1 / bound up to noise.
+    a = prog.accept_lower_bound
+    assert res.attempts.mean() < 1 / a + Z * math.sqrt((1 - a) / a ** 2 / rows)

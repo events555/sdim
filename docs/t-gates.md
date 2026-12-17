@@ -294,7 +294,7 @@ until.aborts        # int64[4096, 3]: the aborts of each row by stage
 - The round rule is xtim's, with its constants (`min_round="auto"`: 24 and 4096). Each row reads its own shots of one stream up to its first accept, so the attempts of a row are geometric with parameter P(accept), the stages of its aborts follow the law of an abort, and rows are independent. The stream is that of `program.compile_sampler(seed)`, whose values do not depend on how its shots are split or on the number of threads. The result is a function of (program, seed, rows, `min_round`), and these rules are frozen: a different rule gets a new value of `min_round`.
 - `p_factor=` scales the noise of a circuit first, as xtim's does.
 
-The statistics agree with xtim's at q = 2 on the Clifford twins of the examples below (`tests/test_attempts.py`, with stored xtim data and a live comparison when `SDIM_XTIM_PYTHON` is set).
+The statistics agree with xtim's at q = 2 on the examples below, the magic forms and their Clifford twins (`tests/test_attempts.py`, with stored xtim data and a live comparison when `SDIM_XTIM_PYTHON` is set).
 
 ## The segment port
 
@@ -333,7 +333,7 @@ circuit = load_example("surface_memory_t_layer", dimension=7)
 | `encoded_magic_state` | a distillation-like protocol: a magic state in a repetition code of 3 qudits, with 2 rounds of its logical X check (stage 0) and its Z checks (stage 1) | 0 and 1 |
 | `surface_memory_t_layer` | a distance-3 rotated surface code memory in the Z basis, 3 rounds, with `T` then `T_INV` on every data qudit after round 0 | one per round, and the final checks |
 
-Each has a Clifford twin with the suffix `_clifford`, with `P` for `T` and `P_INV` for `T_INV`, which runs at q = 2 as well. Every gate has depolarizing noise of 1e-3, and every detector is labelled with its stage, which `example_stages` reads. The files are written at q = 3 and load at any prime q. The builders (`sdim.examples.magic_state_verification` and the others) take the size, the rounds and the noise as arguments.
+Each has a Clifford twin with the suffix `_clifford`, with `P` for `T` and `P_INV` for `T_INV`, sampled by `sdim.dem`. Both forms run at every prime q, q = 2 included. Every gate has depolarizing noise of 1e-3, and every detector is labelled with its stage, which `example_stages` reads. The files are written at q = 3 and load at any prime q. The builders (`sdim.examples.magic_state_verification` and the others) take the size, the rounds and the noise as arguments.
 
 Speed against xtim at q = 2, on one core, for 200,000 rows or shots of the Clifford twins (`benchmarks/bench_attempts.py`, best of 5 alternating runs, noise 0.02, 0.01 and 0.002):
 

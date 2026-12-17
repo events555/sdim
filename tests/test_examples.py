@@ -38,8 +38,6 @@ def test_names_and_paths():
 def test_every_example_loads_and_is_deterministic(d):
     for name in list_examples():
         clifford = name.endswith("_clifford")
-        if d == 2 and not clifford:
-            continue
         c = load_example(name, d)
         assert c.dimension == d
         same = read_circuit(example_path(name))

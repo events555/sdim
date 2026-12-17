@@ -6,7 +6,7 @@ Run it with sdim's python from this directory, with xtim's python in SDIM_XTIM_P
     SDIM_XTIM_PYTHON=/root/venv-xtim/bin/python python make_attempts.py
 
 The sdim step writes the Stim text of each case (attempts_<example>.stim, by sdim.stim_io.to_stim on
-the Clifford twin at q = 2 with its noise scaled to p) and the cases into attempts.json. The xtim
+each example at q = 2, the magic forms with T, with its noise scaled to p) and the cases into attempts.json. The xtim
 step (this script with --xtim-only, under xtim's python, without sdim) reads them, runs
 xtim.attempts.sample_until_accept, and prints per case the sums and sums of squares of the attempts
 and of the aborts of each stage. The sdim step stores them in attempts.json.
@@ -24,6 +24,9 @@ CASES = [  # example, noise strength, rows, seed
     ("magic_state_verification_clifford", 0.02, 40000, 1),
     ("encoded_magic_state_clifford", 0.01, 40000, 2),
     ("surface_memory_t_layer_clifford", 0.002, 40000, 3),
+    ("magic_state_verification", 0.02, 40000, 4),
+    ("encoded_magic_state", 0.01, 40000, 5),
+    ("surface_memory_t_layer", 0.002, 40000, 6),
 ]
 
 

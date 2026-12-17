@@ -30,7 +30,7 @@ def _decode(key: bytes) -> tuple:
 
 @pytest.mark.parametrize("d", [2, 3, 5, 7])
 def test_record_route_follows_the_exact_law(d):
-    for clifford in ((True,) if d == 2 else (True, False)):
+    for clifford in (True, False):
         c, law = _small_law(d, clifford)
         both = Consume(detectors=True, observables=True, groups=True)
         r = compile_segment(c, both).run(40_000, seed=[d, clifford])

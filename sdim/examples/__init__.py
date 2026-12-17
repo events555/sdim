@@ -20,8 +20,8 @@ Names are taken with or without the `.chp` suffix. This is xtim's `load_example`
 Each protocol comes in two forms. The magic form has T gates and is sampled by `sdim.magic`. Its
 Clifford twin, with the suffix `_clifford`, has the phase gate `P` where the magic form has `T`, and
 `P_INV` for `T_INV`. The twin has the same qudits, checks and noise, so it is the rate twin of
-xtim's examples: it runs at every prime q, q = 2 included, through `sdim.dem`. The magic forms run
-at every odd prime q, and at q = 2 once T is defined there.
+xtim's examples: it runs through `sdim.dem`. Both forms run at every prime q, q = 2 included, where
+T is xtim's gate diag(1, exp(i pi / 4)).
 
 The protocols are as follows. Every gate is followed by depolarizing noise of strength 1e-3 (`N1`
 or `N2`), and every measurement is preceded by it.
@@ -122,8 +122,7 @@ def load_example(name, dimension: int | None = None):
         Circuit: The circuit.
 
     Raises:
-        ValueError: If the name is unknown, or the circuit cannot be built at this dimension (T at
-            q = 2 before it is defined there, for example).
+        ValueError: If the name is unknown, or the dimension is not a prime.
     """
     from ..circuit_io import read_circuit
     path = example_path(name)
