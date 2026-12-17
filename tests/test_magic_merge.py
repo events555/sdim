@@ -355,3 +355,16 @@ def test_accepted_circuits_are_not_merged(d):
     for circ in circuits.accepted_circuits(d) + [circuits.worked_example(d)]:
         an = magic.analyze(ref.to_sdim(circ))
         assert an._sweep.merge_report is None
+
+
+@pytest.mark.parametrize("d,weight", [(3, "T"), (5, "T^3"), (7, "T^4")])
+def test_refusals_name_the_rotation_of_a_decomposed_gate(d, weight):
+    """A rotation of a decomposed gate is named as xtim names it: its own name, its gate and its place."""
+    c = sdim.Circuit(2, d)
+    for op in (("H", 0), ("T", 0), ("H", 0), ("CS", 0, 1), ("M", 0)):
+        c.add_gate(*op)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    with pytest.raises(magic.MagicCircuitError) as caught:
+        magic.analyze(c)
+    assert str(caught.value).startswith(f"NONCOMMUTING_T_GATES: T at instruction 1 (qudit 0) and {weight} (CS, "
+                                        "rotation 1/3) at instruction 3 (qudit 1) have axes that do not commute")

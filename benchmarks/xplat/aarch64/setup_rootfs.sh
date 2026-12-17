@@ -11,6 +11,7 @@ ROOT=$BASE/rootfs
 mkdir -p $BASE/bin $BASE/ptmp
 cp -f $DL/bin/qemu-aarch64 $DL/bin/proot $BASE/bin/
 if [ -e $ROOT/.complete ]; then echo "rootfs already complete"; exit 0; fi
+if [ "$(tail -n +2 $DL/layers.txt | grep -c .)" -eq 0 ]; then echo "no layers in $DL/layers.txt" >&2; exit 1; fi
 rm -rf $ROOT; mkdir -p $ROOT
 start=$(date +%s)
 tail -n +2 $DL/layers.txt | while read -r digest size || [ -n "$digest" ]; do

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 from test_collect import repetition_circuit
 
@@ -120,6 +122,101 @@ def test_damaged_entry_is_replaced(tmp_path):
         decoder_cache.load_or_compile(cache, d, m)
     decoder_cache.load_or_compile(cache, d, m)
     assert compiles(log) == 2           # recompiled once, then loaded again
+
+
+@pytest.mark.parametrize("damage", ["not json", "wrong key", "other schema", "truncated payload"])
+def test_damaged_metadata_or_payload_is_removed(tmp_path, damage):
+    log, cache = tmp_path / "log", tmp_path / "cache"
+    d, m = CountingDecoder(str(log)), dem()
+    decoder_cache.load_or_compile(cache, d, m)
+    path = decoder_cache.entry_path(cache, d, decoder_cache.cache_key(d, m))
+    meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
+    if damage == "not json":
+        (path / "meta.json").write_bytes(b"{\xff")
+    elif damage == "truncated payload":
+        (path / "compiled.pkl").write_bytes((path / "compiled.pkl").read_bytes()[:-3])
+    else:
+        meta["key" if damage == "wrong key" else "schema"] = "x"
+        (path / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.warns(RuntimeWarning, match="removing it"):
+        assert decoder_cache.load(cache, d, decoder_cache.cache_key(d, m)) is None
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("name", ["union_find", "pymatching"])
+def test_every_flipped_payload_bit_removes_the_entry(tmp_path, name):
+    # Unpickling garbled bytes raises almost anything (ValueError, UnicodeDecodeError, an
+    # ImportError for a garbled class name, ...) or even succeeds, so damage is found by the
+    # payload's hash, before anything is unpickled.
+    if name == "pymatching":
+        pytest.importorskip("pymatching")
+    d, m = Decoder.create(name), dem()
+    key = decoder_cache.cache_key(d, m)
+    pristine = tmp_path / "pristine"
+    decoder_cache.store(pristine, d, key, d.compile_decoder_for_dem(m))
+    source = decoder_cache.entry_path(pristine, d, key)
+    payload = (source / "compiled.pkl").read_bytes()
+    rng = np.random.default_rng(20261217)
+    positions = sorted({0, len(payload) - 1, *rng.integers(0, len(payload), 300).tolist()})
+    cache = tmp_path / "cache"
+    path = decoder_cache.entry_path(cache, d, key)
+    for position in positions:
+        shutil.copytree(source, path)
+        garbled = bytearray(payload)
+        garbled[position] ^= 1 << int(rng.integers(8))
+        (path / "compiled.pkl").write_bytes(bytes(garbled))
+        with pytest.warns(RuntimeWarning, match="removing it"):
+            assert decoder_cache.load(cache, d, key) is None, position
+        assert not path.exists(), position
+    assert decoder_cache.load(pristine, d, key) is not None
+
+
+@pytest.mark.parametrize("damage", ["missing payload", "no hash"])
+def test_incomplete_or_unhashed_entry_is_removed(tmp_path, damage):
+    log, cache = tmp_path / "log", tmp_path / "cache"
+    d, m = CountingDecoder(str(log)), dem()
+    decoder_cache.load_or_compile(cache, d, m)
+    path = decoder_cache.entry_path(cache, d, decoder_cache.cache_key(d, m))
+    if damage == "missing payload":
+        (path / "compiled.pkl").unlink()
+    else:
+        # An entry written before payload hashes were stored.
+        meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
+        meta.pop("payload_sha256", None)
+        (path / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.warns(RuntimeWarning, match="removing it"):
+        decoder_cache.load_or_compile(cache, d, m)
+    decoder_cache.load_or_compile(cache, d, m)
+    assert compiles(log) == 2           # compiled again and stored once, then loaded
+
+
+@pytest.mark.parametrize("failure", [ModuleNotFoundError("No module named 'shepherd.decoders.none'"),
+                                     PermissionError(13, "Permission denied"), MemoryError()])
+def test_load_failure_of_one_worker_leaves_the_entry_for_the_others(tmp_path, monkeypatch, failure):
+    # A worker that cannot import the compiled class, or read the file, says so and compiles in
+    # memory; the entry stays for the workers that can load it.
+    log, cache = tmp_path / "log", tmp_path / "cache"
+    d, m = CountingDecoder(str(log)), dem()
+    decoder_cache.load_or_compile(cache, d, m)
+    path = decoder_cache.entry_path(cache, d, decoder_cache.cache_key(d, m))
+    files = sorted((p.name, p.read_bytes()) for p in path.iterdir())
+
+    def fail(*args, **kwargs):
+        raise failure
+
+    with monkeypatch.context() as patch:
+        if isinstance(failure, ImportError):
+            patch.setattr(decoder_cache.importlib, "import_module", fail)
+        else:
+            patch.setattr(CompiledZeroDecoder, "load", classmethod(fail))
+        with pytest.warns(RuntimeWarning, match="leaving it in place"):
+            compiled = decoder_cache.load_or_compile(cache, d, m)
+    assert isinstance(compiled, CompiledZeroDecoder)
+    assert compiles(log) == 2
+    assert sorted((p.name, p.read_bytes()) for p in path.iterdir()) == files
+    assert [p.name for p in cache.iterdir()] == [path.name]
+    decoder_cache.load_or_compile(cache, d, m)
+    assert compiles(log) == 2
 
 
 def test_store_that_loses_a_race_keeps_the_first_entry(tmp_path):

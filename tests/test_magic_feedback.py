@@ -2,10 +2,11 @@
 Tests of Paulis controlled by measurement records in sdim.magic, section 18 of sdim/tableau/MAGIC.md.
 
 A record-controlled Pauli applies X^(c m), Z^(c m) or both to a qudit, with m the value of an
-earlier record. The reference is the statevector of the circuit in which each record that feedback
-reads is copied to a fresh qudit by a CNOT before it is measured, and each feedback is the coherent
-CNOT^c or CZ^c from that qudit. This is the normal form of section 1.4, and it has the same record
-law as the circuit with feedback. The tests check verdicts, noiseless values and the law of every
+earlier record (`CNOT rec[-1] q` and the like). The references are the statevector of the circuit
+itself, which runs the feedback shot by shot, and the statevector of its coherent version, in which
+each record that feedback reads is copied to a fresh qudit by a CNOT before it is measured and each
+feedback is the coherent CNOT^c or CZ^c from that qudit. The coherent version is the normal form of
+section 1.4. The tests check verdicts, noiseless values and the law of every
 Pauli at every noise place at q = 3, 5, 7, on Clifford circuits and on circuits whose feedback
 reaches T gates, and the sweep at the three large primes.
 """
@@ -26,17 +27,6 @@ from .test_magic_model import fault_totals, points, unit_rows
 
 SMALL = (3, 5, 7)
 LARGE = (65537, 1000003, 2147483629)
-
-
-class Feedback:
-    """A record-controlled Pauli in the form `sdim._magic_feedback` reads, until `Circuit.add_gate` makes it."""
-
-    def __init__(self, kind, record, qudit, power=1):
-        self.gate_id = {"X": fb.FEEDBACK_X, "Z": fb.FEEDBACK_Z, "Y": fb.FEEDBACK_Y}[kind]
-        self.name = self.gate_name = f"FEEDBACK_{kind}"
-        self.qudit_index = qudit
-        self.target_index = None
-        self.params = {"record": record, "power": power}
 
 
 class Pair:
@@ -79,10 +69,13 @@ class Pair:
         self.records += 1
 
     def feedback(self, kind, record, q, power=1):
-        """Feedback from the absolute record `record`."""
-        self.circuit.operations.append(Feedback(kind, record - self.records, q, power))
-        e = self.copy_of[record]
+        """Feedback X^(power m), Z^(power m) or Y^m from the absolute record `record`, power 1 or -1."""
         power %= self.d
+        name = {"X": "CNOT", "Z": "CZ", "Y": "CY"}[kind] + ("_INV" if power == self.d - 1 and kind != "Y" else "")
+        # Half the circuits name the record by its offset, half by its index.
+        written = f"rec[{record - self.records}]" if record % 2 else f"rec[{record}]"
+        self.circuit.add_gate(name, written, q)
+        e = self.copy_of[record]
         # Power -1 is one inverse gate, at every q. Other powers repeat the gate (small q only).
         count, suffix = (1, "_INV") if power == self.d - 1 else (power, "")
         for _ in range(count):
@@ -122,6 +115,10 @@ def law_check(pair, rng, sets=6):
         support = {tuple(int(v) for v in idx) for idx in zip(*np.nonzero(law > 1e-9))}
         values = law[law > 1e-9]
         assert np.allclose(values, 1 / len(values)), faults
+        # The oracle runs the feedback itself too, and agrees with the coherent version.
+        direct = sorted((sv.Fault(int(model.noise_instruction[g]), q, x, z) for g, pauli in faults
+                         for q, x, z in pauli), key=lambda f: f.after)
+        assert np.allclose(sv.detector_law(pair.circuit, direct, with_noise=False, reference="zero"), law), faults
         return points(model, an.law(F, T)), support
 
     count = 0
@@ -232,18 +229,28 @@ def test_teleport_corrections(d):
 
 
 def test_read_and_splice():
-    """The ops of each kind, the record offsets and the slots on the measurements."""
+    """The ops of each Pauli, the record offsets and indices, and the refusals of a bad record or qudit."""
     d = 5
-    ops = fb.read(Feedback("Y", -1, 1, power=7), 3, 2, d)
-    assert ops == [(magic._FEEDBACK_X, 2, 1, 2), (magic._FEEDBACK_Z, 2, 1, 2)]
+    c = sdim.Circuit(2, d)
+    for _ in range(3):
+        c.add_gate("M", 0)
+    for name in ("CNOT", "CNOT_INV", "CZ", "CZ_INV", "CY"):
+        c.add_gate(name, "rec[-1]", 1)
+    c.add_gate("CNOT", "rec[0]", 1)
+    ops = [fb.read(instr, 3, 2, d) for instr in c.operations[3:]]
+    X, Z = magic._FEEDBACK_X, magic._FEEDBACK_Z
+    assert ops == [[(X, 2, 1, 1)], [(X, 2, 1, 4)], [(Z, 2, 1, 1)], [(Z, 2, 1, 4)], [(X, 2, 1, 1), (Z, 2, 1, 1)],
+                   [(X, 0, 1, 1)]]
     with pytest.raises(IndexError):
-        fb.read(Feedback("X", -4, 1), 3, 2, d)
-    with pytest.raises(IndexError):
-        fb.read(Feedback("X", 0, 1), 3, 2, d)
-    with pytest.raises(IndexError):
-        fb.read(Feedback("X", -1, 2), 3, 2, d)
-    with pytest.raises(TypeError):
-        fb.read(Feedback("X", -1.0, 1), 3, 2, d)
+        fb.read(c.operations[3], 0, 2, d)
+    bad = sdim.Circuit(2, d)
+    bad.add_gate("M", 0)
+    bad.add_gate("CNOT", "rec[-1]", 1)
+    bad.add_gate("CNOT", "rec[1]", 1)
+    bad.add_gate("M", 1)
+    bad.add_gate("DETECTOR", expr="rec[0]")
+    with pytest.raises(IndexError, match="rec\\[1\\]"):
+        magic.analyze(bad)
 
 
 @pytest.mark.parametrize("d", SMALL)

@@ -10,11 +10,12 @@ component on the controlled qudit gains a read of the record, which the sweep ap
 reaches the measurement (the M rule of event 1 of section 5.1). `_magic_kernel` does this with one
 map per record that some feedback reads (op codes `_FEEDBACK_X` and `_FEEDBACK_Z`).
 
-The front end that puts these instructions into a `Circuit` belongs to `sdim.gatedata` and
-`Circuit.add_gate`. This module reads them, as instructions whose gate id is `FEEDBACK_X`,
-`FEEDBACK_Y` or `FEEDBACK_Z`, with the controlled qudit as `qudit_index` and, in `params`, the
-record as `record` (a negative offset, -1 for the latest record, as in `rec[-1]`) and the power
-`power` (default 1). `splice` puts their ops into the op list of `_Sweep`.
+The front end is `Circuit.add_gate("CNOT", "rec[-1]", q)` and the like (`CNOT_INV`, `CZ`,
+`CZ_INV`, `CY`), the gate `FEEDBACK`, with the controlled qudit as `qudit_index` and the parameters
+`rec` (k < 0 counts back from the records before the gate, k >= 0 is the absolute record k, as in
+DETECTOR expressions) and `pauli`. `sdim.gatedata.feedback_label` gives the Weyl label (x, z) that
+the gate applies once per unit of the record. `read` turns one such instruction into sweep ops, and
+`splice` puts them into the op list of `_Sweep`.
 """
 
 from __future__ import annotations
@@ -23,49 +24,54 @@ import numpy as np
 
 _M, _M_X = 14, 15
 _FEEDBACK_X_OP, _FEEDBACK_Z_OP = 1001, 1002
-# Gate ids of the record-controlled Paulis, as `_Sweep` reads them. FEEDBACK_Y applies both.
-FEEDBACK_X, FEEDBACK_Z, FEEDBACK_Y = 1001, 1002, 1003
-FEEDBACK_GATE_IDS = (FEEDBACK_X, FEEDBACK_Z, FEEDBACK_Y)
-
-
-def is_feedback(instr) -> bool:
-    """Whether an instruction is a Pauli controlled by a record."""
-    return instr.gate_id in FEEDBACK_GATE_IDS
+# The gate id of FEEDBACK in sdim.gatedata.
+FEEDBACK_GATE_ID = 33
 
 
 def read(instr, records_before: int, n_qudits: int, d: int) -> list:
     """
     The ops of one record-controlled Pauli: (op code, record, controlled qudit, power) per op.
 
+    A label (x, z) gives an X op of power x and a Z op of power z. The Weyl operator of m (x, z)
+    is X^(m x) Z^(m z) times a phase that depends on m only. That phase acts on the record qudit
+    of the normal form, which is only a control and is measured in its computational basis, so it
+    changes no law (section 18 of the note).
+
     Args:
-        instr: The instruction.
+        instr: The FEEDBACK instruction.
         records_before (int): The number of M and M_X records before it.
         n_qudits (int): The number of qudits. A negative qudit counts back from the end.
         d (int): The prime dimension.
 
     Raises:
         IndexError: If the record or the qudit is not in the circuit.
-        TypeError: If the record or the power is not an integer.
+        ValueError: If the Pauli is not one that FEEDBACK applies.
     """
+    from .gatedata import feedback_label
+
     params = instr.params or {}
-    record = params.get("record")
-    power = params.get("power", 1)
+    record = params.get("rec")
     if isinstance(record, bool) or not isinstance(record, (int, np.integer)):
-        raise TypeError(f"a record-controlled Pauli needs an integer record offset, not {record!r}")
-    if isinstance(power, bool) or not isinstance(power, (int, np.integer)):
-        raise TypeError(f"a record-controlled Pauli needs an integer power, not {power!r}")
-    if not -records_before <= int(record) < 0:
-        raise IndexError(f"a record-controlled Pauli reads rec[{int(record)}], but {records_before} records come "
-                         "before it")
+        raise IndexError(f"FEEDBACK needs an integer record rec[k], not {record!r}")
+    record = int(record)
+    absolute = records_before + record if record < 0 else record
+    if not 0 <= absolute < records_before:
+        raise IndexError(f"FEEDBACK reads rec[{record}], but {records_before} records come before it")
+    pauli = params.get("pauli")
+    try:
+        x, z = feedback_label(pauli, d)
+    except KeyError:
+        raise ValueError(f"FEEDBACK applies X, X_INV, Z, Z_INV or Y, not {pauli!r}") from None
     q = instr.qudit_index
     if q is None or not -n_qudits <= q < n_qudits:
-        raise IndexError(f"a record-controlled Pauli acts on qudit {q}, but the circuit has {n_qudits} qudits")
+        raise IndexError(f"FEEDBACK acts on qudit {q}, but the circuit has {n_qudits} qudits")
     q = int(q) % n_qudits
-    absolute = records_before + int(record)
-    power = int(power) % d
-    kinds = {FEEDBACK_X: (_FEEDBACK_X_OP,), FEEDBACK_Z: (_FEEDBACK_Z_OP,),
-             FEEDBACK_Y: (_FEEDBACK_X_OP, _FEEDBACK_Z_OP)}[instr.gate_id]
-    return [(op, absolute, q, power) for op in kinds]
+    ops = []
+    if x:
+        ops.append((_FEEDBACK_X_OP, absolute, q, x))
+    if z:
+        ops.append((_FEEDBACK_Z_OP, absolute, q, z))
+    return ops
 
 
 def splice(gid, qa, qb, mul_a, mul_inv, instruction, feedback, d: int) -> tuple:

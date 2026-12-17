@@ -33,7 +33,7 @@ one() {
   # proot exits with the status of the last process to end, so a main process that died before a child
   # (e.g. fingerprints' spawn worker) can show rc=0. The status comes from the "check against" line
   # (results.sh): none, or changed, missing or new keys, is a failure.
-  . $T/results.sh
+  . $T/results.sh || return 1
   rc=$(fingerprint_status $OUT/$m-q$q.log $rc)
   echo "$m q=$q rc=$rc $(( $(date +%s) - s ))s $(grep '^check against' $OUT/$m-q$q.log | sed 's/.*json: //')" >> $OUT/summary.txt
 }

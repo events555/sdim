@@ -209,7 +209,8 @@ from typing import NamedTuple
 import numpy as np
 
 from ._lazy_jit import _kernel, njit
-from .circuit import Circuit
+from ._magic_gates import DECOMPOSITIONS, decompose
+from .circuit import Circuit, CircuitInstruction
 from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
                   _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
                   _BlockStream, _canonical_line, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
@@ -217,7 +218,6 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate,
                   _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _scale_lines,
                   _segments)
-from ._magic_feedback import FEEDBACK_GATE_IDS as _FEEDBACK_GATE_IDS
 from ._magic_feedback import read as _feedback_ops
 from ._magic_feedback import splice as _splice_feedback
 from .program import Program
@@ -227,6 +227,10 @@ __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "Magic
            "exact_correction", "model", "to_dem"]
 
 _T, _T_INV = 23, 24
+_CS, _CS_INV, _CCZ, _CH, _TPP, _TPP_INV, _SPP, _SPP_INV, _FEEDBACK = range(25, 34)
+# The gates that `_Sweep` turns into Clifford gates and weighted T gates (sdim._magic_gates).
+_DECOMPOSED = frozenset((_CS, _CS_INV, _CCZ, _CH, _TPP, _TPP_INV, _SPP, _SPP_INV))
+_TWO_QUDIT_MAGIC = (_CS, _CS_INV, _CH)
 # Op codes of the sweep that no instruction has: the Clifford P^a Z^b left by a merged run of T
 # gates, and the Paulis X^(c m), Z^(c m) controlled by a record m (see `_magic_kernel`).
 _DIAG, _FEEDBACK_X, _FEEDBACK_Z = 1000, 1001, 1002
@@ -254,6 +258,8 @@ class MagicCircuitError(ValueError):
       `noise_gates` that of the noise gate.
     - `NONDETERMINISTIC_DETECTOR`: a detector or observable is random without noise. `targets`
       holds the names (D0, L1, ...) of all of them.
+    - `UNSUPPORTED_GATE`: a gate that sdim.magic has no decomposition for yet. `gates` holds its
+      instruction index.
 
     `twirl_class` is the class of xtim's `XtimTwirlRefusal` for the same circuit at q = 2:
     `OUTSIDE_T_DEPTH_1` for `NONCOMMUTING_T_GATES`, `NONCOMMUTING_MAGIC` for
@@ -264,7 +270,7 @@ class MagicCircuitError(ValueError):
         code (str): The name of the refusal.
         message (str): The rest of the message.
         gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES` and
-            `FAULT_BETWEEN_MERGED_GATES`.
+            `FAULT_BETWEEN_MERGED_GATES`, or of the gate, for `UNSUPPORTED_GATE`.
         targets (tuple): Names of the random detectors and observables, for
             `NONDETERMINISTIC_DETECTOR`.
         noise_gates (tuple): Instruction index of the noise gate, for
@@ -291,7 +297,8 @@ class MagicAnalysis:
 
     Targets are the detectors, in circuit order, followed by the observables: target j is
     detector j for j < `num_detectors` and observable j - `num_detectors` otherwise. Axis g
-    belongs to the g-th `T` or `T_INV` gate in circuit order. All sparse rows are stored as CSR
+    belongs to the g-th rotation in circuit order: a `T` or `T_INV` gate, or a weighted T gate of
+    a gate that `sdim._magic_gates` decomposes (`CS`, `CCZ`, ...), whose instruction it names. All sparse rows are stored as CSR
     arrays of int64 with entries in increasing column order and values in [1, q).
 
     Attributes:
@@ -304,7 +311,10 @@ class MagicAnalysis:
         lam (int): 6 times the cubic coefficient of T: 2 at q = 3 and 1 for q >= 5.
         axis_instruction (np.ndarray): Index in `circuit.operations` of the gate of each axis.
         axis_qudit (np.ndarray): Qudit of that gate.
-        axis_sign (np.ndarray): +1 for `T` and -1 for `T_INV`.
+        axis_sign (np.ndarray): The weight w_g of each axis: +1 for `T` and -1 for `T_INV`. An axis
+            of a decomposed gate (CS, CCZ, CH, TPP, ...) or of merged gates is the rotation T^w about
+            its axis, and w_g is its weight as a signed residue in (-W/2, W/2], W = 9 at q = 3 and
+            q otherwise (section 16 of the note). `axis_weight` gives it as a residue in [0, W).
         axis_phase (np.ndarray): b_g, the phase of the backward propagated axis in Weyl form.
         img_ptr, img_target, img_value (np.ndarray): img_g = [o_j, v_g] as CSR rows over targets.
             It is the response of target j to a unit Z fault right after gate g.
@@ -365,8 +375,13 @@ class MagicAnalysis:
 
     @property
     def num_axes(self) -> int:
-        """Number of `T` and `T_INV` gates."""
+        """Number of axes: one per `T` or `T_INV` gate and per rotation of a decomposed or merged gate."""
         return len(self.axis_sign)
+
+    @property
+    def axis_weight(self) -> np.ndarray:
+        """The weight w_g of each axis as a residue in [0, W), W = 9 at q = 3 and q otherwise."""
+        return self.axis_sign % _weight_modulus(self.dimension)
 
     @property
     def num_targets(self) -> int:
@@ -506,6 +521,13 @@ def _check_dimension(d: int) -> None:
                                 "arithmetic keeps a product of two residues in 62 bits.")
 
 
+def _rotation_name(weight: int, d: int) -> str:
+    """The name of T^weight in messages: T, T_INV, or T^w with w in [2, order - 2]."""
+    order = 9 if d == 3 else 8 if d == 2 else d
+    w = int(weight) % order
+    return "T" if w == 1 else "T_INV" if w == order - 1 else f"T^{w}"
+
+
 class _Sweep:
     """
     A circuit prepared for the backward sweep, and the sweep itself.
@@ -533,18 +555,37 @@ class _Sweep:
         t_parent = []
         # Paulis controlled by records (section 18 of the note): (position, instruction, ops) each.
         feedback, records_before, feedback_ops = [], 0, 0
+        gate_data = circuit.gate_data
+
+        # The name of each T op in messages: its gate, or its place in a decomposed gate, as xtim
+        # names it ("T_INV (CS, rotation 2/3)").
+        t_source = []
+
+        def add_t(index, qudit, weight, source=None):
+            t_before.append(len(kept))
+            t_instr.append(index)
+            t_qudit.append(qudit)
+            t_sign.append(weight)
+            t_parent.append(last_t.get(qudit, -1))
+            last_t[qudit] = len(t_parent) - 1
+            t_source.append(source or _rotation_name(weight, d))
+
         for index, instr in enumerate(circuit.operations):
             g = instr.gate_id
             q = instr.qudit_index
             if q is not None and not lo <= q < n_qudits and g not in (19, 20, 21):
                 raise IndexError(f"a gate acts on qudit {q}, but the circuit has {n_qudits} qudits")
             q2 = instr.target_index
-            if q2 is not None and not lo <= q2 < n_qudits and (g in _TWO_QUDIT_FRAME_GATES or g == _N2):
+            if q2 is not None and not lo <= q2 < n_qudits and (g in _TWO_QUDIT_FRAME_GATES or g == _N2
+                                                                or g in _TWO_QUDIT_MAGIC):
                 raise IndexError(f"a gate acts on qudit {q2}, but the circuit has {n_qudits} qudits")
             if g == 0:
                 continue
+            if g in _DECOMPOSED and instr.name not in DECOMPOSITIONS:
+                raise MagicCircuitError("UNSUPPORTED_GATE", f"{instr.name} (instruction {index}) is not supported by "
+                                        "sdim.magic yet.", gates=(index,))
             ir_index += 1
-            if g in _FEEDBACK_GATE_IDS:
+            if g == _FEEDBACK:
                 ops = _feedback_ops(instr, records_before, n_qudits, d)
                 feedback.append((len(kept) + len(t_before), index, ops))
                 feedback_ops += len(ops)
@@ -554,12 +595,27 @@ class _Sweep:
                 if g == _N2 and twice is None and q % n_qudits == q2 % n_qudits:
                     twice = (ir_index, q % n_qudits)
             elif g == _T or g == _T_INV:
-                t_before.append(len(kept))
-                t_instr.append(index)
-                t_qudit.append(int(q) + n_qudits if q < 0 else int(q))
-                t_sign.append(1 if g == _T else -1)
-                t_parent.append(last_t.get(t_qudit[-1], -1))
-                last_t[t_qudit[-1]] = len(t_parent) - 1
+                add_t(index, int(q) + n_qudits if q < 0 else int(q), 1 if g == _T else -1)
+            elif g in _DECOMPOSED:
+                # CS, CS_INV, CCZ, CH, TPP, TPP_INV, SPP and SPP_INV: Clifford gates and weighted T
+                # gates on single qudits (section 16 of the note), all at this instruction index.
+                if g == _CCZ:
+                    qudits = tuple(instr.params["qudits"])
+                elif q is not None:
+                    qudits = (int(q) % n_qudits, int(q2) % n_qudits)
+                else:
+                    qudits = ()
+                parts = decompose(instr.name, qudits, instr.params, d)
+                rotations = sum(op[0] == "T" for op in parts)
+                seen = 0
+                for op in parts:
+                    if op[0] == "T":
+                        seen += 1
+                        add_t(index, op[1], op[2], f"{_rotation_name(op[2], d)} ({instr.name}, rotation "
+                                                    f"{seen}/{rotations})")
+                    else:
+                        kept.append(CircuitInstruction(gate_data, op[0], op[1], op[2], params=op[3] or {}))
+                        kept_instr.append(index)
             else:
                 if g == _RESET:
                     last_t.pop(int(q) % n_qudits, None)
@@ -598,6 +654,7 @@ class _Sweep:
         if n_axes:
             at = np.array(t_before, dtype=np.int64)
             gid = np.insert(gid, at, np.where(np.array(t_sign) > 0, _T, _T_INV))
+            # Each T op carries its weight in t_sign (the kernel reads every T op the same way).
             qa = np.insert(qa, at, np.array(t_qudit, dtype=np.int64))
             qb = np.insert(qb, at, -1)
             mul_a = np.insert(mul_a, at, 1)
@@ -613,10 +670,10 @@ class _Sweep:
             # Runs of T gates about one axis whose net weight is Clifford become that Clifford gate
             # (section 17 of the note). Called only when the gates as written do not commute.
             from ._magic_merge import merge as _merge
-            merged = _merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, noise,
-                            d, n_qudits)
+            merged = _merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source,
+                            noise, d, n_qudits)
             gid, qa, qb, mul_a, mul_inv, instruction = merged[:6]
-            t_qudit, t_sign, t_instr, t_parent, noise = merged[6:11]
+            t_qudit, t_sign, t_instr, t_source, t_parent, noise = merged[6:12]
             self.merge_report = merged.report
             n_axes = len(t_sign)
         n_ops = len(gid)
@@ -675,6 +732,7 @@ class _Sweep:
         self.axis_qudit = np.array(t_qudit, dtype=np.int64)
         self.axis_sign = np.array(t_sign, dtype=np.int64)
         self.axis_instruction = np.array(t_instr, dtype=np.int64)
+        self.axis_source = list(t_source)
         # (instruction index, number of ops before it, index among the instructions that are not
         # the identity, which is the IR index of sdim.dem) of every noise gate, in circuit order.
         self.noise = noise
@@ -1554,7 +1612,8 @@ def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_
     eg = entry_axis[order]
     ej = img_tgt[order]
     es = (d - img_val[order]) % d
-    sig = np.where(axis_sign[eg] > 0, 1, d - 1).astype(np.int64)
+    # The weight w_g of each axis in place of sigma_g (section 16 of the note), as a residue mod q.
+    sig = (axis_sign[eg] % d).astype(np.int64)
     eb = b[eg]
 
     # The entries of the runs with a net sign, ordered by target, for (D1) and (D2). Entry
@@ -1697,8 +1756,7 @@ def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int,
     """Raises the refusal of a circuit whose axes do not commute after merging (section 17 of the note)."""
     report = sweep.merge_report
     if report is not None and report.blocked is not None and report.commutes_without_faults:
-        first, second, gate = report.blocked
-        names = [_gate_name(circuit, i) for i in (first, second)]
+        first, second, gate, names = report.blocked
         raise MagicCircuitError(
             "FAULT_BETWEEN_MERGED_GATES",
             f"{names[0]} at instruction {first} and {names[1]} at instruction {second} have the same axis and would "
@@ -1709,7 +1767,7 @@ def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int,
             gates=(first, second), noise_gates=(gate,))
     g = int(np.searchsorted(ptr[:n_axes + 1], e, side="right")) - 1
     h = int(tgt[e]) - n_real
-    names = ["T" if s > 0 else "T_INV" for s in (sweep.axis_sign[g], sweep.axis_sign[h])]
+    names = [sweep.axis_source[a] for a in (g, h)]
     where = [(int(sweep.axis_instruction[a]), int(sweep.axis_qudit[a])) for a in (g, h)]
     merged = report is not None and len(report.folded) > 0
     raise MagicCircuitError(
@@ -1721,12 +1779,6 @@ def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int,
         "Clifford gates) to commute pairwise. Gates about one axis are merged first when they multiply to a Clifford "
         "gate and no gate or fault between them fails to commute with that axis.",
         gates=(where[0][0], where[1][0]))
-
-
-def _gate_name(circuit: Circuit, index: int) -> str:
-    """The name of the gate at an instruction index, for messages."""
-    instr = circuit.operations[index]
-    return {_T: "T", _T_INV: "T_INV"}.get(instr.gate_id) or instr.name or instr.gate_name
 
 
 def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
@@ -3090,9 +3142,33 @@ _TEXT_HEADER = "# sdim extended qudit detector error model (format: qxdem v1)"
 # A model with chain parents (`parent=A<h>` on an AXIS line) is written as qxdem v2. The body of a
 # model without parents is the same in both versions.
 _TEXT_HEADER_V2 = "# sdim extended qudit detector error model (format: qxdem v2)"
+# A model with an axis of weight other than +1 and -1 (an AXIS line with T^<w>) is written as qxdem v3.
+_TEXT_HEADER_V3 = "# sdim extended qudit detector error model (format: qxdem v3)"
 _HEADER_NAMES = ("DIMENSION", "DETECTORS", "OBSERVABLES", "AXES", "GAUGE")
 _SIGN_NAMES = {1: "T", -1: "T_INV"}
 _SIGN_OF_NAME = {"T": 1, "T_INV": -1}
+
+
+def _weight_modulus(d: int) -> int:
+    """The modulus of the weight of a rotation, the order of T: q for q >= 5, 9 at q = 3, 8 at q = 2."""
+    return 8 if d == 2 else 9 if d == 3 else d
+
+
+def _signed_weight(w: int, d: int) -> int:
+    """The weight w as its signed residue in (-W/2, W/2], W = _weight_modulus(d): +1 for T, -1 for T_INV."""
+    modulus = _weight_modulus(d)
+    w %= modulus
+    return w - modulus if 2 * w > modulus else w
+
+
+def _is_rotation_weight(w: int, d: int) -> bool:
+    """Whether T^w is not a Clifford gate: lam w is a unit mod q at odd q, and w is odd at q = 2."""
+    return w % 2 == 1 if d == 2 else w % d != 0
+
+
+def _weight_name(w: int, d: int) -> str:
+    """The gate kind of an AXIS line: T, T_INV, or T^<w> with w the residue mod W (qxdem v3)."""
+    return _SIGN_NAMES.get(w) or f"T^{w % _weight_modulus(d)}"
 
 
 def _int_array(x, name: str) -> np.ndarray:
@@ -3160,7 +3236,8 @@ class MagicDetectorErrorModel(_FaultTable):
     `MagicModel.to_dem` and `to_dem` make one. It is the model of section 5 of `MAGIC.md` in
     residue form, without the circuit: the fault table, the mechanisms, and for each `T` or
     `T_INV` gate the sign sigma_g, the phase b_g, the row img_g over the detectors and
-    observables and the gauge row kappa_g. These are all that the law of a fault set reads
+    observables and the gauge row kappa_g (for the rotation of a decomposed or merged gate, its
+    weight w_g in place of the sign). These are all that the law of a fault set reads
     (equations (6.1) and (6.2)), so `law`, `sample` and `compile_sampler` give what the
     `MagicModel` gives, sample for sample with the same seed. It has a text form (`str`,
     `from_text`, `write_to_file`, `read_from_file`) that reads back to an equal object.
@@ -3204,11 +3281,13 @@ class MagicDetectorErrorModel(_FaultTable):
         ERROR[T0] D0=1 | 0 # source
 
     The five header lines come first, DIMENSION first. `AXIS A<g>` lines come in axis order,
-    one per axis: the gate kind (`T` for sigma_g = +1, `T_INV` for -1), b_g, `parent=A<h>` for
+    one per axis: the gate kind (`T` for sigma_g = +1, `T_INV` for -1, `T^<w>` for another weight
+    w, the residue mod 9 at q = 3 and mod q otherwise), b_g, `parent=A<h>` for
     an axis with a parent h < g, the entries of img_g and, after the `|`, the stored row kappa
     over the gauge columns `K<k>` (kappa_g itself for an axis without a parent). A text with a
     `parent=` is format qxdem v2, and `write_to_file` says so in its header; a model without
-    parents writes the text of qxdem v1 unchanged, and v1 text reads as before. A `TABLE` line is a
+    parents writes the text of qxdem v1 unchanged, and v1 text reads as before. A text with a
+    `T^<w>` is format qxdem v3, and v1 and v2 texts read as before. A `TABLE` line is a
     table of `sdim.dem` in the format of `DetectorErrorModel.__str__`, and every `TABLE` line
     comes before the first `ERROR` line. An `ERROR(p)` line is a subgroup mechanism with
     probability p, an `ERROR[T<k>]` line a table mechanism on table k with the table's total as
@@ -3223,7 +3302,8 @@ class MagicDetectorErrorModel(_FaultTable):
         num_detectors (int): Number of detectors.
         num_observables (int): Number of logical observables.
         num_gauge_columns (int): Number of gauge columns, the columns of the rows kappa.
-        axis_sign (np.ndarray): sigma_g of each axis: +1 for `T` and -1 for `T_INV`.
+        axis_sign (np.ndarray): The weight of each axis: +1 for `T`, -1 for `T_INV`, and in general a
+            signed residue in (-W/2, W/2] with W = 9 at q = 3 and q otherwise, not 0 mod q.
         axis_phase (np.ndarray): b_g of each axis, a residue in [0, q).
         img_ptr, img_target, img_value (np.ndarray): img_g of each axis as CSR rows over the
             targets.
@@ -3249,8 +3329,8 @@ class MagicDetectorErrorModel(_FaultTable):
             a `PauliTable`.
         ValueError: If a count is negative, an array has the wrong length, a pointer array is not
             non-decreasing from 0 to the number of entries, an index is out of range or not
-            increasing within its row, a value is not a residue in [1, q) (b_g in [0, q)), a sign
-            is not +1 or -1, a parent is not -1 or an earlier axis or is the parent of two axes, a
+            increasing within its row, a value is not a residue in [1, q) (b_g in [0, q)), a weight
+            is not a signed residue or makes a Clifford gate, a parent is not -1 or an earlier axis or is the parent of two axes, a
             probability is NaN or outside [0, 1], a table fails `PauliTable.check`, a table
             mechanism does not have one row per coordinate of its table or a probability other than
             its total, or there are more sources or labels than mechanisms, detectors or
@@ -3307,8 +3387,12 @@ class MagicDetectorErrorModel(_FaultTable):
             raise ValueError("every probability must be in [0, 1], and one is "
                              f"{float(probability[np.isnan(probability) | (probability < 0) | (probability > 1)][0])}")
         n_axes, n_real = len(self.axis_sign), self.num_targets
-        if not np.isin(self.axis_sign, (1, -1)).all():
-            raise ValueError("axis_sign must hold +1 (T) or -1 (T_INV) for each axis")
+        modulus = _weight_modulus(d)
+        rotation = (self.axis_sign % 2 == 1) if d == 2 else (self.axis_sign % d != 0)
+        if n_axes and ((2 * self.axis_sign > modulus) | (2 * self.axis_sign <= -modulus) | ~rotation).any():
+            raise ValueError("axis_sign must hold the weight of each axis as a signed residue in (-W/2, W/2] with "
+                             f"W = {modulus} (+1 for T, -1 for T_INV), and not a weight that makes the rotation a "
+                             f"Clifford gate (0 mod {2 if d == 2 else d})")
         if len(self.axis_phase) != n_axes:
             raise ValueError(f"axis_phase has {len(self.axis_phase)} entries for {n_axes} axes")
         if n_axes and (self.axis_phase.min() < 0 or self.axis_phase.max() >= d):
@@ -3389,8 +3473,13 @@ class MagicDetectorErrorModel(_FaultTable):
 
     @property
     def num_axes(self) -> int:
-        """Number of axes, one per `T` or `T_INV` gate of the circuit."""
+        """Number of axes, one per `T` or `T_INV` gate of the circuit and per rotation of a decomposed gate."""
         return len(self.axis_sign)
+
+    @property
+    def axis_weight(self) -> np.ndarray:
+        """The weight w_g of each axis as a residue in [0, W), W = 9 at q = 3 and q otherwise."""
+        return self.axis_sign % _weight_modulus(self.dimension)
 
     @property
     def _axes(self) -> "MagicDetectorErrorModel":
@@ -3500,7 +3589,8 @@ class MagicDetectorErrorModel(_FaultTable):
         kap = (self.kappa_ptr.tolist(), self.kappa_column.tolist(), self.kappa_value.tolist())
         for g, (sign, phase, parent) in enumerate(zip(self.axis_sign.tolist(), self.axis_phase.tolist(),
                                                      self.axis_parent.tolist())):
-            head = [f"AXIS A{g} {_SIGN_NAMES[sign]} {phase}"] + ([f"parent=A{parent}"] if parent >= 0 else [])
+            head = [f"AXIS A{g} {_weight_name(sign, self.dimension)} {phase}"] + (
+                [f"parent=A{parent}"] if parent >= 0 else [])
             lines.append(" ".join(head + entries(*img, g) + ["|"] + entries(*kap, g, "K")))
         for k, table in enumerate(self.tables):
             rows = [f"{p!r}:{','.join(map(str, row))}"
@@ -3530,8 +3620,9 @@ class MagicDetectorErrorModel(_FaultTable):
             ValueError: As `str(self)` raises.
         """
         chained = bool((self.axis_parent >= 0).any())
+        weighted = bool((np.abs(self.axis_sign) != 1).any())
         header = [
-            _TEXT_HEADER_V2 if chained else _TEXT_HEADER,
+            _TEXT_HEADER_V3 if weighted else _TEXT_HEADER_V2 if chained else _TEXT_HEADER,
             "# AXIS A<g> T|T_INV b img | kappa : axis g with sign, phase b_g, img_g over D<j> and L<k>,",
             "#   and kappa_g over the gauge columns K<k> (MAGIC.md section 5.2).",
             "# ERROR(p) row_1 | row_2 | ... : with probability p, add sum_j a_j row_j to (F, T),",
@@ -3539,6 +3630,11 @@ class MagicDetectorErrorModel(_FaultTable):
             "# A row lists f over D<j> and L<k> and tau over A<g>; 0 is an empty row.",
             "# The law of a fault set is uniform on offset + coins (MAGIC.md section 6).",
         ]
+        if weighted:
+            header += [
+                "# AXIS A<g> T^<w> b ... : an axis of weight w (the rotation T^w), a residue mod 9 at q = 3 and mod",
+                "#   q otherwise; T is w = 1 and T_INV is w = -1 (MAGIC.md section 16).",
+            ]
         if chained:
             header += [
                 "# AXIS A<g> T|T_INV b parent=A<h> img | kappa : axis g follows axis h on its chain. Its kappa",
@@ -3693,8 +3789,15 @@ class MagicDetectorErrorModel(_FaultTable):
                 body, bar, kappa_text = line.partition("|")
                 fields_ = body.split()
                 g = len(axis_sign)
-                if not bar or len(fields_) < 4 or fields_[2] not in _SIGN_OF_NAME:
-                    raise ValueError(f"line {number}: expected AXIS A<g> T|T_INV <b> <img> | <kappa>, not {line!r}")
+                weight = _SIGN_OF_NAME.get(fields_[2]) if len(fields_) >= 3 else None
+                if weight is None and len(fields_) >= 3 and fields_[2].startswith("T^"):
+                    power = fields_[2][2:]
+                    digits = power[1:] if power[:1] == "-" else power
+                    if digits.isascii() and digits.isdigit():
+                        weight = _signed_weight(int(power), d)
+                if not bar or len(fields_) < 4 or weight is None:
+                    raise ValueError(f"line {number}: expected AXIS A<g> T|T_INV|T^<w> <b> <img> | <kappa>, not "
+                                     f"{line!r}")
                 if fields_[1] != f"A{g}":
                     raise ValueError(f"line {number}: expected the line of axis A{g}, the AXIS lines come in axis "
                                      f"order, not {fields_[1]!r}")
@@ -3710,7 +3813,7 @@ class MagicDetectorErrorModel(_FaultTable):
                         raise ValueError(f"line {number}: the parent of {fields_[1]} must be an earlier axis "
                                          f"A<h> with h < {g}, not {rest[0]!r}")
                     parent, rest = int(name[1:]), rest[1:]
-                axis_sign.append(_SIGN_OF_NAME[fields_[2]])
+                axis_sign.append(weight)
                 axis_phase.append(int(fields_[3]) % d)
                 axis_parent.append(parent)
                 add_row(img, parse(number, rest, ("D", "L")), {"D": 0, "L": nd})

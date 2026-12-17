@@ -51,7 +51,7 @@ class MergeReport(NamedTuple):
         commutes (bool): Whether the axes commute after the pass.
         blocked (tuple | None): The first pair of gates whose merge a fault site blocked, as
             (instruction of the earlier gate, instruction of the later gate, instruction of the
-            noise gate), or None.
+            noise gate, names of the two gates), or None.
         commutes_without_faults (bool | None): When the axes do not commute and a fault site
             blocked a merge, whether the pass would make them commute with no fault sites. None
             otherwise.
@@ -73,6 +73,7 @@ class Merged(NamedTuple):
     t_qudit: list
     t_sign: list
     t_instr: list
+    t_source: list
     t_parent: list
     noise: list
     report: MergeReport
@@ -282,7 +283,7 @@ def _t_parents(gid, qa) -> list:
 def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
     """The rounds of the pass on one op list. Returns the new op list, the axis lists and the report."""
     gid, qa, qb, mul_a, mul_inv, instruction = ops
-    t_qudit, t_sign, t_instr = (list(x) for x in t_lists)
+    t_qudit, t_sign, t_instr, t_source = (list(x) for x in t_lists)
     noise = list(noise)
     modulus = weight_modulus(d)
     folded, first_blocked = [], None
@@ -296,7 +297,8 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
         runs, blocked = _runs(rnd, block)
         if blocked is not None and first_blocked is None:
             first_blocked = (int(t_instr[blocked[0]]), int(t_instr[blocked[1]]),
-                             int(noise[blocked[2]][0]) if blocked[2] >= 0 else -1)
+                             int(noise[blocked[2]][0]) if blocked[2] >= 0 else -1,
+                             (t_source[blocked[0]], t_source[blocked[1]]))
         replace: dict = {}
         remove = set()
         for run in runs:
@@ -331,13 +333,14 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
         t_qudit = [t_qudit[g] for g in keep]
         t_sign = [t_sign[g] for g in keep]
         t_instr = [t_instr[g] for g in keep]
+        t_source = [t_source[g] for g in keep]
         cols = list(zip(*new)) if new else [()] * 6
         gid, qa, qb, mul_a, mul_inv, instruction = (np.array(c, dtype=np.int64) for c in cols)
     ops = (gid, qa, qb, mul_a, mul_inv, instruction)
-    return ops, (t_qudit, t_sign, t_instr), noise, tuple(folded), commutes, first_blocked
+    return ops, (t_qudit, t_sign, t_instr, t_source), noise, tuple(folded), commutes, first_blocked
 
 
-def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, noise, d: int,
+def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, noise, d: int,
           n_qudits: int) -> Merged:
     """
     Merges the runs of T gates about one axis whose net weight is Clifford, until the axes commute.
@@ -346,8 +349,8 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
         circuit (Circuit): The circuit, for its noise gates.
         gid, qa, qb, mul_a, mul_inv, instruction: The op list of `_Sweep.__init__`, T gates
             included.
-        t_qudit, t_sign, t_instr (list): Qudit, weight and instruction index of every T gate, in
-            circuit order.
+        t_qudit, t_sign, t_instr, t_source (list): Qudit, weight, instruction index and name of every
+            T gate, in circuit order.
         noise (list): (instruction index, number of ops before it, IR index) of every noise gate.
         d (int): The prime dimension.
         n_qudits (int): The number of qudits.
@@ -358,10 +361,11 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
     """
     ops = tuple(np.ascontiguousarray(a, dtype=np.int64) for a in (gid, qa, qb, mul_a, mul_inv, instruction))
     sites = _noise_sites(circuit, noise, d, n_qudits)
-    new_ops, t_lists, new_noise, folded, commutes, blocked = _merge_once(
-        ops, (t_qudit, t_sign, t_instr), noise, sites, d, n_qudits, block=True)
+    lists = (t_qudit, t_sign, t_instr, t_source)
+    new_ops, t_lists, new_noise, folded, commutes, blocked = _merge_once(ops, lists, noise, sites, d, n_qudits,
+                                                                         block=True)
     without = None
     if not commutes and blocked is not None:
-        without = _merge_once(ops, (t_qudit, t_sign, t_instr), noise, sites, d, n_qudits, block=False)[4]
+        without = _merge_once(ops, lists, noise, sites, d, n_qudits, block=False)[4]
     report = MergeReport(folded, commutes, blocked, without)
     return Merged(*new_ops, *t_lists, _t_parents(new_ops[0], new_ops[1]), new_noise, report)
