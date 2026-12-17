@@ -1,0 +1,466 @@
+"""
+Tests of the line forms for decoders (section 21 of `sdim/tableau/MAGIC.md`, `sdim._magic_lines`).
+
+The laws of the Clifford records are checked against the statevector at q = 3, 5, 7. The split of a
+record into lines is checked as an identity of exact laws: the product of the laws of the lines
+against the record's law, on dense arrays over the span of the record, at q = 2, 3, 5, 7. Text at
+q = 2 is checked against xtim's own text, stored under `tests/testdata/xtim/`, and against Stim's DEM
+for Clifford circuits. The closed forms are checked at q = 65537, 1000003 and 2147483629.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import sdim
+from sdim import magic
+from sdim import _magic_lines as ml
+from sdim.dem import line_probability
+
+from . import _magic_circuits as circuits
+from . import _magic_reference as ref
+from . import _statevector as sv
+from .test_magic_model import noisy, oracle_circuits
+
+SMALL = (3, 5, 7)
+LARGE = (65537, 1000003, 2147483629)
+TESTDATA = Path(__file__).parent / "testdata" / "xtim"
+
+
+# ------------------------------------------------------------------------------ exact laws on a span
+def _coords(vec: dict, basis: list, d: int) -> tuple:
+    """The coordinates of a vector of the span of `basis` (RREF, smallest-target pivots)."""
+    c = tuple(vec.get(min(row), 0) % d for row in basis)
+    back: dict = {}
+    for a, row in zip(c, basis):
+        ml._add(back, row, a, d)
+    assert back == {t: y % d for t, y in vec.items() if y % d}, "vector outside the span"
+    return c
+
+
+def line_law(vec: dict, pi: float, basis: list, d: int) -> np.ndarray:
+    """The law of one line on the span: with probability pi a uniform multiple of vec (pi may be negative)."""
+    k = len(basis)
+    law = np.zeros((d,) * k)
+    c = _coords(vec, basis, d)
+    law[(0,) * k] += 1 - pi
+    for a in range(d):
+        law[tuple(a * x % d for x in c)] += pi / d
+    return law
+
+
+def convolve(a: np.ndarray, b: np.ndarray, d: int) -> np.ndarray:
+    """The law of the sum of two independent variables on F_q^k, by the Fourier transform."""
+    return np.real(np.fft.ifftn(np.fft.fftn(a) * np.fft.fftn(b)))
+
+
+def product_law(lines, basis, d) -> np.ndarray:
+    k = len(basis)
+    law = np.zeros((d,) * k)
+    law[(0,) * k] = 1.0
+    for vec, pi in lines:
+        law = convolve(law, line_law(vec, pi, basis, d), d)
+    return law
+
+
+def coset_law(p: float, offset: dict, W: list, basis: list, d: int, spread: bool = False) -> np.ndarray:
+    """(1 - p) at 0 plus p uniform on offset + W, or on (F_q^* offset) + W with `spread`."""
+    k = len(basis)
+    law = np.zeros((d,) * k)
+    law[(0,) * k] = 1 - p
+    scales = range(1, d) if spread else (1,)
+    points = []
+    for s in scales:
+        for coeffs in itertools.product(range(d), repeat=len(W)):
+            vec: dict = {}
+            ml._add(vec, offset, s, d)
+            for a, w in zip(coeffs, W):
+                ml._add(vec, w, a, d)
+            points.append(_coords(vec, basis, d))
+    for c in points:
+        law[c] += p / len(points)
+    return law
+
+
+def record_lines(rec: ml.CliffordRecord, n_det: int, d: int, cutoff=None):
+    lines, dropped = ml._record_patterns(rec, n_det, d, cutoff)
+    if rec.has_offset:
+        pi = ml.offset_line_probability(rec.probability, d, rec.v)
+    else:
+        pi = ml.exact_line_probability(rec.probability, d, rec.v)
+    return [(v, pi) for v in lines], dropped
+
+
+def span_basis(rec: ml.CliffordRecord, d: int) -> list:
+    return ml._rref([rec.offset] + list(rec.basis), d)
+
+
+def random_record(rng, d: int, n: int, v: int, offset: bool, p: float) -> ml.CliffordRecord:
+    """A record with a random coin space of dimension v on n targets, and an offset outside it or not."""
+    while True:
+        rows = [{t: int(rng.integers(0, d)) for t in range(n)} for _ in range(v + 1)]
+        rows = [{t: y for t, y in r.items() if y} for r in rows]
+        basis = ml._rref(rows[:v], d)
+        if len(basis) != v:
+            continue
+        off = ml._reduce(rows[v], basis, d) if offset else {}
+        if offset and not off:
+            continue
+        return ml.CliffordRecord(0, 0, p, off, basis, ("X0",), "test")
+
+
+# ------------------------------------------------------------------------------ the split of one record
+@pytest.mark.parametrize("d", (2,) + SMALL)
+def test_split_without_offset_is_exact(d):
+    """
+    (21.2): the (q**v - 1) / (q - 1) lines of W at 1 - (1 - p)**(q**(1 - v)) have exactly the law
+    (1 - p) delta_0 + p U(W).
+    """
+    rng = np.random.default_rng(d)
+    for v in (1, 2, 3):
+        for p in (0.003, 0.2):
+            rec = random_record(rng, d, 5, v, False, p)
+            lines, dropped = record_lines(rec, 5, d)
+            assert dropped == 0 and len(lines) == (d ** v - 1) // (d - 1)
+            basis = span_basis(rec, d)
+            got = product_law(lines, basis, d)
+            want = coset_law(p, {}, rec.basis, basis, d)
+            assert np.max(np.abs(got - want)) < 1e-13, (v, p)
+
+
+@pytest.mark.parametrize("d", (2,) + SMALL)
+def test_split_with_offset_and_its_omitted_lines(d):
+    """
+    (21.4), (21.5): the q**v lines through c + w at the offset probability, with the lines of W at
+    the (negative) omitted probability, have exactly the law with the offset spread over its
+    non-zero multiples, which is the law itself at q = 2. Without the omitted lines the law is
+    right to first order: the error is below a constant times p**2.
+    """
+    rng = np.random.default_rng(10 + d)
+    for v in (1, 2):
+        for p in (0.003, 0.05):
+            rec = random_record(rng, d, 5, v, True, p)
+            lines, _ = record_lines(rec, 5, d)
+            assert len(lines) == d ** v
+            omitted = ml.omitted_line_probability(p, d, v)
+            assert omitted <= 0 and abs(omitted) < 2 * p * p
+            basis = span_basis(rec, d)
+            w_lines = [(ml._combine(rec.basis, c, d), omitted) for c in ml._projective_points(v, d)]
+            got = product_law(lines + w_lines, basis, d)
+            spread = coset_law(p, rec.offset, rec.basis, basis, d, spread=True)
+            assert np.max(np.abs(got - spread)) < 1e-13, (v, p)
+            if d == 2:
+                assert np.max(np.abs(got - coset_law(p, rec.offset, rec.basis, basis, d))) < 1e-13
+            first_order = product_law(lines, basis, d)
+            assert np.max(np.abs(first_order - spread)) < 4 * p * p
+
+
+def test_offset_probability_reduces_to_xtim_at_q2():
+    """At q = 2 half of the line probabilities are xtim's q and qW (erasure_q in xtim's dem_solve_channel.cpp)."""
+    for p in (1e-4, 0.003, 0.02, 0.2):
+        for v in (1, 2, 5):
+            l1, l2 = math.log1p(-p), math.log1p(-2 * p)
+            x = -math.expm1(l2 * 2.0 ** -v) / 2
+            qw = -math.expm1((2 * l1 - l2) * 2.0 ** -v) / 2
+            assert ml.offset_line_probability(p, 2, v) / 2 == pytest.approx(x, rel=1e-14)
+            assert ml.omitted_line_probability(p, 2, v) / 2 == pytest.approx(qw, rel=1e-12)
+            pure = -math.expm1(l1 * 2.0 ** (1 - v)) / 2
+            assert ml.exact_line_probability(p, 2, v) / 2 == pytest.approx(pure, rel=1e-14)
+
+
+@pytest.mark.parametrize("d", LARGE)
+def test_closed_forms_at_large_q(d):
+    """
+    The closed forms at large q: a line of an offset law moves along its line with probability
+    about p / q**v, the omitted lines are negative and of order p**2 / q**(v - 1), and a rank-1
+    record is its own line. Nothing is enumerated.
+    """
+    for p in (1e-3, 0.1):
+        assert ml.exact_line_probability(p, d, 1) == p
+        assert ml.exact_line_probability(p, d, 2) == pytest.approx(-math.expm1(math.log1p(-p) / d), rel=1e-12)
+        for v in (1, 2):
+            pi = ml.offset_line_probability(p, d, v)
+            s = p * d / (d - 1)
+            assert pi == pytest.approx(-math.expm1(math.log1p(-s) / d ** v), rel=1e-12)
+            assert pi * (d - 1) / d == pytest.approx(p / d ** v, rel=2 * p)
+            om = ml.omitted_line_probability(p, d, v)
+            assert om <= 0 and abs(om) <= p * p / d ** (v - 1)
+
+
+# ------------------------------------------------------------------------------ cutoff, dropped mass, budget
+@pytest.mark.parametrize("d", (2, 3, 5))
+def test_cutoff_keeps_the_light_lines_and_reports_the_rest(d):
+    """
+    A cutoff t keeps exactly the lines of the exact split that touch at most t detectors (an
+    observable-only line touches none), and the dropped mass is p (q - 1) / q**v per dropped line
+    without an offset and p / q**v with one, which at q = 2 is xtim's p / 2**v per pattern.
+    """
+    rng = np.random.default_rng(20 + d)
+    n_det = 4
+    for offset in (False, True):
+        for v in (2, 3):
+            rec = random_record(rng, d, 6, v, offset, 0.01)
+            full, _ = ml._record_patterns(rec, n_det, d, None)
+            for t in (0, 1, 2, 3):
+                kept, n_dropped = ml._record_patterns(rec, n_det, d, t)
+                want = [x for x in full if sum(1 for j in x if j < n_det) <= t]
+                assert sorted(map(ml._key, kept)) == sorted(map(ml._key, want))
+                assert n_dropped == len(full) - len(kept)
+                assert len(full) <= ml._pattern_candidates(rec, n_det, d, None)
+            form = ml._build(ml._Split(d, n_det, 2, [], [], [rec]), cutoff=1, erasure=False, max_lines=10 ** 6,
+                             approximate=False)
+            kept, n_dropped = ml._record_patterns(rec, n_det, d, 1)
+            each = 0.01 / d ** v if offset else 0.01 * (d - 1) / d ** v
+            assert form.dropped_mass == pytest.approx(n_dropped * each, rel=1e-12)
+            assert form.record_kept == [len(kept)]
+
+
+def rotating_circuit(d, rank2=True):
+    """One qudit in |+>, T, a noise gate, T_INV, read in X: the X part of the noise rotates the axis."""
+    c = sdim.Circuit(2, d)
+    c.add_gate("H", [0, 1])
+    c.add_gate("T", 0)
+    if rank2:
+        c.add_gate("N1", 0, prob=0.01)
+    else:
+        c.add_gate("N1", 0, prob=0.01, noise_channel="f")
+    c.add_gate("T_INV", 0)
+    c.add_gate("CNOT", 1, 0)
+    c.add_gate("T", 0)
+    c.add_gate("M_X", 1)
+    c.add_gate("T_INV", 0)
+    c.add_gate("M_X", 0)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    return c
+
+
+@pytest.mark.parametrize("d", LARGE)
+def test_budget_refuses_by_count_at_large_q(d):
+    """
+    At large q a rotating depolarizing gate has q**2 - 1 alternatives. The pattern and erasure
+    forms refuse before enumerating them, naming the count and the forms that do not grow with q,
+    and the first-order generator lines of the same model are built in no time.
+    """
+    circuit = rotating_circuit(d)
+    with pytest.raises(ValueError, match=f"read {d * d - 1} channel alternatives"):
+        ml.pattern_lines(circuit)
+    with pytest.raises(ValueError, match="to_generator_lines"):
+        ml.erasure_lines(circuit)
+    lines = magic.model(circuit).to_generator_lines(approximate=True)
+    assert len(lines.mechanisms) >= 1
+
+
+def test_budget_on_candidate_lines_names_the_count():
+    """A record of dimension v has (q**v - 1) / (q - 1) lines, and the refusal names the total."""
+    d = 7
+    rng = np.random.default_rng(5)
+    rec = random_record(rng, d, 8, 4, False, 0.01)
+    split = ml._Split(d, 8, 0, [], [], [rec])
+    with pytest.raises(ValueError, match=f"needs {(d ** 4 - 1) // (d - 1)} candidate lines"):
+        ml._build(split, cutoff=None, erasure=False, max_lines=100, approximate=False)
+    assert ml._build(split, cutoff=None, erasure=True, max_lines=100, approximate=False).num_clifford_faults == 1
+
+
+# ------------------------------------------------------------------------------ records of real circuits
+def _pauli_of(model, m, coefficients, d):
+    """The Pauli ((qudit, x, z), ...) of one alternative of a one-gate mechanism."""
+    qudits, coord_of_row = ml._gate_layout(model, m)
+    coords = [0] * (2 * len(qudits))
+    for c, k in zip(coefficients, coord_of_row):
+        coords[k] = (coords[k] + c) % d
+    return tuple((nu, coords[2 * i], coords[2 * i + 1]) for i, nu in enumerate(qudits))
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_record_laws_are_the_statevector_laws(d):
+    """
+    Each Clifford record of a circuit with noise at every place has the law of the statevector
+    when one of its alternatives is forced: the support of the oracle, shifted from the
+    noiseless values, is the coset offset + W, and the law is flat on it. The alternatives of a
+    record all have this law.
+    """
+    rng = np.random.default_rng(d)
+    checked = 0
+    for circ in oracle_circuits(d)[:4]:
+        circuit, _ = noisy(circ, everywhere=True)
+        model = magic.model(circuit, merge=False)
+        an = model.analysis
+        split = ml.split_records(model)
+        for rec in rng.permutation(split.records)[:5]:
+            want = set()
+            for coeffs in itertools.product(range(d), repeat=rec.v):
+                vec = dict(rec.offset)
+                for a, w in zip(coeffs, rec.basis):
+                    ml._add(vec, w, a, d)
+                want.add(tuple((vec.get(j, 0) + int(an.reference[j])) % d for j in range(an.num_targets)))
+            alts = {a.name: a for a in ml.alternatives(model, rec.mechanism)}
+            for name in rec.alternatives[:2]:
+                pauli = _pauli_of(model, rec.mechanism, alts[name].coefficients, d)
+                gate = int(model.source_gate[int(model.source_ptr[rec.mechanism])])
+                forced = [sv.Fault(int(model.noise_instruction[gate]), nu, x, z) for nu, x, z in pauli]
+                law = sv.detector_law(circuit, forced, with_noise=False, reference="zero")
+                support, flat = ref.law_support(law)
+                assert flat and support == want, (circ.name, rec.index, name)
+                checked += 1
+    assert checked >= 20
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_pattern_lines_of_circuits_are_exact_per_record(d):
+    """On the records of real circuits, the exact split (no offset) and the offset split hold as above."""
+    checked = {False: 0, True: 0}
+    for circ in oracle_circuits(d)[:3] + [circuits.magic_protocol(d)]:
+        circuit, _ = noisy(circ, everywhere=True)
+        model = magic.model(circuit, merge=False)
+        n_det = model.analysis.num_detectors
+        for rec in ml.split_records(model).records[:12]:
+            lines, _ = record_lines(rec, n_det, d)
+            basis = span_basis(rec, d)
+            if len(basis) > 3:
+                continue
+            got = product_law(lines, basis, d)
+            if rec.has_offset:
+                om = ml.omitted_line_probability(rec.probability, d, rec.v)
+                got = product_law(lines + [(ml._combine(rec.basis, c, d), om)
+                                           for c in ml._projective_points(rec.v, d)], basis, d)
+            want = coset_law(rec.probability, rec.offset, rec.basis, basis, d, spread=rec.has_offset)
+            assert np.max(np.abs(got - want)) < 1e-13
+            checked[rec.has_offset] += 1
+    assert checked[False] >= 3 and checked[True] >= 3
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_erasure_lines_are_the_records(d):
+    """
+    The erasure form writes each record's own law: its offset and the RREF basis of W, at the
+    record's probability. Read back, offset + span(gens) is the statevector's support (above), and
+    the Pauli lines are those of the pattern form.
+    """
+    circuit, _ = noisy(circuits.magic_protocol(d), everywhere=True)
+    er = ml.erasure_lines(circuit)
+    pl = ml.pattern_lines(circuit, clifford_cutoff=None)
+    assert er.num_clifford_faults == pl.num_clifford_faults > 0
+    n_det = er.dem.num_detectors
+    text = er.text()
+    for rec in er.records:
+        body = (" " + ml._targets_sdim(rec.offset, n_det) if rec.offset else "")
+        body += "".join(" | " + ml._targets_sdim(b, n_det) for b in rec.basis)
+        assert f"ERASURE({rec.probability!r}){body} # clifford:f{rec.index}" in text
+    pauli = [(ml._key(m.generators[0]), m.probability) for m, r in zip(pl.dem.mechanisms, pl.line_record) if r < 0]
+    assert pauli == [(ml._key(m.generators[0]), m.probability) for m in er.dem.mechanisms]
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_text_at_odd_q_reads_back_as_an_sdim_model(d, tmp_path):
+    """The text at q > 2 is sdim's DEM syntax: read_from_file gives the same lines, with the record tags as sources."""
+    circuit, _ = noisy(circuits.magic_protocol(d), everywhere=True)
+    form = ml.pattern_lines(circuit, clifford_cutoff=None)
+    path = tmp_path / "lines.qdem"
+    path.write_text(form.text())
+    back = sdim.dem.DetectorErrorModel.read_from_file(path)
+    assert len(back.mechanisms) == len(form.dem.mechanisms)
+    for a, b in zip(sorted(back.mechanisms, key=lambda m: (m.source, ml._key(m.generators[0]))),
+                    sorted(form.dem.mechanisms, key=lambda m: (m.source, ml._key(m.generators[0])))):
+        assert a.generators == b.generators and a.probability == b.probability
+
+
+# ------------------------------------------------------------------------------ independent split of a channel
+@pytest.mark.parametrize("d", (2, 3, 5))
+def test_solve_channel_recovers_independent_lines(d):
+    """
+    A channel that is a product of lines is split back into those lines exactly (section 21.6). A
+    uniform law on the non-zero points of a subgroup gets sdim.dem's line probability, and a channel
+    that is not a product gets None.
+    """
+    rng = np.random.default_rng(30 + d)
+    basis = [{0: 1}, {1: 1, 3: 1}]
+    for _ in range(4):
+        lines = [(ml._combine(basis, c, d), float(rng.uniform(0.001, 0.05))) for c in ml._projective_points(2, d)]
+        law = product_law(lines, basis, d)
+        shifts = {}
+        for c in itertools.product(range(d), repeat=2):
+            if any(c):
+                shifts[ml._key(ml._combine(basis, c, d))] = float(law[c])
+        got = ml.solve_channel(shifts, d)
+        assert got is not None
+        want = {ml._key(v): p for v, p in lines}
+        assert {ml._key(v): p for v, p in got} == pytest.approx(want, rel=1e-9)
+    uniform = {ml._key(ml._combine(basis, c, d)): 0.01 for c in itertools.product(range(d), repeat=2) if any(c)}
+    got = ml.solve_channel(uniform, d)
+    assert {p for _, p in got} == {line_probability(0.01 * d * d, d, 2)}
+    # Two disjoint shifts of 0.3 each: independent lines would also fire both together, so the
+    # line of their sum would need a negative probability.
+    disjoint = {ml._key({0: 1}): 0.3, ml._key({1: 1}): 0.3}
+    assert ml.solve_channel(disjoint, d) is None
+
+
+# ------------------------------------------------------------------------------ q = 2: Stim and xtim
+def _stim_errors(dem):
+    out = {}
+    for inst in dem.flattened():
+        if inst.type == "error":
+            key = tuple(sorted(str(t) for t in inst.targets_copy()))
+            p = inst.args_copy()[0]
+            out[key] = out.get(key, 0.0) * (1 - p) + p * (1 - out.get(key, 0.0))
+    return out
+
+
+@pytest.mark.parametrize("task", ["surface_code:rotated_memory_x", "repetition_code:memory", "color_code:memory_xyz"])
+def test_stim_text_of_clifford_circuits_is_stims_dem(task):
+    """
+    For Clifford circuits at q = 2 the text is Stim's DEM: the same error lines in the same order,
+    each with Stim's probability to 1e-11. The difference is Stim's rounding: Stim computes
+    0.5 - 0.5 (1 - 16 p / 15)**(1/8) in doubles, and sdim's line probabilities are correctly rounded.
+    """
+    stim = pytest.importorskip("stim")
+    from sdim.stim_io import from_stim
+
+    c = stim.Circuit.generated(task, distance=3, rounds=2, after_clifford_depolarization=0.001,
+                               before_measure_flip_probability=0.002, after_reset_flip_probability=0.003,
+                               before_round_data_depolarization=0.004)
+    text = ml.detector_error_model_text(from_stim(str(c)))
+    ours = stim.DetectorErrorModel(text)
+    ref_dem = c.detector_error_model()
+    a, b = _stim_errors(ours), _stim_errors(ref_dem)
+    assert set(a) == set(b)
+    assert max(abs(a[k] - b[k]) / b[k] for k in b) < 1e-11
+    assert ours.num_detectors == ref_dem.num_detectors and ours.num_observables == ref_dem.num_observables
+    order = [str(i.targets_copy()) for i in ref_dem.flattened() if i.type == "error"]
+    assert order == [str(i.targets_copy()) for i in ours.flattened() if i.type == "error"]
+    pm = pytest.importorskip("pymatching")
+    pm.Matching.from_detector_error_model(ours)
+
+
+def _xtim_cases():
+    path = TESTDATA / "dem_lines.json"
+    if not path.exists():
+        return []
+    return json.loads(path.read_text())["synthetic"]
+
+
+@pytest.mark.parametrize("case", _xtim_cases(), ids=lambda c: c["name"])
+def test_record_text_is_xtims_at_q2(case):
+    """
+    Given the law of a Clifford fault of an xtim circuit (offset and coin space, as xtim reports it
+    in its erasure text), the pattern and erasure text are xtim's, byte for byte, at every cutoff
+    xtim was run with (`tests/testdata/xtim/make_dem_lines.py`).
+    """
+    n_det = case["detectors"]
+    for rec_data in case["records"]:
+        assert rec_data
+    records = [ml.CliffordRecord(i, 0, r["p"], {t: 1 for t in r["offset"]}, [{t: 1 for t in g} for g in r["gens"]],
+                                 tuple(r["alt"].split("|")), r["loc"]) for i, r in enumerate(case["records"])]
+    for cutoff, want in case["texts"].items():
+        cut = None if cutoff in ("inf", "erasure") else int(cutoff)
+        split = ml._Split(2, n_det, case["observables"], [], [], records)
+        if cutoff == "erasure":
+            form = ml._build(split, cutoff=2, erasure=True, max_lines=10 ** 6, approximate=False)
+        else:
+            form = ml._build(split, cutoff=cut, erasure=False, max_lines=10 ** 6, approximate=False)
+        assert form.text() == want, cutoff

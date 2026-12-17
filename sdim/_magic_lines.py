@@ -866,12 +866,12 @@ def _write_text(form: LineForm) -> str:
         if form.erasure:
             parts = [rec.offset] + list(rec.basis)
             touched.update(rec.support)
+            write = _targets_stim if stim else _targets_sdim
+            body = (" " + write(parts[0], nd) if parts[0] else "") + "".join(" | " + write(g, nd) for g in parts[1:])
             if stim:
-                body = " | ".join(_targets_stim(p, nd) for p in parts)
-                out.append(f"erasure[clifford:f{rec.index}]({_g17(rec.probability)}) {body}")
+                out.append(f"erasure[clifford:f{rec.index}]({_g17(rec.probability)}){body}")
             else:
-                body = " | ".join(_targets_sdim(p, nd) for p in parts)
-                out.append(f"ERASURE({rec.probability!r}) {body} # clifford:f{rec.index}")
+                out.append(f"ERASURE({rec.probability!r}){body} # clifford:f{rec.index}")
             continue
         pi = form.record_probability[i]
         for vec in by_record.get(rec.index, []):
@@ -901,24 +901,18 @@ def _model_of(source):
         try:
             return magic.model(source, merge=False), source
         except magic.MagicCircuitError as err:
-            if err.code != "UNSUPPORTED_DIMENSION" or source.dimension != 2 or _has_magic(source):
+            if err.code != "UNSUPPORTED_DIMENSION" or source.dimension != 2:
                 raise
-        return _CliffordModel(DetectorErrorModel.from_circuit(source, merge=False)), source
+            refusal = err
+        # q = 2 without a model of sdim.magic: a Clifford circuit is the detector error model of sdim.dem,
+        # and any other circuit keeps the refusal of sdim.magic.
+        try:
+            return _CliffordModel(DetectorErrorModel.from_circuit(source, merge=False)), source
+        except ValueError:
+            raise refusal from None
     if isinstance(source, DetectorErrorModel):
         return _CliffordModel(source), None
     return source, None
-
-
-def _has_magic(circuit) -> bool:
-    from .gatedata import gate_name_to_id
-
-    ids = set()
-    for name in ("T", "T_INV"):
-        try:
-            ids.add(gate_name_to_id(name))
-        except (KeyError, ValueError):
-            pass
-    return any(op.gate_id in ids for op in circuit.operations)
 
 
 class _CliffordModel:
@@ -996,7 +990,8 @@ def pattern_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
     return form
 
 
-def erasure_lines(source, *, max_lines: int = DEFAULT_MAX_LINES, approximate_disjoint_errors: bool = False) -> LineForm:
+def erasure_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LINES,
+                  approximate_disjoint_errors: bool = False) -> LineForm:
     """
     The erasure decoder model: one exact line per Clifford record, xtim's `erasure=True` form.
 
@@ -1005,9 +1000,12 @@ def erasure_lines(source, *, max_lines: int = DEFAULT_MAX_LINES, approximate_dis
     Nothing is enumerated, so a record costs its v generators whatever q is. The Pauli lines are
     those of `pattern_lines`. The number of records is at most the number of alternatives of the
     rotating mechanisms, q**r - 1 for one of rank r, and `max_lines` bounds that count.
+    `clifford_cutoff` does not apply to erasure lines. It is checked and written in the summary
+    line, as xtim does.
     """
+    cutoff = _check_cutoff(clifford_cutoff)
     split, model, circuit = _split_of(source, max_lines)
-    form = _build(split, cutoff=None, erasure=True, max_lines=max_lines, approximate=approximate_disjoint_errors)
+    form = _build(split, cutoff=cutoff, erasure=True, max_lines=max_lines, approximate=approximate_disjoint_errors)
     _attach_absorbed(form, model, circuit)
     return form
 
@@ -1045,7 +1043,7 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
     if not isinstance(erasure, bool):
         raise ValueError(f"erasure must be a bool, not {erasure!r}")
     if erasure:
-        return erasure_lines(source, max_lines=max_lines,
+        return erasure_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
                              approximate_disjoint_errors=approximate_disjoint_errors).text()
     return pattern_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
                          approximate_disjoint_errors=approximate_disjoint_errors).text()
