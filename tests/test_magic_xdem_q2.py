@@ -362,12 +362,6 @@ def test_plain_dem_to_sdim_lines():
 
 
 # ------------------------------------------------------------------------------ writing
-def _writer_available() -> bool:
-    from sdim import magic
-
-    return hasattr(magic, "operator_model")
-
-
 WRITTEN = ["tdag_cycle", "ex422_obs", "ch_cultivation", "ccz_toy", "ccz_toy_obs", "toy2obs"]
 
 
@@ -382,8 +376,6 @@ def test_written_file_has_the_law_of_xtims_file(name):
     from sdim import magic
     from sdim.stim_io import from_stim
 
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     circuit = from_stim((TESTDATA / "xdem" / f"{name}.stim").read_text())
     text = magic.detector_error_model_text(circuit, format="xdem")
     ours = mx.read_xdem(text)
@@ -409,8 +401,6 @@ def test_writer_options_and_refusals():
         magic.detector_error_model_text(odd, format="qdem")
     with pytest.raises(ValueError, match='format="xdem" options'):
         magic.detector_error_model_text(odd, provenance=True)
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     # Noise between t_c and the last T gate, which rotates: not canonical, and the file is extended.
     bad = from_stim("RX 0 1\nMX 0\nDETECTOR rec[-1]\nT 1\nX_ERROR(0.1) 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
     with pytest.raises(ValueError, match="canonical"):
@@ -448,8 +438,6 @@ def test_provenance_is_xtims(name):
     """
     from sdim import magic
 
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     case = PROVENANCE[name]
     ours = mx.read_provenance(magic.detector_error_model_text(case["circuit"], format="xdem", provenance=True))
     theirs = mx.read_provenance(case["text"])
@@ -473,8 +461,6 @@ def test_none_list_is_the_absorbed_header(name):
     """
     from sdim import magic
 
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     text = magic.detector_error_model_text(PROVENANCE[name]["circuit"], format="xdem", provenance=True)
     model = mx.read_xdem(text)
     if not model.extended:   # a plain file, as xtim writes it: no header and no provenance
@@ -495,8 +481,6 @@ def test_live_xtim_reads_sdims_files():
     from . import _xtim
 
     _xtim.require_xtim()
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     for name in WRITTEN:
         text = magic.detector_error_model_text(from_stim((TESTDATA / "xdem" / f"{name}.stim").read_text()),
                                                format="xdem")

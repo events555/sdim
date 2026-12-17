@@ -1762,7 +1762,7 @@ The pattern form and the erasure form both read every alternative of a rotating 
 | Section 21.9 against xtim, verdicts and reasons | `test_canonical_report_is_xtims`, `test_canonical_report_of_an_sdim_circuit_counts_its_operations` | 2, 3 |
 | Section 21.10 by hand, by the statevector, and in closed form | `test_absorbed_faults_by_hand`, `test_absorbed_alternatives_change_no_law`, `test_absorbed_faults_closed_form_at_large_q` | 3, 5, 7 and the three large primes |
 
-All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arrays over the span of the record, not by sampling. The tests from circuits at $q = 2$ (`test_circuit_text_is_xtims_at_q2`, 26 cases) need the $q = 2$ model of section 19, which came from the branch `parity-qubit-t`. The xdem writer of section 23.2 also needs the operator model of section 5.4 (`magic.operator_model`, from the branch `parity-corrections`), and its tests skip while that model is missing. The tests against a live xtim run when `SDIM_XTIM_PYTHON` names xtim's Python, and they compare with the stored files otherwise.
+All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arrays over the span of the record, not by sampling. The tests from circuits at $q = 2$ (`test_circuit_text_is_xtims_at_q2`, 26 cases) need the $q = 2$ model of section 19, which came from the branch `parity-qubit-t`. The xdem writer of section 23.2 also needs the operator model of section 5.4 (`magic.operator_model`, from the branch `parity-corrections`). The tests against a live xtim run when `SDIM_XTIM_PYTHON` names xtim's Python, and they compare with the stored files otherwise.
 
 ### 23. xtim's xdem files at q = 2
 
@@ -1795,7 +1795,7 @@ with $\tau_{<j}$ the sum over the lines before $i_j$ (`docs/xdem.md`, section 3)
 
 #### 23.2 From sdim's model to a file
 
-The writer is `detector_error_model_text(circuit, format="xdem")`, or `xdem_from_circuit(circuit)` for the model and its provenance. It reads the operator model of section 5.4 (`magic.operator_model`), so it runs on a branch that has that model, and its tests skip without it. Let a circuit at $q = 2$ be accepted by section 19, with axes $g = 1, \dots, N$ in circuit order and weights $w_g \in \mathbb{Z}_8$. The writer builds the file as follows.
+The writer is `detector_error_model_text(circuit, format="xdem")`, or `xdem_from_circuit(circuit)` for the model and its provenance. It reads the operator model of section 5.4 (`magic.operator_model`). Let a circuit at $q = 2$ be accepted by section 19, with axes $g = 1, \dots, N$ in circuit order and weights $w_g \in \mathbb{Z}_8$. The writer builds the file as follows.
 
 1. Readout qubits: the detectors, then the observables.
 2. Axes: one per gate $g$, $Q_{g-1}$, in circuit order. Its `img` is $\mathrm{img}_g$. Its `gauge` and `hidden` entries are the rows $\kappa'_g$ and $\varsigma_g$ of the operator model of section 5.4 at $q = 2$: the $t$-th pivot axis owns gauge qubit $g_t$, a non-pivot axis lists the pivots its row depends on, and the hidden qubits are a basis of the relations among the axes whose products are stabilizers but not $\pm 1$. Its sign is $\hat b_g = b'_g$, 0 on the pivots and the sign of the stabilizer $Q_g\prod_\pi Q_\pi^{\kappa'_{g\pi}}$ on the others, the sign function (19.8).
