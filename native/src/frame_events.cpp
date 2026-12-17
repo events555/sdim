@@ -370,9 +370,11 @@ SDIM_FE_INLINE uint64_t bits_at(const uint8_t* bits, int64_t c) {
 }
 
 #if SDIM_FE_X86
-// One byte per bit (bit c of the byte row to out[c]), with 64-byte stores aligned to out.
+// One byte per bit (bit c of the byte row to out[c]), with 64-byte stores aligned to out
+// (streaming stores when nt: for outputs on pages already faulted in, which a streaming store
+// writes without reading them first).
 SDIM_FE_TARGET("avx512f,avx512bw")
-void spread_u8_avx512(const uint8_t* bits, uint8_t* out, int64_t n) {
+void spread_u8_avx512(const uint8_t* bits, uint8_t* out, int64_t n, bool nt) {
     const __m512i one = _mm512_set1_epi8(1);
     int64_t head = static_cast<int64_t>((0 - reinterpret_cast<uintptr_t>(out)) & 63);
     if (head > n) head = n;
@@ -381,8 +383,14 @@ void spread_u8_avx512(const uint8_t* bits, uint8_t* out, int64_t n) {
         _mm512_mask_storeu_epi8(out, keep, _mm512_maskz_mov_epi8(bits_at(bits, 0) & keep, one));
     }
     int64_t c = head;
-    for (; c + 64 <= n; c += 64) {
-        _mm512_store_si512(reinterpret_cast<void*>(out + c), _mm512_maskz_mov_epi8(bits_at(bits, c), one));
+    if (nt) {
+        for (; c + 64 <= n; c += 64) {
+            _mm512_stream_si512(reinterpret_cast<__m512i*>(out + c), _mm512_maskz_mov_epi8(bits_at(bits, c), one));
+        }
+    } else {
+        for (; c + 64 <= n; c += 64) {
+            _mm512_store_si512(reinterpret_cast<void*>(out + c), _mm512_maskz_mov_epi8(bits_at(bits, c), one));
+        }
     }
     if (c < n) {
         const __mmask64 keep = (~uint64_t{0}) >> (64 - (n - c));
@@ -390,13 +398,51 @@ void spread_u8_avx512(const uint8_t* bits, uint8_t* out, int64_t n) {
     }
 }
 
+// n bytes from src to dst, with streaming stores aligned to dst for the whole 64-byte lines.
+SDIM_FE_TARGET("avx512f")
+void copy_nt_avx512(uint8_t* dst, const uint8_t* src, int64_t n) {
+    int64_t head = static_cast<int64_t>((0 - reinterpret_cast<uintptr_t>(dst)) & 63);
+    if (head > n) head = n;
+    std::memcpy(dst, src, static_cast<size_t>(head));
+    int64_t c = head;
+    for (; c + 64 <= n; c += 64) {
+        _mm512_stream_si512(reinterpret_cast<__m512i*>(dst + c), _mm512_loadu_si512(src + c));
+    }
+    std::memcpy(dst + c, src + c, static_cast<size_t>(n - c));
+}
+
 SDIM_FE_TARGET("avx2")
-void spread_u8_avx2(const uint8_t* bits, uint8_t* out, int64_t n) {
+void copy_nt_avx2(uint8_t* dst, const uint8_t* src, int64_t n) {
+    int64_t head = static_cast<int64_t>((0 - reinterpret_cast<uintptr_t>(dst)) & 31);
+    if (head > n) head = n;
+    std::memcpy(dst, src, static_cast<size_t>(head));
+    int64_t c = head;
+    for (; c + 32 <= n; c += 32) {
+        _mm256_stream_si256(reinterpret_cast<__m256i*>(dst + c),
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + c)));
+    }
+    std::memcpy(dst + c, src + c, static_cast<size_t>(n - c));
+}
+
+SDIM_FE_TARGET("avx2")
+void spread_u8_avx2(const uint8_t* bits, uint8_t* out, int64_t n, bool nt) {
     const __m256i pick = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3,
                                           3, 3, 3, 3, 3, 3, 3);
     const __m256i mask = _mm256_set1_epi64x(static_cast<int64_t>(0x8040201008040201ull));
     const __m256i one = _mm256_set1_epi8(1);
     int64_t c = 0;
+    if (nt) {
+        // Bytes one at a time up to a 32-byte boundary of out, then streaming stores.
+        for (; c < n && (reinterpret_cast<uintptr_t>(out + c) & 31); ++c) {
+            out[c] = static_cast<uint8_t>((bits[c >> 3] >> (c & 7)) & 1);
+        }
+        for (; c + 32 <= n; c += 32) {
+            const uint32_t word = static_cast<uint32_t>(bits_at(bits, c));
+            __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(word)), pick);
+            v = _mm256_cmpeq_epi8(_mm256_and_si256(v, mask), mask);
+            _mm256_stream_si256(reinterpret_cast<__m256i*>(out + c), _mm256_and_si256(v, one));
+        }
+    }
     for (; c + 32 <= n; c += 32) {
         uint32_t word;
         std::memcpy(&word, bits + (c >> 3), 4);
@@ -813,7 +859,7 @@ public:
     // 0 .. last - first - 1 of det_out and obs_out.
     void run(int64_t first, int64_t last, int64_t shots, nb::ndarray<uint64_t, nb::ndim<1>, nb::c_contig> rng_arr,
              nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig> next_arr, U64M polys_last, nb::ndarray<> det_out,
-             nb::ndarray<> obs_out, bool packed) {
+             nb::ndarray<> obs_out, bool packed, bool warm) {
         if (rng_arr.shape(0) != 4 || static_cast<int64_t>(next_arr.shape(0)) != num_gates_ ||
             polys_last.shape(1) != 4 || static_cast<int64_t>(polys_last.shape(0)) != num_runs_ || first < 0 ||
             last < first || last > shots || first % block_) {
@@ -837,17 +883,25 @@ public:
         const int64_t full_blocks = (last - first) / block_;
         if (!tables_made_ && num_runs_ && full_blocks * num_runs_ >= kTableJumps) make_tables(full_blocks);
         const bool tables = tables_made_;
+        // Streaming stores for a large detector output on pages already faulted in (`warm`): on
+        // fresh pages the kernel's zeroing has just brought the lines into the cache, and
+        // streaming stores there cost more than plain ones.
+        const int64_t det_bytes = (last - first) * (packed ? nbd_ : n_det_ * det.itemsize);
+        const bool nt = warm && det_bytes >= kStreamBytes && (isa_ == Isa::avx512 || isa_ == Isa::avx2);
         const uint64_t* pl = polys_last.data();
         std::unique_ptr<Scratch> sc = take();
         {
             nb::gil_scoped_release release;
             if (dense_) {
-                run_blocks_t<kScan>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
+                run_blocks_t<kScan>(first, last, shots, state, next, pl, det, obs, packed, tables, nt, *sc);
             } else if (ring_) {
-                run_blocks_t<kRing>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
+                run_blocks_t<kRing>(first, last, shots, state, next, pl, det, obs, packed, tables, nt, *sc);
             } else {
-                run_blocks_t<kLists>(first, last, shots, state, next, pl, det, obs, packed, tables, *sc);
+                run_blocks_t<kLists>(first, last, shots, state, next, pl, det, obs, packed, tables, nt, *sc);
             }
+#if SDIM_FE_X86
+            if (nt) _mm_sfence();
+#endif
         }
         give(std::move(sc));
     }
@@ -1255,7 +1309,7 @@ private:
         return s + 1 + static_cast<int64_t>(gap);
     }
 
-    void emit_part(const uint8_t* bits, const Out& o, int64_t r, bool packed, int64_t at) const {
+    void emit_part(const uint8_t* bits, const Out& o, int64_t r, bool packed, int64_t at, bool nt = false) const {
         const int64_t n = o.cols;
         if (n == 0) return;
         char* dst = o.data + r * o.s0 + at;
@@ -1273,11 +1327,11 @@ private:
                 if (o.s1 == 1) {
 #if SDIM_FE_X86
                     if (isa_ == Isa::avx512 && has_avx512bw()) {
-                        spread_u8_avx512(bits, reinterpret_cast<uint8_t*>(dst), n);
+                        spread_u8_avx512(bits, reinterpret_cast<uint8_t*>(dst), n, nt);
                         return;
                     }
                     if (isa_ == Isa::avx2 || isa_ == Isa::avx512) {
-                        spread_u8_avx2(bits, reinterpret_cast<uint8_t*>(dst), n);
+                        spread_u8_avx2(bits, reinterpret_cast<uint8_t*>(dst), n, nt);
                         return;
                     }
 #endif
@@ -1296,7 +1350,7 @@ private:
     // outputs, and zeroes them.  Contiguous outputs take the block at once where its rows are
     // contiguous bits (bit-packed rows, or one value per detector when they fill whole bytes).
     void emit(uint8_t* det_rows, uint8_t* obs_rows, int64_t width, int64_t r0, const Out& det, const Out& obs,
-              bool packed) const {
+              bool packed, bool nt) const {
         if (templ_any_) {
             for (int64_t r = 0; r < width; ++r) {
                 for (int64_t b = 0; b < nbd_; ++b) det_rows[r * nbd_ + b] ^= templ_det_[b];
@@ -1307,13 +1361,23 @@ private:
             const bool flat = det.s1 == (packed ? 1 : det.itemsize) &&
                               det.s0 == (packed ? nbd_ : n_det_ * det.itemsize) && (packed || det.itemsize == 1);
             if (flat && packed) {
-                std::memcpy(det.data + r0 * det.s0, det_rows, static_cast<size_t>(width * nbd_));
+                uint8_t* dst = reinterpret_cast<uint8_t*>(det.data + r0 * det.s0);
+#if SDIM_FE_X86
+                if (nt && isa_ == Isa::avx512) {
+                    copy_nt_avx512(dst, det_rows, width * nbd_);
+                } else if (nt && isa_ == Isa::avx2) {
+                    copy_nt_avx2(dst, det_rows, width * nbd_);
+                } else
+#endif
+                {
+                    std::memcpy(dst, det_rows, static_cast<size_t>(width * nbd_));
+                }
             } else if (flat && n_det_ == 8 * nbd_) {
                 Out all = det;
                 all.cols = width * n_det_;
-                emit_part(det_rows, all, 0, false, r0 * det.s0);
+                emit_part(det_rows, all, 0, false, r0 * det.s0, nt);
             } else {
-                for (int64_t r = 0; r < width; ++r) emit_part(det_rows + r * nbd_, det, r0 + r, packed, 0);
+                for (int64_t r = 0; r < width; ++r) emit_part(det_rows + r * nbd_, det, r0 + r, packed, 0, nt);
             }
             std::memset(det_rows, 0, static_cast<size_t>(width * nbd_));
         }
@@ -1338,7 +1402,7 @@ private:
 
     template <int Sched>
     void run_blocks_t(int64_t first, int64_t last, int64_t shots, uint64_t* state, int64_t* next,
-                      const uint64_t* pl, const Out& det, const Out& obs, bool packed, bool tables,
+                      const uint64_t* pl, const Out& det, const Out& obs, bool packed, bool tables, bool nt,
                       Scratch& sc) const {
         StreamBuf& sbuf = *sc.stream;
         sbuf.gen = Rng{state[0], state[1], state[2], state[3]};
@@ -1522,7 +1586,7 @@ private:
                 }
             }
             jump_to(num_gates_);
-            emit(det_rows, obs_rows, width, b0 - first, det, obs, packed);
+            emit(det_rows, obs_rows, width, b0 - first, det, obs, packed, nt);
         }
         for (int64_t k = 0; k < num_gates_; ++k) {
             if (recs_[k].mode == kGeometric) next[k] = due[k];
@@ -1540,6 +1604,7 @@ private:
     static constexpr int64_t kTableJumps = 1024;  // jumps of a call before the matrices are considered
     static constexpr int64_t kTableCost = 1024;   // jumps of one poly that pay for its matrix
     static constexpr int64_t kMaxTables = 16;
+    static constexpr int64_t kStreamBytes = int64_t{1} << 22;  // outputs from here on stream (warm pages)
     bool dense_ = false;
     bool ring_ = true;
     bool tables_made_ = false;
@@ -1796,8 +1861,11 @@ void bind_frame_events(nb::module_& m) {
             "the same draws")
         .def("run", &EventRunner::run, "first"_a, "last"_a, "shots"_a, "rng"_a.noconvert(), "next_hit"_a.noconvert(),
              "polys_last"_a.noconvert(), "det_out"_a.noconvert(), "obs_out"_a.noconvert(), "packed"_a,
+             "warm"_a = false,
              "Draws the shots first .. last - 1 into rows 0 .. last - first - 1 of det_out and obs_out, "
-             "advancing rng and next_hit in place, as sdim.frame_events._event_run does.");
+             "advancing rng and next_hit in place, as sdim.frame_events._event_run does.  `warm` says "
+             "the outputs' pages are faulted in already (large ones are then written with streaming "
+             "stores; the values are the same).");
     bind_frame_events_q(m);
     bind_frame_packed(m);
 }
