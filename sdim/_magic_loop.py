@@ -389,6 +389,11 @@ class MagicLoop:
         return self.operator_model.late_axes
 
     @property
+    def invisible_residues(self) -> int:
+        """xtim's `invisible_residues`, see `MagicOperatorModel.invisible_residues`."""
+        return self.operator_model.invisible_residues
+
+    @property
     def r2b_available(self) -> tuple:
         return self.operator_model.r2b_available
 
