@@ -1,0 +1,270 @@
+"""
+Tests of sdim.stim_io: Stim circuit text in and out of sdim at q = 2.
+
+1. Every entry of the Clifford tables acts as Stim's gate, as a unitary up to a global phase.
+2. On random noisy Clifford circuits with every kind of measurement, reset and noise the reader takes,
+   the exact law of the detectors and observables of sdim's DEM equals the law of Stim's DEM. Both
+   laws are computed exactly by convolution over all outcomes, so a single wrong sign, record or
+   channel shows.
+3. `to_stim` writes back text whose law, in Stim, is the same.
+4. Refusals, coordinates, OUTPUT_QUBITS, DECISION and REPEAT.
+"""
+import random
+
+import numpy as np
+import pytest
+
+from sdim import Circuit
+from sdim.dem import DetectorErrorModel
+from sdim.stim_io import ONE_QUBIT, TWO_QUBIT, StimInfo, from_stim, to_stim
+
+stim = pytest.importorskip("stim")
+
+_H = np.array([[1, 1], [1, -1]]) / np.sqrt(2)
+_GATES1 = {"H": _H, "P": np.diag([1, 1j]), "P_INV": np.diag([1, -1j]), "X": np.array([[0, 1], [1, 0]]),
+           "Z": np.diag([1, -1])}
+
+
+def _on(u, qubit, n):
+    """The matrix of a one-qubit gate on `qubit` of n, little endian (qubit 0 is the lowest bit)."""
+    out = np.eye(1)
+    for k in reversed(range(n)):
+        out = np.kron(out, u if k == qubit else np.eye(2))
+    return out
+
+
+def _two(name, a, b, n):
+    dim = 2 ** n
+    m = np.zeros((dim, dim), dtype=complex)
+    for s in range(dim):
+        x, y = (s >> a) & 1, (s >> b) & 1
+        if name == "CNOT":
+            m[s ^ (x << b), s] = 1
+        elif name == "CZ":
+            m[s, s] = -1 if x and y else 1
+        else:
+            t = s & ~((1 << a) | (1 << b)) | (y << a) | (x << b)
+            m[t, s] = 1
+    return m
+
+
+def _word_unitary(word, n):
+    u = np.eye(2 ** n, dtype=complex)
+    for g, qs in word:
+        qs = (qs,) if isinstance(qs, int) else qs
+        step = _on(_GATES1[g], qs[0], n) if len(qs) == 1 else _two(g, qs[0], qs[1], n)
+        u = step @ u
+    return u
+
+
+def _equal_up_to_phase(a, b):
+    k = np.unravel_index(np.argmax(np.abs(b)), b.shape)
+    phase = a[k] / b[k]
+    return abs(abs(phase) - 1) < 1e-6 and np.allclose(a, phase * b, atol=1e-6)
+
+
+@pytest.mark.parametrize("name", sorted(ONE_QUBIT))
+def test_one_qubit_table_is_stims_gate(name):
+    target = stim.Tableau.from_named_gate(name).to_unitary_matrix(endian="little")
+    assert _equal_up_to_phase(_word_unitary(ONE_QUBIT[name], 1), target)
+
+
+@pytest.mark.parametrize("name", sorted(TWO_QUBIT))
+def test_two_qubit_table_is_stims_gate(name):
+    target = stim.Tableau.from_named_gate(name).to_unitary_matrix(endian="little")
+    assert _equal_up_to_phase(_word_unitary(TWO_QUBIT[name], 2), target)
+
+
+def _law_from_stim(text: str) -> np.ndarray:
+    dem = stim.Circuit(text).detector_error_model()
+    nd, no = dem.num_detectors, dem.num_observables
+    law = np.zeros(1 << (nd + no))
+    law[0] = 1.0
+    for instr in dem.flattened():
+        if instr.type != "error":
+            continue
+        p = instr.args_copy()[0]
+        mask = 0
+        for t in instr.targets_copy():
+            if t.is_relative_detector_id():
+                mask ^= 1 << t.val
+            elif t.is_logical_observable_id():
+                mask ^= 1 << (nd + t.val)
+        law = (1 - p) * law + p * law[np.arange(law.size) ^ mask]
+    return law
+
+
+def _law_from_sdim(circuit: Circuit) -> np.ndarray:
+    lines = DetectorErrorModel.from_circuit(circuit).to_lines()
+    nd, no = lines.num_detectors, lines.num_observables
+    law = np.zeros(1 << (nd + no))
+    law[0] = 1.0
+    for m in lines.mechanisms:
+        flip = m.probability / 2          # a line adds a uniform multiple of its vector, 0 included
+        for g in m.generators:
+            mask = 0
+            for j, c in g.items():
+                if c % 2:
+                    mask ^= 1 << j
+            law = (1 - flip) * law + flip * law[np.arange(law.size) ^ mask]
+    return law
+
+
+_SINGLE = sorted(set(ONE_QUBIT) - {"I"})
+_DOUBLE = sorted(set(TWO_QUBIT) - {"II"})
+
+
+def _random_text(rng: random.Random, n: int) -> str:
+    """
+    A random noisy Clifford circuit whose detectors are deterministic: a random Clifford U, checks of
+    random stabilizers of U|0> by every kind of measurement, noise between them, then U^-1 and a
+    measurement of every qubit, each a detector or an observable.
+    """
+    unitary = stim.Circuit()
+    for _ in range(4 * n):
+        if rng.random() < 0.5:
+            unitary.append(rng.choice(_SINGLE), [rng.randrange(n)])
+        else:
+            a, b = rng.sample(range(n), 2)
+            unitary.append(rng.choice(_DOUBLE), [a, b])
+    tableau = unitary.to_tableau()
+    lines = [f"R {' '.join(map(str, range(n)))}", str(unitary)]
+    noise = ["X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1"]
+    for _ in range(3):
+        k = rng.randrange(n)
+        stab = tableau.z_output(k)          # a stabilizer of U|0>
+        support = [q for q in range(n) if stab[q]]
+        letters = {q: "_XYZ"[stab[q]] for q in support}
+        inverted = stab.sign == -1
+        kind = rng.choice(["MPP", "single", "pair"])
+        p = rng.choice([0.0, 0.03])
+        arg = f"({p})" if p else ""
+        if kind == "single" and len(support) == 1:
+            q = support[0]
+            name = {"X": "MX", "Y": "MY", "Z": "M"}[letters[q]]
+            lines.append(f"{name}{arg} {'!' if inverted else ''}{q}")
+        else:
+            product = "*".join(f"{letters[q]}{q}" for q in support)
+            lines.append(f"MPP{arg} {'!' if inverted else ''}{product}")
+        lines.append("DETECTOR rec[-1]")
+        q = rng.randrange(n)
+        lines.append(f"{rng.choice(noise)}({rng.choice([0.01, 0.05])}) {q}")
+        if n >= 2:
+            a, b = rng.sample(range(n), 2)
+            if rng.random() < 0.5:
+                lines.append(f"DEPOLARIZE2(0.02) {a} {b}")
+            else:
+                lines.append(f"E(0.02) X{a} Z{b}")
+    lines.append(str(unitary.inverse()))
+    order = list(range(n))
+    rng.shuffle(order)
+    for i, q in enumerate(order):
+        kind = rng.choice(["M", "MR", "M(0.02)"])
+        lines.append(f"{kind} {q}")
+        if i == 0:
+            lines.append("OBSERVABLE_INCLUDE(0) rec[-1]")
+        else:
+            lines.append("DETECTOR rec[-1]")
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_random_noisy_circuits_have_stims_law(seed):
+    rng = random.Random(seed)
+    text = _random_text(rng, rng.choice([2, 3, 4]))
+    circuit = from_stim(text)
+    np.testing.assert_allclose(_law_from_sdim(circuit), _law_from_stim(text), rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_written_text_has_the_same_law(seed):
+    rng = random.Random(100 + seed)
+    text = _random_text(rng, rng.choice([2, 3]))
+    written = to_stim(from_stim(text))
+    np.testing.assert_allclose(_law_from_stim(written), _law_from_stim(text), rtol=0, atol=1e-12)
+
+
+def test_correlated_error_chains_and_pauli_channels():
+    text = """
+    R 0 1 2
+    H 0
+    CX 0 1 0 2
+    PAULI_CHANNEL_1(0.01, 0.02, 0.03) 0
+    E(0.02) X0 Y1
+    ELSE_CORRELATED_ERROR(0.03) Z0
+    ELSE_CORRELATED_ERROR(0.01) X1 X0
+    E(0.04) X0 X1 Z2
+    CX 0 2 0 1
+    H 0
+    M 0 1 2
+    DETECTOR rec[-3]
+    DETECTOR rec[-2]
+    DETECTOR rec[-1]
+    """
+    circuit = from_stim(text)
+    # Tables have no exact line split, and Stim's DEM refuses ELSE chains, so compare samples: sdim's
+    # DEM sampler (exact) against Stim's detector sampler, cell by cell over the 8 outcomes.
+    shots = 400_000
+    det, _ = DetectorErrorModel.from_circuit(circuit).sample(shots, seed=3)
+    ours = np.bincount(det[:, 0] + 2 * det[:, 1] + 4 * det[:, 2], minlength=8) / shots
+    theirs_det = stim.Circuit(text).compile_detector_sampler(seed=5).sample(shots).astype(np.int64)
+    theirs = np.bincount(theirs_det[:, 0] + 2 * theirs_det[:, 1] + 4 * theirs_det[:, 2], minlength=8) / shots
+    # Two-sample z bound of 5 on each of 8 cells: a false alarm with probability below 1e-5.
+    pooled = (ours + theirs) / 2
+    sigma = np.sqrt(pooled * (1 - pooled) * 2 / shots) + 1e-12
+    assert np.all(np.abs(ours - theirs) < 5 * sigma + 1e-9)
+
+
+def test_coordinates_output_qubits_decisions_and_repeat():
+    text = """
+    QUBIT_COORDS(1, 2) 0
+    SHIFT_COORDS(0, 0, 1)
+    R 0 1
+    REPEAT 3 {
+        M 0
+        DETECTOR(1, 0, 0) rec[-1]
+        SHIFT_COORDS(0, 0, 1)
+    }
+    DECISION(0) rec[-2]
+    OUTPUT_QUBITS out 1 4
+    """
+    circuit, info = from_stim(text, return_info=True)
+    assert isinstance(info, StimInfo)
+    assert info.qubit_coords == {0: (1.0, 2.0)}
+    assert info.detector_coords == [(1.0, 0.0, 1.0), (1.0, 0.0, 2.0), (1.0, 0.0, 3.0)]
+    assert info.output_qubits == {"out": [1, 4]}
+    assert info.decisions == {0: 1}
+    assert info.num_measurements == 3 and info.num_detectors == 3 and info.ancilla is None
+    assert circuit.num_qudits == 5
+
+
+@pytest.mark.parametrize("text, words", [
+    ("H 0\nM sweep[0]\n", "sweep"),
+    ("HERALDED_ERASE(0.1) 0\n", "heralded"),
+    ("PAULI_EXPECTATION X0\n", "expectation"),
+    ("IF rec[-1] {\nX 0\n}\n", "IF"),
+    ("R 0 1 2\nE(0.1) X0\nELSE_CORRELATED_ERROR(0.1) X1 X2 Z0\nM 0\n", "chain"),
+    ("M 0\nDETECTOR rec[-2]\n", "record"),
+    ("M 0\nOBSERVABLE_INCLUDE(0) X0\n", "Pauli targets"),
+])
+def test_refusals(text, words):
+    with pytest.raises(ValueError, match=words):
+        from_stim(text)
+
+
+def test_odd_dimension_reads_the_qudit_instructions():
+    text = """
+    R 0 1
+    H 0
+    CX 0 1
+    DEPOLARIZE2(0.01) 0 1
+    X_ERROR(0.02) 1
+    M 0 1
+    DETECTOR rec[-1] rec[-1] rec[-2]
+    """
+    circuit = from_stim(text, dimension=5)
+    assert circuit.dimension == 5
+    detector = [op for op in circuit.operations if op.name == "DETECTOR"][0]
+    assert detector.params["expr"] == "rec[0] + 2*rec[1]"
+    with pytest.raises(ValueError, match="qubit instruction"):
+        from_stim("SQRT_X 0\n", dimension=5)
