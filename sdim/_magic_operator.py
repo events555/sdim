@@ -216,6 +216,11 @@ class MagicOperatorModel(NamedTuple):
             hidden qudits, as CSR rows.
         chi_ptr, chi_column, chi_value (np.ndarray): chi of every row over the r + m gauge and
             hidden qudits (gauge qudit t is column t, hidden qudit t is column r + t).
+        tc_instruction (int): The instruction that measures the last record a detector reads, -1
+            when no detector reads one (t_c is right after it).
+        late_axis, late_mechanism (np.ndarray): Whether each axis and each mechanism comes after t_c.
+        canonical (tuple): `sdim.magic.canonical_report` of the circuit: (True, None) or
+            (False, reason).
     """
 
     model: object
@@ -442,10 +447,11 @@ def _timing(circuit, model, sweep) -> dict:
     t_c, the late axes and mechanisms, and the canonical form check (section 20 of `MAGIC.md`).
 
     t_c is the point right after the instruction that measures the last record read by a
-    detector. The circuit is canonical when (C1') every observable reads a record measured after
-    t_c and (C2') no noise gate with a non-zero probability sits between t_c and the last T gate
-    after t_c. These are the conditions of xtim's `canonical_report`.
+    detector. The canonical form is `sdim.magic.canonical_report`: (C1') every observable reads a
+    record measured after t_c and (C2') no noise with a non-zero probability acts between t_c and
+    the last non-Clifford gate after t_c, xtim's conditions.
     """
+    from ._magic_reject import canonical_report
     an = model.analysis
     nd = an.num_detectors
     n_real = an.num_targets
@@ -456,7 +462,6 @@ def _timing(circuit, model, sweep) -> dict:
     rec_instr[sweep.rec_of_op[rec_ops]] = sweep.instruction[rec_ops]
     rptr, rtgt, rcoef = sweep.rptr.tolist(), sweep.rtgt.tolist(), sweep.rcoef.tolist()
     tc = -1
-    obs_last = [-1] * (n_real - nd)
     for i in range(n_recs):
         for e in range(rptr[i], rptr[i + 1]):
             t = rtgt[e]
@@ -464,8 +469,6 @@ def _timing(circuit, model, sweep) -> dict:
                 continue
             if t < nd:
                 tc = max(tc, int(rec_instr[i]))
-            else:
-                obs_last[t - nd] = max(obs_last[t - nd], int(rec_instr[i]))
     late_axis = np.asarray(an.axis_instruction, dtype=np.int64) > tc
     n_mech = model.num_mechanisms
     late_mechanism = np.zeros(n_mech, dtype=bool)
@@ -473,40 +476,8 @@ def _timing(circuit, model, sweep) -> dict:
     for m in range(n_mech):
         gates = model.source_gate[int(model.source_ptr[m]):int(model.source_ptr[m + 1])]
         late_mechanism[m] = bool((instr[gates] > tc).any())
-    # The canonical form.
-    reason = None
-    for k, last in enumerate(obs_last):
-        if last <= tc:
-            reason = (f"observable L{k} reads no record measured after t_c (instruction {tc}): its readout is not "
-                      "after the detectors")
-            break
-    if reason is None:
-        last_t = int(an.axis_instruction[late_axis].max()) if late_axis.any() else tc
-        ops = circuit.operations
-        for i in range(tc + 1, last_t):
-            gate = ops[i]
-            if gate.gate_id in (17, 18) and _has_noise(gate):
-                reason = (f"noise gate at instruction {i} sits between t_c (instruction {tc}) and the last T gate "
-                          f"after it (instruction {last_t})")
-                break
     return {"tc_instruction": int(tc), "late_axis": late_axis, "late_mechanism": late_mechanism,
-            "canonical": (reason is None, reason)}
-
-
-def _has_noise(gate) -> bool:
-    """Whether a noise gate can apply a non-identity Pauli (a non-zero probability)."""
-    params = gate.params or {}
-    for key in ("prob", "p"):
-        if key in params:
-            return float(params[key]) > 0
-    if "pauli_probs" in params:
-        return any(float(p) > 0 for key, p in dict(params["pauli_probs"]).items() if any(key) if
-                   isinstance(key, tuple)) or any(float(p) > 0 for key, p in dict(params["pauli_probs"]).items()
-                                                  if not isinstance(key, tuple))
-    if "prob_dist" in params:
-        dist = np.asarray(params["prob_dist"], dtype=np.float64).reshape(-1)
-        return bool((dist[1:] > 0).any())
-    return True
+            "canonical": canonical_report(circuit)}
 
 
 def _prep_responses(sweep, analysis) -> list:

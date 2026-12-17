@@ -2262,7 +2262,7 @@ Let $t_c$ be the point right after the instruction that measures the last record
 
 $K$ acts when the hypothesis rotates the late axes: for some group the sum of its exponents $\hat\eta_g$ is not 0 (mod 4 at $q = 2$), as in xtim, where such a group is one axis and the sum is its late exponent $\eta^>$. It is then applied when the dimension $k_1$ of the open observables given $s$ under $[\widehat E, K]$ is at most the dimension $k_0$ under $\widehat E$ (xtim's guard), and withheld otherwise. A shot whose hypothesis has no late rotation is neither applied nor withheld (xtim's action "none"), and its correction is the frame of $\widehat E$. The prediction is xtim's: the value of the observables that the chosen law fixes given $s$, and the hypothesis' observable flips $\widehat F_L$ when it fixes none or when $s$ is outside it. The guard reads $k_0$ and $k_1$ only, which depend on the coin spaces and not on $s$. A physical Pauli at $t_c$ with the exported late shifts also has a Z part, which can shift an observable. The model's $K$ shifts no readout, so a physical implementation must add that shift to the prediction.
 
-`canonical_report` of [2] (sdim: `MagicOperatorModel.canonical`) checks (C1') every observable reads a record after $t_c$ and (C2') no noise gate with a non-zero probability sits between $t_c$ and the last T gate after $t_c$. On a canonical circuit `"r2b"` is defined.
+`canonical_report` of [2] (sdim: `sdim.magic.canonical_report`, which `MagicOperatorModel.canonical` holds) checks (C1') every observable reads a record after $t_c$ and (C2') no noise gate with a non-zero probability sits between $t_c$ and the last T gate after $t_c$. On a canonical circuit `"r2b"` is defined.
 
 #### 20.6 Reduction to xtim at q = 2
 
