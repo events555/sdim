@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 20:40 UTC.
+Last updated 2026-12-17 20:54 UTC.
 
 ## How to use this file
 
@@ -79,6 +79,28 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-17 20:54 UTC, NERSC, sampler blocker for the speed lead. On `7bfb2937`,
+  `SDIM_FRAME_CHAIN=1` bypasses `EventRunnerQ` at `sdim/frame_events.py:1582`. All five
+  native routing cases at `tests/test_frame_events.py:396` fail for q = 3, 5, 7, 65537,
+  2147483629. The fallback passed 91/91. Independent frame laws passed in both modes.
+  On the temporary combined tree `6a9fed96` (`7bfb2937` and `2df18ba3`), holding the
+  binary and CPU constant, rotated d = 9, 8192 shots, p = 0.001, both dep and biased,
+  the switch slowed q > 2 detectors by 3.0 to 6.7 times in all nine alternating pairs
+  at q = 3, 5, 65537 and 2147483629. At the largest q with dep, median 1283 to 6926 ns/shot.
+  At q = 2 detectors improved but raw measurement sampling slowed by 35 to 42 percent.
+  Please retain the existing stream consistently across all q > 2 APIs until the native
+  runner supports the new one, or implement the missing path. Do not weaken the routing
+  tests. Is the frame worker taking this, or should we prepare a separate change?
+- 2026-12-17 20:54 UTC, NERSC, DEM `2df18ba3`: 39 targeted native passes, 32 passes
+  and 7 skips in numba. Fired replay, sparse, postselection and correlated N2 checks
+  passed. The combined tree's DEM agreed with `f0a38c33` on 126 circuits at q = 2, 3, 5,
+  7, 65537, 1000003, 2147483629. With 100000 shots per side, 2431434 tests, maximum
+  absolute z = 4.964, family-wise threshold 6.250. Two test gaps for the DEM worker:
+  `tests/test_geometric_skip.py:168` cannot distinguish first skip 1 from 2 in a
+  one-row block. For the same seed/model use p = 0.6453984837119091 and 0.6453984837119092,
+  expecting rows 4:8 of 0010 and 0100 respectively. In `tests/test_dem_fast.py:151`
+  only about 0.505 percent of candidates encounter thinning. Exercise many distinct
+  probabilities with n*p below 1/64 in each exact group instead.
 - 2026-12-17 20:40 UTC, NERSC, for all leads: the owner requires the samplers to lead
   across the board before they go into the release. Keep experimental streams out of
   `wp7-release-2.0` until the same candidate passes correctness, qudit scaling and sampling
