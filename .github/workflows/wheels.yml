@@ -56,10 +56,12 @@ jobs:
           MATRIX_OS: ${{ matrix.os }}
           START: ${{ steps.start.outputs.time }}
         run: |
+          shopt -s nullglob
+          wheels=(wheelhouse/*.whl)
           {
             echo "### wheels $MATRIX_OS"
-            echo "Built, installed and tested $(ls wheelhouse 2>/dev/null | wc -l) wheels in $(( $(date +%s) - START )) s:"
-            ls wheelhouse 2>/dev/null | sed 's/^/- /'
+            echo "Built, installed and tested ${#wheels[@]} wheels in $(( $(date +%s) - START )) s:"
+            for wheel in "${wheels[@]}"; do echo "- ${wheel##*/}"; done
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -96,10 +98,11 @@ jobs:
       - name: Native and pure-Python installs, timed
         shell: bash
         run: |
+          read -ra tests <<< "$TESTS"
           python -m pip install pytest==9.2.0
           run() {  # label, command...
-            local label=$1; shift
-            local start=$(date +%s)
+            local label=$1 start; shift
+            start=$(date +%s)
             "$@"
             echo "| $label | $(( $(date +%s) - start )) s |" >> times.md
           }
@@ -107,13 +110,13 @@ jobs:
           export SDIM_REQUIRE_NATIVE=1
           run "pip install . (with the extension)" python -m pip install .
           python -P -c "import sdim._backend as b; print(b.report()); assert b.backend() == 'native'"
-          run "tests (native)" python -P -m pytest -q --import-mode=append $TESTS
+          run "tests (native)" python -P -m pytest -q --import-mode=append "${tests[@]}"
           python -m pip uninstall -y sdim
           unset SDIM_REQUIRE_NATIVE
           export SDIM_NO_NATIVE=1
           run "pip install . (SDIM_NO_NATIVE=1)" python -m pip install .
           python -P -c "import sdim._backend as b; print(b.report()); assert b.backend() == 'numba'"
-          run "tests (numba)" python -P -m pytest -q --import-mode=append $TESTS
+          run "tests (numba)" python -P -m pytest -q --import-mode=append "${tests[@]}"
           { echo "### source install $MATRIX_OS"; cat times.md; } >> "$GITHUB_STEP_SUMMARY"
 
   # The sdist and the pure-Python wheel (SDIM_NO_NATIVE=1), which pip takes on a platform that
@@ -139,17 +142,19 @@ jobs:
       # -P and --import-mode=append import the installed sdim, not the checkout.
       - name: Test the pure-Python wheel
         run: |
+          read -ra tests <<< "$TESTS"
           python -m pip install dist/sdim-*-py3-none-any.whl
           python -P -c "import sdim, sdim._backend as b; print(b.report()); assert 'site-packages' in sdim.__file__, sdim.__file__; assert b.backend() == 'numba'"
-          python -P -m pytest -q -p no:cacheprovider --import-mode=append $TESTS
+          python -P -m pytest -q -p no:cacheprovider --import-mode=append "${tests[@]}"
           python -m pip uninstall -y sdim
       - name: Test the sdist, built with the runner's compiler
         env:
           SDIM_REQUIRE_NATIVE: "1"
         run: |
+          read -ra tests <<< "$TESTS"
           python -m pip install dist/sdim-*.tar.gz
           python -P -c "import sdim, sdim._backend as b; print(b.report()); assert 'site-packages' in sdim.__file__, sdim.__file__; assert b.backend() == 'native'"
-          python -P -m pytest -q -p no:cacheprovider --import-mode=append $TESTS
+          python -P -m pytest -q -p no:cacheprovider --import-mode=append "${tests[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-pure
@@ -178,8 +183,8 @@ jobs:
       - name: Install, test, editable install, test, timed
         run: |
           run() {  # label, command...
-            local label=$1; shift
-            local start=$(date +%s)
+            local label=$1 start; shift
+            start=$(date +%s)
             "$@"
             echo "| $label | $(( $(date +%s) - start )) s |" >> times.md
           }
