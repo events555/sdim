@@ -101,8 +101,12 @@ def test_two_circuits_in_turn_and_random_states():
 
 
 def _sampled(model, shots, seed):
+    """The bytes of a seeded sampler's detectors and observables, then of the fired lists of its next call."""
     sampler = model.compile_sampler(seed, dtype="auto")
-    return [np.asarray(x).tobytes() for x in sampler.sample(shots)], sampler.sample(5, return_fired=True)[1]
+    plain = [np.asarray(x).tobytes() for x in sampler.sample(shots)]
+    fired = sampler.sample(shots, return_fired=True)[2]
+    assert isinstance(fired, dem_module.FiredMechanisms)
+    return plain, [np.asarray(x).tobytes() for x in fired], int(len(fired.mechanism_index))
 
 
 @pytest.mark.parametrize("d", DIMENSIONS)
@@ -115,16 +119,18 @@ def test_compiled_samplers_of_equal_and_changed_models(d):
         got = _sampled(model, 300, 7)
         with _unshared():
             want = _sampled(model, 300, 7)
-        assert got[0] == want[0]
-        assert [list(x) for x in got[1]] == [list(x) for x in want[1]]
+        assert got == want
+        # The fired lists are compared only if some mechanism fired.
+        assert got[2] > 0
     # A probability changed in place, and a generator: a different plan.
     model.mechanisms[0].probability = 0.375
     model.mechanisms[-1].generators[0] = {0: 1}
     got = _sampled(model, 300, 7)
     with _unshared():
-        assert got[0] == _sampled(model, 300, 7)[0]
+        assert got == _sampled(model, 300, 7)
+    assert got[2] > 0
     # The sampler of another model in between, then this one again.
     other = DetectorErrorModel.from_circuit(_noisy_memory(d, 4, ("f",)))
     if other.mechanisms:
         _sampled(other, 10, 1)
-    assert _sampled(model, 300, 7)[0] == got[0]
+    assert _sampled(model, 300, 7) == got
