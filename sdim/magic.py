@@ -506,6 +506,9 @@ class _Sweep:
                 raise IndexError(f"a gate acts on qudit {q2}, but the circuit has {n_qudits} qudits")
             if g == 0:
                 continue
+            if 25 <= g <= 33:
+                raise MagicCircuitError("UNSUPPORTED_GATE", f"{instr.name} (instruction {index}) is not supported by "
+                                        "sdim.magic yet.")
             ir_index += 1
             if g == _N1 or g == _N2:
                 # Noise gates take no part in the analysis. Their place is kept for the fault table.

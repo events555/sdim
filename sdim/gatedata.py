@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import functools
 import operator
 import os
+import re
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from .tableau.dataclasses import Tableau
@@ -9,26 +10,73 @@ from typing import Optional
 
 # The non-Clifford gates, by name and by the id GateData gives them.  The stabilizer tableau, the
 # Pauli frame simulator and sdim.dem cannot simulate them and raise _non_clifford_gate_error.
-NON_CLIFFORD_GATES = ("T", "T_INV")
-NON_CLIFFORD_GATE_IDS = (23, 24)
+NON_CLIFFORD_GATES = ("T", "T_INV", "CS", "CS_INV", "CCZ", "CH", "TPP", "TPP_INV")
+NON_CLIFFORD_GATE_IDS = (23, 24, 25, 26, 27, 28, 29, 30)
+# Clifford gates that only sdim.magic runs: the P gate about a Pauli product (SPP, SPP_INV) and a
+# Pauli controlled by a measurement record (FEEDBACK, written CNOT rec[-1] q).  The stabilizer
+# simulators and sdim.dem refuse them like the non-Clifford gates.
+MAGIC_ONLY_CLIFFORD_GATES = ("SPP", "SPP_INV", "FEEDBACK")
+MAGIC_ONLY_CLIFFORD_GATE_IDS = (31, 32, 33)
+# Every gate that the stabilizer simulators and sdim.dem refuse, by id.
+_MAGIC_ONLY_GATE_IDS = NON_CLIFFORD_GATE_IDS + MAGIC_ONLY_CLIFFORD_GATE_IDS
+# The gates that take a Pauli product (TPP, TPP_INV, SPP, SPP_INV) and the three-qudit gate.
+PAULI_PRODUCT_GATES = ("TPP", "TPP_INV", "SPP", "SPP_INV")
+# The Pauli that FEEDBACK applies, by the name of the gate it is written with, as a label (x, z)
+# with x and z the exponents of X and Z in Weyl form; -1 stands for q - 1.
+FEEDBACK_PAULIS = {"CNOT": (1, 0), "CNOT_INV": (-1, 0), "CZ": (0, 1), "CZ_INV": (0, -1), "CY": (1, 1)}
+# The name of each Pauli of FEEDBACK, the value of its parameter "pauli".
+FEEDBACK_PAULI_NAMES = {"CNOT": "X", "CNOT_INV": "X_INV", "CZ": "Z", "CZ_INV": "Z_INV", "CY": "Y"}
+FEEDBACK_GATE_OF_PAULI = {pauli: gate for gate, pauli in FEEDBACK_PAULI_NAMES.items()}
+
+
+def feedback_label(pauli: str, d: int) -> tuple:
+    """
+    The label (x, z) of the Pauli that a FEEDBACK gate applies once per unit of its record.
+
+    Args:
+        pauli (str): The value of the gate's "pauli" parameter: "X", "X_INV", "Z", "Z_INV" or "Y".
+        d (int): The qudit dimension q.
+
+    Returns:
+        tuple: (x, z) with entries in [0, q).  The gate applies the Weyl operator of m (x, z) to its
+            qudit, m being the recorded value.  Y is the Weyl operator of (1, 1), i X Z at q = 2.
+    """
+    x, z = FEEDBACK_PAULIS[FEEDBACK_GATE_OF_PAULI[pauli]]
+    return x % d, z % d
 
 
 def _non_clifford_gate_error(name: str, where: str, index: Optional[int] = None) -> ValueError:
     """
-    The error that the stabilizer simulators and sdim.dem raise on a T or T_INV gate.
+    The error that the stabilizer simulators and sdim.dem raise on a gate that only sdim.magic runs.
 
     Args:
-        name (str): The gate's name, T or T_INV.
+        name (str): The gate's canonical name: T, T_INV, CS, CS_INV, CCZ, CH, TPP, TPP_INV, SPP,
+            SPP_INV or FEEDBACK.
         where (str): The part of sdim that refuses the gate, for example "sdim.dem".
         index (int, optional): The position of the gate in the circuit's operations, or in the
             program's operations over all of its circuits.  Left out of the message when None.
 
     Returns:
-        ValueError: The error to raise.  Its message names the gate and points to sdim.magic.
+        ValueError: The error to raise.  Its message names the gate and points to sdim.magic.  The
+            message for T and T_INV is the one sdim has always given.
     """
     at = "" if index is None else f" (instruction {index})"
-    return ValueError(f"{where} does not support {name}{at}: T and T_INV are not Clifford gates. "
-                      "Use sdim.magic for circuits with T gates.")
+    if name in ("T", "T_INV"):
+        return ValueError(f"{where} does not support {name}{at}: T and T_INV are not Clifford gates. "
+                          "Use sdim.magic for circuits with T gates.")
+    if name == "FEEDBACK":
+        return ValueError(f"{where} does not support {name}{at}: a Pauli controlled by a measurement record "
+                          "(such as CNOT rec[-1] q) runs in sdim.magic only. Use sdim.magic for such circuits.")
+    if name in MAGIC_ONLY_CLIFFORD_GATES:
+        return ValueError(f"{where} does not support {name}{at}: the P gate about a Pauli product runs in "
+                          "sdim.magic only. Use sdim.magic for circuits with SPP gates.")
+    return ValueError(f"{where} does not support {name}{at}: {name} is not a Clifford gate. "
+                      "Use sdim.magic for circuits with non-Clifford gates.")
+
+
+def _magic_gate_name(gate_id: int) -> str:
+    """The canonical name of a gate that only sdim.magic runs, by its id."""
+    return (NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)[_MAGIC_ONLY_GATE_IDS.index(int(gate_id))]
 
 
 # Bases of a Miller-Rabin test that is exact for every n < 3.18 * 10**23 (the first strong pseudoprime
@@ -67,9 +115,15 @@ def _is_odd_prime(n: int) -> bool:
     return True
 
 
+def _is_prime_dimension(n: int) -> bool:
+    """Whether n is a prime, 2 included (see _is_odd_prime)."""
+    return n == 2 or _is_odd_prime(n)
+
+
 def _check_t_dimension(dimension: int, name: str = "T") -> None:
     """
-    Raises unless T and T_INV are defined at this dimension: an odd prime q >= 3.
+    Raises unless T, T_INV and the other gates that only sdim.magic runs are defined at this
+    dimension: a prime q, q = 2 included.
 
     The test costs O(log(q)**3) bit operations the first time for each q, then a cache lookup.
 
@@ -78,32 +132,33 @@ def _check_t_dimension(dimension: int, name: str = "T") -> None:
         name (str): The gate to name in the message. Defaults to "T".
 
     Raises:
-        ValueError: If q is 2 or not prime.  The message names the gate and the dimension.
+        ValueError: If q is not prime.  The message names the gate and the dimension.
     """
-    if not _is_odd_prime(operator.index(dimension)):
-        raise ValueError(f"{name} is defined only for an odd prime dimension (d = 3, 5, 7, ...), not d = {dimension}. "
-                         "At d = 2 and at composite d sdim has no T gate.")
+    if not _is_prime_dimension(operator.index(dimension)):
+        raise ValueError(f"{name} is defined only for d = 2 and the odd prime dimensions (d = 3, 5, 7, ...), "
+                         f"not d = {dimension}. At composite d sdim has no {name} gate.")
 
 
 def t_phase_order(d: int) -> int:
     """
-    The order m of the roots of unity in the qudit T gate: 9 at q = 3, q for every prime q >= 5.
+    The order m of the roots of unity in the qudit T gate: 8 at q = 2, 9 at q = 3, q for every
+    prime q >= 5.
 
     See t_phase_exponent for the convention.
 
     Args:
-        d (int): The qudit dimension, an odd prime.
+        d (int): The qudit dimension, a prime.
 
     Returns:
-        int: 9 if d == 3, else d.
+        int: 8 if d == 2, 9 if d == 3, else d.
 
     Raises:
-        ValueError: If q is 2 or not prime.
+        ValueError: If q is not prime.
         TypeError: If d is not an integer (NumPy integers are fine).
     """
     d = operator.index(d)
     _check_t_dimension(d)
-    return 9 if d == 3 else d
+    return 8 if d == 2 else 9 if d == 3 else d
 
 
 def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
@@ -117,13 +172,16 @@ def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
         - q = 3: 6 has no inverse mod 3, so m = 9 and e = k^3 mod 9, which is (0, 1, 8) for
           k = (0, 1, 2): T = diag(1, xi, xi^-1) with xi = exp(2 pi i / 9).  k^3 mod 9 depends only
           on k mod 3, since (k + 3)^3 = k^3 mod 9.
+        - q = 2: m = 8 and e = k, so T = diag(1, exp(i pi / 4)), the qubit T gate (xtim's and
+          Stim's convention), with T^2 = P = diag(1, i).
     T_INV is the inverse of T, with exponent -e mod m.
 
-    With sdim's X|k> = |k + 1>, Z = diag(w^k) and P = diag(w^(k (k - 1) / 2)):
+    With sdim's X|k> = |k + 1>, Z = diag(w^k) and P = diag(w^(k (k - 1) / 2)) (diag(1, i) at q = 2):
         - q >= 5: T^q = I, and T X T^dag = w^(1/6) X P Z.
         - q = 3: T^3 = Z and T^9 = I, and T X T^dag = xi X diag(1, w^-1, 1) = xi X (P Z)^-1.
           diag(1, w^-1, 1) = w^(k^2 + k) is Clifford.  Note the inverse of P Z here, where q >= 5
           has P Z itself.
+        - q = 2: T^2 = P, T^8 = I, and T X T^dag = exp(-i pi / 4) X P.
         - T Z T^dag = Z.  So T maps every Pauli to a Clifford gate: T is in the third level of
           the Clifford hierarchy, and it is not Clifford.
 
@@ -146,24 +204,217 @@ def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
 
     Args:
         k (int): The basis state, any integer, NumPy integers included (only k mod q matters).
-        d (int): The qudit dimension, an odd prime, NumPy integers included.
+        d (int): The qudit dimension, a prime, NumPy integers included.
         inverse (bool): Give the phase of T_INV instead. Defaults to False.
 
     Returns:
         int: The exponent e, a Python int in [0, t_phase_order(d)).
 
     Raises:
-        ValueError: If q is 2 or not prime.
+        ValueError: If q is not prime.
         TypeError: If k or d is not an integer.
     """
     d = operator.index(d)
     _check_t_dimension(d)
     k = operator.index(k) % d
+    if d == 2:
+        return (-k) % 8 if inverse else k
     if d == 3:
         exponent = k * k * k % 9
         return (-exponent) % 9 if inverse else exponent
     exponent = k * k % d * k % d * pow(6, -1, d) % d
     return (-exponent) % d if inverse else exponent
+
+
+def p_phase_order(d: int) -> int:
+    """
+    The order of the roots of unity in sdim's P gate: 4 at q = 2 (P = diag(1, i)), q at odd q.
+
+    Args:
+        d (int): The qudit dimension, a prime.
+
+    Returns:
+        int: 4 if d == 2, else d.
+    """
+    d = operator.index(d)
+    return 4 if d == 2 else d
+
+
+def p_phase_exponent(k: int, d: int) -> int:
+    """
+    The phase of sdim's P gate on |k>, as an integer: P|k> = exp(2 pi i e / m) |k> with
+    m = p_phase_order(d).
+
+    At odd q, e = k (k - 1) / 2 mod q (the integer triangular number of k mod q).  At q = 2,
+    e = k mod 2, so P = diag(1, i), the S gate.  The SPP and CS gates use this phase.
+
+    Args:
+        k (int): The basis state (only k mod q matters).
+        d (int): The qudit dimension, a prime.
+
+    Returns:
+        int: e in [0, p_phase_order(d)).
+    """
+    d = operator.index(d)
+    k = operator.index(k) % d
+    if d == 2:
+        return k
+    return k * (k - 1) // 2 % d
+
+
+class PauliProduct(tuple):
+    """
+    A Pauli product of the TPP and SPP gates, in Weyl form: P = s W(u) with W(u) the tensor
+    product of the Weyl operators W(x, z) = w^(x z / 2) X^x Z^z of its factors (i^(x z) X^x Z^z at
+    q = 2, so Y = i X Z) and s = -1 for a negated product (q = 2 only), else 1.
+
+    It is the tuple (factors, negated, text): factors a tuple of (qudit, x, z) in the order of
+    the text, with x and z in [0, q) and (x, z) != (0, 0), negated a bool and text the canonical
+    text form (see parse_pauli_product).
+    """
+
+    __slots__ = ()
+
+    @property
+    def factors(self) -> tuple:
+        return self[0]
+
+    @property
+    def negated(self) -> bool:
+        return self[1]
+
+    @property
+    def text(self) -> str:
+        return self[2]
+
+
+_FACTOR = re.compile(r"\s*(!?)\s*([XYZxyz])\s*([0-9]+)\s*(?:\^\s*([+-]?\s*[0-9]+))?\s*")
+
+
+def _format_factor(qudit: int, x: int, z: int, d: int) -> str:
+    def power(letter, e):
+        return f"{letter}{qudit}" if e == 1 else f"{letter}{qudit}^{e}"
+    if z == 0:
+        return power("X", x)
+    if x == 0:
+        return power("Z", z)
+    if x == z:
+        return power("Y", x)
+    return power("X", x) + "*" + power("Z", z)
+
+
+@functools.lru_cache(maxsize=4096)
+def _parse_pauli_text(text: str, d: int) -> PauliProduct:
+    if not text.strip():
+        raise ValueError("a Pauli product needs at least one factor, such as X0*Y1*Z2.")
+    labels = {}
+    order = []
+    letters = {}
+    negations = 0
+    for part in text.split("*"):
+        match = _FACTOR.fullmatch(part)
+        if match is None:
+            raise ValueError(f"{part.strip()!r} is not a factor of a Pauli product: write X, Y or Z, the qudit and "
+                             "an optional power, such as X0, Z3^2 or Y1^-1.")
+        bang, letter, qudit, exponent = match.groups()
+        letter = letter.upper()
+        qudit = int(qudit)
+        if bang:
+            if d != 2:
+                raise ValueError(f"'!' negates a factor of a Pauli product at d = 2 only, not at d = {d}: -1 is not "
+                                 "a power of w at odd d.")
+            negations += 1
+        e = 1 if exponent is None else int(exponent.replace(" ", ""))
+        if e % d == 0:
+            raise ValueError(f"the factor {part.strip()!r} is the identity at d = {d}: its power is 0 mod {d}.")
+        e %= d
+        x, z = {"X": (e, 0), "Z": (0, e), "Y": (e, e)}[letter]
+        if qudit in labels:
+            seen = letters[qudit]
+            if d == 2 or letter == "Y" or "Y" in seen or letter in seen:
+                raise ValueError(f"qudit {qudit} appears twice in the Pauli product {text.strip()!r}. A qudit takes "
+                                 "one factor, or at odd d one X factor and one Z factor, which add up to X^x Z^z "
+                                 "in Weyl form.")
+            ox, oz = labels[qudit]
+            labels[qudit] = (ox + x, oz + z)
+            seen.add(letter)
+        else:
+            labels[qudit] = (x, z)
+            letters[qudit] = {letter}
+            order.append(qudit)
+    factors = tuple((qudit, *labels[qudit]) for qudit in order)
+    return _pauli_product(factors, negations % 2 == 1, d)
+
+
+def _pauli_product(factors: tuple, negated: bool, d: int) -> PauliProduct:
+    words = "*".join(_format_factor(qudit, x, z, d) for qudit, x, z in factors)
+    return PauliProduct((factors, negated, ("!" if negated else "") + words))
+
+
+def parse_pauli_product(pauli, d: int, num_qudits: Optional[int] = None) -> PauliProduct:
+    """
+    Reads the Pauli product of a TPP or SPP gate.
+
+    The text form is the one of Stim's SPP targets: factors joined by '*', each a letter X, Y or
+    Z, the qudit and an optional power, such as X0*Y1*Z2, X0^2*Z3^-1 or Y1^2.  Spaces around '*'
+    are allowed.  The product is the Weyl operator of the summed label: X^a is the label (a, 0),
+    Z^b is (0, b) and Y^c is (c, c), and P = W(u) with W(x, z) = w^(x z / 2) X^x Z^z (w the
+    primitive q-th root, 1/2 taken mod q) and i^(x z) X^x Z^z at q = 2, where Y0 is Stim's Y.
+    A power is taken mod q and must not be 0 mod q.  A qudit takes one factor, except that at
+    odd q it may take one X factor and one Z factor, which add up to the label (a, b).  At q = 2
+    a '!' before a factor negates the product, as in Stim and xtim (an even number of '!' cancel).
+
+    The structured form is a sequence of (qudit, x, z) triples with (x, z) not (0, 0) mod q and
+    distinct qudits.  It is the same product in Weyl form, without a sign.
+
+    Args:
+        pauli (str or sequence): The product.
+        d (int): The qudit dimension, a prime.
+        num_qudits (int, optional): When given, every qudit must be below it.
+
+    Returns:
+        PauliProduct: The factors in the order given, whether the product is negated, and the
+            canonical text, which reads back to the same product.
+
+    Raises:
+        ValueError: For a malformed text, an empty product, a power 0 mod q, a qudit that
+            appears twice (beyond one X and one Z factor at odd q), '!' at odd q, or a qudit out
+            of range.
+    """
+    d = operator.index(d)
+    if isinstance(pauli, PauliProduct):
+        product = pauli
+    elif isinstance(pauli, str):
+        product = _parse_pauli_text(pauli, d)
+    else:
+        try:
+            triples = [tuple(operator.index(v) for v in entry) for entry in pauli]
+        except TypeError:
+            raise ValueError(f"a Pauli product is a text such as 'X0*Y1*Z2' or a sequence of (qudit, x, z) "
+                             f"triples, not {pauli!r}.") from None
+        if not triples:
+            raise ValueError("a Pauli product needs at least one factor, such as X0*Y1*Z2.")
+        seen = set()
+        factors = []
+        for entry in triples:
+            if len(entry) != 3:
+                raise ValueError(f"a factor of a Pauli product is (qudit, x, z), not {entry!r}.")
+            qudit, x, z = entry[0], entry[1] % d, entry[2] % d
+            if qudit < 0:
+                raise ValueError(f"a Pauli product names qudit {qudit}; qudits are counted from 0.")
+            if (x, z) == (0, 0):
+                raise ValueError(f"the factor {entry!r} of a Pauli product is the identity at d = {d}.")
+            if qudit in seen:
+                raise ValueError(f"qudit {qudit} appears twice in a Pauli product.")
+            seen.add(qudit)
+            factors.append((qudit, x, z))
+        product = _pauli_product(tuple(factors), False, d)
+    if num_qudits is not None:
+        for qudit, _, _ in product.factors:
+            if qudit >= num_qudits:
+                raise ValueError(f"the Pauli product {product.text} names qudit {qudit}, but the circuit has "
+                                 f"{num_qudits} qudits.")
+    return product
 
 
 @dataclass
@@ -219,8 +470,10 @@ class GateData:
         self.add_gate_detectors(dimension)
         # MUL is registered after the detector gates so DETECTOR/LOGICAL_OBSERVABLE/TICK keep ids 19-21.
         self.add_gate_multiplication(dimension)
-        # T and T_INV come last, so every gate above keeps its id (MUL stays 22).
+        # T and T_INV come next, so every gate above keeps its id (MUL stays 22).
         self.add_gate_magic(dimension)
+        # The other gates that only sdim.magic runs come last (ids 25 to 33).
+        self.add_gate_magic_more(dimension)
 
     def __str__(self):
         return "\n".join(str(gate) for gate in self.gateMap.values())
@@ -312,6 +565,31 @@ class GateData:
         self.add_gate("T", 1)
         self.add_gate("T_INV", 1)
         self.add_gate_alias("T_INV", ["T_DAG"])
+
+    def add_gate_magic_more(self, d):
+        """
+        Registers the gates that only sdim.magic runs, after T_INV so that every other gate keeps
+        its id: CS (25), CS_INV (26, alias CS_DAG), CCZ (27), CH (28), TPP (29), TPP_INV (30, alias
+        TPP_DAG), SPP (31), SPP_INV (32, alias SPP_DAG) and FEEDBACK (33).
+
+        CCZ takes its three qudits as params["qudits"], TPP and SPP their Pauli product as
+        params["pauli"], and FEEDBACK (a Pauli controlled by a measurement record, which add_gate
+        makes from CNOT rec[-1] q and the like) its qudit and params["rec"] and params["pauli"].
+        `Circuit.add_gate` accepts them at every prime q, q = 2 included; the stabilizer
+        simulators and `sdim.dem` refuse them.
+        """
+        self.add_gate("CS", 2)
+        self.add_gate("CS_INV", 2)
+        self.add_gate_alias("CS_INV", ["CS_DAG"])
+        self.add_gate("CCZ", 3)
+        self.add_gate("CH", 2)
+        self.add_gate("TPP", 0)
+        self.add_gate("TPP_INV", 0)
+        self.add_gate_alias("TPP_INV", ["TPP_DAG"])
+        self.add_gate("SPP", 0)
+        self.add_gate("SPP_INV", 0)
+        self.add_gate_alias("SPP_INV", ["SPP_DAG"])
+        self.add_gate("FEEDBACK", 0)
 
     def get_gate_id(self, gate_name):
         if gate_name in self.gateMap:
