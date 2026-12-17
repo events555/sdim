@@ -217,7 +217,7 @@ def teleport(d, noise=True, powers=None):
 
 def teleport_powers(d):
     """The powers 1 or -1 of the X and Z corrections of `teleport` that make it deterministic, on the coherent version."""
-    return [(px, pz) for px, pz in itertools.product((1, d - 1), repeat=2)
+    return [(px, pz) for px, pz in itertools.product(sorted({1, d - 1}), repeat=2)
             if verdicts(teleport(d, noise=False, powers=(px, pz)).coherent)[0][0]]
 
 
