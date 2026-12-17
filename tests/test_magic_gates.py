@@ -646,7 +646,7 @@ def _fault_points(model, rows, gate, pauli):
     return points(model, model.analysis.law(F, T))
 
 
-@pytest.mark.parametrize("d", (3, 5, 7))
+@pytest.mark.parametrize("d", (2, 3, 5, 7))
 def test_magic_laws_of_the_new_gates_match_the_statevector(d):
     from sdim import magic
     from tests.test_magic_model import oracle_points, unit_rows
@@ -1165,3 +1165,110 @@ def test_lines_and_corrections_read_weighted_axes(d):
                                   np.zeros(0, dtype=np.int64))
     result = corrector.correct(det, hypothesis)
     assert result.predictions.shape == (2000, 1)
+
+
+# --------------------------------------------------------------------------
+# Noiseless values r_j of weighted axes (Proposition 16.1, item 4), against the statevector
+
+
+def _set_value(c, qudit, k, d):
+    """Prepares |k> on a fresh qudit: X^k for small q, X then MUL k otherwise (k != 0)."""
+    k %= d
+    if not k:
+        return
+    if d <= 7:
+        for _ in range(k):
+            c.add_gate("X", qudit)
+    else:
+        c.add_gate("X", qudit)
+        if k != 1:
+            c.add_gate("MUL", qudit, a=k)
+
+
+def _cs_value_circuit(d, k, name="CS", repeat=1):
+    c = Circuit(2, d)
+    c.add_gate("H", 0)
+    _set_value(c, 1, k, d)
+    for _ in range(repeat):
+        c.add_gate(name, 0, 1)
+    c.add_gate("M_X", 0)
+    c.add_gate("M", 1)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    return c
+
+
+def _ccz_value_circuit(d, b, c_value, repeat=1):
+    c = Circuit(3, d)
+    c.add_gate("H", 0)
+    _set_value(c, 1, b, d)
+    _set_value(c, 2, c_value, d)
+    for _ in range(repeat):
+        c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("M_X", 0)
+    c.add_gate("M", [1, 2])
+    for k in range(3):
+        c.add_gate("DETECTOR", expr=f"rec[{k}]")
+    return c
+
+
+def _point(law):
+    """The one outcome of a point mass."""
+    support = np.argwhere(law > 1e-9)
+    assert len(support) == 1 and abs(law[tuple(support[0])] - 1) < 1e-9
+    return [int(v) for v in support[0]]
+
+
+def _value_cases(d):
+    """
+    (circuit, expected noiseless values) of the closed forms: (p(k), k) for CS, (-p(k), k) for CS_INV,
+    (bc, b, c) for CCZ.  At q = 2, CS^n on |+>|k> gives the control (i^n)^k, which is a power of Z
+    only for even n k: the cases there are CCZ, CS and CS_INV on |0>, and CS^2, CS^4 = CZ^(n/2).
+    """
+    def p(k):
+        return k * (k - 1) // 2 % d
+    if d == 2:
+        cases = [(_ccz_value_circuit(2, b, c), [b * c, b, c]) for b in range(2) for c in range(2)]
+        for name in ("CS", "CS_INV"):
+            cases += [(_cs_value_circuit(2, 0, name, n), [0, 0]) for n in (1, 2, 3)]
+            cases += [(_cs_value_circuit(2, 1, name, n), [n // 2 % 2, 1]) for n in (2, 4)]
+        return cases
+    ks = range(d) if d <= 7 else (0, 1, 2, d - 1, (d + 1) // 2, 12345 % d)
+    cases = [(_cs_value_circuit(d, k), [p(k), k % d]) for k in ks]
+    cases += [(_cs_value_circuit(d, k, "CS_INV"), [-p(k) % d, k % d]) for k in ks]
+    pairs = [(b, c) for b in range(d) for c in range(d)] if d <= 7 else [(1, 1), (2, d - 1), (d - 1, d - 1), (12345 % d, 678 % d)]
+    cases += [(_ccz_value_circuit(d, b, c), [b * c % d, b, c]) for b, c in pairs]
+    if d == 3:
+        # Repeated gates on equal axes: weights that add to 0 mod 3 and not mod 9 (2 + 2 + 2 for CCZ^3).
+        cases += [(_ccz_value_circuit(3, 1, 1, n), [n % 3, 1, 1]) for n in (2, 3, 4)]
+        cases += [(_cs_value_circuit(3, 2, "CS", n), [n * p(2) % 3, 2]) for n in (2, 3, 4)]
+    return cases
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7))
+def test_noiseless_values_of_weighted_axes_match_the_statevector(d):
+    from sdim import magic
+    for circuit, expected in _value_cases(d):
+        reference = magic.analyze(circuit).reference.tolist()
+        assert reference == expected
+        assert _point(detector_law(circuit, with_noise=False, reference="zero")) == expected
+
+
+@pytest.mark.parametrize("name", ("CS", "CS_INV"))
+@pytest.mark.parametrize("n", (1, 3))
+def test_odd_powers_of_cs_on_one_leave_a_random_qubit(name, n):
+    """At q = 2, CS^n on |+>|1> with n odd leaves the control in an eigenstate of Y: M_X is random, and sdim.magic says so."""
+    from sdim import magic
+    circuit = _cs_value_circuit(2, 1, name, n)
+    with pytest.raises(magic.MagicCircuitError, match="^NONDETERMINISTIC_DETECTOR") as refused:
+        magic.analyze(circuit)
+    assert refused.value.targets == ("D0",)
+    law = detector_law(circuit, with_noise=False, reference="zero")
+    assert np.allclose(law.sum(axis=1), [0.5, 0.5]) and np.allclose(law.sum(axis=0), [0, 1])
+
+
+@pytest.mark.parametrize("d", LARGE)
+def test_noiseless_values_of_weighted_axes_in_closed_form(d):
+    from sdim import magic
+    for circuit, expected in _value_cases(d):
+        assert magic.analyze(circuit).reference.tolist() == expected

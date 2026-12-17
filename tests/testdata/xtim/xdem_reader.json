@@ -1,0 +1,287 @@
+{
+ "xtim": "4.4.0",
+ "cases": [
+  {
+   "text": "xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g0\nerror(0.1) x Q0 Q1 rot +Q0 +Q1\n",
+   "refusal": "xdem: line 3: header: rank[img | kappa] != rank kappa (axes Q0 Q1: kappa sums to 0, img does not)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 2\naxis Q0 img D0 D1 gauge g0\naxis Q1 img D0 D1 gauge g0\nerror(0.1) x Q0\nerror(0.1) x Q0 Q1 rot +Q0 +Q1\n",
+   "refusal": "xdem: line 4: x field is not an operator (it anticommutes with an odd number of the axes Q0 Q1, whose gauge and hidden-syndrome parts sum to 0)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0 hidden h0\naxis Q1 img D1 gauge g1\naxis Q2 img D0 gauge g0\nerror(0.1) x Q2\n",
+   "detectors": 2,
+   "observables": 1,
+   "lines": 1,
+   "laws": [
+    {
+     "offset": "0x0",
+     "coins": []
+    }
+   ],
+   "all": {
+    "offset": "0x0",
+    "coins": []
+   }
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0 x Q1 Q0 rot +Q0\n",
+   "refusal": "xdem: line 4: unsorted x field"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0 x Q0 Q0 Q1 rot +Q0\n",
+   "refusal": "xdem: line 4: axis Q0 repeated in x"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 img D0 D0 D1 gauge g0\n",
+   "refusal": "xdem: line 2: duplicate D0 in img field"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 img D1 D0 gauge g0\n",
+   "refusal": "xdem: line 2: unsorted img field"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0 rot +Q0 x Q0\n",
+   "refusal": "xdem: line 4: x field out of order (the fields are x, rot, late, each at most once)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0  x Q0\n",
+   "refusal": "xdem: line 4: double space"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0\tx Q0\n",
+   "refusal": "xdem: line 4: tab (tokens are separated by single spaces)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0 x Q0 \n",
+   "refusal": "xdem: line 4: trailing space"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D01 x Q0\n",
+   "refusal": "xdem: line 4: non-canonical integer '01'"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0 x\n",
+   "refusal": "xdem: line 4: empty x field"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nERROR(0.1) D0 x Q0\n",
+   "refusal": "xdem: line 4: instruction 'ERROR' (xdem spells it 'error')"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror[t](0.1) D0\n",
+   "refusal": "xdem: line 4: tags are not part of xdem 1"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 sign - sign - img D0 gauge g0\n",
+   "refusal": "xdem: line 2: sign field out of order (the fields are sign, img, gauge, hidden, each at most once)"
+  },
+  {
+   "text": "xdem 2 detectors 1 observables 0 gauge 0 hidden 0 tc 0\n",
+   "refusal": "xdem: line 1: unknown xdem version 2"
+  },
+  {
+   "text": "xdem 1 detectors 1 observables 0 gauge 0 hidden 0\n",
+   "refusal": "xdem: line 1: header field missing (expected 'tc')"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q1 img D0 gauge g0\n",
+   "refusal": "xdem: line 2: axis Q1 out of order (expected Q0)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 img D0 gauge g2\n",
+   "refusal": "xdem: line 2: gauge qubit g2 out of range (header: gauge 2)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 img D0 hidden h1\n",
+   "refusal": "xdem: line 2: hidden-syndrome qubit h1 out of range (header: hidden 1)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0\n",
+   "refusal": "xdem: line 2: axis Q0 has no qubit"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 2\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0\n",
+   "refusal": "xdem: line 1: tc 2 out of range (the file has 1 error lines)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0 x Q2\n",
+   "refusal": "xdem: line 4: undeclared axis Q2"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0 rot Q0\n",
+   "refusal": "xdem: line 4: rot token 'Q0'"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D2\n",
+   "refusal": "xdem: line 4: undeclared detector D2 (header: 2 detectors)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(1.5) D0\n",
+   "refusal": "xdem: line 4: error probability 1.5 outside [0, 1]"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) ^ D0\n",
+   "refusal": "xdem: line 4: a separator (^) is the first or last target of the error instruction"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1\nerror(0.1) D0\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\n",
+   "refusal": "xdem: line 3: axis line after the first error line"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\ndetector D2\n",
+   "refusal": "xdem: line 4: declares detector D2 (header: 2 detectors)"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nlogical_observable(1) L0\n",
+   "refusal": "xdem: line 4: logical_observable takes no arguments"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nfrobnicate D0\n",
+   "refusal": "xdem: line 4: unknown instruction 'frobnicate'"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\n}\n",
+   "refusal": "xdem: line 4: '}' closes no repeat block"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nrepeat 2 {\nerror(0.1) D0\n",
+   "refusal": "xdem: line 4: repeat block not closed"
+  },
+  {
+   "text": "error(0.1) D0\nxdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 0\n",
+   "refusal": "xdem: line 2: an xdem header is only valid as the first line"
+  },
+  {
+   "text": "error(0.1) D0 x Q0\n",
+   "refusal": "xdem: line 1: x/rot/late field in a file with no xdem header"
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 4\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D0 x Q0 Q1 rot +Q0\nshift_detectors 1\nerror(0.2) D0\ndetector(1, 0) D0\nlogical_observable L0\nshift_detectors(0, 1) 0\nrepeat 2 {\nerror(0.05) L0\n}\n",
+   "detectors": 2,
+   "observables": 1,
+   "lines": 4,
+   "laws": [
+    {
+     "offset": "0x0",
+     "coins": [
+      "0x1"
+     ]
+    },
+    {
+     "offset": "0x2",
+     "coins": []
+    },
+    {
+     "offset": "0x4",
+     "coins": []
+    },
+    {
+     "offset": "0x4",
+     "coins": []
+    }
+   ],
+   "all": {
+    "offset": "0x2",
+    "coins": [
+     "0x1"
+    ]
+   }
+  },
+  {
+   "text": "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 2\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.1) D1 D0 D1 L0 x Q0 rot +Q0\nerror(0.2) D0 ^ D1\n",
+   "detectors": 2,
+   "observables": 1,
+   "lines": 2,
+   "laws": [
+    {
+     "offset": "0x4",
+     "coins": [
+      "0x1"
+     ]
+    },
+    {
+     "offset": "0x3",
+     "coins": []
+    }
+   ],
+   "all": {
+    "offset": "0x6",
+    "coins": [
+     "0x1"
+    ]
+   }
+  },
+  {
+   "text": "error[clifford:f0](0.1) D0 D1\nerror(0.2) D1 L0\nerror(0.3) d2 ^ D0 D2\n",
+   "detectors": 3,
+   "observables": 1,
+   "lines": 3,
+   "laws": [
+    {
+     "offset": "0x3",
+     "coins": []
+    },
+    {
+     "offset": "0xa",
+     "coins": []
+    },
+    {
+     "offset": "0x1",
+     "coins": []
+    }
+   ],
+   "all": {
+    "offset": "0x8",
+    "coins": []
+   }
+  },
+  {
+   "text": "error(0.1) D0\nshift_detectors(0, 1) 1\ndetector(1, 0) D0\nrepeat 2 {\nerror(0.2) D0\nshift_detectors 1\n}\n",
+   "detectors": 3,
+   "observables": 0,
+   "lines": 3,
+   "laws": [
+    {
+     "offset": "0x1",
+     "coins": []
+    },
+    {
+     "offset": "0x2",
+     "coins": []
+    },
+    {
+     "offset": "0x4",
+     "coins": []
+    }
+   ],
+   "all": {
+    "offset": "0x7",
+    "coins": []
+   }
+  },
+  {
+   "text": "# a comment\n\nxdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc 1 # the header\naxis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\nerror(0.25) D0 L0 x Q0 Q1 rot +Q0 -Q1  # a line\n",
+   "detectors": 2,
+   "observables": 1,
+   "lines": 1,
+   "laws": [
+    {
+     "offset": "0x4",
+     "coins": [
+      "0x2",
+      "0x1"
+     ]
+    }
+   ],
+   "all": {
+    "offset": "0x4",
+    "coins": [
+     "0x2",
+     "0x1"
+    ]
+   }
+  }
+ ]
+}

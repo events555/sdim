@@ -12,16 +12,20 @@ checks. This module is its implementation, and it uses the note's names.
 A circuit is accepted when both of the following hold:
 
 1. The T gates commute. The axis of a `T` or `T_INV` gate is the Z of its qudit pushed forward
-   through the later Clifford gates. Every pair of axes must commute. The test is pairwise on the
-   gates as written, so `T; H; T; T_INV` on one qudit is refused although the last two gates
-   cancel.
+   through the later Clifford gates. Every pair of axes must commute. When they do not, runs of
+   gates about one axis that multiply to a Clifford gate are merged into it first, as xtim does
+   (section 17 of the note), unless a fault between two of them fails to commute with their axis.
+   So `T; H; T; T_INV` on one qudit is accepted, with the last two gates merged away.
 2. Every detector and observable is deterministic without noise. The test is on the real
    circuit, T gates included (conditions (D1) and (D2) of section 7 of the note). The test of
    `sdim.dem` on the circuit without its T gates is not the right one: an accepted circuit can
    fail it.
 
 Anything else is refused with a `MagicCircuitError`, a `ValueError` whose message starts with
-its name: `UNSUPPORTED_DIMENSION`, `NONCOMMUTING_T_GATES` or `NONDETERMINISTIC_DETECTOR`.
+its name: `UNSUPPORTED_DIMENSION`, `NONCOMMUTING_T_GATES`, `FAULT_BETWEEN_MERGED_GATES`,
+`NONDETERMINISTIC_DETECTOR` or `UNSUPPORTED_GATE`. Paulis controlled by measurement records
+(`CNOT rec[-1] q` and the like) are accepted, as coherent gates of the deferred circuit
+(section 18 of the note).
 
 A circuit with no T gate is accepted exactly when `sdim.dem` accepts it.
 
@@ -211,6 +215,7 @@ import numpy as np
 from ._lazy_jit import _kernel, njit
 from . import _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
+from .gatedata import signed_t_weight, t_phase_order
 from .circuit import Circuit, CircuitInstruction
 from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
                   _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
@@ -219,6 +224,8 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate,
                   _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _scale_lines,
                   _segments)
+from ._magic_feedback import read as _feedback_ops
+from ._magic_feedback import splice as _splice_feedback
 from .dem import _fired_rows, _join_fired, _no_fired
 from ._sampling import _bit_packed_rows
 from .program import Program
@@ -252,27 +259,45 @@ class MagicCircuitError(ValueError):
     The message starts with the name of the refusal, which is also in `code`:
 
     - `UNSUPPORTED_DIMENSION`: q is composite or not below 2**31.
-    - `NONCOMMUTING_T_GATES`: two T or T_INV gates have axes that do not commute. `gates` holds
-      their two instruction indices.
+    - `NONCOMMUTING_T_GATES`: two T or T_INV gates have axes that do not commute, after the
+      gates about one axis are merged (section 17 of the note). `gates` holds their two
+      instruction indices.
+    - `FAULT_BETWEEN_MERGED_GATES`: the axes would commute after merging, but a noise gate
+      between two gates about one axis can fire a fault that does not commute with that axis, so
+      the two gates cannot be merged. `gates` holds the instruction indices of the two gates and
+      `noise_gates` that of the noise gate.
     - `NONDETERMINISTIC_DETECTOR`: a detector or observable is random without noise. `targets`
       holds the names (D0, L1, ...) of all of them.
-    - `UNSUPPORTED_GATE`: a gate that sdim.magic has no decomposition for (a Pauli controlled by
-      a measurement record, `FEEDBACK`). `gates` holds its instruction index.
+    - `UNSUPPORTED_GATE`: a gate that sdim.magic has no decomposition for yet. `gates` holds its
+      instruction index.
+
+    `twirl_class` is the class of xtim's `XtimTwirlRefusal` for the same circuit at q = 2:
+    `OUTSIDE_T_DEPTH_1` for `NONCOMMUTING_T_GATES`, `NONCOMMUTING_MAGIC` for
+    `FAULT_BETWEEN_MERGED_GATES`, and None for the other codes, which xtim's twirl sampler does
+    not refuse by a twirl class.
 
     Args:
         code (str): The name of the refusal.
         message (str): The rest of the message.
-        gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES`, or of the
-            gate, for `UNSUPPORTED_GATE`.
+        gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES` and
+            `FAULT_BETWEEN_MERGED_GATES`, or of the gate, for `UNSUPPORTED_GATE`.
         targets (tuple): Names of the random detectors and observables, for
             `NONDETERMINISTIC_DETECTOR`.
+        noise_gates (tuple): Instruction index of the noise gate, for
+            `FAULT_BETWEEN_MERGED_GATES`.
     """
 
-    def __init__(self, code: str, message: str, gates: tuple = (), targets: tuple = ()):
+    def __init__(self, code: str, message: str, gates: tuple = (), targets: tuple = (), noise_gates: tuple = ()):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.gates = gates
         self.targets = targets
+        self.noise_gates = noise_gates
+        self.twirl_class = _TWIRL_CLASS.get(code)
+
+
+# The class of xtim's XtimTwirlRefusal that matches each code (MAGIC.md section 8).
+_TWIRL_CLASS = {"NONCOMMUTING_T_GATES": "OUTSIDE_T_DEPTH_1", "FAULT_BETWEEN_MERGED_GATES": "NONCOMMUTING_MAGIC"}
 
 
 @dataclass(eq=False)
@@ -377,6 +402,16 @@ class MagicAnalysis:
     def num_gauge_columns(self) -> int:
         """Number of gauge columns, the gauge qudits of the model."""
         return len(self.gauge_kind)
+
+    @property
+    def merged_gates(self) -> tuple:
+        """
+        The runs of T gates about one axis that became a Clifford gate before the analysis
+        (section 17 of `MAGIC.md`), each as the instruction indices of its gates in circuit order.
+        Empty when the gates commute as written, and then nothing was merged.
+        """
+        report = getattr(self._sweep, "merge_report", None)
+        return report.folded if report is not None else ()
 
     def img(self, g: int) -> dict:
         """
@@ -493,6 +528,13 @@ def _check_dimension(d: int) -> None:
                                 "arithmetic keeps a product of two residues in 62 bits.")
 
 
+def _rotation_name(weight: int, d: int) -> str:
+    """The name of T^weight in messages: T, T_INV, or T^w with w in [2, order - 2]."""
+    order = 9 if d == 3 else 8 if d == 2 else d
+    w = int(weight) % order
+    return "T" if w == 1 else "T_INV" if w == order - 1 else f"T^{w}"
+
+
 class _Sweep:
     """
     A circuit prepared for the backward sweep, and the sweep itself.
@@ -503,7 +545,7 @@ class _Sweep:
     target n_real + g is axis g.
     """
 
-    def __init__(self, circuit: Circuit):
+    def __init__(self, circuit: Circuit, merge: bool = False):
         if not isinstance(circuit, Circuit):
             raise TypeError(f"sdim.magic.analyze needs a Circuit, not {type(circuit).__name__}")
         d = _plain_int(circuit.dimension)
@@ -518,15 +560,22 @@ class _Sweep:
         # The chains of section 15.1 of the note: the previous T gate of each qudit since its last RESET.
         last_t: dict = {}
         t_parent = []
+        # Paulis controlled by records (section 18 of the note): (position, instruction, ops) each.
+        feedback, records_before, feedback_ops = [], 0, 0
         gate_data = circuit.gate_data
 
-        def add_t(index, qudit, weight):
+        # The name of each T op in messages: its gate, or its place in a decomposed gate, as xtim
+        # names it ("T_INV (CS, rotation 2/3)").
+        t_source = []
+
+        def add_t(index, qudit, weight, source=None):
             t_before.append(len(kept))
             t_instr.append(index)
             t_qudit.append(qudit)
             t_sign.append(weight)
             t_parent.append(last_t.get(qudit, -1))
             last_t[qudit] = len(t_parent) - 1
+            t_source.append(source or _rotation_name(weight, d))
 
         for index, instr in enumerate(circuit.operations):
             g = instr.gate_id
@@ -539,13 +588,20 @@ class _Sweep:
                 raise IndexError(f"a gate acts on qudit {q2}, but the circuit has {n_qudits} qudits")
             if g == 0:
                 continue
-            if g == _FEEDBACK or (g in _DECOMPOSED and instr.name not in DECOMPOSITIONS):
+            if g in _DECOMPOSED and instr.name not in DECOMPOSITIONS:
                 raise MagicCircuitError("UNSUPPORTED_GATE", f"{instr.name} (instruction {index}) is not supported by "
                                         "sdim.magic yet.", gates=(index,))
             ir_index += 1
-            if g == _N1 or g == _N2:
+            if g == _FEEDBACK:
+                if d == 2:
+                    raise MagicCircuitError("UNSUPPORTED_GATE", f"{instr.name} (instruction {index}) is not "
+                                            "supported by sdim.magic at q = 2 yet.", gates=(index,))
+                ops = _feedback_ops(instr, records_before, n_qudits, d)
+                feedback.append((len(kept) + len(t_before), index, ops))
+                feedback_ops += len(ops)
+            elif g == _N1 or g == _N2:
                 # Noise gates take no part in the analysis. Their place is kept for the fault table.
-                noise.append((index, len(kept) + len(t_before), ir_index))
+                noise.append((index, len(kept) + len(t_before) + feedback_ops, ir_index))
                 if g == _N2 and twice is None and q % n_qudits == q2 % n_qudits:
                     twice = (ir_index, q % n_qudits)
             elif g == _T or g == _T_INV:
@@ -559,15 +615,21 @@ class _Sweep:
                     qudits = (int(q) % n_qudits, int(q2) % n_qudits)
                 else:
                     qudits = ()
-                for op in decompose(instr.name, qudits, instr.params, d):
+                parts = decompose(instr.name, qudits, instr.params, d)
+                rotations = sum(op[0] == "T" for op in parts)
+                seen = 0
+                for op in parts:
                     if op[0] == "T":
-                        add_t(index, op[1], op[2])
+                        seen += 1
+                        add_t(index, op[1], op[2], f"{_rotation_name(op[2], d)} ({instr.name}, rotation "
+                                                    f"{seen}/{rotations})")
                     else:
                         kept.append(CircuitInstruction(gate_data, op[0], op[1], op[2], params=op[3] or {}))
                         kept_instr.append(index)
             else:
                 if g == _RESET:
                     last_t.pop(int(q) % n_qudits, None)
+                records_before += g == _M or g == _M_X
                 kept.append(instr)
                 kept_instr.append(index)
 
@@ -610,6 +672,20 @@ class _Sweep:
             instruction = np.insert(np.array(kept_instr, dtype=np.int64), at, np.array(t_instr, dtype=np.int64))
         else:
             instruction = np.array(kept_instr, dtype=np.int64)
+        if feedback:
+            gid, qa, qb, mul_a, mul_inv, instruction = _splice_feedback(gid, qa, qb, mul_a, mul_inv, instruction,
+                                                                        feedback, d)
+        self.merge_report = None
+        if merge:
+            # Runs of T gates about one axis whose net weight is Clifford become that Clifford gate
+            # (section 17 of the note). Called only when the gates as written do not commute.
+            from ._magic_merge import merge as _merge
+            merged = _merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source,
+                            noise, d, n_qudits)
+            gid, qa, qb, mul_a, mul_inv, instruction = merged[:6]
+            t_qudit, t_sign, t_instr, t_source, t_parent, noise = merged[6:12]
+            self.merge_report = merged.report
+            n_axes = len(t_sign)
         n_ops = len(gid)
 
         # Records: the M and M_X outcomes in order, then one virtual record per T gate, read by its
@@ -666,6 +742,7 @@ class _Sweep:
         self.axis_qudit = np.array(t_qudit, dtype=np.int64)
         self.axis_sign = np.array(t_sign, dtype=np.int64)
         self.axis_instruction = np.array(t_instr, dtype=np.int64)
+        self.axis_source = list(t_source)
         # (instruction index, number of ops before it, index among the instructions that are not
         # the identity, which is the IR index of sdim.dem) of every noise gate, in circuit order.
         self.noise = noise
@@ -1673,9 +1750,11 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
     Raises:
         MagicCircuitError: A `ValueError`. `UNSUPPORTED_DIMENSION` if q is composite or not
             below 2**31. `NONCOMMUTING_T_GATES` if two `T` or `T_INV` gates have axes that do not
-            commute; the message names the first such pair by instruction index and qudit.
-            `NONDETERMINISTIC_DETECTOR` if a detector or observable is random without noise; the
-            message names up to 20 of them.
+            commute after merging (section 17 of `MAGIC.md`); the message names the first such
+            pair by instruction index and qudit. `FAULT_BETWEEN_MERGED_GATES` if a noise gate keeps
+            apart two gates whose merge would make the axes commute. `NONDETERMINISTIC_DETECTOR`
+            if a detector or observable is random without noise; the message names up to 20 of
+            them.
         ValueError: If a detector or observable expression is refused as in `sdim.dem` (a
             non-zero constant term, not linear in its records), or a two-qudit gate acts on one
             qudit twice, noise gates included.
@@ -1686,7 +1765,42 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         return _analyze(circuit, compress)
 
 
-def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True):
+def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int, n_axes: int, e: int):
+    """Raises the refusal of a circuit whose axes do not commute after merging (section 17 of the note)."""
+    report = sweep.merge_report
+    g = int(np.searchsorted(ptr[:n_axes + 1], e, side="right")) - 1
+    h = int(tgt[e]) - n_real
+    if report is not None and report.blocked is not None and report.commutes_without_faults:
+        # Name a blocked pair that holds one of the two gates that do not commute, if there is one:
+        # its merge is one that the pass without faults made.
+        clash = {(int(sweep.axis_instruction[a]), sweep.axis_source[a]) for a in (g, h)}
+        links = report.blocked_links or (report.blocked,)
+        chosen = next((link for link in links if {(link[0], link[3][0]), (link[1], link[3][1])} & clash), links[0])
+        first, second, gate, names = chosen
+        raise MagicCircuitError(
+            "FAULT_BETWEEN_MERGED_GATES",
+            f"{names[0]} at instruction {first} and {names[1]} at instruction {second} have the same axis and would "
+            f"merge, and the axes of the circuit would then commute, but the noise gate at instruction {gate} between "
+            "them can fire a fault that does not commute with that axis. A fault between two merged gates gives a law "
+            "that is not uniform on a coset, so the gates are not merged. xtim refuses the same circuit "
+            "(NONCOMMUTING_MAGIC).",
+            gates=(first, second), noise_gates=(gate,))
+    names = [sweep.axis_source[a] for a in (g, h)]
+    where = [(int(sweep.axis_instruction[a]), int(sweep.axis_qudit[a])) for a in (g, h)]
+    merged = report is not None and len(report.folded) > 0
+    raise MagicCircuitError(
+        "NONCOMMUTING_T_GATES",
+        f"{names[0]} at instruction {where[0][0]} (qudit {where[0][1]}) and {names[1]} at instruction "
+        f"{where[1][0]} (qudit {where[1][1]}) have axes that do not commute"
+        + (f", after {len(report.folded)} runs of gates about one axis were merged" if merged else "")
+        + ". sdim.magic needs the axes of all T and T_INV gates (the Z of each gate's qudit pushed through the later "
+        "Clifford gates) to commute pairwise. Gates about one axis are merged first when they multiply to a Clifford "
+        "gate and no gate or fault between them fails to commute with that axis.",
+        gates=(where[0][0], where[1][0]))
+
+
+def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
+             merge: bool | None = False):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -1697,8 +1811,13 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
 
     With `chains=False` no axis gets a parent, so every chain has one axis and the chain rows are
     the per-axis rows of section 5. The law is the same. Tests compare the two forms.
+
+    A circuit whose gates as written fail the commutation test is analyzed again with
+    `merge=True`: the runs of gates about one axis whose net weight is Clifford become that
+    Clifford gate first (section 17 of the note). With `merge=None` it is refused as written, as
+    before merging existed, for tests that compare with reference code that does not merge.
     """
-    sweep = _Sweep(circuit)
+    sweep = _Sweep(circuit, merge=bool(merge))
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -1738,18 +1857,9 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     end = int(ptr[n_axes])
     clash = np.flatnonzero(tgt[:end] >= n_real)
     if len(clash):
-        e = int(clash[0])
-        g = int(np.searchsorted(ptr[:n_axes + 1], e, side="right")) - 1
-        h = int(tgt[e]) - n_real
-        where = [(int(sweep.axis_instruction[a]), int(sweep.axis_qudit[a])) for a in (g, h)]
-        names = [circuit.operations[i].name for i, _ in where]
-        raise MagicCircuitError(
-            "NONCOMMUTING_T_GATES",
-            f"{names[0]} at instruction {where[0][0]} (qudit {where[0][1]}) and {names[1]} at instruction "
-            f"{where[1][0]} (qudit {where[1][1]}) have axes that do not commute. sdim.magic needs the axes of all "
-            "T and T_INV gates (the Z of each gate's qudit pushed through the later Clifford gates) to commute "
-            "pairwise. The test is on the gates as written: gates that multiply to a Clifford are not merged.",
-            gates=(where[0][0], where[1][0]))
+        if merge is False:
+            return _analyze(circuit, compress, check, noise, chains, merge=True)
+        _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, n_axes, int(clash[0]))
     img_ptr = ptr[:n_axes + 1].copy()
     img_tgt = tgt[:end].copy()
     img_val = val[:end].copy()
@@ -2581,7 +2691,7 @@ def _batched_support_parts(mechanism_rows: list, d: int, axes) -> list:
     vectors B, and it needs no terms.
     """
     if d == 2:
-        # The 2**r faults of each mechanism over F_2 (section 19.9 of the note).
+        # The faults of one and two rows of each mechanism over F_2 (section 19.9 of the note).
         return _magic_qubit.batched_support_parts(mechanism_rows, axes)
     rotating = [any(chain for _, chain in rows) for rows in mechanism_rows]
     increments = [_support_increments(rows, axes) if rot else [] for rows, rot in zip(mechanism_rows, rotating)]
@@ -3095,16 +3205,10 @@ _SIGN_NAMES = {1: "T", -1: "T_INV"}
 _SIGN_OF_NAME = {"T": 1, "T_INV": -1}
 
 
-def _weight_modulus(d: int) -> int:
-    """The modulus of the weight of a rotation, the order of T: q for q >= 5, 9 at q = 3, 8 at q = 2."""
-    return 8 if d == 2 else 9 if d == 3 else d
-
-
-def _signed_weight(w: int, d: int) -> int:
-    """The weight w as its signed residue in (-W/2, W/2], W = _weight_modulus(d): +1 for T, -1 for T_INV."""
-    modulus = _weight_modulus(d)
-    w %= modulus
-    return w - modulus if 2 * w > modulus else w
+# The modulus of the weight of a rotation, the order of T (q for q >= 5, 9 at q = 3, 8 at q = 2), and
+# a weight as its signed residue: the helpers of sdim.gatedata.
+_weight_modulus = t_phase_order
+_signed_weight = signed_t_weight
 
 
 def _is_rotation_weight(w: int, d: int) -> bool:
@@ -5503,6 +5607,15 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
     return ExactCorrector(model).correct(syndromes, hypothesis, first_order)
 
 
+# The output register and its exact fidelity (section 22 of MAGIC.md).
+from ._magic_output import (OutputFidelity, OutputShots, OutputState, RecordFidelity, compile_fidelity,  # noqa: E402
+                            correction_from_observables, extract_frame, output_candidates, output_is_deterministic,
+                            output_state)
+
+__all__ += ["OutputFidelity", "OutputShots", "OutputState", "RecordFidelity", "compile_fidelity",
+            "correction_from_observables", "extract_frame", "output_candidates", "output_is_deterministic",
+            "output_state"]
+
 # Studies of noisy circuits (sdim/_magic_tools.py), as xtim's names.
 from ._magic_tools import (PostselectedLER, postselected_logical_error_rate, scale_noise,  # noqa: E402
                            without_noise)
@@ -5515,3 +5628,17 @@ from ._magic_sample import MagicCoins  # noqa: E402
 from ._magic_operator import MagicOperatorModel, operator_model  # noqa: E402
 from ._magic_loop import (CliffordCorrection, CliffordCorrector, InfidelityResult, MagicLoop,  # noqa: E402
                           MagicStatus, compile_loop, score_plain)
+
+# ------------------------------------------------------------------------------ line forms for decoders
+# The pattern lines, the erasure lines, the Stim DEM text and the reject list of section 21 of
+# `MAGIC.md` live in their own modules and are exported here.
+from ._magic_lines import (CliffordRecord, LineForm, detector_error_model, detector_error_model_text,  # noqa: E402
+                           erasure_lines, pattern_lines)
+from ._magic_reject import (DemWithReject, PostselectFault, absorbed_faults, canonical_report,  # noqa: E402
+                            detector_error_model_with_reject)
+from ._magic_xdem import XdemLaw, XdemModel, read_provenance, read_xdem, xdem_from_circuit  # noqa: E402
+
+__all__ += ["CliffordRecord", "DemWithReject", "LineForm", "PostselectFault", "absorbed_faults", "canonical_report",
+            "detector_error_model", "detector_error_model_text", "detector_error_model_with_reject",
+            "erasure_lines", "pattern_lines", "XdemLaw", "XdemModel", "read_provenance", "read_xdem",
+            "xdem_from_circuit"]
