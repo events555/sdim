@@ -9,19 +9,24 @@ the note gives the definitions and their proofs.
 
 - A Clifford record is one alternative, or several alternatives of one channel with the same law,
   whose coin space W is not zero.
-- Its pattern lines split the law into independent lines. Without an offset (c in W) the split
-  is exact: one line per one-dimensional subspace of W, each with probability
-  `1 - (1 - p) ** (q ** (1 - v))`. With an offset it is exact for the law whose offset direction
-  is spread over its non-zero multiples (the same law at q = 2), up to the omitted correction of
-  the lines of W, which is negative and of order p**2.
+- Its pattern lines are independent lines. Without an offset (c in W) they split the law
+  exactly: one line per one-dimensional subspace of W, each with probability
+  `1 - (1 - p) ** (q ** (1 - v))`. With an offset they hold the spread law, the record's law with
+  its offset spread over the non-zero multiples of c (the record's law itself at q = 2), to first
+  order: the exact split of the spread law also needs lines of W with a negative probability of
+  order p**2, which the form omits and reports. At q > 2 the spread law and the record's law
+  differ already at first order (by p (q - 2) / (q - 1) in total variation), because every line
+  form is invariant under scaling a line, and so cannot hold more than the spread law.
 - Its erasure line is the law itself: with probability p, the offset plus a uniform element of
   the span of the v generators.
 - The other alternatives of a channel with a Clifford record are plain shifts. They are solved
   together into independent lines when they factor, and written as first-order lines otherwise.
 
-The pattern form has (q**v - 1) / (q - 1) lines per alternative, and a mechanism of rank r has
-q**r - 1 alternatives, so its size grows with q. It has a line budget and refuses beyond it. The
-first-order generator lines (`to_generator_lines`) do not depend on q.
+The pattern form has (q**v - 1) / (q - 1) lines per record (q**v with an offset), and a mechanism
+of rank r has q**r - 1 alternatives, so its size grows with q, and so does the size of the erasure
+form, one line per record. Both count what they would read, in closed form, before they read it,
+and refuse beyond a budget. The forms whose size does not depend on q are the first-order
+generator lines (`to_generator_lines`) and the exact model itself (`MagicDetectorErrorModel`).
 """
 
 from __future__ import annotations
@@ -105,7 +110,7 @@ def _key(vector: dict) -> tuple:
 
 # ------------------------------------------------------------------------------ probabilities
 def _log_keep(x: float) -> float:
-    """log(1 - x) for 0 <= x < 1, correctly rounded (sdim._class_math)."""
+    """log(1 - x) for 0 <= x < 1, by the deterministic functions of `sdim._class_math`."""
     from . import _class_math
 
     return _class_math.log1p(-x) if x <= 0.5 else _class_math.log(1.0 - x)
@@ -116,7 +121,8 @@ def exact_line_probability(p: float, q: int, v: int) -> float:
     The probability of each line of the exact split of `p` times the uniform law on a subspace of dimension v.
 
     1 - (1 - p) ** (q ** (1 - v)): the law is the subgroup mechanism of rank v of `sdim.dem`, so
-    this is `sdim.dem.line_probability(p, q, v)`, correctly rounded.
+    this is `sdim.dem.line_probability(p, q, v)`, which gives the same bits on every platform and
+    is within a few ulps of the real number.
     """
     return line_probability(p, q, v)
 
@@ -149,15 +155,32 @@ def offset_line_probability(p: float, q: int, v: int) -> float:
 
 def omitted_line_probability(p: float, q: int, v: int) -> float:
     """
-    The probability of each line of W that the exact split of an offset law needs and the pattern form omits.
+    The probability of each line of W that the exact split of the spread offset law needs and the pattern form omits.
 
     1 - ((1 - p) / (1 - p q / (q - 1)) ** ((q - 1) / q)) ** (q ** (1 - v)), equation (21.5) of
-    `MAGIC.md`. It is never positive, and its size is of order p**2 / q**(v - 1). At q = 2, half of
-    it is xtim's `qW`.
+    `MAGIC.md`. It is never positive, and its size is p**2 / (2 (q - 1) q**(v - 1)) to leading
+    order. At q = 2, half of it is xtim's `qW`. The exponent is summed as the positive series
+    sum_(k >= 2) (p**k / k) ((q / (q - 1))**(k - 1) - 1), which has no cancellation.
     """
     s = _spread(p, q)
-    rate = (math.log1p(-p) - (q - 1) / q * math.log1p(-s)) * (1 / q ** (v - 1))
-    return -math.expm1(rate)
+    if not 1.0 - s > _NEGLIGIBLE:
+        raise ValueError(f"p = {p!r} mixes the offset direction fully at q = {q}: p q / (q - 1) = {s!r} is not below 1")
+    if p == 0.0:
+        return 0.0
+    if s > 0.5:
+        # Far from the small-p regime the closed form has no cancellation to speak of.
+        rate = math.log1p(-p) - (q - 1) / q * math.log1p(-s)
+    else:
+        log_ratio = math.log1p(1.0 / (q - 1))           # log(q / (q - 1))
+        rate, power, k = 0.0, p, 1
+        while True:
+            k += 1
+            power *= p
+            term = power / k * math.expm1((k - 1) * log_ratio)
+            rate += term
+            if term <= rate * 1e-17:
+                break
+    return -math.expm1(rate / q ** (v - 1))
 
 
 # ------------------------------------------------------------------------------ alternatives
@@ -383,6 +406,9 @@ class _Split:
     records: list             # CliffordRecord
     detector_labels: list = field(default_factory=list)
     observable_labels: list = field(default_factory=list)
+    # per Pauli mechanism from a rotating channel: whether the channel has no Clifford record, so that
+    # its Pauli part is the whole channel and is treated as a Pauli channel (exact split or refusal)
+    pauli_alone: list = field(default_factory=list)
 
 
 def _law(model, m: int, coefficients: tuple):
@@ -415,7 +441,7 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
                          f"(q = {d}), so this count grows with q. The forms whose size does not depend on q are the "
                          "first-order generator lines (to_generator_lines(approximate=True)) and the exact model "
                          "itself (MagicDetectorErrorModel and its qxdem text). Use one of them, or raise the budget")
-    pauli, pauli_tables, records = [], [], []
+    pauli, pauli_tables, records, pauli_alone = [], [], [], []
     for m in range(model.num_mechanisms):
         source = model.source(m)
         rows = model.rows(m)
@@ -428,6 +454,7 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
                     continue
             pauli.append(ErrorMechanism(float(model.probability[m]), gens, source, table))
             pauli_tables.append(None)
+            pauli_alone.append(True)
             continue
         shifts: dict = {}
         laws: dict = {}
@@ -449,12 +476,13 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
         if shifts:
             pauli.append(ErrorMechanism(sum(shifts.values()), [dict(k) for k in shifts], source, None))
             pauli_tables.append(shifts)
+            pauli_alone.append(not order)
         for key in order:
             p, names, law = laws[key]
             records.append(CliffordRecord(len(records), m, p, dict(law.offset), [dict(b) for b in law.basis],
                                           tuple(names), source))
     return _Split(d, int(an.num_detectors), int(an.num_observables), pauli, pauli_tables, records,
-                  list(getattr(an, "detector_labels", [])), list(getattr(an, "observable_labels", [])))
+                  list(getattr(an, "detector_labels", [])), list(getattr(an, "observable_labels", [])), pauli_alone)
 
 
 # ------------------------------------------------------------------------------ independent split of a channel
@@ -487,9 +515,10 @@ def solve_channel(shifts: dict, d: int, max_size: int = 1 << 16):
     `MAGIC.md`). A channel uniform on the non-zero points of a subgroup gets the lines of
     `sdim.dem.line_probability`. Any other channel is solved by the Fourier transform on the span
     of its shifts, as xtim does at q = 2 by the Walsh-Hadamard transform. None when no split
-    exists: a characteristic value that is not a positive real, a solution that is not constant
-    on the lines, or a line probability below -1e-12, as in xtim. Lines with |pi| <= 1e-12 are
-    dropped. A span with more than `max_size` points is not solved (None).
+    exists: a characteristic value that is not a positive real (at most 1e-12), a solution that is
+    not constant on the lines, or a line probability below -1e-12, as in xtim. Lines with
+    -1e-12 <= pi <= 0 are dropped and every pi > 0 is kept, as in xtim. A span with more than
+    `max_size` points is not solved (None).
     """
     items = [(dict(k), p) for k, p in shifts.items() if k and p > 0.0]
     if not items:
@@ -512,31 +541,92 @@ def solve_channel(shifts: dict, d: int, max_size: int = 1 << 16):
         return out
     if size > max_size:
         return None
-    P = np.zeros((d,) * k, dtype=np.float64)
-    P[(0,) * k] = 1.0 - total
-    for c, p in nonzero.items():
-        P[c] += p
-    # chi(J) = sum_s P(s) w^{J.s}; fftn has w^{-J.s}, so chi(J) = fftn(P)(-J).
-    F = np.fft.fftn(P)
-    if np.max(np.abs(F.imag)) > 1e-12 or np.min(F.real) <= _NEGLIGIBLE:
+    if d == 2 and size <= 4096:
+        ys = _solve_q2(nonzero, k)
+    else:
+        ys = _solve_float(nonzero, k, d)
+    if ys is None:
         return None
-    L = np.log(F.real)
-    # The characteristic function at J is fftn(P)(-J); L is even (F real), so L(-J) = L(J).
+    out = []
+    for c in _projective_points(k, d):
+        pi = ys[c]
+        if pi < -_NEGLIGIBLE:
+            return None
+        if pi > 0.0:
+            out.append((_combine(basis, c, d), pi))
+    return out
+
+
+def _solve_q2(nonzero: dict, k: int):
+    """
+    Proposition 21.3 at q = 2 in 50-digit decimal arithmetic: {point: pi} for every point, or None.
+
+    1 - chi(J) = 2 m(J), m(J) the mass of the shifts s with J . s odd, is a sum of the given
+    probabilities, exact in decimal. The logarithms, the Walsh-Hadamard transform (21.6) and the
+    exponentials are taken to 50 digits, so each pi is right to the last bit of its double, also
+    for a line far smaller than the others, where the transform cancels.
+    """
+    from decimal import Decimal, localcontext
+
+    points = [(sum(1 << i for i, x in enumerate(c) if x), Decimal(p)) for c, p in nonzero.items()]
+    size = 1 << k
+    with localcontext() as ctx:
+        ctx.prec = 50
+        logs = []
+        for J in range(size):
+            m = sum((p for s, p in points if bin(J & s).count("1") & 1), Decimal(0))
+            chi = 1 - 2 * m
+            if chi <= Decimal("1e-12"):
+                return None
+            logs.append(chi.ln())
+        scale = Decimal(2) ** (1 - k)
+        out = {}
+        for c in itertools.product((0, 1), repeat=k):
+            x = sum(1 << i for i, b in enumerate(c) if b)
+            if not x:
+                continue
+            y = -scale * sum((-L if bin(J & x).count("1") & 1 else L) for J, L in enumerate(logs))
+            out[c] = float(1 - y.exp())
+    return out
+
+
+def _solve_float(nonzero: dict, k: int, d: int):
+    """
+    Proposition 21.3 in floating point at q > 2: {point: pi} for every point, or None.
+
+    chi(J) - 1 = sum_s P(s) (w^(J.s) - 1) is formed from the masses M(J, r) of the shifts with
+    J . s = r, which a transform of additions of non-negative numbers gives, so the small values
+    of 1 - chi keep their relative accuracy. Then L = log1p(chi - 1), the inverse transform (21.6)
+    by the FFT, and pi = -expm1(Y). A line far smaller than the largest has an error relative to it.
+    """
+    M = np.zeros((d,) * k + (d,), dtype=np.float64)
+    for c, p in nonzero.items():
+        M[c + (0,)] += p
+    for axis in range(k):
+        Mi = np.moveaxis(M, axis, 0)
+        new = np.zeros_like(Mi)
+        for J in range(d):
+            for s in range(d):
+                new[J] += np.roll(Mi[s], (J * s) % d, axis=-1)
+        M = np.moveaxis(new, 0, axis)
+    r = np.arange(d)
+    re = -(M @ (2.0 * np.sin(np.pi * r / d) ** 2))
+    im = M @ np.sin(2.0 * np.pi * r / d)
+    if np.max(np.abs(im)) > 1e-12 or np.min(1.0 + re) <= _NEGLIGIBLE:
+        return None
+    L = np.log1p(re)
+    # chi(-J) = conj chi(J) = chi(J), so the sign of the exponent in (21.6) does not matter.
     Y = -(d ** (1 - k)) * np.fft.fftn(L)
     if np.max(np.abs(Y.imag)) > 1e-12:
         return None
     Y = Y.real
-    out = []
+    out = {}
     for c in _projective_points(k, d):
         y = Y[c]
         for a in range(2, d):
             if abs(Y[tuple(a * x % d for x in c)] - y) > 1e-12:
                 return None
-        pi = -math.expm1(y)
-        if pi < -_NEGLIGIBLE:
-            return None
-        if pi > _NEGLIGIBLE:
-            out.append((_combine(basis, c, d), pi))
+        out[c] = -math.expm1(y)
     return out
 
 
@@ -656,7 +746,7 @@ class LineForm:
         dimension (int), num_detectors (int), num_observables (int): The sizes.
         line_probability, line_ptr, line_target, line_value, line_record (np.ndarray): The lines.
         records (list): The `CliffordRecord`s.
-        cutoff (int or None): The detector weight cutoff, None for the exact split.
+        cutoff (int or None): The detector weight cutoff, None for every line (no cutoff).
         erasure (bool): Whether the records are erasure lines.
         record_probability (list): Per record, the probability of each of its lines (sdim's pi).
         record_omitted (list): Per record with an offset, pi_W of the omitted lines of W, else 0.
@@ -745,9 +835,17 @@ class LineForm:
         """The total first-order mass of the lines that the cutoff dropped (xtim's `clifford_dropped_mass`)."""
         return math.fsum(self.record_dropped) if not self.erasure else 0.0
 
-    def text(self) -> str:
-        """The text: Stim's DEM syntax with xtim's record lines at q = 2, sdim's DEM syntax at q > 2."""
-        return _write_text(self)
+    def text(self, detector_coordinates=None) -> str:
+        """
+        The text: Stim's DEM syntax with xtim's record lines at q = 2, sdim's DEM syntax at q > 2.
+
+        Args:
+            detector_coordinates: At q = 2, the coordinates of the detectors (a sequence with one
+                tuple per detector, such as `StimInfo.detector_coords` of `sdim.stim_io.from_stim`,
+                or a dict), written as Stim writes them: `detector(x, y, t) D<j>` after the error
+                lines for every detector with coordinates. Defaults to None, no coordinates.
+        """
+        return _write_text(self, detector_coordinates)
 
     def __str__(self) -> str:
         return self.text()
@@ -769,7 +867,7 @@ def _pauli_lines(split: _Split, approximate: bool) -> tuple:
 
     The lines are CSR rows with targets in increasing order and a leading value 1, in order of
     first appearance. A subgroup mechanism of rank k becomes its (q**k - 1) / (q - 1) exact lines,
-    by the vectorized expansion of `DetectorErrorModel.to_lines` (correctly rounded). A table
+    by the vectorized expansion of `DetectorErrorModel.to_lines`. A table
     mechanism of a channel without Clifford alternatives is solved exactly when it factors, and
     otherwise refused unless `approximate` (Stim's `approximate_disjoint_errors`), which gives its
     first-order lines. The Pauli sub-channel of a rotating channel is solved alone, and written as
@@ -798,7 +896,8 @@ def _pauli_lines(split: _Split, approximate: bool) -> tuple:
             prob = probability.tolist()
             ptr, tgt, val = lptr.tolist(), ltgt.tolist(), lval.tolist()
     extra = []
-    for mech, shifts in zip(split.pauli, split.pauli_tables):
+    alone_of = list(split.pauli_alone) + [True] * (len(split.pauli) - len(split.pauli_alone))
+    for mech, shifts, alone in zip(split.pauli, split.pauli_tables, alone_of):
         if shifts is None and mech.table is None:
             continue
         if shifts is None:
@@ -823,6 +922,10 @@ def _pauli_lines(split: _Split, approximate: bool) -> tuple:
         else:
             lines = solve_channel(shifts, d)
             if lines is None:
+                if alone and not approximate:
+                    raise ValueError(f"the channel {mech.source or '(unnamed)'} changes the detectors and observables "
+                                     "by plain shifts only, and they have no exact split into independent lines. Pass "
+                                     "approximate_disjoint_errors=True for its first-order lines, as in Stim")
                 lines = first_order_lines(shifts, d)
                 used_first_order = True
         extra.extend(lines)
@@ -848,11 +951,12 @@ def _pauli_lines(split: _Split, approximate: bool) -> tuple:
 
 
 def _check_cutoff(cutoff):
-    """The cutoff as an int, or None for the exact split (None or math.inf)."""
+    """The cutoff as an int, or None for every line, no cutoff (None or math.inf)."""
     if cutoff is None:
         return None
     if isinstance(cutoff, bool):
-        raise ValueError(f"clifford_cutoff must be None or math.inf (exact) or an int 0 <= t < 2**31, not {cutoff!r}")
+        raise ValueError(f"clifford_cutoff must be None or math.inf (every line, no cutoff) or an int 0 <= t < 2**31, "
+                         f"not {cutoff!r}")
     if isinstance(cutoff, float) and cutoff == math.inf:
         return None
     try:
@@ -860,10 +964,11 @@ def _check_cutoff(cutoff):
 
         t = operator.index(cutoff)
     except TypeError:
-        raise ValueError(f"clifford_cutoff must be None or math.inf (exact) or an int 0 <= t < 2**31, "
+        raise ValueError(f"clifford_cutoff must be None or math.inf (every line, no cutoff) or an int 0 <= t < 2**31, "
                          f"not {cutoff!r}") from None
     if not 0 <= t <= _CUTOFF_MAX:
-        raise ValueError(f"clifford_cutoff must be None or math.inf (exact) or an int 0 <= t < 2**31, not {cutoff!r}")
+        raise ValueError(f"clifford_cutoff must be None or math.inf (every line, no cutoff) or an int 0 <= t < 2**31, "
+                         f"not {cutoff!r}")
     return int(t)
 
 
@@ -896,7 +1001,7 @@ def _spread_records(split: _Split) -> _Split:
         return split
     records = [merged[k] for k in order]
     return _Split(split.dimension, split.num_detectors, split.num_observables, split.pauli, split.pauli_tables,
-                  records, split.detector_labels, split.observable_labels)
+                  records, split.detector_labels, split.observable_labels, split.pauli_alone)
 
 
 def _pauli_line_bound(split: _Split, max_lines: int) -> tuple:
@@ -1012,7 +1117,11 @@ def _targets_sdim(vec: dict, nd: int) -> str:
     return " ".join((f"D{t}={y}" if t < nd else f"L{t - nd}={y}") for t, y in sorted(vec.items()))
 
 
-def _write_text(form: LineForm) -> str:
+def _coordinate_text(values) -> str:
+    return ", ".join(str(int(x)) if float(x).is_integer() else repr(float(x)) for x in values)
+
+
+def _write_text(form: LineForm, detector_coordinates=None) -> str:
     d = form.dimension
     nd = form.num_detectors
     no = form.num_observables
@@ -1081,8 +1190,16 @@ def _write_text(form: LineForm) -> str:
                 out.append(f"ERROR({pi!r}) " + " ".join(f"{names[t]}={y}" for t, y in pairs)
                            + f" # clifford:f{rec.index}")
     if stim:
-        for j in np.flatnonzero(~touched[:nd]).tolist():
-            out.append(f"detector D{j}")
+        coords = {}
+        if detector_coordinates is not None:
+            items = detector_coordinates.items() if isinstance(detector_coordinates, dict) else \
+                enumerate(detector_coordinates)
+            coords = {int(j): tuple(c) for j, c in items if c is not None and len(tuple(c))}
+        for j in range(nd):
+            if j in coords:
+                out.append(f"detector({_coordinate_text(coords[j])}) D{j}")
+            elif not touched[j]:
+                out.append(f"detector D{j}")
         for k in np.flatnonzero(~touched[nd:]).tolist():
             out.append(f"logical_observable L{k}")
     return "\n".join(out) + "\n"
@@ -1147,28 +1264,35 @@ def pattern_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
     `MAGIC.md`):
 
     - without an offset, one line per one-dimensional subspace of W, each with probability
-      `1 - (1 - p) ** (q ** (1 - v))`. This split is exact.
+      `1 - (1 - p) ** (q ** (1 - v))`. These lines have the record's law exactly.
     - with an offset c, one line per line spanned by c + w, w in W (q**v lines), each with
-      probability `1 - (1 - p q / (q - 1)) ** (q ** -v)`. It is exact for the law with its offset
-      direction spread over the non-zero multiples, which is the law itself at q = 2, up to the
-      omitted lines of W, whose probability (`record_omitted`) is negative and of order p**2. These
-      are xtim's lines and `qW` at q = 2.
+      probability `1 - (1 - p q / (q - 1)) ** (q ** -v)`. They hold the spread law (the record's
+      law with its offset spread over the non-zero multiples of c, which is the record's law at
+      q = 2) to first order: its exact split also needs lines of W at a negative probability of
+      order p**2 (`record_omitted`). At q > 2 the spread law differs from the record's law at first
+      order, by p (q - 2) / (q - 1) in total variation, and no line form can hold more, since every
+      line form is invariant under scaling a line. These are xtim's lines and `qW` at q = 2.
 
     A line is kept when it touches at most `clifford_cutoff` detectors (observables do not count).
     The first-order mass of the dropped lines is reported (`dropped_mass`, and per record). The
     Pauli mechanisms keep their exact lines, as `DetectorErrorModel.to_lines` gives them, and the
     other alternatives of a channel with a Clifford record are solved alone (`solve_channel`).
 
-    The form has (q**v - 1) / (q - 1) lines per record, and a mechanism of rank r has q**r - 1
-    alternatives, so it grows with q. It refuses beyond `max_lines`, naming the count. The
-    first-order generator lines (`to_generator_lines`) and the erasure form do not enumerate W.
+    The form has (q**v - 1) / (q - 1) lines per record, or q**v with an offset, and a mechanism of
+    rank r has q**r - 1 alternatives, so it grows with q. It counts the alternatives, the Pauli
+    lines and the candidate lines in closed form first, and refuses beyond `max_lines` (one budget
+    for the whole form, where xtim caps v at 12 for the full split and each fault at 2**12
+    candidates), naming the counts. The forms whose size does not depend on q are the first-order
+    generator lines (`to_generator_lines`) and the exact model itself (`MagicDetectorErrorModel`).
+    A record whose offset law mixes fully (p q / (q - 1) >= 1) is refused whatever
+    `approximate_disjoint_errors` says, where xtim writes it as its disjoint law.
 
     Args:
         source: A noisy `Circuit`, a `MagicModel`, a `MagicDetectorErrorModel` or a
             `DetectorErrorModel` (no records). A circuit is modelled with merge=False, one
             mechanism per noise gate, so that each channel keeps its own records as in xtim.
         clifford_cutoff: The largest detector weight of a kept line, an int >= 0, or None or
-            math.inf for every line (the exact split). Defaults to 2.
+            math.inf for every line (no cutoff). Defaults to 2.
         max_lines (int): The budget of alternatives read and of candidate lines.
         approximate_disjoint_errors (bool): Write a Pauli channel with no exact split as
             first-order lines instead of refusing, as in Stim.
@@ -1214,7 +1338,8 @@ def _attach_absorbed(form: LineForm, model, circuit) -> None:
 
 
 def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = False,
-                              approximate_disjoint_errors: bool = False, max_lines: int = DEFAULT_MAX_LINES) -> str:
+                              approximate_disjoint_errors: bool = False, max_lines: int = DEFAULT_MAX_LINES,
+                              detector_coordinates=None) -> str:
     """
     xtim's `detector_error_model_text` at every prime q: Stim's DEM text at q = 2, sdim's at q > 2.
 
@@ -1223,13 +1348,18 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
     (`error(p) D.. L..`, merged by targets and sorted), then per record a `# clifford f<id>: p=..
     v=.. offset=.. [qW=..] support=.. loc=.. alt=.. kept=.. dropped=..` line and its
     `error[clifford:f<id>](p)` lines, then a `detector D<j>` line for each detector and a
-    `logical_observable L<k>` line for each observable that no line touches. Probabilities are
-    printed with %.17g and are flip probabilities: half of sdim's line probability. Stim and
-    pymatching read it unless `erasure` is set.
+    `logical_observable L<k>` line for each observable that no line touches, or with its
+    coordinates when `detector_coordinates` gives them. Probabilities are printed with %.17g and
+    are flip probabilities: half of sdim's line probability. Compared with xtim's text, the lines,
+    their order and the headers are the same, the names in `loc=` and `alt=` follow sdim's circuit,
+    and the probabilities agree to a few ulps (sdim's and xtim's evaluations of the closed forms
+    round differently in the last digit). Stim and pymatching read it unless `erasure` is set.
 
-    At q > 2 the text is sdim's DEM syntax, which `DetectorErrorModel.read_from_file` reads: the
-    lines as `ERROR(pi) D0=1 ...` with sdim's line probability, the record headers as comments and
-    `# clifford:f<id>` as the source of a record's lines. Erasure lines are `ERASURE(p) ... | ...`.
+    At q > 2 the text is sdim's DEM syntax: the lines as `ERROR(pi) D0=1 ...` with sdim's line
+    probability, the record headers as comments and `# clifford:f<id>` as the source of a record's
+    lines, which `DetectorErrorModel.read_from_file` reads. Erasure lines are written
+    `ERASURE(p) <offset> | <gen 1> | ...`. Neither `read_from_file` nor any decoder reads them, as
+    no tool reads xtim's own erasure lines.
 
     See `pattern_lines` and `erasure_lines` for the arguments.
     """
@@ -1237,9 +1367,9 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
         raise ValueError(f"erasure must be a bool, not {erasure!r}")
     if erasure:
         return erasure_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
-                             approximate_disjoint_errors=approximate_disjoint_errors).text()
+                             approximate_disjoint_errors=approximate_disjoint_errors).text(detector_coordinates)
     return pattern_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
-                         approximate_disjoint_errors=approximate_disjoint_errors).text()
+                         approximate_disjoint_errors=approximate_disjoint_errors).text(detector_coordinates)
 
 
 def detector_error_model(source, *, clifford_cutoff=2, approximate_disjoint_errors: bool = False,

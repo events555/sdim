@@ -450,12 +450,37 @@ def _xtim_cases():
     return json.loads(path.read_text())["synthetic"]
 
 
+def assert_text_matches(got: str, want: str, rel: float = 1e-13, mask_names: bool = False) -> None:
+    """
+    The two texts are equal token for token, except numbers, which agree to `rel`.
+
+    sdim evaluates the closed forms of section 21 with other roundings than xtim (and the omitted
+    probability qW without xtim's cancellation), so the last digits of a probability can differ.
+    With `mask_names`, the `loc=` and `alt=` fields are not compared.
+    """
+    import re
+
+    number = re.compile(r"^-?\d+(\.\d+)?(e[-+]?\d+)?$")
+    if mask_names:
+        got = re.sub(r" loc=\S+ alt=\S+", " loc=* alt=*", got)
+        want = re.sub(r" loc=\S+ alt=\S+", " loc=* alt=*", want)
+    split = re.compile(r"([ ()=,|\n])")
+    a, b = split.split(got), split.split(want)
+    assert len(a) == len(b), (got, want)
+    for x, y in zip(a, b):
+        if x == y:
+            continue
+        assert number.match(x) and number.match(y), (x, y, got, want)
+        assert float(x) == pytest.approx(float(y), rel=rel), (x, y)
+
+
 @pytest.mark.parametrize("case", _xtim_cases(), ids=lambda c: c["name"])
 def test_record_text_is_xtims_at_q2(case):
     """
     Given the law of a Clifford fault of an xtim circuit (offset and coin space, as xtim reports it
-    in its erasure text), the pattern and erasure text are xtim's, byte for byte, at every cutoff
-    xtim was run with (`tests/testdata/xtim/make_dem_lines.py`).
+    in its erasure text), the pattern and erasure text are xtim's at every cutoff xtim was run with
+    (`tests/testdata/xtim/make_dem_lines.py`): the same lines, order and headers, and numbers that
+    agree to 1e-13 (sdim's qW has no cancellation, xtim's has, and the last digits differ).
     """
     n_det = case["detectors"]
     for rec_data in case["records"]:
@@ -469,7 +494,7 @@ def test_record_text_is_xtims_at_q2(case):
             form = ml._build(split, cutoff=2, erasure=True, max_lines=10 ** 6, approximate=False)
         else:
             form = ml._build(split, cutoff=cut, erasure=False, max_lines=10 ** 6, approximate=False)
-        assert form.text() == want, cutoff
+        assert_text_matches(form.text(), want)
 
 
 # ------------------------------------------------------------------------------ canonical form, absorbed faults, reject list
@@ -683,8 +708,8 @@ def _circuit_cases():
 def test_circuit_text_is_xtims_at_q2(name, cutoff, circuit, want):
     """
     From the circuit itself at q = 2: the text at every cutoff and in the erasure form is xtim's,
-    byte for byte, apart from the names of the noise gate and of the alternative (`loc=`, `alt=`),
-    which follow sdim's circuit. This covers merged records, offsets, observables, and the Pauli part
+    line for line with the same headers, apart from the names of the noise gate and of the
+    alternative (`loc=`, `alt=`), which follow sdim's circuit, and with numbers that agree to 1e-13. This covers merged records, offsets, observables, and the Pauli part
     of a DEPOLARIZE2 between T gates, solved alone.
     """
     import re
@@ -698,5 +723,183 @@ def test_circuit_text_is_xtims_at_q2(name, cutoff, circuit, want):
         got = magic.detector_error_model_text(c, erasure=True)
     else:
         got = magic.detector_error_model_text(c, clifford_cutoff=None if cutoff == "inf" else int(cutoff))
-    masked = lambda t: re.sub(r" loc=\S+ alt=\S+", " loc=* alt=*", t)  # noqa: E731
-    assert masked(got) == masked(want)
+    assert_text_matches(got, want, mask_names=True)
+
+
+# ------------------------------------------------------------------------------ weights and mass of the alternatives
+@pytest.mark.parametrize("d", SMALL)
+def test_each_alternative_has_its_weight_and_the_mass_adds_up(d):
+    """
+    Each alternative of N1(p) has p / (q**2 - 1), and per noise gate the records, the plain shifts,
+    the alternatives that change nothing and the Paulis on rows left out as gauge shifts add up to p.
+    """
+    circuit, _ = noisy(circuits.magic_protocol(d), everywhere=True)
+    model = magic.model(circuit, merge=False)
+    split = ml.split_records(model)
+    checked = 0
+    for m in range(model.num_mechanisms):
+        if model.table(m) is not None:
+            continue
+        r = len(model.rows(m))
+        alts = ml.alternatives(model, m)
+        assert len(alts) == d ** r - 1 and len({a.coefficients for a in alts}) == len(alts)
+        pi = float(model.probability[m])
+        for a in alts:
+            assert a.probability == pytest.approx(pi / d ** r, rel=1e-15)
+        p = pi * (1 - d ** -2.0)                       # the N1 probability
+        assert pi / d ** r * (d ** r - 1) / (d ** r - 1) == pytest.approx(p / (d * d - 1) * d ** (2 - r), rel=1e-13)
+        records = sum(rec.probability for rec in split.records if rec.mechanism == m)
+        shifts = 0.0
+        trivial = 0.0
+        for a in alts:
+            law = model.law([(m, a.coefficients)])
+            if not law.basis and not law.offset:
+                trivial += a.probability
+        for mech, table in zip(split.pauli, split.pauli_tables):
+            if table is not None and mech.source == model.source(m):
+                shifts += sum(table.values())
+        if not any(rec.mechanism == m for rec in split.records) and not shifts:
+            continue
+        gauge = pi * (d ** (2 - r) - 1) / d ** 2        # Paulis on the left-out rows only
+        assert records + shifts + trivial + gauge == pytest.approx(p, rel=1e-12), m
+        checked += 1
+    assert checked >= 3
+
+
+def table_and_gauge_circuit(d, kind):
+    """A rotating fault at large q: a one-row table before a T gate, or N1 on a fresh qudit whose Z row is a gauge shift."""
+    if kind == "table":
+        c = sdim.Circuit(2, d)
+        c.add_gate("H", [0, 1])
+        c.add_gate("T", 0)
+        c.add_gate("N1", 0, pauli_probs={"X": 0.01})
+        c.add_gate("T_INV", 0)
+        c.add_gate("CNOT", 1, 0)
+        c.add_gate("T", 0)
+        c.add_gate("M_X", 1)
+        c.add_gate("T_INV", 0)
+        c.add_gate("M_X", 0)
+        c.add_gate("DETECTOR", expr="rec[0]")
+        c.add_gate("DETECTOR", expr="rec[1]")
+        return c
+    c = sdim.Circuit(3, d)
+    c.add_gate("N1", 0, prob=0.01)
+    c.add_gate("H", [1, 2])
+    c.add_gate("T", [1, 2])
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("CNOT", 0, 2)
+    c.add_gate("T_INV", [1, 2])
+    c.add_gate("M_X", [1, 2])
+    c.add_gate("M", 0)
+    for k in range(3):
+        c.add_gate("DETECTOR", expr=f"rec[{k}]")
+    return c
+
+
+@pytest.mark.parametrize("d", LARGE)
+def test_line_forms_at_large_q_with_a_table_and_a_left_out_row(d):
+    """
+    A one-row table before a T gate has one alternative at every q, and its forms are built at once.
+    N1 on a fresh qudit has its Z row left out as a gauge shift, so it has q - 1 alternatives, not
+    q**2 - 1, and the budget names that count before reading any of them.
+    """
+    import time
+
+    start = time.perf_counter()
+    form = magic.pattern_lines(table_and_gauge_circuit(d, "table"), clifford_cutoff=None)
+    assert form.num_clifford_faults == 1 and form.num_lines == 1
+    assert magic.erasure_lines(table_and_gauge_circuit(d, "table")).num_clifford_faults == 1
+    with pytest.raises(ValueError, match=f"read {d - 1} channel alternatives"):
+        magic.erasure_lines(table_and_gauge_circuit(d, "gauge"), max_lines=1000)
+    clifford = sdim.Circuit(2, d)
+    clifford.add_gate("H", 0)
+    clifford.add_gate("CNOT", 0, 1)
+    clifford.add_gate("N1", 0, prob=0.01)
+    clifford.add_gate("CNOT_INV", 0, 1)
+    clifford.add_gate("H_INV", 0)
+    clifford.add_gate("M", [0, 1])
+    clifford.add_gate("DETECTOR", expr="rec[0]")
+    clifford.add_gate("DETECTOR", expr="rec[1]")
+    with pytest.raises(ValueError, match=f"needs {d + 1} lines"):
+        magic.pattern_lines(clifford, max_lines=1000)
+    assert time.perf_counter() - start < 5
+
+
+def test_left_out_row_names_the_first_pauli():
+    """With the Z row of a fresh qudit left out, the alternatives are X^a, named X0^a: the first Pauli of each."""
+    model = magic.model(table_and_gauge_circuit(5, "gauge"), merge=False)
+    m = next(m for m in range(model.num_mechanisms) if len(model.rows(m)) == 1)
+    assert [a.name for a in ml.alternatives(model, m)] == ["X0", "X0^2", "X0^3", "X0^4"]
+
+
+# ------------------------------------------------------------------------------ accuracy
+def test_solve_channel_keeps_small_lines_accurately():
+    """
+    Small probabilities keep their accuracy (the review case PAULI_CHANNEL_1(1e-9, 2e-9, 3e-9)), and
+    lines far below the others are kept (PAULI_CHANNEL_1(1e-13, 2e-13, 0.01)), as in xtim.
+    """
+    from sdim.stim_io import from_stim
+
+    mpmath = pytest.importorskip("mpmath")
+    mpmath.mp.dps = 50
+    for args in ("1e-9,2e-9,3e-9", "1e-13,2e-13,0.01"):
+        px, py, pz = (float(a) for a in args.split(","))
+        text = (f"R 0 1\nH 1\nCX 1 0\nPAULI_CHANNEL_1({args}) 0\nCX 1 0\nH 1\nM 0 1\n"
+                "DETECTOR rec[-2]\nDETECTOR rec[-1]\n")
+        out = magic.detector_error_model_text(from_stim(text))
+        got = {line.split(")", 1)[1].strip(): float(line.split("(")[1].split(")")[0])
+               for line in out.splitlines() if line.startswith("error")}
+        # The disjoint law on the shifts D0 (X), D1 (Z) and D0 D1 (Y), solved exactly.
+        P = {(1, 0): mpmath.mpf(px), (0, 1): mpmath.mpf(pz), (1, 1): mpmath.mpf(py)}
+        L = {}
+        for J in ((1, 0), (0, 1), (1, 1)):
+            L[J] = mpmath.log(1 - 2 * sum(p for s, p in P.items() if (J[0] * s[0] + J[1] * s[1]) % 2))
+        names = {(1, 0): "D0", (0, 1): "D1", (1, 1): "D0 D1"}
+        for x, name in names.items():
+            y = -sum((-1) ** ((J[0] * x[0] + J[1] * x[1]) % 2) * L[J] for J in L) / 2
+            want = float((1 - mpmath.exp(y)) / 2)
+            assert got[name] == pytest.approx(want, rel=1e-9 if want < 1e-12 else 1e-14), (args, name)
+
+
+@pytest.mark.parametrize("d", (2, 3, 7) + LARGE)
+def test_omitted_probability_has_no_cancellation(d):
+    """(21.5) by its positive series agrees with 50-digit arithmetic, also at large q and small p."""
+    mpmath = pytest.importorskip("mpmath")
+    mpmath.mp.dps = 60
+    for p in (1e-9, 1e-6, 1e-3, 0.05):
+        for v in (1, 2, 3):
+            P, Q = mpmath.mpf(p), mpmath.mpf(d)
+            want = 1 - ((1 - P) / (1 - P * Q / (Q - 1)) ** ((Q - 1) / Q)) ** (Q ** (1 - v))
+            assert ml.omitted_line_probability(p, d, v) == pytest.approx(float(want), rel=1e-13)
+
+
+def test_detector_coordinates_are_stims():
+    """With the coordinates of `from_stim`, the declarations are those of Stim's flattened DEM."""
+    stim = pytest.importorskip("stim")
+    from sdim.stim_io import from_stim
+
+    c = stim.Circuit.generated("surface_code:rotated_memory_x", distance=3, rounds=3, after_clifford_depolarization=0.001)
+    sc, info = from_stim(str(c), return_info=True)
+    ours = magic.detector_error_model_text(sc, detector_coordinates=info.detector_coords)
+    ref = str(c.detector_error_model().flattened())
+    assert [x for x in ours.splitlines() if x.startswith("detector")] == \
+        [x for x in ref.splitlines() if x.startswith("detector")]
+
+
+def test_rotating_channel_of_plain_shifts_follows_stims_rule():
+    """
+    A channel whose every alternative is a plain shift is a Pauli channel even where it rotates an
+    axis: with no exact split it is refused unless approximate_disjoint_errors, as at a place where
+    it rotates nothing.
+    """
+    circ = circuits.compute_uncompute(3, 0)
+    out = sdim.Circuit(circ.n, 3)
+    for i, op in enumerate(circ.ops):
+        out.add_gate(op[0], *op[1:]) if op[0] != "MUL" else out.add_gate("MUL", op[1], a=op[2])
+        if i == 3:
+            out.add_gate("N1", 1, pauli_probs={"X": 0.01})
+    for det in circ.detectors:
+        out.add_gate("DETECTOR", expr=" + ".join(f"{c % 3}*rec[{r}]" for r, c in det.items()))
+    with pytest.raises(ValueError, match="plain shifts only"):
+        magic.pattern_lines(out)
+    assert magic.pattern_lines(out, approximate_disjoint_errors=True).approximate
