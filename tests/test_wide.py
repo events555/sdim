@@ -168,3 +168,13 @@ def test_no_silent_reinterpretation_of_template_tables_or_expressions():
     c.add_gate("DETECTOR", expr="rec[0]**2")
     with pytest.raises(ValueError, match="signed sum"):
         wide.compile_sampler(c, dimension=2**127 - 1)
+
+
+@pytest.mark.parametrize("scalar,q", [(2, 4), (6, 2**256), (5, 5)])
+def test_mul_scalar_without_inverse_at_target_dimension_names_the_gate(scalar, q):
+    c = Circuit(1, 7)
+    c.add_gate("MUL", 0, a=scalar)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    with pytest.raises(ValueError, match=f"^MUL scalar {scalar} is not coprime with the dimension {q}"):
+        wide.compile_sampler(c, dimension=q)

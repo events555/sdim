@@ -261,8 +261,13 @@ def _compile(ops, n, q):
         elif g in ("P", "P_INV"):
             x[a] = combine(x[a], z[a], sign)
         elif g == "MUL":
-            k = int(params.get("a", params.get("scalar"))) % q
-            x[a], z[a] = combine({}, x[a], k), combine({}, z[a], pow(k, -1, q))
+            scalar = int(params.get("a", params.get("scalar")))
+            k = scalar % q
+            try:
+                inverse = pow(k, -1, q)
+            except ValueError:
+                raise ValueError(f"MUL scalar {scalar} is not coprime with the dimension {q}.") from None
+            x[a], z[a] = combine({}, x[a], k), combine({}, z[a], inverse)
         elif g in ("M", "M_X", "RESET"):
             keep, discard = (z, x) if g == "M_X" else (x, z)
             if discard[a]:
