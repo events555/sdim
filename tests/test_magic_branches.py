@@ -82,8 +82,9 @@ def test_carried_state_law_matches_the_statevector(d):
                             else:
                                 chain[t - n_t] = (chain.get(t - n_t, 0) + coef * v) % d
                 for p, (pos, q) in enumerate(port_places):
-                    if frame[2 * p] or frame[2 * p + 1]:
-                        faults.append(sv.Fault(pos, q, frame[2 * p], frame[2 * p + 1]))
+                    n_ports = len(port_places)
+                    if frame[p] or frame[n_ports + p]:
+                        faults.append(sv.Fault(pos, q, frame[p], frame[n_ports + p]))
                 from sdim.magic import _add_row
                 for v, (f, ch) in zip(frame, model.port_rows):
                     _add_row(F, f, v, d)
@@ -121,8 +122,8 @@ def test_frames_in_the_sampler_follow_the_law(d):
                                                        ("CNOT_INV", 1, 2), ("M", 2), ("DETECTOR", "rec[-1]")]),
                                            state, [0, 1, 2], seed=3)
     frame = np.zeros((50, 6), dtype=np.int64)
-    frame[:, 1] = 1            # Z on port 0: shifts the X readout of input 0
-    frame[::2, 4] = 2          # X^2 on port 2 (qudit 3 of the producer): shifts the parity check
+    frame[:, 3] = 1            # Z on port 0 (xtim's layout: X of ports 0, 1, 2, then Z): shifts the X readout
+    frame[::2, 2] = 2          # X^2 on port 2 (qudit 3 of the producer): shifts the parity check
     det, _, _ = s.sample(50, input_frame=frame)
     law0 = model.law(frame=frame[0].tolist())
     assert law0.basis == [] or all(0 not in row for row in law0.basis)
@@ -175,3 +176,18 @@ def test_partitioned_law_at_large_q(d):
     ps = compile_partitioned_sampler(b, seed=1)
     for pattern in ([0, 0], [1, 2], [2, 2]):
         assert ps.model_for_pattern(pattern).law() == decision_model(b.resolve(pattern)).law()
+
+
+def test_notes_of_the_review():
+    """Noise gates are not a use of a qudit, and partitioned decisions must count back."""
+    d = 5
+    p = _seg(d, 2, [("H", 0), ("M", 1), ("N1", 1)])
+    with pytest.raises(ValueError, match="measured"):
+        input_state_of(p, [1])
+    state = input_state_of(_seg(d, 1, [("H", 0)]), [0])
+    consumer_ = _seg(d, 1, [("N1", 0), ("RESET", 0), ("M", 0)])
+    with pytest.raises(ValueError, match="reset"):
+        carried_model(consumer_, state, [0])
+    with pytest.raises(ValueError, match="count back"):
+        compile_partitioned_sampler(branched(d), decisions=[0])
+    compile_partitioned_sampler(branched(d), decisions=[-1])

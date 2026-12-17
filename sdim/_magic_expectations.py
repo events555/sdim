@@ -125,7 +125,7 @@ def _gauss_average(A: dict, lin: dict, d: int) -> tuple:
     diagonal is completed to a square and summed by the Gauss sum
     sum_v w^(a v^2 + b v) = w^(-b^2 / (4a)) (a / q) eps sqrt(q), eps = 1 for q = 1 mod 4 and i
     for q = 3 mod 4. A form with only off-diagonal entries first gets u_i -> u_i + u_j, which
-    puts the coefficient 2 A_ij on the diagonal. Variables left without a quadratic term give 0
+    puts the coefficient A_ij of u_i u_j on the diagonal of u_i. Variables left without a quadratic term give 0
     unless their linear coefficient is 0.
     """
     Q: dict = {}
@@ -153,7 +153,6 @@ def _gauss_average(A: dict, lin: dict, d: int) -> tuple:
         if pivot is None:
             i = min(Q)
             j = min(k for k in Q[i] if k != i)
-            # u_j -> u_j + u_i: the form in the new variables. Row i gains row j, the diagonal 2 A_ij.
             _substitute(Q, L, j, i, d)
             pivot = i
         a = Q[pivot][pivot]

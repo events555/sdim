@@ -29,6 +29,7 @@ exact law of its circuit. Nothing depends on q.
 from __future__ import annotations
 
 import operator
+import re
 from collections.abc import Sequence
 
 import numpy as np
@@ -37,6 +38,8 @@ from ._magic_decisions import DecisionModel, _decision_model
 from ._magic_tools import without_noise
 from .circuit import Circuit
 from .dem import _gc_paused
+
+_NOISE = ("N1", "N2", "TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "DECISION", "PAULI_EXPECTATION")
 
 __all__ = ["BranchedCircuit", "CarriedState", "PartitionedSampler", "bare_state_of", "carried_model",
            "compile_partitioned_sampler", "compile_sampler_from_carried_state", "input_state_of"]
@@ -161,6 +164,13 @@ class PartitionedSampler:
     """
 
     def __init__(self, branched: BranchedCircuit, decisions=None, seed=None, dtype=np.int64):
+        if any(cond is not None for cond, _ in branched.segments):
+            for item in decisions or ():
+                absolute = (not isinstance(item, str) and operator.index(item) >= 0) or (
+                    isinstance(item, str) and re.search(r"rec\s*\[\s*\+?\s*\d", item))
+                if absolute:
+                    raise ValueError(f"decision {item!r} names a record by its absolute index, but the records before "
+                                     "it depend on the blocks a shot takes; count back with rec[-k] or a negative index")
         self.branched = branched
         self._decisions = decisions
         self._seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -196,7 +206,9 @@ class PartitionedSampler:
         Returns:
             tuple: (detectors, observables, decisions, live): detectors and observables over the
                 superset layout (0 where the shot's blocks did not declare them), the decisions,
-                and the live mask of the detectors (True where the shot declared them).
+                and the live mask of the detectors (True where the shot declared them), as xtim
+                returns it. Observables have no mask: an observable of a block the shot did not
+                take reads 0, and `branched.live(pattern)` gives its positions.
         """
         b = self.branched
         inputs = np.asarray(inputs)
@@ -255,6 +267,8 @@ class CarriedState:
             raise ValueError(f"the output qudits {out} must be distinct qudits of the producer")
         measured_last = {}
         for i, op in enumerate(producer.operations):
+            if op.name in _NOISE:
+                continue
             for q in (op.qudit_index, op.target_index):
                 if q is not None:
                     measured_last[q] = op.name in ("M", "M_X")
@@ -284,6 +298,8 @@ def bare_state_of(producer: Circuit, output_qudits: Sequence[int] | None = None)
     if output_qudits is None:
         last = {}
         for op in producer.operations:
+            if op.name in _NOISE:
+                continue
             for q in (op.qudit_index, op.target_index):
                 if q is not None:
                     last[q] = op.name in ("M", "M_X")
@@ -308,6 +324,8 @@ def _compose(state: CarriedState, consumer: Circuit, input_qudits: Sequence[int]
     n_p = state.producer.num_qudits
     first_use = {}
     for op in consumer.operations:
+        if op.name in _NOISE:
+            continue
         for q in (op.qudit_index, op.target_index):
             if q is not None and q in inp and q not in first_use:
                 first_use[q] = op.name
@@ -343,7 +361,8 @@ def compile_sampler_from_carried_state(consumer: Circuit, state: CarriedState, i
     The consumer's detectors, observables and decisions are those of the composite circuit
     (section 24.8 of `MAGIC.md`): detectors and observables are shifts from their noiseless
     values on the carried state, decisions raw. `sample(shots, input_frame=...)` takes a Pauli
-    on the input port per shot, X then Z on each port qudit, as xtim's `input_pauli`.
+    on the input port per shot, the X powers of the port qudits and then their Z powers, as
+    xtim's `input_pauli`.
 
     Args:
         consumer (Circuit): The consumer. Its record references must count back (`rec[-k]`),

@@ -282,7 +282,7 @@ class DecisionModel:
                 them. Empty for the noiseless law.
 
             frame (optional): For a model with ports (a carried state, section 24.8), the Pauli
-                on the input port: one integer per port coordinate, X then Z on each port qudit.
+                on the input port: the X powers of all port qudits, then their Z powers.
 
         Returns:
             CosetLaw: Over all targets. Detector and observable entries are shifts, decision
@@ -587,7 +587,8 @@ def _port_rows(copy: Circuit, an, faults, ports) -> list:
     The unit rows (f, chain row of tau) of the X and Z faults right after each port gate.
 
     `ports` holds the instruction objects of the port gates (zero-probability `N1` gates of one
-    qudit each), in order. Each gives two rows, X then Z, as `_analyze` reads them.
+    qudit each), in order. The rows are the X faults of all ports, then their Z faults, which
+    is the layout of xtim's `input_pauli`.
     """
     if not ports:
         return []
@@ -600,9 +601,10 @@ def _port_rows(copy: Circuit, an, faults, ports) -> list:
     for r, (ins, kind) in enumerate(zip(probe_instr, kinds)):
         found[(ins, kind)] = r
     out = []
-    for op in ports:
-        ins = where[id(op)]
-        for kind in (0, 1):
+    # xtim's input_pauli layout: the X parts of all port qudits, then their Z parts.
+    for kind in (0, 1):
+        for op in ports:
+            ins = where[id(op)]
             r = found[(ins, kind)]
             F, chain = {}, {}
             for e in range(int(row_ptr[r]), int(row_ptr[r + 1])):
@@ -937,7 +939,8 @@ class DecisionSampler:
             shots (int): The number of shots.
             input_frame (optional): For a sampler of a carried state (section 24.8 of
                 `MAGIC.md`), the Pauli on the input port of each shot, as integers of shape
-                (shots, 2 * ports): X then Z on each port qudit. A zero row is the shot without a
+                (shots, 2 * ports): the X powers of the port qudits, then their Z powers, as
+                xtim's `input_pauli`. A zero row is the shot without a
                 frame. It acts as a fault at the port, so the law of each shot is (24.4) with its
                 rows added.
 
