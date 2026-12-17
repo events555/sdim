@@ -114,9 +114,9 @@ The prep `T` and rotation 1 of the first `CH` have the same axis and opposite si
 A circuit is accepted when all of the following hold:
 
 - q is a prime below 2**31. At q = 2 the T gate is diag(1, e^{iπ/4}) and phases are kept mod 8 (section 19 of `MAGIC.md`).
-- Its gates are sdim's Clifford gates, `T`, `T_INV`, `M`, `M_X`, `RESET`, and the noise gates `N1` and `N2` with every channel that `sdim.dem` compiles. A measured qudit can be used again, with or without a `RESET`. There is no feedback.
+- Its gates are sdim's Clifford gates, `T`, `T_INV`, `M`, `M_X`, `RESET`, and the noise gates `N1` and `N2` with every channel that `sdim.dem` compiles. A measured qudit can be used again, with or without a `RESET`. Paulis controlled by measurement records are accepted (see [Paulis controlled by measurements](#paulis-controlled-by-measurements)).
 - Its detectors and observables are linear in the measurement records, as `sdim.dem` requires.
-- The T gates commute. The axis of a `T` or `T_INV` gate is the Z of its qudit pushed forward through the later Clifford gates, and the axes of every pair of T gates must commute. The test is pairwise on the gates as written.
+- The T gates commute. The axis of a `T` or `T_INV` gate is the Z of its qudit pushed forward through the later Clifford gates, and the axes of every pair of T gates must commute. When they do not, gates about one axis are merged first, as in xtim (see [Merged rotations](#merged-rotations)), and the test runs on what is left.
 - Every detector and observable is deterministic without noise. The test is on the circuit with its T gates (conditions (D1) and (D2) of section 7 of `MAGIC.md`). A detector whose noiseless value is a non-zero constant is accepted, and its samples are shifts from that value like every sdim sample. Removing the T gates and asking `sdim.dem` is not the same test: an accepted circuit can fail it.
 
 At a prime q, a circuit with no T gate is accepted exactly when `sdim.dem` accepts it, and its model is the one of `DetectorErrorModel.from_circuit`. For an accepted circuit, every finite set of Pauli faults gives detectors and observables whose joint law is uniform on a coset, an offset plus a coin space over F_q (Theorem of section 8 of `MAGIC.md`). That is what makes the sampler exact. Without commuting axes this fails: the tests hold a circuit with deterministic detectors and non-commuting axes in which some fault sets give a law that is not uniform on a coset.
@@ -130,8 +130,9 @@ Every refusal is a `ValueError` (`MagicCircuitError` is a subclass whose message
 | `Circuit.add_gate`, circuit files | `T`, `T_INV` or any gate of [Gates beyond T](#gates-beyond-t) at composite q: sdim has no T gate there | `ValueError` |
 | `Program` (tableau and Pauli frame simulators), `sdim.dem`, `sdim.dem_legacy` | any circuit with `T`, `T_INV` or a gate of [Gates beyond T](#gates-beyond-t), `SPP` and the Paulis controlled by records included, before any other work. The message names the gate and its instruction and points to `sdim.magic` | `ValueError` |
 | `sdim.magic` | composite q (only a circuit without T gates gets this far, since `add_gate` refuses T there), or q >= 2**31 (not reachable through `Circuit`, which refuses that dimension first) | `MagicCircuitError` `UNSUPPORTED_DIMENSION` |
-| `sdim.magic` | a Pauli controlled by a measurement record (`CNOT rec[-1] q` and the like, `FEEDBACK`). `err.gates` holds its instruction index | `MagicCircuitError` `UNSUPPORTED_GATE` |
-| `sdim.magic` | two T gates whose axes do not commute. The message names both gates, and `err.gates` holds their instruction indices. Gates that multiply to a Clifford are not merged first, so `T; H; T; T_INV` on one qudit at q = 5, `T; H; T; T; T` at q = 3 and `T; H; T; T` at q = 2 are refused although their last gates cancel or make `Z` or `S`; merge such gates by hand | `MagicCircuitError` `NONCOMMUTING_T_GATES` |
+| `sdim.magic` | a gate of [Gates beyond T](#gates-beyond-t) that `sdim.magic` has no decomposition for yet. `err.gates` holds its instruction index | `MagicCircuitError` `UNSUPPORTED_GATE` |
+| `sdim.magic` | two T gates whose axes do not commute after merging. The message names both gates, and `err.gates` holds their instruction indices. `T; H; T` on one qudit is refused, and so is `T; H; T; T` at q >= 5, where `T T` is not a Clifford gate | `MagicCircuitError` `NONCOMMUTING_T_GATES` |
+| `sdim.magic` | two gates about one axis that would merge, and make the axes commute, but a noise gate between them can fire a fault that does not commute with their axis. `err.gates` holds the two gates and `err.noise_gates` the noise gate | `MagicCircuitError` `FAULT_BETWEEN_MERGED_GATES` |
 | `sdim.magic` | detectors or observables that are random without noise. The message names them (`D0`, `L1`, ...), and `err.targets` holds every one | `MagicCircuitError` `NONDETERMINISTIC_DETECTOR` |
 | `sdim.magic.model`, `to_dem`, `compile_sampler` | a noise gate that `sdim.dem` refuses, for example a `pauli_probs` channel of class keys with no exact split into independent mechanisms (`analyze` also refuses an `N2` on one qudit twice) | `ValueError` |
 | `to_generator_lines()` | a model with table mechanisms (`pauli_probs` with Pauli keys, or `prob_dist`) unless `approximate=True` | `ValueError` |
@@ -149,16 +150,81 @@ from sdim import Circuit
 from sdim.magic import MagicCircuitError, analyze
 
 refused = Circuit(1, 5)
-for gate in ["T", "H", "T", "T_INV", "M"]:   # the last two T gates cancel, but are not merged
+for gate in ["T", "H", "T", "M"]:            # the axes Z and X do not commute
     refused.add_gate(gate, 0)
 refused.add_gate("DETECTOR", expr="rec[0]")
 try:
     analyze(refused)
 except MagicCircuitError as err:
-    print(err.code, err.gates)               # NONCOMMUTING_T_GATES (0, 2)
+    print(err.code, err.gates, err.twirl_class)   # NONCOMMUTING_T_GATES (0, 2) OUTSIDE_T_DEPTH_1
 ```
 
-Not covered, so not offered: Paulis controlled by measurement results in `sdim.magic`, and corrections that apply a Clifford gate before the readout (xtim's `"optimal"` and `"r2b"` rules, section 14.6 of `MAGIC.md`). shepherd samples tasks with T gates in dense batches, since the exact sampler has no sparse output.
+Not covered, so not offered: corrections that apply a Clifford gate before the readout (xtim's `"optimal"` and `"r2b"` rules, section 14.6 of `MAGIC.md`). shepherd samples tasks with T gates in dense batches, since the exact sampler has no sparse output.
+
+`err.twirl_class` is the class under which xtim refuses the same circuit at q = 2. The classes of xtim's `XtimTwirlRefusal` map to sdim as follows:
+
+| xtim `twirl_class` | What xtim refuses | sdim |
+|---|---|---|
+| `OUTSIDE_T_DEPTH_1` | axes that do not commute after merging without faults | refused, `NONCOMMUTING_T_GATES` |
+| `NONCOMMUTING_MAGIC` | axes that would commute after merging, but a fault between two gates about one axis does not commute with it | refused, `FAULT_BETWEEN_MERGED_GATES` |
+| `LAW_LIMITATION_PROPAGATION` | circuits that the merge rule accepts, where xtim's gate-by-gate table meets a fault before two gates merge | accepted: the law is exact there (section 17.4 of `MAGIC.md`) |
+| `LAW_LIMITATION_CARRIED_AXIS` | carried producer states (`compile_twirl_sampler_from_ideal_state`) | sdim has no carried states |
+| `EXPECTATIONS_NOT_SERVED`, `RAW_RECORDS_NOT_SERVED` | `sample(return_expectations=True)`, `sample(return_measurements=True)` | `MagicSampler.sample` returns detectors and observables only |
+
+xtim's twirl sampler samples a detector that is random without noise as a gauge detector, and its `detector_error_model()` refuses it (`XtimDemError`). sdim refuses it in every function of `sdim.magic` (`NONDETERMINISTIC_DETECTOR`, `err.twirl_class` is None).
+
+Not covered, so not offered: the law at q = 2 (sdim has the qubit gates of [Gates beyond T](#gates-beyond-t), but `sdim.magic` refuses q = 2), and corrections that apply a Clifford gate before the readout (xtim's `"optimal"` and `"r2b"` rules, section 14.6 of `MAGIC.md`). shepherd samples tasks with T gates in dense batches, since the exact sampler has no sparse output.
+
+## Merged rotations
+
+A circuit whose T gates fail the commutation test as written is merged first, by the rule of xtim's static fixed-axis merge (section 17 of `MAGIC.md`), as follows:
+
+1. Two gates link when their axes are the same Pauli up to a phase, no gate between them has an axis that fails to commute with theirs, and no noise gate between them can fire a fault that fails to commute with it. A chain of links is a run.
+2. A run whose gates multiply to a Clifford gate becomes that gate, on the qudit of its first gate and in its place: `T T_INV = 1` at every q, `T^3 = Z` at q = 3, and a diagonal Clifford `P^a Z^b` when the axes of the run differ by a phase, as in `T; X; T_INV`. The axes of the earlier gates are pushed through it again.
+3. Steps 1 and 2 repeat until the axes commute or no run is left to merge.
+
+The gates of a run need not be next to each other or on one qudit: `T 0; SWAP 0 1; T_INV 1` is a run. A circuit whose gates commute as written is not merged, so its model and its samples are what they were before merging existed. `analysis.merged_gates` lists the runs that became Clifford gates, by instruction index.
+
+Merging is exact for every fault set. A fault before or after a run meets it as one Clifford gate. A fault between two gates of a run commutes with their axis, so it can be moved past them. A fault that does not commute with the axis would give a law that is not uniform on a coset (section 15.3 of `MAGIC.md`), so its noise gate keeps the two gates apart. When that leaves axes that do not commute, the circuit is refused with `FAULT_BETWEEN_MERGED_GATES`. A channel that fires only `Z` faults between two gates about a Z axis keeps nothing apart.
+
+```python
+circuit = Circuit(1, 5)
+for gate in ["H", "T", "H", "T", "T_INV", "H_INV", "T_INV", "H_INV", "M"]:
+    circuit.add_gate(gate, 0)
+circuit.add_gate("DETECTOR", expr="rec[0]")
+analysis = analyze(circuit)
+print(analysis.merged_gates, analysis.num_axes)   # ((3, 4),) 2
+
+noisy = Circuit(1, 5)
+for gate in ["H", "T", "H", "T"]:
+    noisy.add_gate(gate, 0)
+noisy.add_gate("N1", 0, prob=0.01)                 # X and Z faults between the gates 3 and 5
+for gate in ["T_INV", "H_INV", "T_INV", "H_INV", "M"]:
+    noisy.add_gate(gate, 0)
+noisy.add_gate("DETECTOR", expr="rec[0]")
+try:
+    analyze(noisy)
+except MagicCircuitError as err:
+    print(err.code, err.gates, err.noise_gates)   # FAULT_BETWEEN_MERGED_GATES (3, 5) (4,)
+```
+
+## Paulis controlled by measurements
+
+`circuit.add_gate("CNOT", "rec[-1]", q)` applies `X^m` to qudit `q`, where `m` is the value of the latest record in Z_q. `CNOT_INV` applies `X^-m`, `CZ` and `CZ_INV` apply `Z^m` and `Z^-m`, and `CY` applies the Weyl operator of `(m, m)`, which is `Y = iXZ` at q = 2. The record is written as in a `DETECTOR` expression: `rec[-k]` counts back from the records before the gate and `rec[k]` with k >= 0 is record k. At q = 2 these are Stim's `CX rec[-1] q`, `CZ rec[-1] q` and `CY rec[-1] q`, as xtim reads them.
+
+`sdim.magic` follows such a Pauli exactly, with or without T gates in the circuit, and also when the Pauli reaches a T gate (section 18 of `MAGIC.md`). In the deferred form of the circuit the record is a qudit of its own and the feedback is a coherent `CNOT` or `CZ` from it, as xtim makes feedback that reaches a non-Clifford gate coherent. The backward sweep reads it as a change of which records each detector, observable and T-gate axis reads, so it costs what a two-qudit gate costs, and nothing depends on q. `Program` and `sdim.dem` refuse these gates and point to `sdim.magic`.
+
+```python
+reset = Circuit(1, 5)
+reset.add_gate("H", 0)
+reset.add_gate("M", 0)                       # a random record m
+reset.add_gate("CNOT_INV", "rec[-1]", 0)     # X^-m: back to |0>
+reset.add_gate("N1", 0, prob=0.01)
+reset.add_gate("T", 0)
+reset.add_gate("M", 0)
+reset.add_gate("DETECTOR", expr="rec[1]")
+print(analyze(reset).reference.tolist())     # [0]
+```
 
 ## The analysis
 
