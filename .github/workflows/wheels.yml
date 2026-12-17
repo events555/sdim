@@ -163,7 +163,8 @@ jobs:
   # A machine without a C++ compiler: the slim Python image has none. `pip install .` and
   # `pip install -e .` must still work, give sdim without the extension, and pass every test on
   # the numba kernels. The image is pinned to its digest (the multi-platform index of
-  # python:3.13-slim on 2026-12-17); move both together.
+  # python:3.13-slim on 2026-12-17). Dependabot does not update an image in a workflow, so move
+  # the digest by hand, with the tag.
   no-compiler:
     runs-on: ubuntu-latest
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7

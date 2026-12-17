@@ -146,13 +146,31 @@ def test_actions_images_and_tools_are_pinned():
                     assert re.fullmatch(r"[\w.-]+==[\w.]+", word), (name, command)
     with open(os.path.join(REPO, ".github", "dependabot.yml"), encoding="utf-8") as f:
         assert re.search(r'package-ecosystem: "?github-actions"?', f.read())
+    # What cibuildwheel installs to test the wheels, for every platform and override.
+    with open(os.path.join(REPO, "pyproject.toml"), "rb") as f:
+        cibw = tomllib.load(f)["tool"]["cibuildwheel"]
+    tables = [cibw] + [cibw[p] for p in ("linux", "macos", "windows") if p in cibw] + cibw.get("overrides", [])
+    requires = [r for table in tables for r in table.get("test-requires", [])]
+    assert requires and all(re.fullmatch(r"[\w.-]+==[\w.]+", r) for r in requires), requires
 
 
 def test_publish_checks_the_version_before_uploading():
-    """A push to main at a version PyPI already has fails before anything is uploaded."""
-    publish = _workflow_jobs("publish.yml")["publish"]
-    check = publish.index("bash .github/scripts/bump_version.sh --check --pypi")
-    assert check < publish.index("twine upload")
+    """The version check blocks, then the comparison with PyPI decides whether a push to main
+    uploads, and the upload resumes a partial one with --skip-existing."""
+    steps = _steps(_workflow_jobs("publish.yml")["publish"])
+    at = {key: next(i for i, s in enumerate(steps) if key in s)
+          for key in ("bash .github/scripts/bump_version.sh --check\n", "pypi_release_state.py",
+                      "actions/download-artifact@", "twine upload")}
+    order = sorted(at, key=at.get)
+    assert order.index("bash .github/scripts/bump_version.sh --check\n") < order.index("twine upload")
+    assert at["actions/download-artifact@"] < at["pypi_release_state.py"] < at["twine upload"]
+    compare = steps[at["pypi_release_state.py"]]
+    assert "id: pypi" in compare and "if:" not in compare
+    assert "--mode \"$MODE\" dist" in compare
+    assert "MODE: ${{ github.event_name == 'push' && 'push' || 'pr' }}" in compare
+    upload = steps[at["twine upload"]]
+    assert "steps.pypi.outputs.upload == 'true'" in upload and "--skip-existing" in upload
+    assert "--pypi" not in _workflow("publish.yml")
 
 
 @pytest.mark.parametrize("name", ["publish.yml", "publish_test.yml"])
@@ -181,7 +199,7 @@ def test_publish_runs_as_a_dry_run_on_pull_requests_into_main():
     steps = _steps(_workflow_jobs("publish.yml")["publish"])
     uploads = [s for s in steps if "twine upload" in s]
     assert len(uploads) == 1
-    assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in uploads[0]
+    assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && " in uploads[0]
     assert all("if:" not in s for s in steps if "twine upload" not in s)
 
 
@@ -215,3 +233,89 @@ def test_tomography_runs_on_main_without_naming_another_branch():
                 and "--ignore" not in s)
     assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in step
     assert "github.event_name == 'pull_request' && github.base_ref == 'main'" in step
+
+
+def _trigger_filters(name):
+    """Each event of a workflow's `on:` with its filters, e.g. {"push": {"branches": ["main"]}}."""
+    events, event, key = {}, None, None
+    for line in _triggers(name).splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if m := re.fullmatch(r"  ([\w-]+):\s*", line):
+            event = m.group(1)
+            events[event] = {}
+        elif m := re.fullmatch(r"    ([\w-]+):\s*(?:\[(.*)\])?\s*", line):
+            key = m.group(1)
+            events[event][key] = [v.strip().strip("\"'") for v in m.group(2).split(",")] if m.group(2) else []
+        elif m := re.fullmatch(r"      - (.*)", line):
+            events[event][key].append(m.group(1).strip().strip("\"'"))
+    return events
+
+
+def _runs(kind, ref):
+    """How many times each workflow runs for one event: a push of branch `ref` ("push"), of tag
+    `ref` ("tag"), or a pull request into branch `ref` ("pull_request"), counting the workflows
+    that a triggered workflow calls."""
+    import collections
+    import fnmatch
+    runs = collections.Counter()
+    for name in _workflow_names():
+        filters = _trigger_filters(name).get("push" if kind == "tag" else kind)
+        if filters is None:
+            continue
+        match = lambda key: any(fnmatch.fnmatchcase(ref, p) for p in filters[key])
+        if kind == "tag":
+            hit = not filters or ("tags" in filters and match("tags"))
+        elif "branches" in filters:
+            hit = match("branches")
+        elif "branches-ignore" in filters:
+            hit = not match("branches-ignore")
+        else:
+            hit = "tags" not in filters
+        if hit:
+            runs[name] += 1
+            for called in re.findall(r"^    uses: \./\.github/workflows/(\S+)$", _workflow(name), re.M):
+                assert not re.search(r"^    uses: \./", _workflow(called), re.M), called
+                runs[called] += 1
+    return dict(runs)
+
+
+@pytest.mark.parametrize("kind, ref, expected", [
+    ("pull_request", "main", {"publish.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("pull_request", "feature", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("push", "main", {"publish.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1, "docs.yml": 1}),
+    ("push", "dev", {"publish_test.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("push", "feature", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("tag", "v9.9.9", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+])
+def test_every_event_runs_the_tests_and_wheels_once(kind, ref, expected):
+    """A pull request into main runs tests.yml and wheels.yml once, inside publish.yml's dry run,
+    and a push to main or dev once, inside the publish workflow. Every other branch, pull request
+    and tag runs them directly, as before the publish workflows called them."""
+    assert _runs(kind, ref) == expected
+
+
+def test_lint_job_audits_the_workflows():
+    """The lint job fails on any actionlint finding (with shellcheck) and any zizmor finding of
+    its offline audits at the default persona, except the rules .github/zizmor.yml accepts, each
+    with a comment that says why."""
+    lint = _workflow_jobs("tests.yml")["lint"]
+    runs = [s.strip() for s in re.findall(r"^      - run: (.*)$", lint, re.M)]
+    assert "actionlint" in runs and "zizmor --offline .github" in runs
+    install = next(r for r in runs if r.startswith("pip install"))
+    for tool in ("actionlint-py==", "shellcheck-py==", "zizmor=="):
+        assert tool in install
+    assert "--persona" not in lint and "--no-exit-codes" not in lint and "continue-on-error" not in lint
+    with open(os.path.join(REPO, ".github", "zizmor.yml"), encoding="utf-8") as f:
+        config = f.read()
+    rules = re.findall(r"^  ([\w-]+):$", config, re.M)
+    assert rules == ["use-trusted-publishing", "self-repository"]
+    for rule in rules:
+        assert re.search(r"^  # .*\n(?:  # .*\n)*  %s:$" % rule, config, re.M), rule
+    assert "disable" not in config
+
+
+def test_the_container_digest_says_who_updates_it():
+    wheels = _workflow("wheels.yml")
+    at = wheels.index("container: python:")
+    assert "Dependabot does not update" in wheels[wheels.rindex("\n\n", 0, at):at]

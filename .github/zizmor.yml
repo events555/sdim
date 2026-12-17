@@ -1,0 +1,15 @@
+# zizmor settings, read by the lint job of tests.yml (zizmor --offline .github).
+rules:
+  # The PyPI and TestPyPI uploads use an API token on purpose: trusted publishing needs settings
+  # on PyPI that only the project owner can change.
+  use-trusted-publishing:
+    ignore:
+      - publish.yml
+      - publish_test.yml
+  # zizmor suggests "$/.github/workflows/..." for the workflows these files call, but actionlint
+  # (also in the lint job) rejects that form, while "./.github/workflows/..." is GitHub's
+  # documented one.
+  self-repository:
+    ignore:
+      - publish.yml
+      - publish_test.yml
