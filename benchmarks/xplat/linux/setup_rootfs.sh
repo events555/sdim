@@ -6,7 +6,8 @@
 #   setup_rootfs.sh <image dir under $XDL, e.g. manylinux_2_28_x86_64> [dest]
 # Default dest: $XBASE/img/<image>/rootfs, XBASE=/tmp/sdim-xlinux, XDL=<pscratch>/sdim-xplat-linux/dl.
 set -euo pipefail
-# As docker: file modes as in the image (tar -p; a non-root tar would otherwise apply the umask).
+# shellcheck source=../apply_layer.sh
+. "$(dirname "$0")/../apply_layer.sh"
 umask 022
 IMG=$1
 XDL=${XDL:-/pscratch/sd/s/sohan100/sdim-xplat-linux/dl}
@@ -21,20 +22,9 @@ tail -n +2 $DL/layers.txt | while read -r digest size; do
 done | sort -u | sha256sum --quiet -c -
 echo "blobs verified in $(( $(date +%s) - start )) s"
 rm -rf $ROOT; mkdir -p $ROOT
+# As docker: file modes as in the image (tar -p; a non-root tar would otherwise apply the umask).
 tail -n +2 $DL/layers.txt | while read -r digest size; do
-  f=$DL/blobs/${digest#sha256:}
-  tar tzf "$f" | grep -E '(^|/)\.wh\.' | while read -r w; do
-    d=$(dirname "$w"); b=$(basename "$w")
-    if [ "$b" = ".wh..wh..opq" ]; then
-      [ -d "$ROOT/$d" ] && find "$ROOT/$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-    else
-      rm -rf "$ROOT/$d/${b#.wh.}"
-    fi
-  done || true
-  # Device nodes cannot be created without privileges; proot binds the host's /dev instead.
-  tar xzpf "$f" -C $ROOT --no-same-owner --exclude='.wh.*' --exclude='*/.wh.*' 2>&1 \
-    | grep -v -E 'Cannot mknod|Exiting with failure' || true
-  chmod -R u+rwX $ROOT 2>/dev/null || true
+  apply_layer "$DL/blobs/${digest#sha256:}" "$ROOT" -p
 done
 $PY -c "
 import json, sys
