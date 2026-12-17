@@ -281,6 +281,13 @@ def _compile(ops, n, q):
     return nd, no, dict(groups)
 
 
+def _shot_count(shots) -> int:
+    shots = operator.index(shots)
+    if shots < 0:
+        raise ValueError(f"cannot draw {shots} shots")
+    return shots
+
+
 class WideSampler:
     """Compiled shifts relative to the noiseless detector and observable values."""
 
@@ -307,9 +314,9 @@ class WideSampler:
 
     def iter_sparse(self, shots: int):
         """Yield (detector dict, observable dict) per shot. Missing entries are zero."""
-        shots = operator.index(shots)
-        if shots < 0:
-            raise ValueError(f"cannot draw {shots} shots")
+        return self._rows(_shot_count(shots))
+
+    def _rows(self, shots: int):
         q, rng, nd = self.dimension, self._rng, self.num_detectors
         minus_one = q - 1
         bits = minus_one.bit_length()
@@ -344,10 +351,10 @@ class WideSampler:
 
     def sample(self, shots: int) -> tuple[np.ndarray, np.ndarray]:
         """Return dense (detectors, observables) as object arrays of Python ints."""
-        shots = operator.index(shots)
+        shots = _shot_count(shots)
         det = np.zeros((shots, self.num_detectors), dtype=object)
         obs = np.zeros((shots, self.num_observables), dtype=object)
-        for i, (d, o) in enumerate(self.iter_sparse(shots)):
+        for i, (d, o) in enumerate(self._rows(shots)):
             for t, v in d.items():
                 det[i, t] = v
             for t, v in o.items():

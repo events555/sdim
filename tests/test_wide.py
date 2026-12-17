@@ -178,3 +178,18 @@ def test_mul_scalar_without_inverse_at_target_dimension_names_the_gate(scalar, q
     c.add_gate("DETECTOR", expr="rec[-1]")
     with pytest.raises(ValueError, match=f"^MUL scalar {scalar} is not coprime with the dimension {q}"):
         wide.compile_sampler(c, dimension=q)
+
+
+def test_negative_shot_counts_raise_before_drawing():
+    c = Circuit(1, 3)
+    c.add_gate("N1", 0, noise_channel="f", prob=0.5)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    sampler = wide.compile_sampler(c, dimension=5, seed=3)
+    with pytest.raises(ValueError, match=r"^cannot draw -1 shots$"):
+        sampler.sample(-1)
+    with pytest.raises(ValueError, match=r"^cannot draw -2 shots$"):
+        sampler.iter_sparse(-2)
+    with pytest.raises(TypeError):
+        sampler.iter_sparse(1.0)
+    assert sampler.sample(40)[0].tolist() == wide.compile_sampler(c, dimension=5, seed=3).sample(40)[0].tolist()
