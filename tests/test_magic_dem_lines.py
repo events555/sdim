@@ -271,7 +271,7 @@ def test_budget_on_candidate_lines_names_the_count():
 # ------------------------------------------------------------------------------ records of real circuits
 def _pauli_of(model, m, coefficients, d):
     """The Pauli ((qudit, x, z), ...) of one alternative of a one-gate mechanism."""
-    qudits, coord_of_row = ml._gate_layout(model, m)
+    qudits, coord_of_row, _ = ml._gate_layout(model, m)
     coords = [0] * (2 * len(qudits))
     for c, k in zip(coefficients, coord_of_row):
         coords[k] = (coords[k] + c) % d
@@ -903,3 +903,19 @@ def test_rotating_channel_of_plain_shifts_follows_stims_rule():
     with pytest.raises(ValueError, match="plain shifts only"):
         magic.pattern_lines(out)
     assert magic.pattern_lines(out, approximate_disjoint_errors=True).approximate
+
+
+def test_alternatives_of_one_coordinate_channels_are_named_by_their_pauli():
+    """A phase channel applies Z^a and a flip channel X^a: their alternatives are Z0^a and X0^a, never Y."""
+    c = sdim.Circuit(2, 3)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    c.add_gate("N1", 0, prob=0.01, noise_channel="p")
+    c.add_gate("N1", 0, prob=0.01, noise_channel="f")
+    c.add_gate("T_INV", 0)
+    c.add_gate("M_X", 0)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    model = magic.model(c, merge=False)
+    names = {model.source(m).split("@")[0]: [a.name for a in ml.alternatives(model, m)]
+             for m in range(model.num_mechanisms)}
+    assert names == {"N1[p]": ["Z0", "Z0^2"], "N1[f]": ["X0", "X0^2"]}

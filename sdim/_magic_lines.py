@@ -215,13 +215,16 @@ class _Alternative:
 
 def _gate_layout(model, m: int):
     """
-    The qudits and the coordinate of each row of mechanism m: (qudits, coordinate per row), or None.
+    The qudits, the coordinate of each row, and the coordinates of the gate, of mechanism m: or None.
 
     Available for a mechanism of one noise gate of a `MagicModel` (built with merge=False, or a gate
-    that was not merged): the coordinates are X then Z on each qudit of the gate.
+    that was not merged): the coordinates are X then Z on each qudit of the gate. The coordinates
+    of the gate are those its channel can apply (X only for 'f', Z only for 'p'), its unit faults.
     """
     if not hasattr(model, "fault_kind") or not hasattr(model, "source_ptr"):
         return None
+    from .dem import _PROBE_COUNT, _PROBE_KIND, _PROBE_QUDIT
+
     sp = model.source_ptr
     if int(sp[m + 1]) - int(sp[m]) != 1:
         return None
@@ -234,7 +237,9 @@ def _gate_layout(model, m: int):
         if nu not in qudits:
             return None
         coords.append(2 * qudits.index(nu) + kind)
-    return qudits, coords
+    code = int(model.noise_code[gate])
+    probes = {2 * int(_PROBE_QUDIT[code, k]) + int(_PROBE_KIND[code, k]) for k in range(int(_PROBE_COUNT[code]))}
+    return qudits, coords, probes
 
 
 def count_alternatives(model, m: int) -> int:
@@ -279,28 +284,33 @@ def alternatives(model, m: int) -> list:
                 name = "*".join(f"r{i}" + (f"^{a}" if a != 1 else "") for i, a in enumerate(c) if a)
                 out.append(_Alternative(tuple(c), p_each, name))
         return out
-    qudits, coord_of_row = layout
+    qudits, coord_of_row, probes = layout
     out = []
     for c in itertools.product(range(d), repeat=r):
         if not any(c):
             continue
-        coords = _first_pauli(c, coord_of_row, len(qudits))
+        coords = _first_pauli(c, coord_of_row, len(qudits), probes)
         key = tuple(_pauli_order_key(coords[2 * k], coords[2 * k + 1]) for k in range(len(qudits)))
         out.append((key, _Alternative(tuple(c), p_each, _pauli_name(coords, qudits, d))))
     out.sort(key=lambda item: item[0])
     return [alt for _, alt in out]
 
 
-def _first_pauli(c: tuple, coord_of_row: list, n_qudits: int) -> tuple:
+def _first_pauli(c: tuple, coord_of_row: list, n_qudits: int, probes=None) -> tuple:
     """
     The first Pauli, in the order of `_pauli_order_key` with qudit 0 first, whose coefficients on the rows are c.
 
-    The coordinates of the rows are fixed by c and the others (rows left out as gauge shifts) are
-    free. The order compares the qudits one after the other, so each qudit takes its own first
-    Pauli: I when nothing is fixed, (x, 0) when only x is fixed (I when x = 0), and (1, z) when only
-    z is fixed (I when z = 0), since the Paulis with x != 0 come before those with x = 0.
+    The coordinates of the rows are fixed by c. The other coordinates that the gate can apply (its
+    unit faults left out as gauge shifts) are free, and those it cannot apply are 0. The order
+    compares the qudits one after the other, so each qudit takes its own first Pauli: I when
+    nothing is fixed, (x, 0) when only x is fixed (I when x = 0), and (1, z) when only z is fixed
+    (I when z = 0), since the Paulis with x != 0 come before those with x = 0.
     """
     fixed = [None] * (2 * n_qudits)
+    if probes is not None:
+        for k in range(2 * n_qudits):
+            if k not in probes:
+                fixed[k] = 0
     for value, k in zip(c, coord_of_row):
         fixed[k] = value
     coords = []
@@ -1339,7 +1349,8 @@ def _attach_absorbed(form: LineForm, model, circuit) -> None:
 
 def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = False,
                               approximate_disjoint_errors: bool = False, max_lines: int = DEFAULT_MAX_LINES,
-                              detector_coordinates=None) -> str:
+                              detector_coordinates=None, format: str = "stim", require_canonical: bool = False,
+                              provenance: bool = False) -> str:
     """
     xtim's `detector_error_model_text` at every prime q: Stim's DEM text at q = 2, sdim's at q > 2.
 
@@ -1361,10 +1372,37 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
     `ERASURE(p) <offset> | <gen 1> | ...`. Neither `read_from_file` nor any decoder reads them, as
     no tool reads xtim's own erasure lines.
 
-    See `pattern_lines` and `erasure_lines` for the arguments.
+    `format="xdem"` (q = 2 only) writes xtim's xdem file of the circuit (section 23 of `MAGIC.md`,
+    `sdim._magic_xdem.xdem_from_circuit`): the plain text above when no line of the circuit has an
+    `x` field, and otherwise the `xdem 1` header, the `# xdem absorbed` comment, one axis per T gate
+    and the lines with their `x`, `rot` and `late` fields. xtim's `XdemSampler` reads it, and every
+    set of its lines has sdim's law. With it, `require_canonical=True` refuses a circuit that is not
+    in canonical single-stage form, and `provenance=True` appends xtim's `# provenance` comments.
+    Neither option is taken with `format="stim"`, and `erasure` and an explicit cutoff are refused
+    on an extended file, as in xtim.
+
+    See `pattern_lines` and `erasure_lines` for the other arguments.
     """
     if not isinstance(erasure, bool):
         raise ValueError(f"erasure must be a bool, not {erasure!r}")
+    if format not in ("stim", "xdem"):
+        raise ValueError(f'format must be "stim" or "xdem", not {format!r}')
+    if format == "stim" and (require_canonical or provenance):
+        raise ValueError('require_canonical=True and provenance=True are format="xdem" options')
+    if format == "xdem":
+        from .circuit import Circuit
+        from ._magic_xdem import provenance_text, xdem_from_circuit
+
+        if not isinstance(source, Circuit):
+            raise ValueError('format="xdem" writes the file of a circuit: pass the Circuit')
+        xdem, prov = xdem_from_circuit(source, require_canonical=require_canonical, provenance=provenance,
+                                       approximate_disjoint_errors=approximate_disjoint_errors)
+        if xdem is not None:
+            if erasure:
+                raise ValueError('erasure=True is not an option of an extended xdem file (an xdem line is a fault)')
+            if clifford_cutoff != 2:
+                raise ValueError("clifford_cutoff is not an option of an extended xdem file: nothing is cut")
+            return xdem.to_text() + (provenance_text(prov) if prov else "")
     if erasure:
         return erasure_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
                              approximate_disjoint_errors=approximate_disjoint_errors).text(detector_coordinates)

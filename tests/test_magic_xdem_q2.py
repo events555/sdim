@@ -218,3 +218,87 @@ def test_plain_dem_to_sdim_lines():
     dem = model.to_dem()
     assert (dem.dimension, dem.num_detectors, dem.num_observables) == (2, 3, 1)
     assert [(m.probability, m.generators) for m in dem.mechanisms] == [(0.2, [{0: 1, 3: 1}]), (0.5, [{0: 1, 1: 1}])]
+
+
+# ------------------------------------------------------------------------------ writing
+def _writer_available() -> bool:
+    from sdim import magic
+
+    return _q2_magic_available() and hasattr(magic, "operator_model")
+
+
+WRITTEN = ["tdag_cycle", "ex422_obs", "ch_cultivation", "ccz_toy", "ccz_toy_obs", "toy2obs"]
+
+
+@pytest.mark.parametrize("name", WRITTEN)
+def test_written_file_has_the_law_of_xtims_file(name):
+    """
+    sdim writes the xdem file of each stored circuit (section 23.2). It reads back byte for byte, and
+    its complete law, over every subset of its lines, is the complete law of xtim's file of the same
+    circuit. The two files differ in their lines (sdim has one axis per gate, and leaves out the
+    faults that change no law), not in their law.
+    """
+    from sdim import magic
+    from sdim.stim_io import from_stim
+
+    if not _writer_available():
+        pytest.skip("sdim.magic does not model T gates at q = 2 with its operator model on this branch yet")
+    circuit = from_stim((TESTDATA / "xdem" / f"{name}.stim").read_text())
+    text = magic.detector_error_model_text(circuit, format="xdem")
+    ours = mx.read_xdem(text)
+    assert ours.extended and ours.to_text() == text
+    theirs = mx.read_xdem((TESTDATA / "xdem" / f"{name}.xdem").read_text())
+    assert (ours.num_detectors, ours.num_observables) == (theirs.num_detectors, theirs.num_observables)
+    if ours.num_lines > 14 or theirs.num_lines > 14:
+        pytest.skip("too many lines to enumerate the complete law")
+    a, b = ours.exact_law(), theirs.exact_law()
+    for x in set(a) | set(b):
+        assert a.get(x, 0.0) == pytest.approx(b.get(x, 0.0), abs=1e-12)
+
+
+def test_writer_options_and_refusals():
+    """format='xdem' is a qubit format, its options are its own, and require_canonical refuses by name."""
+    from sdim import magic
+    from sdim.stim_io import from_stim
+
+    odd = from_stim("RX 0\nT 0\nX_ERROR(0.01) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n", dimension=3)
+    with pytest.raises(ValueError, match="qubit format"):
+        magic.detector_error_model_text(odd, format="xdem")
+    with pytest.raises(ValueError, match="format"):
+        magic.detector_error_model_text(odd, format="qdem")
+    with pytest.raises(ValueError, match='format="xdem" options'):
+        magic.detector_error_model_text(odd, provenance=True)
+    if not _writer_available():
+        pytest.skip("sdim.magic does not model T gates at q = 2 with its operator model on this branch yet")
+    # Noise between t_c and the last T gate, which rotates: not canonical, and the file is extended.
+    bad = from_stim("RX 0 1\nMX 0\nDETECTOR rec[-1]\nT 1\nX_ERROR(0.1) 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    with pytest.raises(ValueError, match="canonical"):
+        magic.detector_error_model_text(bad, format="xdem", require_canonical=True)
+    text = magic.detector_error_model_text(bad, format="xdem", provenance=True)
+    prov = mx.read_provenance(text)
+    model = mx.read_xdem(text)
+    assert set(k for k in prov if k is not None) == set(range(model.num_lines))
+    clifford = from_stim("R 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]\n")
+    assert magic.detector_error_model_text(clifford, format="xdem") == magic.detector_error_model_text(clifford)
+
+
+def test_live_xtim_reads_sdims_files():
+    """With SDIM_XTIM_PYTHON set: xtim's XdemSampler reads every file sdim writes, and its laws are sdim's."""
+    from sdim import magic
+    from sdim.stim_io import from_stim
+
+    from . import _xtim
+
+    _xtim.require_xtim()
+    if not _writer_available():
+        pytest.skip("sdim.magic does not model T gates at q = 2 with its operator model on this branch yet")
+    for name in WRITTEN:
+        text = magic.detector_error_model_text(from_stim((TESTDATA / "xdem" / f"{name}.stim").read_text()),
+                                               format="xdem")
+        model = mx.read_xdem(text)
+        rng = random.Random(13)
+        for _ in range(8):
+            lines = [rng.randrange(model.num_lines) for _ in range(rng.randint(1, 4))]
+            got = _xtim.xtim_law(text, lines)
+            law = model.law(lines)
+            assert canonical(law.offset, law.coins) == canonical(got["offset"], got["coins"]), (name, lines)

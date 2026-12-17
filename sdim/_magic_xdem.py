@@ -904,3 +904,198 @@ def read_provenance(text: str) -> dict:
         out.setdefault(key, []).extend(locs)
     return out
 
+
+
+# ------------------------------------------------------------------------------ writing
+def _visible(tau_i: frozenset, odd_i: frozenset, tau_j: frozenset, odd_j: frozenset, img: list) -> bool:
+    """(23.5): whether swapping two lines changes a law, the readout image of (tau_i & odd_j) ^ (tau_j & odd_i)."""
+    acc = 0
+    for a in (tau_i & odd_j) ^ (tau_j & odd_i):
+        acc ^= img[a]
+    return acc != 0
+
+
+def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: bool = False,
+                      approximate_disjoint_errors: bool = False) -> tuple:
+    """
+    The xdem file of a noisy circuit at q = 2 (section 23.2 of `MAGIC.md`): (XdemModel, provenance or None).
+
+    The axes are sdim's, one per T gate (weight +1 or -1 mod 4), with the rows of the operator model
+    of section 5.4: img, the gauge row kappa' over the pivot axes, the hidden row and the sign b'.
+    Each mechanism is split into its exact independent lines on the vectors (f, strict tau) that hold
+    its whole operator (section 21.6). A line gets the exponent E_g = w_g on each axis of a later gate
+    in its strict shift, in `rot` or `late` by the side of t_c of the gate, and lines are merged in
+    time order by xtim's rule (23.5). A circuit none of whose lines has an `x` field is written as its
+    plain DEM (`detector_error_model_text`), as xtim does.
+
+    Args:
+        circuit (Circuit): A noisy circuit at q = 2.
+        require_canonical (bool): Refuse a circuit that is not in the canonical form of
+            `canonical_report`, when the output is extended.
+        provenance (bool): Also return, per line, the channel alternatives it carries.
+        approximate_disjoint_errors (bool): Write a channel with no exact split as first-order lines.
+
+    Raises:
+        ValueError: At q > 2 (the qxdem text of `MagicDetectorErrorModel` is the exact file there), for
+            a non-canonical circuit with `require_canonical`, and as `operator_model` raises.
+    """
+    from . import magic
+    from ._magic_lines import _add, _key, _rref, first_order_lines, solve_channel
+    from .dem import line_probability
+
+    if int(circuit.dimension) != 2:
+        raise ValueError(f"the xdem format of xtim is a qubit format, and this circuit has q = {circuit.dimension}. "
+                         "At odd q the exact file is the qxdem text of MagicDetectorErrorModel (to_dem(circuit))")
+    om = magic.operator_model(circuit, merge=False)
+    model = om.model
+    an = model.analysis
+    nd, n_real, n_axes = int(an.num_detectors), int(an.num_targets), int(an.num_axes)
+    weight = [int(w) % 4 for w in np.asarray(an.axis_sign).tolist()]
+    gate_time = np.asarray(an.axis_instruction, dtype=np.int64).tolist()
+    late_axis = np.asarray(om.late_axis, dtype=bool).tolist()
+    tc_instr = int(om.tc_instruction)
+    img_bits = [_bits(an.img(g)) for g in range(n_axes)]
+
+    # The lines of each mechanism on the vectors (f, strict tau): targets 0 .. n_real - 1, then axes.
+    raw = []      # (time, p, f frozenset, tau frozenset, mechanism)
+    approximate = False
+    alt_vectors = {}   # mechanism -> [(name, probability, vector key)] for the provenance
+    for m in range(model.num_mechanisms):
+        gate = int(model.source_gate[int(model.source_ptr[m])])
+        time = int(model.noise_instruction[gate])
+        rows = list(model.rows(m))
+        vecs = []
+        for r in rows:
+            v = {t: 1 for t, y in model.f(r).items() if y % 2}
+            for g, y in om.strict_tau(r).items():
+                if y % 2:
+                    v[n_real + g] = 1
+            vecs.append(v)
+        table = model.table(m)
+        if table is None:
+            basis = _rref([v for v in vecs if v], 2)
+            k = len(basis)
+            if not k:
+                continue
+            pl = line_probability(float(model.probability[m]), 2, k)
+            lines = []
+            for c in range(1, 1 << k):
+                v: dict = {}
+                for i in range(k):
+                    if (c >> i) & 1:
+                        _add(v, basis[i], 1, 2)
+                lines.append((v, pl))
+        else:
+            shifts: dict = {}
+            for coeffs, p in zip(table.coefficients.tolist(), table.probabilities.tolist()):
+                v = {}
+                for row, c in zip(vecs, coeffs):
+                    _add(v, row, int(c), 2)
+                if v:
+                    shifts[_key(v)] = shifts.get(_key(v), 0.0) + float(p)
+            lines = solve_channel(shifts, 2)
+            if lines is None:
+                if not approximate_disjoint_errors:
+                    raise ValueError(f"the channel {model.source(m)} has no exact split into independent lines. Pass "
+                                     "approximate_disjoint_errors=True for its first-order lines, as in Stim")
+                lines = first_order_lines(shifts, 2)
+                approximate = True
+        for v, pl in lines:
+            f = frozenset(t for t in v if t < n_real)
+            tau = frozenset(t - n_real for t in v if t >= n_real)
+            raw.append((time, pl / 2, f, tau, m))
+        if provenance:
+            from ._magic_lines import alternatives as _alternatives
+
+            found = []
+            for alt in _alternatives(model, m):
+                v = {}
+                for row, c in zip(vecs, alt.coefficients):
+                    _add(v, row, int(c), 2)
+                found.append((alt.name, alt.probability, frozenset(v)))
+            alt_vectors[m] = found
+    if not any(tau for _, _, _, tau, _ in raw):
+        return None, None
+    if require_canonical:
+        ok, reason = magic.canonical_report(circuit)
+        if not ok:
+            raise ValueError(f"require_canonical=True: the circuit is not in canonical single-stage form: {reason}")
+
+    # Keys, the side of t_c, and xtim's merge in time order.
+    lines: list = []          # [p, targets, tau, rot, late, side, members]
+    open_line: dict = {}
+    for time, p, f, tau, m in sorted(raw, key=lambda item: item[0]):
+        raw_f = f
+        side = time > tc_instr
+        rot, late = {}, {}
+        for g in tau:
+            if gate_time[g] > time:
+                e = weight[g]
+                if e % 2:
+                    (late if late_axis[g] else rot)[g] = 1 if e == 1 else -1
+                elif e == 2:
+                    f = f ^ frozenset(an.img(g))
+        key = (f, tau, tuple(sorted(rot.items())), tuple(sorted(late.items())), side)
+        odd = frozenset(rot) | frozenset(late)
+        operator = raw_f | frozenset(n_real + g for g in tau)
+        i = open_line.get(key)
+        if i is not None:
+            q0 = lines[i][0]
+            lines[i][0] = q0 * (1 - p) + p * (1 - q0)
+            lines[i][6].append((m, operator))
+        else:
+            i = len(lines)
+            lines.append([p, f, tau, rot, late, side, [(m, operator)]])
+            open_line[key] = i
+        # this event closes every open line whose swap with it is visible
+        for other_key, j in list(open_line.items()):
+            if j == i:
+                continue
+            o_tau, o_odd = lines[j][2], frozenset(lines[j][3]) | frozenset(lines[j][4])
+            if _visible(o_tau, o_odd, tau, odd, img_bits):
+                del open_line[other_key]
+    tc = sum(1 for line in lines if not line[5])
+    axes = []
+    for g in range(n_axes):
+        axes.append(XdemAxis(int(om.phase[g]) % 2, frozenset(an.img(g)),
+                             frozenset(k for k, y in om.kappa(g).items() if y % 2),
+                             frozenset(k for k, y in om.hidden(g).items() if y % 2)))
+    from ._magic_reject import absorbed_faults
+
+    try:
+        absorbed = absorbed_faults(circuit)
+    except ValueError:
+        absorbed = None
+    out = XdemModel(nd, int(an.num_observables), int(om.num_gauge), int(om.num_hidden), tc, axes,
+                    [XdemLine(p, f, tau, rot, late) for p, f, tau, rot, late, _, _ in lines], extended=True,
+                    absorbed=absorbed)
+    out.approximate = approximate
+    prov = None
+    if provenance:
+        prov = {None: []}
+        where = {}
+        for i, (*_, members) in enumerate(lines):
+            for m, operator in members:
+                where.setdefault((m, operator), i)
+        for m in range(model.num_mechanisms):
+            gate = int(model.source_gate[int(model.source_ptr[m])])
+            q0, q1 = (int(x) for x in model.noise_qudits[gate])
+            qudits = f"{q0}" if q1 < 0 else f"{q0},{q1}"
+            name = model.source(m).split("@")[0]
+            instr = int(model.noise_instruction[gate])
+            for alt, p_alt, vec in alt_vectors.get(m, []):
+                loc = f"{name} {qudits} {alt} @{instr}#0 p={_g17(p_alt)}"
+                i = where.get((m, vec)) if vec else None
+                prov.setdefault(i, []).append(loc)
+        if not prov[None]:
+            del prov[None]
+    return out, prov
+
+
+def provenance_text(prov: dict) -> str:
+    """xtim's `# provenance` comments for the lines of a file, `# provenance none:` last."""
+    out = [f"# provenance line {i}: " + " | ".join(locs) for i, locs in sorted((k, v) for k, v in prov.items()
+                                                                              if k is not None)]
+    if prov.get(None):
+        out.append("# provenance none: " + " | ".join(prov[None]))
+    return "\n".join(out) + ("\n" if out else "")
