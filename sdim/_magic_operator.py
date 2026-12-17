@@ -36,8 +36,12 @@ __all__ = ["MagicOperatorModel", "operator_model"]
 # change the components of a Pauli on later faults, so they become the identity (0) in the
 # reversed circuit. RESET stays a RESET: a component on the reset qudit does not reach a later fault.
 _INVERSE_GATE = {0: 0, 1: 2, 2: 1, 3: 4, 4: 3, 5: 6, 6: 5, 7: 8, 8: 7, 9: 10, 10: 9, 11: 12, 12: 11, 13: 13,
-                 14: 0, 15: 0, 16: 16, 19: 0, 20: 0, 21: 0, 22: 22}
+                 14: 0, 15: 0, 16: 16, 19: 0, 20: 0, 21: 0, 22: 22, 1000: 1000}
 _T_GATE = 23
+# The op code of the sweep for P^a Z^b (a = mul_a, b = mul_inv), the Clifford of a merged run of T gates,
+# and those of the Paulis controlled by records.
+_DIAG = 1000
+_FEEDBACK_OPS = (1001, 1002)
 
 
 def _reversed_sweep(sweep):
@@ -60,15 +64,26 @@ def _reversed_sweep(sweep):
     is_axis[sweep.axis_op] = True
     inverse = np.zeros(n_ops, dtype=np.int64)
     for g in np.unique(gid[~is_axis]).tolist():
+        if g in _FEEDBACK_OPS:
+            raise ValueError("the operator model of sdim.magic does not handle Paulis controlled by records yet: "
+                             "a fault that flips a record also moves the Pauli that the record controls")
         if g not in _INVERSE_GATE:
             raise ValueError(f"the operator model of sdim.magic does not handle the gate with id {g} yet")
         inverse[gid == g] = _INVERSE_GATE[g]
     inverse[is_axis] = _T_GATE
     rec_of_op = np.full(n_ops, -1, dtype=np.int64)
     rec_of_op[sweep.axis_op] = np.arange(len(sweep.axis_op), dtype=np.int64)
+    # MUL a is undone by MUL a^-1 (the kernel reads a and a^-1 from mul_a and mul_inv), and P^a Z^b by
+    # P^-a Z^-b, since the two commute.
+    d = sweep.dimension
+    a_rev = np.asarray(sweep.mul_inv, dtype=np.int64).copy()
+    b_rev = np.asarray(sweep.mul_a, dtype=np.int64).copy()
+    diag = gid == _DIAG
+    a_rev[diag] = (-np.asarray(sweep.mul_a, dtype=np.int64)[diag]) % d
+    b_rev[diag] = (-np.asarray(sweep.mul_inv, dtype=np.int64)[diag]) % d
     found = (np.ascontiguousarray(inverse[::-1]), np.ascontiguousarray(sweep.qa[::-1]),
-             np.ascontiguousarray(sweep.qb[::-1]), np.ascontiguousarray(sweep.mul_inv[::-1]),
-             np.ascontiguousarray(sweep.mul_a[::-1]), np.ascontiguousarray(rec_of_op[::-1]))
+             np.ascontiguousarray(sweep.qb[::-1]), np.ascontiguousarray(a_rev[::-1]),
+             np.ascontiguousarray(b_rev[::-1]), np.ascontiguousarray(rec_of_op[::-1]))
     sweep.__dict__["_reversed"] = found
     return found
 
