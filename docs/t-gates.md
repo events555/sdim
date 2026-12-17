@@ -182,6 +182,88 @@ assert MagicDetectorErrorModel.from_text(str(dem)) == dem   # write_to_file / re
 lines = dem.to_generator_lines(approximate=True)             # the input of a decoder
 ```
 
+## Line forms for decoders
+
+The first-order generator lines above do not depend on q, and they hold the support of each fault but not its law. xtim offers two more forms for faults with a Clifford residue, and `sdim.magic` offers both at every prime q (section 21 of `sdim/tableau/MAGIC.md`). A fault that reaches a T gate leaves a Clifford error, and the law of one alternative of its channel (one Pauli of the channel) is uniform on a coset `c + W` of dimension v over F_q. Alternatives of one channel with the same law form one Clifford record.
+
+- `pattern_lines(source, clifford_cutoff=2)` splits each record into independent lines, xtim's default form. Without an offset (c in W) the split is exact: one line per one-dimensional subspace of W, each with probability `1 - (1 - p) ** (q ** (1 - v))`. With an offset there are q**v lines, each with probability `1 - (1 - p q / (q - 1)) ** (q ** -v)`. They hold the law with its offset spread over its non-zero multiples, which a line form cannot tell apart and which is the law itself at q = 2, up to omitted lines of order p**2 that the header reports (`qW`). A line is kept when it touches at most `clifford_cutoff` detectors, and the dropped mass is reported. `clifford_cutoff=None` or `math.inf` keeps every line. Pass the result's `dem` to a decoder.
+- `erasure_lines(source)` writes each record as one line, its law: the offset plus a uniform element of the span of the v generators, with the record's probability. It is exact, and nothing is enumerated. Decoders and Stim do not read it.
+
+The text form is xtim's at q = 2 (Stim's DEM with `# clifford` headers and `error[clifford:f<id>]` lines) and sdim's DEM syntax at q > 2, with the record headers as comments, so `DetectorErrorModel.read_from_file` reads the pattern lines back:
+
+```python
+from sdim import Circuit
+from sdim.magic import erasure_lines, pattern_lines
+
+noisy = Circuit(3, 3)
+noisy.add_gate("N1", 0, prob=0.02, noise_channel="f")   # X or X^2 on qudit 0
+noisy.add_gate("H", [1, 2])
+noisy.add_gate("T", [1, 2])
+noisy.add_gate("CNOT", 0, 1)                             # the fault fans out between the T gates
+noisy.add_gate("CNOT", 0, 2)
+noisy.add_gate("T_INV", [1, 2])
+noisy.add_gate("M_X", [1, 2])
+noisy.add_gate("M", 0)
+for k in range(3):
+    noisy.add_gate("DETECTOR", expr=f"rec[{k}]")
+lines = pattern_lines(noisy)                 # clifford_cutoff=2
+print(lines.text())
+print(erasure_lines(noisy).text())
+```
+
+prints
+
+```
+DIMENSION 3
+DETECTORS 3
+OBSERVABLES 0
+# clifford faults=1 cutoff=2 dropped_mass=0.0088888888888888889
+# clifford f0: p=0.02 v=2 offset=1 qW=-3.4477596211853483e-05 support=D0,D1,D2 loc=N1[f]@0:q0 alt=X0|X0^2 kept=5 dropped=0.0088888888888888889
+ERROR(0.003378635908311459) D0=1 D2=1 # clifford:f0
+ERROR(0.003378635908311459) D0=1 D2=2 # clifford:f0
+ERROR(0.003378635908311459) D1=1 D2=1 # clifford:f0
+ERROR(0.003378635908311459) D1=1 D2=2 # clifford:f0
+ERROR(0.003378635908311459) D2=1 # clifford:f0
+
+DIMENSION 3
+DETECTORS 3
+OBSERVABLES 0
+# clifford faults=2 cutoff=2 dropped_mass=0 mode=erasure
+# clifford f0: p=0.01 v=2 offset=1 support=D0,D1,D2 loc=N1[f]@0:q0 alt=X0 kept=1 dropped=0
+ERASURE(0.01) D2=1 | D0=1 | D1=1 # clifford:f0
+# clifford f1: p=0.01 v=2 offset=1 support=D0,D1,D2 loc=N1[f]@0:q0 alt=X0^2 kept=1 dropped=0
+ERASURE(0.01) D2=2 | D0=1 | D1=1 # clifford:f1
+```
+
+The fault X^a randomizes D0 and D1 (v = 2) and shifts D2 by a. The four lines of weight 3 are dropped at the cutoff 2. The pattern form joins X and X^2, whose spread laws are equal, and the erasure form keeps their two laws.
+
+### The pattern form grows with q
+
+The exact pattern form of a record has (q**v - 1) / (q - 1) lines, or q**v with an offset, because each one-dimensional subspace of W is its own independent line: the product of the laws of the lines is the law of the record only when every subspace has its line. A mechanism of rank r has q**r - 1 alternatives, so a depolarizing gate before a T gate has q**2 - 1 laws to split. Both numbers grow with q, so the pattern form (and the erasure form, which still reads every alternative) has a budget, `max_lines` (10**6 by default). Above it they refuse before enumerating anything, with an error that names the count. A finite cutoff lowers the count of the pattern form to the lines of weight at most the cutoff, which still grows like q to the power of the cutoff. The first-order generator lines (`to_generator_lines(approximate=True)`) are the form whose cost does not depend on q.
+
+### Stim DEM text at q = 2
+
+At q = 2, `detector_error_model_text(source)` is the text xtim writes, and `detector_error_model(source)` the same as a `stim.DetectorErrorModel`. Stim and pymatching read it. On a Clifford circuit it is Stim's own DEM, line for line: same lines, same order, and probabilities that agree with Stim's to about 1e-13, where Stim's own rounding is (sdim's line probabilities are correctly rounded). A circuit in Stim text goes through `sdim.stim_io.from_stim`:
+
+```python
+import stim
+from sdim.magic import detector_error_model_text
+from sdim.stim_io import from_stim
+
+circuit = stim.Circuit.generated("surface_code:rotated_memory_x", distance=3, rounds=3,
+                                 after_clifford_depolarization=0.001)
+text = detector_error_model_text(from_stim(str(circuit)))
+dem = stim.DetectorErrorModel(text)          # also pymatching.Matching.from_detector_error_model(dem)
+```
+
+The Pauli alternatives of a channel that also has Clifford alternatives are solved alone into independent lines, as in xtim, and a Pauli channel with no exact split into independent lines (a `PAULI_CHANNEL_1` with large probabilities, for example) is refused unless `approximate_disjoint_errors=True`, as in Stim.
+
+### The reject list, the canonical form and absorbed faults
+
+- `detector_error_model_with_reject(source)` returns a `DemWithReject`: the pattern lines (`dem`), the records (`clifford_faults`, `clifford_dropped_mass`), the faults to post-select (`postselect_faults`, `reject_detectors`) and `keep_mask(dets)`, which keeps the shots in which no reject detector fired. As in xtim, nothing is flagged for a circuit without expectation columns. `flag_unmodelled=True` flags the records the line model does not hold: those the cutoff removes entirely, and lossy ones, whose coin space randomizes an observable that no detector sees.
+- `canonical_report(circuit)` checks xtim's canonical single-stage form: every observable reads a record measured after the last detector record, and no noise acts between that point and the last non-Clifford gate after it. It returns `(True, None)` or `(False, reason)`. It takes an sdim circuit or Stim text, and on Stim text its verdicts and reasons are xtim's.
+- `absorbed_faults(circuit)` returns `(N, mass)`: the channel alternatives that change no law, which the model leaves out (section 5.3 of `MAGIC.md`), and their total probability, xtim's `# xdem absorbed faults=N mass=p`. The count costs one rank per noise gate, whatever q is.
+
 ## Exact correction after decoding
 
 A decoder compiled on these lines ignores how the lines of a rotating fault are tied together. `sdim.magic.compile_corrector(dem)` adds the second step of xtim's decoding (section 14 of `sdim/tableau/MAGIC.md`). The lines that the decoder fired are read as faults of the exact model, the hypothesis. Given the hypothesis and the syndrome, the observables are uniform on a coset, and the prediction is a point of that coset, so it has the largest probability given those faults and the syndrome:

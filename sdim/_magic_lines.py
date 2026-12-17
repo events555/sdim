@@ -785,12 +785,45 @@ def _check_cutoff(cutoff):
     return int(t)
 
 
+def _spread_records(split: _Split) -> _Split:
+    """
+    The records of the pattern form: records of one mechanism whose spread laws are equal are one record.
+
+    The pattern lines of a record hold the law with its offset spread over the non-zero multiples,
+    U(F_q^* c + W) (section 21.3 of `MAGIC.md`). Two alternatives of one channel with the same W and
+    offsets on the same line, such as X and X^2 before a T gate, have the same spread law. They are
+    disjoint, so their mixture is that law with the sum of their probabilities, and they are one
+    record of the pattern form. At q = 2 every offset is its own line and nothing changes.
+    """
+    d = split.dimension
+    if d == 2:
+        return split
+    merged: dict = {}
+    order = []
+    for rec in split.records:
+        key = (rec.mechanism, tuple(_key(b) for b in rec.basis), _key(_normalized(rec.offset, d)))
+        if key in merged:
+            first = merged[key]
+            first.probability += rec.probability
+            first.alternatives = first.alternatives + rec.alternatives
+        else:
+            merged[key] = CliffordRecord(len(order), rec.mechanism, rec.probability, _normalized(rec.offset, d),
+                                         [dict(b) for b in rec.basis], tuple(rec.alternatives), rec.source)
+            order.append(key)
+    if len(order) == len(split.records):
+        return split
+    records = [merged[k] for k in order]
+    return _Split(split.dimension, split.num_detectors, split.num_observables, split.pauli, split.pauli_tables,
+                  records, split.detector_labels, split.observable_labels)
+
+
 def _build(split: _Split, *, cutoff, erasure: bool, max_lines: int, approximate: bool) -> LineForm:
     d = split.dimension
     nd = split.num_detectors
     pauli_lines, used_first_order = _pauli_lines(split, approximate)
     record_lines = []
     if not erasure:
+        split = _spread_records(split)
         counts = [_pattern_candidates(rec, nd, d, cutoff) for rec in split.records]
         total = sum(counts) + len(pauli_lines)
         if total > max_lines:

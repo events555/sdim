@@ -780,7 +780,7 @@ A product of lines has a law that is invariant under $x \mapsto ax$ for every un
 
 $$U(\mathbb{F}_q^{*}c + W) = U(V \setminus W), \qquad V = \mathbb{F}_qc + W, \tag{21.3}$$
 
-which is $U(c + W)$ at $q = 2$. It puts mass $p/(q^v(q-1))$ on each point $ac + w$, $a \ne 0$, where the record puts $p/q^v$ on $c + w$ only. Both give the line $\mathbb{F}_q(c + w)$ the mass $p/q^v$, so they agree on which lines carry the fault, and they differ only in which multiple of a line occurs. A line form cannot tell the multiples of a line apart, so the spread law is all that any line form can hold.
+which is $U(c + W)$ at $q = 2$. It puts mass $p/(q^v(q-1))$ on each point $ac + w$, $a \ne 0$, where the record puts $p/q^v$ on $c + w$ only. Both give the line $\mathbb{F}_q(c + w)$ the mass $p/q^v$, so they agree on which lines carry the fault, and they differ only in which multiple of a line occurs. A line form cannot tell the multiples of a line apart, so the spread law is all that any line form can hold. Two alternatives of one channel with the same $W$ whose offsets span the same line modulo $W$, such as $X$ and $X^2$ before a T gate, have the same spread law. They are disjoint, so the pattern form joins them into one record whose probability is the sum of theirs. The erasure form keeps them apart, because their laws differ.
 
 **Proposition 21.2.** Let $c \notin W$ and $p\,q/(q-1) < 1$. The $q^v$ lines $\mathbb{F}_q(c + w)$, $w \in W$, each with probability
 

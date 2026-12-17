@@ -346,7 +346,12 @@ def test_erasure_lines_are_the_records(d):
     circuit, _ = noisy(circuits.magic_protocol(d), everywhere=True)
     er = ml.erasure_lines(circuit)
     pl = ml.pattern_lines(circuit, clifford_cutoff=None)
-    assert er.num_clifford_faults == pl.num_clifford_faults > 0
+    split = ml.split_records(magic.model(circuit, merge=False))
+    assert er.num_clifford_faults == len(split.records) > 0
+    # The pattern form joins the records of one channel with the same spread law (X and X^2 before a T).
+    spread = {(r.mechanism, tuple(map(ml._key, r.basis)), ml._key(ml._normalized(r.offset, d))) for r in split.records}
+    assert pl.num_clifford_faults == len(spread) < er.num_clifford_faults
+    assert math.fsum(r.probability for r in pl.records) == pytest.approx(math.fsum(r.probability for r in er.records))
     n_det = er.dem.num_detectors
     text = er.text()
     for rec in er.records:
