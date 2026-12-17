@@ -1087,6 +1087,8 @@ Together, the composite of the fired lines in file order has the totals $(F, T)$
 
 At $q = 2$ the file has every quantity of section 19.10. Two writers can choose different sign functions, different pivots, and different orders of the lines of one instant, and give files with the same law (section 19.10). So we compare files by their laws, not by their bytes.
 
+The writer also leaves out the channel alternatives that change no law (section 5.3), which the comment `# xdem absorbed` counts. xtim writes some of them as lines. So sdim's file of a circuit can have fewer lines than xtim's, with the same law, and the tests compare the full laws of the two files over every subset of their lines.
+
 #### 23.3 From a file to sdim's model
 
 The reader takes a file and returns sdim's model at $q = 2$. Two things differ between the file and the model. xtim writes one axis per Pauli, so gates about one Pauli share an axis and a line rotates it by the net weight of the gates after the line, while sdim has one axis per gate. And a line may carry a folded exponent 2 in its targets. We recover gates from the lines as follows.
@@ -1113,6 +1115,35 @@ With `provenance=True` the writer appends xtim's comments
 ```
 
 that name, per line, the channel alternatives whose own line key it carries, and the alternatives that no single line carries (the absorbed ones, and those whose effect is a product of several lines). A location is `<gate> <qubits> <pauli> @<instruction>#<step> p=<p>`, with the sdim instruction index in place of xtim's source line. Readers skip comments, so the law does not change. `read_provenance(text)` parses the block into `{line id: [location], None: [location]}`.
+
+#### 23.5 Loading a file and sampling it
+
+`read_xdem(text)` reads an xdem file or a plain Stim DEM, given as text or as a `stim.DetectorErrorModel`, and refuses sdim's own model text with the name of `MagicDetectorErrorModel.from_text`. `XdemModel.from_file(path, sampler_only=False)` reads a file from disk, as xtim's `XdemSampler.from_file` does. With `sampler_only=True` the loader reads an `xdem 1` file in one pass, line by line. It keeps the probabilities and targets of the lines as flat arrays, and objects only for the lines with a field `x`, `rot` or `late`. Nothing is dropped, unlike xtim's `sampler_only`, which drops its scorer's tables. Every method gives the bytes of the full load, and `lines` is a read-only sequence whose items equal those of the full load. A plain Stim DEM is read in full, and `sampler_only` is then False, as in xtim.
+
+The sampler draws the fired lines of all $N$ shots at once, as follows.
+
+1. Each line $i$ gets a count $k_i \sim \mathrm{Binomial}(N, p_i)$.
+2. Each line draws $k_i$ shots uniformly with repeats, all lines in one call.
+3. A line whose draw repeats a shot draws its $k_i$ shots again, without repeats.
+
+A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their targets. Every other shot draws from the law of its fired lines (Theorem 19.1). The sampler groups these shots by their set of fired lines and computes each law once. It keeps the coin space (19.11) and the vector $y$ of (19.12) for each set of odd axes, since both depend on that set only.
+
+**Proposition 23.3.** The lines fire independently, each in each shot with its own probability.
+
+*Proof.* Fix a line with count $k$ and a $k$-subset $A$ of the shots. Given that the draw of step 2 has no repeat, it is uniform over the ordered $k$-tuples of distinct shots, so its set is $A$ with probability $1/\binom{N}{k}$. Given a repeat, step 3 gives $A$ with the same probability. So the set of the line's shots is a uniform $k$-subset, and with $k \sim \mathrm{Binomial}(N, p)$ this is $N$ independent trials of probability $p$. Each line's count, draws and redraw use only its own random values, so the lines are independent. $\square$
+
+We timed both loaders and samplers against xtim 4.4.0 on one core of the test machine, while the test suite ran on two other cores. The file `surf` is Stim's DEM of a rotated surface code memory at distance 11 with 100 rounds and $p = 10^{-3}$ under an `xdem 1` header, 260,772 lines and 12,000 detectors, none of them rotating. The file `cultivation_d5` is xtim's example, with 3,243 lines, 72 axes and 2,736 lines with a field `x`, `rot` or `late`. Memory is the peak resident size after the load, with 29 MB for Python with numpy and 34 MB for Python with xtim.
+
+| File | | sdim | xtim |
+|---|---|---|---|
+| `surf` | load, full | 1.1 s, 274 MB | 0.06 s, 95 MB |
+| `surf` | load, `sampler_only` | 0.6 to 0.9 s, 42 MB | 0.07 s, 61 MB |
+| `surf` | 10,000 shots | 0.3 s | 0.03 s |
+| `cultivation_d5` | load | 0.05 s | below 0.01 s |
+| `cultivation_d5` | 100,000 shots | 1.5 s | 0.02 s |
+| `cultivation_d5` | `law` of 5 random lines | 135 µs | 14 µs |
+
+sdim's sampler runs in Python. It is 10 times slower than xtim on plain lines and about 70 times slower on rotating ones, where it spends its time in the laws of the distinct sets of fired lines. One law is 10 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
 
 ### References
 

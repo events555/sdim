@@ -13,6 +13,7 @@ a uniform law on a coset.
 from __future__ import annotations
 
 import re
+from array import array
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -112,6 +113,40 @@ def _bits(indices) -> int:
     return v
 
 
+class _LineTable:
+    """
+    The error lines of a `sampler_only` load, as a read-only sequence of `XdemLine`.
+
+    The probabilities and targets of every line are flat arrays (targets in CSR form, sorted per
+    line). Only the lines with an `x`, `rot` or `late` field are kept as objects. Indexing builds
+    the `XdemLine` of a plain line on demand, equal to the one the full loader keeps.
+    """
+
+    __slots__ = ("p", "ptr", "idx", "special")
+
+    def __init__(self, p: np.ndarray, ptr: np.ndarray, idx: np.ndarray, special: dict):
+        self.p, self.ptr, self.idx, self.special = p, ptr, idx, special
+
+    def __len__(self) -> int:
+        return len(self.p)
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [self[j] for j in range(*i.indices(len(self)))]
+        i = int(i)
+        if i < 0:
+            i += len(self.p)
+        if not 0 <= i < len(self.p):
+            raise IndexError(f"line {i} is out of range: the file has {len(self.p)} lines")
+        line = self.special.get(i)
+        if line is not None:
+            return line
+        return XdemLine(float(self.p[i]), frozenset(self.idx[self.ptr[i]:self.ptr[i + 1]].tolist()))
+
+    def __iter__(self):
+        return (self[i] for i in range(len(self.p)))
+
+
 # ------------------------------------------------------------------------------ the model
 @dataclass
 class XdemModel:
@@ -125,6 +160,7 @@ class XdemModel:
         lines (list): `XdemLine` per error line, in file order.
         extended (bool): Whether the file has the xdem header.
         absorbed (tuple or None): (N, mass) of the `# xdem absorbed` comment.
+        detector_coords (dict): The coordinates of a plain DEM's `detector(...)` lines, as text.
     """
 
     num_detectors: int
@@ -138,6 +174,75 @@ class XdemModel:
     absorbed: tuple | None = None
     detector_coords: dict = field(default_factory=dict)
 
+    @classmethod
+    def from_file(cls, path, *, sampler_only: bool = False) -> "XdemModel":
+        """
+        Reads an xdem file, or a plain Stim DEM, from disk (UTF-8): xtim's `XdemSampler.from_file`.
+
+        The default is `read_xdem` on the file's text. With `sampler_only=True`, an `xdem 1` file
+        is read in one pass, line by line, and the error lines are kept as flat arrays (the
+        probabilities, and the targets in CSR form), with objects only for the lines that carry an
+        `x`, `rot` or `late` field. Nothing is dropped: every method gives the bytes of the full
+        load (`law`, `sample` for the same seed, `exact_law`, `to_text`, `to_model`), and `lines`
+        is a read-only sequence whose items equal the full load's. A plain Stim DEM is read in full
+        (its `repeat` blocks are unrolled), and `sampler_only` is then False, as in xtim.
+
+        Args:
+            path (str or os.PathLike): The file.
+            sampler_only (bool): Keep the plain lines as arrays.
+
+        Returns:
+            XdemModel: The model of the file.
+
+        Raises:
+            ValueError: As `read_xdem` raises, with the same text. For a file of sdim's own model
+                text (`MagicDetectorErrorModel.write_to_file`), naming
+                `MagicDetectorErrorModel.read_from_file`.
+            TypeError: If `sampler_only` is not a bool.
+        """
+        if not isinstance(sampler_only, bool):
+            raise TypeError(f"sampler_only must be a bool, got {type(sampler_only).__name__}")
+        with open(path, encoding="utf-8") as fh:
+            if sampler_only:
+                pending = []
+                for no, raw in enumerate(fh, start=1):
+                    pending.append(raw)
+                    s = raw.strip()
+                    if s and not s.startswith("#"):
+                        if s.split()[0] == "xdem":
+                            rows = enumerate(fh, start=no + 1)
+                            return _read_extended(raw, no, rows, compact=True)
+                        break
+                text = "".join(pending) + fh.read()
+            else:
+                text = fh.read()
+        return read_xdem(text)
+
+    @property
+    def sampler_only(self) -> bool:
+        """Whether the plain lines are kept as arrays (`from_file(..., sampler_only=True)` of an xdem file)."""
+        return isinstance(self.lines, _LineTable)
+
+    def _special_lines(self):
+        """(index, line) of the lines with an `x`, `rot` or `late` field, in file order."""
+        if isinstance(self.lines, _LineTable):
+            return sorted(self.lines.special.items())
+        return [(i, line) for i, line in enumerate(self.lines) if line.x or line.rot or line.late]
+
+    def _arrays(self) -> tuple:
+        """(p, special, ptr, idx): the probabilities, the mask of `_special_lines`, and the sorted targets as CSR."""
+        n = len(self.lines)
+        special = np.zeros(n, dtype=bool)
+        for i, _ in self._special_lines():
+            special[i] = True
+        if isinstance(self.lines, _LineTable):
+            return self.lines.p, special, self.lines.ptr, self.lines.idx
+        p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
+        ptr = np.zeros(n + 1, dtype=np.int64)
+        np.cumsum([len(line.targets) for line in self.lines], out=ptr[1:])
+        idx = np.fromiter((t for line in self.lines for t in sorted(line.targets)), dtype=np.int64, count=int(ptr[-1]))
+        return p, special, ptr, idx
+
     @property
     def num_axes(self) -> int:
         return len(self.axes)
@@ -149,28 +254,51 @@ class XdemModel:
     @property
     def num_rotating(self) -> int:
         """The lines with a rotation."""
-        return sum(1 for line in self.lines if line.rot or line.late)
+        return sum(1 for _, line in self._special_lines() if line.rot or line.late)
 
     @property
     def late_axes(self) -> list:
         """The axes with a non-zero late exponent on some line."""
-        return sorted({a for line in self.lines for a in line.late})
+        return sorted({a for _, line in self._special_lines() for a in line.late})
 
     # -------------------------------------------------------------- the law
+    def _bitsets(self) -> dict:
+        """
+        The axes and lines as int bitsets: img and gauge per axis, the targets per line (filled on use),
+        and the lines with an `x`, `rot` or `late` field. Kept while the numbers of axes and lines stay
+        the same: the fields of a read model are its file, and are not meant to change.
+        """
+        key = (len(self.axes), len(self.lines))
+        memo = self.__dict__.get("_memo")
+        if memo is None or memo["key"] != key:
+            memo = {"key": key, "img": [_bits(ax.img) for ax in self.axes],
+                    "gauge": [_bits(ax.gauge) for ax in self.axes], "special": dict(self._special_lines()),
+                    "targets": {}, "odd": {}}
+            self.__dict__["_memo"] = memo
+        return memo
+
     def _composite(self, ids) -> tuple:
         """(F, tau, eta) of the fired lines: repeats cancel, composed in file order (23.3)."""
+        n = len(self.lines)
         count: dict = {}
         for i in ids:
             i = int(i)
-            if not 0 <= i < len(self.lines):
-                raise IndexError(f"line {i} is out of range: the file has {len(self.lines)} lines")
+            if not 0 <= i < n:
+                raise IndexError(f"line {i} is out of range: the file has {n} lines")
             count[i] = count.get(i, 0) ^ 1
+        memo = self._bitsets()
+        special, targets = memo["special"], memo["targets"]
         F = 0
         tau: set = set()
         eta: dict = {}
         for i in sorted(k for k, c in count.items() if c):
-            line = self.lines[i]
-            F ^= _bits(line.targets)
+            t = targets.get(i)
+            if t is None:
+                t = targets[i] = _bits(self.lines[i].targets)
+            F ^= t
+            line = special.get(i)
+            if line is None:
+                continue
             for a in set(line.rot) | set(line.late):
                 e = line.exponent(a)
                 if e:
@@ -182,11 +310,13 @@ class XdemModel:
     def _law_bits(self, ids) -> tuple:
         """(offset, coins) as int bitsets over the readout: Theorem 19.1 on the axes of the file."""
         F, _, eta = self._composite(ids)
+        memo = self._bitsets()
+        img_of, gauge_of = memo["img"], memo["gauge"]
         axes = self.axes
         offset = F
         odd = []
         for a, e in sorted(eta.items()):
-            img = _bits(axes[a].img)
+            img = img_of[a]
             if not img:
                 continue
             if e == 2:
@@ -195,22 +325,26 @@ class XdemModel:
                 odd.append(a)
         if not odd:
             return offset, []
-        # coins: one row per gauge column k, sum of img_a over the odd axes with kappa_ak = 1
-        rows: dict = {}
-        for a in odd:
-            img = _bits(axes[a].img)
-            for k in axes[a].gauge:
-                rows[k] = rows.get(k, 0) ^ img
-        coins = _rref_bits(rows.values())
+        # the coins and y depend on the odd axes only, so they are kept per set of odd axes
+        key = tuple(odd)
+        found = memo["odd"].get(key)
+        if found is None:
+            # coins: one row per gauge column k, sum of img_a over the odd axes with kappa_ak = 1
+            rows: dict = {}
+            for a in odd:
+                img = img_of[a]
+                for k in axes[a].gauge:
+                    rows[k] = rows.get(k, 0) ^ img
+            coins = _rref_bits(rows.values())
+            found = memo["odd"][key] = (coins, {c & -c: c for c in coins},
+                                        _half_weight_solution([gauge_of[a] for a in odd]))
+        coins, basis, y = found
         # offset: sum over Od of (h_a + b_a + y_a) img_a, eta = 1 + 2 h with our eta = -xtim's eta
-        y = _half_weight_solution([_bits(axes[a].gauge) for a in odd])
         for idx, a in enumerate(odd):
             h = ((-eta[a]) % 4) >> 1
             if (h + axes[a].sign + ((y >> idx) & 1)) & 1:
-                offset ^= _bits(axes[a].img)
-        basis = {c & -c: c for c in coins}
-        offset = _reduce_into(basis, offset)
-        return offset, coins
+                offset ^= img_of[a]
+        return _reduce_into(basis, offset), coins
 
     def law(self, lines, *, postselect=None) -> XdemLaw:
         """
@@ -421,46 +555,51 @@ class XdemModel:
         rng = np.random.default_rng(seed)
         nd, n = self.num_detectors, self.num_detectors + self.num_observables
         out = np.zeros((shots, n), dtype=np.uint8)
-        fired_shot, fired_line = [], []
-        for i, line in enumerate(self.lines):
-            k = int(rng.binomial(shots, line.p)) if line.p < 1.0 else shots
-            if k:
-                fired_shot.append(rng.choice(shots, size=k, replace=False))
-                fired_line.append(np.full(k, i, dtype=np.int64))
-        if fired_shot:
-            fs = np.concatenate(fired_shot)
-            fl = np.concatenate(fired_line)
-            extended = np.array([bool(line.x or line.rot or line.late) for line in self.lines], dtype=bool)
+        p, extended, ptr, idx = self._arrays()
+        fs, fl = _fired(rng, shots, p)
+        if len(fs):
             special = np.zeros(shots, dtype=bool)
             special[fs[extended[fl]]] = True
             plain = ~special[fs]
-            for i in np.unique(fl[plain]).tolist():
-                rows = fs[plain & (fl == i)]
-                cols = np.array(sorted(self.lines[i].targets), dtype=np.int64)
-                if len(cols):
-                    out[np.ix_(rows, cols)] ^= 1
-            order = np.argsort(fs, kind="stable")
-            fs, fl = fs[order], fl[order]
-            starts = np.flatnonzero(np.r_[True, fs[1:] != fs[:-1]])
-            ends = np.r_[starts[1:], len(fs)]
-            cache: dict = {}
-            for a, b in zip(starts.tolist(), ends.tolist()):
-                shot = int(fs[a])
-                if not special[shot]:
-                    continue
-                ids = fl[a:b].tolist()
-                count: dict = {}
-                for i in ids:
-                    count[i] = count.get(i, 0) ^ 1
-                key = tuple(sorted(i for i, c in count.items() if c))
-                law = cache.get(key)
-                if law is None:
-                    law = cache[key] = self._law_bits(key)
-                offset, coins = law
-                for c in coins:
-                    if rng.random() < 0.5:
-                        offset ^= c
-                out[shot] = [(offset >> j) & 1 for j in range(n)]
+            # the plain shots: XOR of the targets of their lines, as counts mod 2 (uint8 wraps at 256)
+            ps, pl = fs[plain], fl[plain]
+            width = ptr[pl + 1] - ptr[pl]
+            total = int(width.sum())
+            if total:
+                rows = np.repeat(ps, width)
+                starts = np.repeat(ptr[pl] - np.r_[0, np.cumsum(width)[:-1]], width)
+                cols = idx[starts + np.arange(total)]
+                np.add.at(out.reshape(-1), rows * n + cols, 1)
+                out &= 1
+            # the other shots: group them by their set of fired lines, and draw each group from its law
+            ss, sl = fs[~plain], fl[~plain]
+            order = np.lexsort((sl, ss))
+            ss, sl = ss[order], sl[order]
+            groups: dict = {}
+            if len(ss):
+                cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
+                sl_list = sl.tolist()
+                for a, b, shot in zip(cuts[:-1].tolist(), cuts[1:].tolist(), ss[cuts[:-1]].tolist()):
+                    groups.setdefault(tuple(sl_list[a:b]), []).append(shot)
+            laws = [self._law_bits(key) for key in groups]
+            pool = rng.integers(0, 2, size=sum(len(m) * len(law[1]) for m, law in zip(groups.values(), laws)),
+                                dtype=np.uint8).tolist()
+            values, rows = [], []
+            pos = 0
+            for members, (offset, coins) in zip(groups.values(), laws):
+                for shot in members:
+                    v = offset
+                    for c in coins:
+                        if pool[pos]:
+                            v ^= c
+                        pos += 1
+                    values.append(v)
+                    rows.append(shot)
+            if rows and n:
+                nbytes = (n + 7) // 8
+                buf = np.frombuffer(b"".join(v.to_bytes(nbytes, "little") for v in values), dtype=np.uint8)
+                out[np.asarray(rows, dtype=np.int64)] = np.unpackbits(
+                    buf.reshape(len(values), nbytes), axis=1, count=n, bitorder="little")
         dets, obs = out[:, :nd], out[:, nd:]
         mask = _mask_of(postselect, nd)
         if mask is None:
@@ -538,6 +677,31 @@ class XdemModel:
         return "\n".join(out) + "\n"
 
 
+def _fired(rng, shots: int, p: np.ndarray) -> tuple:
+    """
+    (shots, lines) of every firing, each line firing in each shot independently with its probability.
+
+    Line i fires in k_i ~ Binomial(shots, p_i) shots, a uniform k_i-subset. The subsets of all lines
+    are drawn at once, with repeats allowed, and a line whose draw repeats a shot is drawn again with
+    `Generator.choice` without replacement. A draw without repeats is a uniform subset, so every
+    line's subset is uniform. Returned sorted by line, then in draw order.
+    """
+    if not len(p) or not shots:
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    counts = rng.binomial(shots, p)
+    fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
+    fs = rng.integers(0, shots, size=len(fl), dtype=np.int64)
+    if len(fl) > 1:
+        order = np.argsort(fl * shots + fs) if len(p) * shots < 2 ** 62 else np.lexsort((fs, fl))
+        repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
+        bad = np.unique(fl[order[1:][repeat]])
+        if len(bad):
+            first = np.r_[0, np.cumsum(counts)]
+            for i in bad.tolist():
+                fs[first[i]:first[i + 1]] = rng.choice(shots, size=int(counts[i]), replace=False)
+    return fs, fl
+
+
 def _g17(x: float) -> str:
     return "0" if x == 0.0 else "%.17g" % x
 
@@ -586,7 +750,7 @@ def _half_weight_solution(kappas: list) -> int:
         return 0
     # the radical: combinations of the kernel basis orthogonal to every kernel vector
     k = len(kernel)
-    gram = [sum(1 << j for j in range(k) if bin(kernel[i] & kernel[j]).count("1") & 1) for i in range(k)]
+    gram = [sum(1 << j for j in range(k) if (kernel[i] & kernel[j]).bit_count() & 1) for i in range(k)]
     # null space of the symmetric Gram matrix over F_2
     rows: dict = {}
     nulls = []
@@ -614,13 +778,15 @@ def _half_weight_solution(kappas: list) -> int:
     red = _rref_bits(radical)
     y = 0
     for s in red:
-        if (bin(s).count("1") // 2) & 1:
+        if (s.bit_count() // 2) & 1:
             y |= s & -s
     return y
 
 
 # ------------------------------------------------------------------------------ reading
 _TARGET = re.compile(r"^([DL])(\d+)$")
+_FIELDS = frozenset(("x", "rot", "late"))
+_ERROR = re.compile(r"^error\(([^)]*)\)(.*)$")
 
 
 def _parse_int(tok: str, what: str, no: int) -> int:
@@ -629,7 +795,7 @@ def _parse_int(tok: str, what: str, no: int) -> int:
     return int(tok)
 
 
-def read_xdem(text: str) -> XdemModel:
+def read_xdem(text) -> XdemModel:
     """
     Reads an xdem file, or a plain Stim DEM, into an `XdemModel`.
 
@@ -640,19 +806,37 @@ def read_xdem(text: str) -> XdemModel:
     declarations, `shift_detectors` and `repeat` blocks. Comments are skipped, except the
     `# xdem absorbed` line, which is kept.
 
+    Args:
+        text (str or stim.DetectorErrorModel): The file's text, or a Stim DEM, read through `str`.
+
     Raises:
-        ValueError: For a file that is not in the format, with the line.
+        ValueError: For a file that is not in the format, with the line, and for sdim's own model
+            text, naming `MagicDetectorErrorModel.from_text`.
+        TypeError: For anything but a str or a `stim.DetectorErrorModel`.
     """
+    if type(text).__name__ == "DetectorErrorModel" and type(text).__module__.split(".")[0] == "stim":
+        text = str(text)
+    if not isinstance(text, str):
+        raise TypeError(f"read_xdem expects xdem or DEM text (str) or a stim.DetectorErrorModel, "
+                        f"got {type(text).__name__}")
     raw = text.splitlines()
     first = next((i for i, s in enumerate(raw) if s.strip() and not s.lstrip().startswith("#")), None)
     if first is not None and raw[first].split()[0] == "xdem":
-        return _read_extended(raw, first)
+        return _read_extended(raw[first], first + 1, enumerate(raw[first + 1:], start=first + 2))
+    if first is not None and raw[first].split()[0] == "DIMENSION":
+        raise XdemError(f"line {first + 1}: this is sdim's own model text (qxdem), not an xdem file or a Stim DEM: "
+                        "read it with MagicDetectorErrorModel.from_text or read_from_file")
     return _read_plain(raw)
 
 
-def _read_extended(raw: list, first: int) -> XdemModel:
-    head = raw[first].split()
-    no = first + 1
+def _read_extended(header: str, header_no: int, rows, compact: bool = False) -> XdemModel:
+    """
+    The model of an xdem file from its header line and the numbered lines after it, (number, text).
+
+    With `compact`, the error lines go to a `_LineTable` as they are read (see `XdemModel.from_file`).
+    """
+    head = header.split()
+    no = header_no
     if len(head) < 2 or head[1] != "1":
         raise XdemError(f"line {no}: unknown xdem version {' '.join(head[1:2])!r}: this reader reads xdem 1")
     fields = head[2:]
@@ -661,9 +845,10 @@ def _read_extended(raw: list, first: int) -> XdemModel:
     nd, no_obs, r, m, tc = (_parse_int(v, k, no) for k, v in zip(fields[0::2], fields[1::2]))
     model = XdemModel(nd, no_obs, r, m, tc, extended=True)
     seen_error = False
-    for i in range(first + 1, len(raw)):
-        no = i + 1
-        s = raw[i].strip()
+    if compact:
+        p, ptr, idx, special = array("d"), array("q", [0]), array("q"), {}
+    for no, raw in rows:
+        s = raw.strip()
         if not s:
             continue
         if s.startswith("#"):
@@ -671,20 +856,34 @@ def _read_extended(raw: list, first: int) -> XdemModel:
             if mm:
                 model.absorbed = (int(mm.group(1)), float(mm.group(2)))
             continue
-        s = s.split("#", 1)[0].strip()
+        if "#" in s:
+            s = s.split("#", 1)[0].strip()
+        if s.startswith("error"):
+            seen_error = True
+            line = _read_line(s, no, nd, no_obs, len(model.axes))
+            if not compact:
+                model.lines.append(line)
+                continue
+            if line.x or line.rot or line.late:
+                special[len(p)] = line
+            p.append(line.p)
+            idx.extend(sorted(line.targets))
+            ptr.append(len(idx))
+            continue
         toks = s.split()
         if toks[0] == "axis":
             if seen_error:
                 raise XdemError(f"line {no}: an axis line after the first error line")
             model.axes.append(_read_axis(toks, no, len(model.axes), nd, no_obs, r, m))
-        elif toks[0].startswith("error"):
-            seen_error = True
-            model.lines.append(_read_line(s, no, nd, no_obs, len(model.axes)))
         else:
             raise XdemError(f"line {no}: unexpected {toks[0]!r} in an xdem file (the writer emits axis and error lines)")
+    if compact:
+        model.lines = _LineTable(np.frombuffer(p, dtype=np.float64) if p else np.zeros(0),
+                                 np.frombuffer(ptr, dtype=np.int64).copy(),
+                                 np.frombuffer(idx, dtype=np.int64) if idx else np.zeros(0, dtype=np.int64), special)
     if not 0 <= tc <= len(model.lines):
         raise XdemError(f"tc {tc} is out of range: the file has {len(model.lines)} error lines")
-    for i, line in enumerate(model.lines):
+    for i, line in model._special_lines():
         for a in line.x | set(line.rot) | set(line.late):
             if a >= len(model.axes):
                 raise XdemError(f"error line {i} names axis Q{a}, but the file declares {len(model.axes)} axes")
@@ -740,7 +939,7 @@ def _read_axis(toks, no, expect, nd, no_obs, r, m) -> XdemAxis:
 
 
 def _read_line(s: str, no: int, nd: int, no_obs: int, n_axes: int) -> XdemLine:
-    mm = re.match(r"^error\(([^)]*)\)(.*)$", s)
+    mm = _ERROR.match(s)
     if not mm:
         raise XdemError(f"line {no}: bad error line {s!r}")
     try:
@@ -753,21 +952,31 @@ def _read_line(s: str, no: int, nd: int, no_obs: int, n_axes: int) -> XdemLine:
     targets: set = set()
     x, rot, late = set(), {}, {}
     k = 0
-    while k < len(toks) and toks[k] not in ("x", "rot", "late"):
+    n = len(toks)
+    while k < n:
         t = toks[k]
+        if t in _FIELDS:
+            break
         k += 1
         if t == "^":
             continue
-        mt = _TARGET.match(t)
-        if not mt:
+        digits = t[1:]
+        if not (digits.isdigit() and digits.isascii()):
             raise XdemError(f"line {no}: bad target {t!r}")
-        j = int(mt.group(2))
-        if mt.group(1) == "D":
+        j = int(digits)
+        if t[0] == "D":
             if j >= nd:
                 raise XdemError(f"line {no}: D{j} is out of range ({nd} detectors)")
-        elif j >= no_obs:
-            raise XdemError(f"line {no}: L{j} is out of range ({no_obs} observables)")
-        targets ^= {j if mt.group(1) == "D" else nd + j}
+        elif t[0] == "L":
+            if j >= no_obs:
+                raise XdemError(f"line {no}: L{j} is out of range ({no_obs} observables)")
+            j += nd
+        else:
+            raise XdemError(f"line {no}: bad target {t!r}")
+        if j in targets:
+            targets.remove(j)
+        else:
+            targets.add(j)
     order = ["x", "rot", "late"]
     last = -1
     while k < len(toks):

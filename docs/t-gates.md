@@ -259,18 +259,17 @@ noisy.add_gate("M", 0)
 for k in range(3):
     noisy.add_gate("DETECTOR", expr=f"rec[{k}]")
 lines = pattern_lines(noisy)                 # clifford_cutoff=2
-print(lines.text())
-print(erasure_lines(noisy).text())
+text = lines.text() + "\n" + erasure_lines(noisy).text()
 ```
 
-prints
+The pattern form and then the erasure form, `text`, are
 
 ```
 DIMENSION 3
 DETECTORS 3
 OBSERVABLES 0
 # clifford faults=1 cutoff=2 dropped_mass=0.0088888888888888889
-# clifford f0: p=0.02 v=2 offset=1 qW=-3.4477596211853483e-05 support=D0,D1,D2 loc=N1[f]@0:q0 alt=X0|X0^2 kept=5 dropped=0.0088888888888888889
+# clifford f0: p=0.02 v=2 offset=1 qW=-3.4477596211853476e-05 support=D0,D1,D2 loc=N1[f]@0:q0 alt=X0|X0^2 kept=5 dropped=0.0088888888888888889
 ERROR(0.003378635908311459) D0=1 D2=1 # clifford:f0
 ERROR(0.003378635908311459) D0=1 D2=2 # clifford:f0
 ERROR(0.003378635908311459) D1=1 D2=1 # clifford:f0
@@ -315,6 +314,27 @@ The Pauli alternatives of a channel that also has Clifford alternatives are solv
 - `detector_error_model_with_reject(source)` returns a `DemWithReject`: the pattern lines (`dem`), the records (`clifford_faults`, `clifford_dropped_mass`), the faults to post-select (`postselect_faults`, `reject_detectors`) and `keep_mask(dets)`, which keeps the shots in which no reject detector fired. As in xtim, nothing is flagged for a circuit without expectation columns. `flag_unmodelled=True` flags the records the line model does not hold: those the cutoff removes entirely, and lossy ones, whose coin space randomizes an observable that no detector sees.
 - `canonical_report(circuit)` checks xtim's canonical single-stage form: every observable reads a record measured after the last detector record, and no noise acts between that point and the last non-Clifford gate after it. It returns `(True, None)` or `(False, reason)`. It takes an sdim circuit or Stim text, and on Stim text its verdicts and reasons are xtim's.
 - `absorbed_faults(circuit)` returns `(N, mass)`: the channel alternatives that change no law, which the model leaves out (section 5.3 of `MAGIC.md`), and their total probability, xtim's `# xdem absorbed faults=N mass=p`. The count costs one rank per noise gate, whatever q is.
+
+### xtim's xdem files at q = 2
+
+`read_xdem` reads an xdem file of xtim (`xdem 1`), a plain Stim DEM or a `stim.DetectorErrorModel` into an `XdemModel`, and `XdemModel.from_file(path)` reads one from disk. `law(lines)` gives the law of the detectors and observables when exactly those lines fire, as xtim's `XdemSampler.law` does. It reads the file alone (section 23 of `MAGIC.md`). `sample(shots, seed=...)` samples the file exactly, and `to_text()` writes it back byte for byte. The file below is xtim's for one qubit through `T`, `T_DAG`, `T`, `T_DAG` with an X error before each gate. Line 1 alone makes the detector a fair coin, and lines 1 and 3 together cancel their rotations:
+
+```python
+from sdim.magic import read_xdem
+
+xdem = read_xdem("""xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 4
+axis Q0 img D0 gauge g0
+error(0.2) x Q0
+error(0.1) x Q0 rot -Q0
+error(0.15) x Q0
+error(0.12) x Q0 rot -Q0
+""")
+print(xdem.law([1]).coins.tolist())      # [[1]]
+print(xdem.law([1, 3]).coins.tolist())   # []
+xdets, xobs = xdem.sample(1000, seed=1)
+```
+
+`from_file(path, sampler_only=True)` keeps the lines as flat arrays and objects only for the lines with `x`, `rot` or `late`. Every method gives the same bytes as the full load. On a file of 260,772 lines the peak memory after the load drops from 274 MB to 42 MB. `to_model()` gives sdim's model at q = 2 with the same law for every set of lines, and `to_dem()` gives the lines of a file without rotations as a `DetectorErrorModel`. sdim writes the file of a circuit with `detector_error_model_text(circuit, format="xdem")`, and with `provenance=True` it adds xtim's provenance comments, which `read_provenance(text)` reads. The sampler runs in Python. On xtim's `cultivation_d5` file it takes 1.5 s for 100,000 shots where xtim takes 0.02 s.
 
 ## Exact correction after decoding
 

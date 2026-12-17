@@ -102,9 +102,76 @@ def test_plain_dem_reads_as_lines():
     ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\nerror(0.1) D0 rot Q0\n", "rotation"),
     ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\nerror(0.1) D2\n", "D2"),
 ])
-def test_reader_refuses_what_is_not_an_xdem_file(bad, message):
-    with pytest.raises(ValueError, match=message):
+def test_reader_refuses_what_is_not_an_xdem_file(bad, message, tmp_path):
+    """The full loader and the `sampler_only` loader refuse a bad file with the same text."""
+    with pytest.raises(ValueError, match=message) as full:
         mx.read_xdem(bad)
+    path = tmp_path / "bad.xdem"
+    path.write_text(bad)
+    with pytest.raises(ValueError, match=message) as streamed:
+        mx.XdemModel.from_file(path, sampler_only=True)
+    assert str(streamed.value) == str(full.value)
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_sampler_only_load_gives_the_full_loads_bytes(name, tmp_path):
+    """
+    `from_file(..., sampler_only=True)` keeps the plain lines as arrays and gives the full load's
+    lines, text, laws and seeded samples. A plain Stim DEM is read in full, as in xtim.
+    """
+    path = TESTDATA / "xdem" / f"{name}.xdem"
+    full = mx.XdemModel.from_file(path)
+    lean = mx.XdemModel.from_file(path, sampler_only=True)
+    assert not full.sampler_only and lean.sampler_only == full.extended
+    assert list(lean.lines) == list(full.lines) and lean.axes == full.axes
+    assert (lean.num_detectors, lean.num_observables, lean.num_gauge, lean.num_hidden, lean.tc, lean.absorbed) == \
+        (full.num_detectors, full.num_observables, full.num_gauge, full.num_hidden, full.tc, full.absorbed)
+    assert (lean.num_rotating, lean.late_axes) == (full.num_rotating, full.late_axes)
+    assert lean.to_text() == full.to_text() == path.read_text()
+    for case in LAWS[name]:
+        a, b = full.law(case["lines"]), lean.law(case["lines"])
+        assert a.offset.tolist() == b.offset.tolist() and a.coins.tolist() == b.coins.tolist()
+    for got, want in zip(lean.sample(500, seed=11), full.sample(500, seed=11)):
+        assert np.array_equal(got, want)
+    if full.extended:
+        assert len(lean.lines.special) == sum(1 for line in full.lines if line.x or line.rot or line.late)
+
+
+def test_loader_conveniences(tmp_path):
+    """
+    A Stim DEM object reads through its text, sdim's own model text is refused by name, and
+    `sampler_only` must be a bool.
+    """
+    stim = pytest.importorskip("stim")
+    dem = stim.DetectorErrorModel("error(0.125) D0 L0\nerror(0.25) D0 D1\ndetector(1, 0) D1\n")
+    model = mx.read_xdem(dem)
+    assert (model.num_detectors, model.num_observables) == (2, 1)
+    assert [sorted(line.targets) for line in model.lines] == [[0, 2], [0, 1]]
+    path = tmp_path / "plain.dem"
+    path.write_text(str(dem))
+    assert not mx.XdemModel.from_file(path, sampler_only=True).sampler_only
+    with pytest.raises(ValueError, match="MagicDetectorErrorModel.from_text"):
+        mx.read_xdem("# sdim\nDIMENSION 3\nDETECTORS 1\n")
+    with pytest.raises(TypeError, match="sampler_only must be a bool"):
+        mx.XdemModel.from_file(path, sampler_only=1)
+    with pytest.raises(TypeError, match="stim.DetectorErrorModel"):
+        mx.read_xdem(b"error(0.1) D0")
+
+
+def test_plain_lines_sample_the_exact_law():
+    """The vectorized XOR of the plain lines against the exact law, with overlapping targets and p = 1."""
+    model = mx.read_xdem("error(0.3) D0 D1\nerror(0.2) D1 D2 L0\nerror(0.4) D0 L0\nerror(1) D2\nerror(0) D0\n")
+    exact = model.exact_law()
+    shots = 60_000
+    dets, obs = model.sample(shots, seed=9)
+    rows = np.concatenate([dets, obs], axis=1).astype(np.int64)
+    keys = (rows << np.arange(rows.shape[1])).sum(axis=1)
+    values, counts = np.unique(keys, return_counts=True)
+    got = dict(zip(values.tolist(), counts.tolist()))
+    assert set(got) <= set(exact)
+    for x, p in exact.items():
+        z = (got.get(x, 0) - shots * p) / np.sqrt(shots * p * (1 - p))
+        assert abs(z) < 5, (x, p, got.get(x, 0))
 
 
 def test_live_laws_are_xtims():

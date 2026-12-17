@@ -31,6 +31,7 @@ generator lines (`to_generator_lines`) and the exact model itself (`MagicDetecto
 
 from __future__ import annotations
 
+import importlib
 import itertools
 import math
 from dataclasses import dataclass, field
@@ -866,8 +867,10 @@ class LineForm:
             raise ValueError(f"a stim.DetectorErrorModel holds qubit models only, and this model has q = {self.dimension}")
         if self.erasure:
             raise ValueError("the erasure form is not a Stim DEM: stim does not read erasure lines")
-        import stim
-
+        try:
+            stim = importlib.import_module("stim")   # optional: sdim itself does not depend on stim
+        except ImportError as e:
+            raise ImportError("to_stim needs stim (pip install stim); text() is the same model as Stim DEM text") from e
         return stim.DetectorErrorModel(self.text())
 
 

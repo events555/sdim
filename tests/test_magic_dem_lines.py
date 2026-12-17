@@ -907,6 +907,17 @@ def test_omitted_probability_has_no_cancellation(d):
             assert ml.omitted_line_probability(p, d, v) == pytest.approx(float(want), rel=1e-13)
 
 
+def test_guide_example_shows_the_text_it_writes():
+    """The line forms example of docs/t-gates.md writes the text that the guide shows under it."""
+    import re
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "t-gates.md").read_text(encoding="utf-8")
+    code, shown = re.search(r"```python\n(from sdim import Circuit\nfrom sdim\.magic import erasure_lines, pattern_lines.*?)```"
+                            r"\n\n[^\n]*\n\n```\n(.*?)```", guide, flags=re.S).groups()
+    namespace: dict = {}
+    exec(compile(code, "<docs/t-gates.md line forms>", "exec"), namespace)
+    assert namespace["text"] == shown
+
+
 def test_detector_coordinates_are_stims():
     """With the coordinates of `from_stim`, the declarations are those of Stim's flattened DEM."""
     stim = pytest.importorskip("stim")
