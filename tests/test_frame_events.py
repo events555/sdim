@@ -424,6 +424,25 @@ def test_qudit_runner_isas_and_schedules(dense, monkeypatch):
             _same(a, b)
 
 
+@pytest.mark.skipif(not (_native_runner() and _native_runner_q()), reason="needs the C++ extension")
+@pytest.mark.parametrize("q", [2, 3])
+def test_unsupported_sdim_native_isa_raises_on_the_event_path(q, monkeypatch):
+    """
+    An SDIM_NATIVE_ISA that the CPU does not support raises ValueError here as from every other
+    native kernel.  At q > 2 the runner's ValueError for noise it cannot read fell back to the frame
+    kernels, and that hid the error.
+    """
+    from sdim import _backend
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD_Q", 0)
+    monkeypatch.setattr(program_module, "_EVENT_FRAME", True)
+    monkeypatch.setenv("SDIM_NATIVE_ISA", "sse9")
+    monkeypatch.setattr(_backend, "_default_isa", None)
+    circuit = _memory(3, 5, 0.01) if q == 2 else _memory_q(q, 3, 4, seed=1)
+    with pytest.raises(ValueError, match="SDIM_NATIVE_ISA='sse9' is not supported"):
+        Program(circuit).sample_detectors(500)
+
+
 @pytest.mark.parametrize("seed", range(3))
 def test_qudit_random_circuits_fall_back(seed, monkeypatch):
     """Random circuits at q = 3, whose fills reach their detectors: the frame kernels, the same values."""
