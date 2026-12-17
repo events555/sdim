@@ -226,11 +226,15 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _segments)
 from ._magic_feedback import read as _feedback_ops
 from ._magic_feedback import splice as _splice_feedback
+from .dem import _fired_rows, _join_fired, _no_fired
+from ._sampling import _bit_packed_rows
 from .program import Program
 
-__all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
-           "MagicDetectorErrorModel", "MagicModel", "MagicSampler", "analyze", "compile_corrector", "compile_sampler",
-           "exact_correction", "model", "to_dem"]
+__all__ = ["CliffordCorrection", "CliffordCorrector", "CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis",
+           "InfidelityResult", "MagicAnalysis", "MagicCircuitError", "MagicCoins", "MagicDetectorErrorModel", "MagicLaw",
+           "MagicLoop", "MagicModel", "MagicOperatorModel", "MagicSampler", "MagicStatus", "analyze",
+           "compile_corrector", "compile_loop", "compile_sampler", "exact_correction", "model", "operator_model",
+           "score_plain", "to_dem"]
 
 _T, _T_INV = 23, 24
 _CS, _CS_INV, _CCZ, _CH, _TPP, _TPP_INV, _SPP, _SPP_INV, _FEEDBACK = range(25, 34)
@@ -2368,24 +2372,39 @@ class _FaultTable:
             _add_row(chain, part, 1, d)
         return F, chain
 
-    def law(self, faults) -> CosetLaw:
+    def law(self, faults, *, postselect=None):
         """
         The exact law of the detectors and observables when exactly these faults fire.
 
         For one fault this is the single-fault law in closed form, equation (6.3) of `MAGIC.md`.
 
+        With `postselect` (a bool mask over the detectors or detector indices, as for
+        `MagicSampler.sample`, an empty one included) the result also holds the fields of xtim's
+        `XdemLaw`: the probability that every masked detector is 0, and given that, the
+        probability that each observable is not 0 and that all of them are 0. Each is exact: a
+        power of 1/q, or 0 or 1 - 1/q for a marginal.
+
         Args:
             faults: Pairs (mechanism, coefficients) as `fault` takes them.
+            postselect (optional): The detectors that must be 0. Defaults to None.
 
         Returns:
-            CosetLaw: The offset and the coin space, see `MagicAnalysis.law`.
+            CosetLaw: The offset and the coin space, see `MagicAnalysis.law`. With `postselect`,
+                a `sdim.magic.MagicLaw` with the same two fields first.
 
         Raises:
             IndexError: If a mechanism is not in [0, num_mechanisms).
             TypeError: If a coefficient is not an integer.
-            ValueError: If a mechanism gets a number of coefficients other than its number of rows.
+            ValueError: If a mechanism gets a number of coefficients other than its number of rows,
+                or `postselect` is not a valid mask.
         """
-        return _law_chain(self._axes, *self._totals_chain(faults))
+        law = _law_chain(self._axes, *self._totals_chain(faults))
+        if postselect is None:
+            return law
+        from ._magic_law import postselected
+        an = self._axes
+        mask = _postselect_indices(postselect, int(an.num_detectors))
+        return postselected(law, int(an.dimension), int(an.num_detectors), int(an.num_observables), mask)
 
     def compile_sampler(self, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                         dtype=np.int64) -> "MagicSampler":
@@ -3974,6 +3993,10 @@ class _SamplerArrays(NamedTuple):
     row_ptr: np.ndarray
     row_tgt: np.ndarray
     row_val: np.ndarray
+    # The mechanism of every block of the walk (binned blocks first, then the always-on ones) and
+    # the rows of the fault table that are generators, for the fired lists of `MagicSampler`.
+    order: np.ndarray = None
+    gens: np.ndarray = None
 
 
 def _pack_tables(model: MagicModel, d: int) -> tuple:
@@ -4082,7 +4105,18 @@ def _chain_arrays(an) -> tuple:
             ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val)
 
 
-def _sampler_arrays(model) -> _SamplerArrays:
+def _with_dummy_position(packed: tuple) -> tuple:
+    """The chain arrays of `_chain_arrays` with one more chain position, alone on its chain and in a run without img."""
+    (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt, img_val,
+     kap_ptr, kap_col, kap_val) = packed
+    n_pos, n_runs = len(ch_end), len(run_start)
+    return (lam, np.append(ch_end, n_pos + 1), np.append(run_of, n_runs), np.append(run_start, n_pos),
+            np.append(run_end, n_pos + 1), np.append(sign_prefix, sign_prefix[-1]), net_runs,
+            np.append(run_live, 0), np.append(run_phase, 0), np.append(img_ptr, img_ptr[-1]), img_tgt, img_val,
+            np.append(kap_ptr, kap_ptr[-1]), kap_col, kap_val)
+
+
+def _sampler_arrays(model, keep=None) -> _SamplerArrays:
     """
     Packs a model for `sdim.dem._sample_chunks_magic`, in time and memory linear in its rows, axes and gauge entries.
 
@@ -4098,6 +4132,9 @@ def _sampler_arrays(model) -> _SamplerArrays:
     prefix sums of the signs give the weights of the terms. Every value is a residue below
     q < 2**31.
 
+    `keep`, a bool per row, makes those rows generators even when they change no outcome (see the
+    code), for the sampler of `sdim.magic.compile_loop`.
+
     Raises:
         ValueError: If a mechanism probability is NaN or a table cannot be packed.
     """
@@ -4109,8 +4146,23 @@ def _sampler_arrays(model) -> _SamplerArrays:
     n_pos = len(ch.order)
 
     row_ptr, row_tgt, row_val, rotates = _chain_rows(model)
-    row_len = np.diff(row_ptr)
     f_len = np.diff(model.f_ptr)
+    if keep is not None:
+        # Rows that change no outcome but must fire (an operator model's rows with an X part that only an
+        # earlier axis sees) get one entry on an extra chain position whose run has no row img: it is no
+        # term of a law and draws no coin.
+        extra = np.flatnonzero(keep & (f_len == 0) & ~rotates)
+        if len(extra):
+            owner = np.concatenate((np.repeat(np.arange(len(f_len), dtype=np.int64), np.diff(row_ptr)), extra))
+            tgt = np.concatenate((row_tgt, np.full(len(extra), n_real + n_pos, dtype=np.int64)))
+            val = np.concatenate((row_val, np.ones(len(extra), dtype=np.int64)))
+            by = np.argsort(owner, kind="stable")
+            row_tgt, row_val = tgt[by], val[by]
+            row_ptr = np.zeros(len(f_len) + 1, dtype=np.int64)
+            np.cumsum(np.bincount(owner, minlength=len(f_len)), out=row_ptr[1:])
+            rotates = rotates.copy()
+            rotates[extra] = True
+    row_len = np.diff(row_ptr)
 
     # Generators: a subgroup mechanism's rows that change an outcome, every row of a table mechanism.
     mech_of_row = np.repeat(np.arange(n_mech, dtype=np.int64), np.diff(model.generator_ptr))
@@ -4124,17 +4176,20 @@ def _sampler_arrays(model) -> _SamplerArrays:
     pack_dtype = np.int32 if n_real + n_pos <= np.iinfo(np.int32).max else np.int64
     # Montgomery products for odd q, plain residues at q = 2, as in sdim.dem.
     montgomery = d % 2 == 1
-    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, _ = _sample_plan(
+    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order = _sample_plan(
         np.asarray(model.probability, dtype=np.float64), n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype,
         tables)
     tab = _pack_tables(model, d) if len(model.tables) else _NO_TABLES
 
     packed = _chain_arrays(an)
+    if keep is not None:
+        packed = _with_dummy_position(packed)
     axes = (n_real, (d + 1) // 2) + packed + (an.num_gauge_columns,)
 
     # The rotation work: an entry on a chain position costs the rows img and kappa' of its run once per shot.
     run_cost = 1.0 + np.diff(ch.img_ptr) + np.diff(ch.kap_ptr)
-    weight = np.concatenate((np.zeros(n_real), run_cost[ch.run_of] if n_pos else np.zeros(0)))
+    weight = np.concatenate((np.zeros(n_real), run_cost[ch.run_of] if n_pos else np.zeros(0),
+                             np.ones(1 if keep is not None else 0)))
     ent_mech = np.repeat(mech_of_row[gens], sizes)
     prob = np.minimum(np.asarray(model.probability, dtype=np.float64), 1.0)
     cost += float((np.nan_to_num(prob[ent_mech]) * weight[ent_tgt]).sum())
@@ -4143,7 +4198,7 @@ def _sampler_arrays(model) -> _SamplerArrays:
     thresh = np.uint64((1 << 32) % d)
     walk = (pack, d, thresh, nprime) + tuple(tab)
     return _SamplerArrays(cost, (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off), walk,
-                          axes, row_ptr, row_tgt, row_val)
+                          axes, row_ptr, row_tgt, row_val, np.asarray(order, dtype=np.int64), gens)
 
 
 class MagicSampler:
@@ -4229,7 +4284,7 @@ class MagicSampler:
         self._dtype = _sample_dtype(dtype, self._dimension)
         self._num_detectors = an.num_detectors
         self._num_observables = an.num_observables
-        self._arrays = _sampler_arrays(model)
+        self._arrays = _sampler_arrays(model, self._keep_rows(model))
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -4237,7 +4292,17 @@ class MagicSampler:
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
         self._rest = None
+        # (block, fired lists of the whole block) for the block of `_rest`, when a call with return_fired drew it.
+        self._rest_fired = None
+        self._model = model
+        self._fired_layout = None
+        self._counters = {"shots": 0, "fired_shots": 0, "postselected": 0, "discarded": 0}
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _keep_rows(model):
+        """Rows to fire although they change no outcome: none here (see `sdim._magic_loop`)."""
+        return None
 
     def __reduce_ex__(self, protocol):
         raise TypeError("a MagicSampler cannot be copied or pickled, since the copy would return the same rows as "
@@ -4263,7 +4328,34 @@ class MagicSampler:
         """The qudit dimension q."""
         return self._dimension
 
-    def sample(self, shots: int, *, postselect=None):
+    @property
+    def num_axes(self) -> int:
+        """Number of axes (T and T_INV gates) of the model."""
+        return int(self._model._axes.num_axes)
+
+    @property
+    def num_lines(self) -> int:
+        """Number of mechanisms of the model, xtim's error lines."""
+        return int(self._model.num_mechanisms)
+
+    @property
+    def num_rotating(self) -> int:
+        """Number of mechanisms with a row that rotates an axis with a non-empty row img."""
+        found = self.__dict__.get("_num_rotating")
+        if found is None:
+            rotates = _chain_rows(self._model)[3]
+            mech_of_row = np.repeat(np.arange(self.num_lines, dtype=np.int64), np.diff(self._model.generator_ptr))
+            found = int(len(np.unique(mech_of_row[rotates]))) if rotates.any() else 0
+            self.__dict__["_num_rotating"] = found
+        return found
+
+    @property
+    def num_gauge(self) -> int:
+        """Number of gauge columns of the model (section 5.5 of `MAGIC.md`)."""
+        return int(self._model._axes.num_gauge_columns)
+
+    def sample(self, shots: int, *, postselect=None, return_fired: bool = False, counts: bool = False,
+               threads=None, bit_packed: bool = False, return_coins: bool = False):
         """
         Draws the next `shots` samples of the stream.
 
@@ -4277,6 +4369,29 @@ class MagicSampler:
         at the first non-zero one, so it costs at most the masked detectors per shot, whatever
         q is. The kept rows move up in place and the arrays then shrink to them.
 
+        With `return_fired` the call also returns, for each shot, the mechanisms that fired and
+        what each drew, as a `sdim.dem.FiredMechanisms`. A subgroup mechanism lists one
+        coefficient per row of the fault table (`MagicModel.rows`), 0 for a row that changes no
+        outcome (the sampler draws nothing for it), and a table mechanism the row of its table.
+        The rows are those of the call without `return_fired`: the walk is the same, and the
+        lists cost one index per fired mechanism and one number per row.
+
+        With `return_coins` the call also returns the coins that each shot drew for its terms
+        (step 3 above), as a `MagicCoins`: per shot the gauge columns, in the coordinates of
+        section 15.4 of `MAGIC.md`, and the values, in the order of the draws. A shot's row is a
+        function of its fired faults and its coins alone. The stream and the rows are those of
+        the call without it, and the coins cost two numbers each.
+
+        `counts` returns, as the last item, the dict {"attempts", "passed", "discarded",
+        "early"} of xtim's `XdemSampler.sample`: `early` counts the discarded shots whose masked
+        detectors no value of the gauge coins could have set to 0 (the faults alone decide the
+        rejection). sdim draws every shot in full, so the rows do not depend on it. Without
+        `postselect`, every shot passes.
+
+        `threads` sets the number of threads that draw the blocks (None: numba's thread count).
+        The rows do not depend on it. `bit_packed` (q = 2 only) returns the rows packed 8
+        values per byte, bit t % 8 of byte t // 8, as stim's `bit_packed=True`.
+
         Args:
             shots (int): Number of samples, a Python or NumPy integer. With `postselect`, the
                 number of attempted shots.
@@ -4285,54 +4400,245 @@ class MagicSampler:
                 detector indices. An integer array is always read as indices, so a mask of 0s and
                 1s must be a bool array. Defaults to None, which keeps every shot and returns no
                 discard count.
+            return_fired (bool): Return the fired mechanisms as well. Defaults to False.
+            counts (bool): Return the counts dict as the last item, in place of the number of
+                discarded shots. Defaults to False.
+            threads (int, optional): Number of threads. Defaults to None.
+            bit_packed (bool): Pack the rows, at q = 2. Defaults to False.
+            return_coins (bool): Return the coins as well. Defaults to False.
 
         Returns:
-            tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
-                observable values with shape (shots, num_observables), as residues mod q of the
-                sampler's dtype. With `postselect`, the kept shots only, and a third item: the
-                number of discarded shots, an int.
+            tuple: Detector values with shape (shots, num_detectors) and observable values with
+                shape (shots, num_observables), as residues mod q of the sampler's dtype (uint8
+                bytes when bit_packed). With `return_fired`, a third item, the
+                `FiredMechanisms` of the shots. With `return_coins`, the `MagicCoins` of the
+                shots next. With `postselect`, the kept shots only, and a last item: the number
+                of discarded shots, an int, or the counts dict with `counts`. Without
+                `postselect`, `counts` appends the dict.
 
         Raises:
-            TypeError: If shots is not an integer.
-            ValueError: If shots is negative, or `postselect` is not one-dimensional, is neither
-                bool nor integer, is a bool mask whose length is not num_detectors, or holds an
-                index outside 0 .. num_detectors - 1 or an index twice.
+            TypeError: If shots or threads is not an integer.
+            ValueError: If shots is negative, threads is below 1, bit_packed is set at q > 2,
+                or `postselect` is not one-dimensional, is neither bool nor integer, is a bool
+                mask whose length is not num_detectors, or holds an index outside
+                0 .. num_detectors - 1 or an index twice.
         """
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
-        if postselect is not None:
-            mask = _postselect_indices(postselect, self._num_detectors)
-            return _postselected(self.sample(shots), mask)
+        if not (return_fired or counts or threads is not None or bit_packed or return_coins):
+            if postselect is not None:
+                mask = _postselect_indices(postselect, self._num_detectors)
+                return _postselected(self.sample(shots), mask)
+            return self._draw(shots, False, None)
+        from ._magic_sample import check_threads
+        threads = check_threads(threads)
+        if bit_packed and self._dimension != 2:
+            raise ValueError(f"bit_packed rows hold one bit per value, so they need q = 2, not q = {self._dimension}")
+        mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
+        early_needed = counts and mask is not None and len(mask) > 0
+        result = self._draw(shots, return_fired or return_coins or early_needed, threads)
+        coins = None
+        if len(result) == 4:
+            coins = result[3]
+            result = result[:3]
+            if return_coins and mask is not None and len(mask) and shots:
+                from ._magic_sample import kept_coins
+                coins = kept_coins(coins, ~(np.asarray(result[0])[:, mask] != 0).any(axis=1))
+        tally = None
+        if counts:
+            if mask is None or len(mask) == 0 or shots == 0:
+                tally = {"attempts": shots, "passed": shots, "discarded": 0, "early": 0}
+            else:
+                rejected = np.flatnonzero((np.asarray(result[0])[:, mask] != 0).any(axis=1))
+                tally = {"attempts": shots, "passed": shots - len(rejected), "discarded": len(rejected),
+                         "early": self._early(result[2], rejected, mask)}
+        if not return_fired and len(result) == 3:
+            result = result[:2]
+        if mask is not None:
+            result = _postselected(result, mask)
+            if tally is not None:
+                result = result[:-1] + (tally,)
+        elif tally is not None:
+            result = result + (tally,)
+        if return_coins:
+            at = 3 if return_fired else 2
+            result = result[:at] + (coins,) + result[at:]
+        with self._lock:
+            self._counters["shots"] += shots
+            if return_fired:
+                self._counters["fired_shots"] += shots
+            if mask is not None:
+                self._counters["postselected"] += shots
+                self._counters["discarded"] += shots - len(result[0])
+        if bit_packed:
+            result = (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
+        return result
+
+    def predict_fired(self, detectors, fired):
+        """
+        The genie's prediction: the observables of largest probability given each shot's fired faults and detectors.
+
+        The fired faults of a shot give its exact law, and given the detectors the observables are
+        uniform on a coset (Proposition 14.1 of `MAGIC.md`). The prediction is the point of that
+        coset that `ExactCorrector` picks with the faults as the hypothesis: the sampled values
+        whenever the faults and the detectors fix them, and otherwise the point whose difference
+        from the faults' observable shift is lexicographically least.
+
+        Args:
+            detectors: (shots, num_detectors) detector values of the shots.
+            fired (FiredMechanisms): Their fired lists, as `sample(return_fired=True)` returns them.
+
+        Returns:
+            np.ndarray: (shots, num_observables) int64 predictions.
+
+        Raises:
+            ValueError: If a list's faults cannot give its row's detectors (it belongs to another
+                shot), or the sizes do not match.
+        """
+        from ._magic_sample import fired_hypothesis
+        detectors = np.asarray(detectors)
+        if fired.num_shots != detectors.shape[0]:
+            raise ValueError(f"{fired.num_shots} fired lists for {detectors.shape[0]} shots")
+        corrector = self.__dict__.get("_genie_corrector")
+        if corrector is None:
+            corrector = self.__dict__["_genie_corrector"] = ExactCorrector(self._model)
+        result = corrector.correct(detectors, fired_hypothesis(self._model, fired))
+        if result.outside.any():
+            bad = np.flatnonzero(result.outside)
+            raise ValueError(f"the fired lists of shots {bad[:10].tolist()} cannot give their detector values: "
+                             "they belong to other shots")
+        return result.predictions
+
+    def counters(self) -> dict:
+        """
+        Counts of the calls of this sampler, as xtim's `XdemSampler.counters()`.
+
+        Returns:
+            dict: "shots" (shots drawn by `sample` with an option other than the default
+                return value; the default call is not counted, so that it costs nothing more),
+                "fired_shots" (shots drawn with fired lists), "postselected" (attempted shots of
+                calls with a mask) and "discarded" (shots those calls discarded).
+        """
+        with self._lock:
+            return dict(self._counters)
+
+    def _fired_arrays(self) -> tuple:
+        """(info_mech, always_mech, num_draws) of the walk and the layout of the coefficients per row, built once."""
+        if self._fired_layout is None:
+            a = self._arrays
+            model = self._model
+            n_mech = model.num_mechanisms
+            n_live = len(a.bins[3])
+            order = a.order
+            info_mech = np.ascontiguousarray(order[:n_live], dtype=np.int64)
+            always_mech = np.ascontiguousarray(order[n_live:], dtype=np.int64)
+            gptr = np.asarray(model.generator_ptr, dtype=np.int64)
+            rows_per = np.diff(gptr)
+            is_table = np.asarray(model.table_index, dtype=np.int64) >= 0
+            mech_of_gen = np.repeat(np.arange(n_mech, dtype=np.int64), rows_per)[a.gens]
+            n_gens = np.bincount(mech_of_gen, minlength=n_mech).astype(np.int64)
+            num_draws = np.where(is_table, 1, n_gens).astype(np.int64)
+            num_out = np.where(is_table, 1, rows_per).astype(np.int64)
+            slot_ptr = np.zeros(n_mech + 1, dtype=np.int64)
+            np.cumsum(num_draws, out=slot_ptr[1:])
+            slot = np.zeros(int(slot_ptr[-1]), dtype=np.int64)
+            sub = ~is_table[mech_of_gen]
+            # A generator's slot is its row within its mechanism; a table mechanism has one slot, 0.
+            slot[slot_ptr[mech_of_gen[sub]] + (np.arange(len(a.gens))
+                                                - np.searchsorted(mech_of_gen, mech_of_gen))[sub]] = (
+                a.gens[sub] - gptr[mech_of_gen[sub]])
+            self._fired_layout = ((info_mech, always_mech, num_draws), (num_out, slot_ptr, slot))
+        return self._fired_layout
+
+    def _early(self, fired, rejected, mask) -> int:
+        """How many of the rejected shots no value of the gauge coins could have kept (xtim's `early`)."""
+        from ._magic_sample import fired_rows
+        model = self._model
+        d = self._dimension
+        mask_set = set(mask.tolist())
+        early = 0
+        for s in rejected.tolist():
+            rows = fired_rows(model, fired, s)
+            F, chain = model._totals_chain([(m, c) for m, c in rows])
+            law = _law_chain(model._axes, F, chain)
+            # The masked detectors can all be 0 exactly when the offset on the mask lies in the span
+            # of the coin vectors restricted to the mask.
+            target = {j: y for j, y in law.offset.items() if j in mask_set}
+            if target:
+                on_mask = _row_reduce([{j: y for j, y in row.items() if j in mask_set} for row in law.basis], d)
+                for row in on_mask:
+                    p = min(row)
+                    if p in target:
+                        _add_row(target, row, -target[p], d)
+            if target:
+                early += 1
+        return early
+
+    def _draw(self, shots: int, fired: bool, threads):
+        """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
+        from ._magic_sample import coin_rows, coins_of, draw, fired_lists, join_coins, no_coins
         det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
         obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
         if not self._has_mechanisms or shots == 0:
+            if fired:
+                return det, obs, _no_fired(shots), no_coins(shots)
             return det, obs
+        if fired:
+            walk_arrays, layout = self._fired_arrays()
+        a = self._arrays
+
+        def rows_of(lists, lo, hi):
+            return _fired_rows(lists[0], lo, hi), coin_rows(lists[1], lo, hi)
+
+        def blocks(first, rows_det, rows_obs):
+            if fired:
+                block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
+                return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
+            if threads is None:
+                return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes), None
+            return draw(a, self._stream, first, rows_det, rows_obs, threads), None
+
+        parts = []
         with self._lock:
-            block, rest = self._next_block, self._rest
+            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
             done = 0
             if rest is not None:
                 rest_det, rest_obs, used = rest
                 done = min(shots, _SAMPLE_CHUNK - used)
                 det[:done] = rest_det[used:used + done]
                 obs[:done] = rest_obs[used:used + done]
+                if fired:
+                    if rest_fired is None or rest_fired[0] != block - 1:
+                        again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+                        again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                        rest_fired = (block - 1, blocks(block - 1, again_det, again_obs)[1])
+                    parts.append(rows_of(rest_fired[1], used, used + done))
                 rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            a = self._arrays
-            walk = (a.cost, a.bins + a.walk)
             if whole:
-                block = _draw_blocks(walk, self._stream, block, det[done:done + whole], obs[done:done + whole],
-                                     a.axes)
+                block, lists = blocks(block, det[done:done + whole], obs[done:done + whole])
+                if fired:
+                    parts.append(lists)
                 done += whole
             if done < shots:
                 rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                block = _draw_blocks(walk, self._stream, block, rest_det, rest_obs, a.axes)
+                block, lists = blocks(block, rest_det, rest_obs)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
+                if fired:
+                    rest_fired = (block - 1, lists)
+                    parts.append(rows_of(lists, 0, shots - done))
                 rest = (rest_det, rest_obs, shots - done)
             # The stream moves on only here, so a call that raised above left it as it was.
             self._next_block, self._rest = block, rest
+            if rest is None:
+                self._rest_fired = None
+            elif fired:
+                self._rest_fired = rest_fired
+        if fired:
+            return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
         return det, obs
 
     def _fault_rows(self, faults) -> tuple:
@@ -5196,22 +5502,49 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
             x[x_list[i]] = 0
 
 
-def compile_corrector(model, *, lines=None) -> ExactCorrector:
+def compile_corrector(model, *, lines=None, correction: str = "frame"):
     """
-    The `ExactCorrector` of an exact model, for many batches.
+    The corrector of an exact model under one of the rules of section 20 of `MAGIC.md`, for many batches.
+
+    - "frame" (the default; xtim's name "none" is accepted): the `ExactCorrector`, the prediction
+      of the observables from the exact law of the decoder's hypothesis, a Pauli frame. Its
+      results are those of `ExactCorrector(model, lines)`.
+    - "r2b": the hypothesis' rotation of the axes after t_c undone by one Pauli at t_c, with
+      xtim's guard. Needs the circuit, or its `operator_model`.
+    - "optimal": a diagonal Clifford before the readout that undoes the hypothesis' rotation of
+      every observable readout that the detectors allow to fix, with a Pauli frame. Needs the
+      circuit, or its `operator_model`.
+
+    The last two return a `CliffordCorrector`, whose hypotheses name rows of the fault table of
+    the operator model.
 
     Args:
-        model (MagicModel or MagicDetectorErrorModel): The exact model.
+        model (MagicModel, MagicDetectorErrorModel, MagicOperatorModel or Circuit): The exact
+            model, or the circuit.
         lines (GeneratorLineModel, optional): Its first-order lines, if already built (see
             `ExactCorrector`).
+        correction (str): The rule. Defaults to "frame".
 
     Returns:
-        ExactCorrector: The corrector.
+        ExactCorrector or CliffordCorrector: The corrector.
 
     Raises:
-        TypeError, ValueError: As `ExactCorrector` raises.
+        TypeError, ValueError: As `ExactCorrector` raises; ValueError for an unknown rule, for
+            "r2b" or "optimal" on a model without its circuit, and for "r2b" on a circuit
+            without it (`MagicOperatorModel.r2b_available`).
     """
-    return ExactCorrector(model, lines)
+    from ._magic_loop import CliffordCorrector, _rule
+    rule = _rule(correction)
+    if rule == "frame":
+        if isinstance(model, MagicOperatorModel):
+            model = model.model
+        elif isinstance(model, Circuit):
+            model = globals()["model"](model)
+        return ExactCorrector(model, lines)
+    if not isinstance(model, (MagicOperatorModel, Circuit)):
+        raise ValueError(f"the {rule!r} correction needs the operator model of the circuit (section 5.4 of MAGIC.md): "
+                         f"pass the circuit or sdim.magic.operator_model(circuit), not a {type(model).__name__}")
+    return CliffordCorrector(model, rule, lines)
 
 
 def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=None) -> ExactCorrection:
@@ -5261,3 +5594,10 @@ from ._magic_tools import (PostselectedLER, postselected_logical_error_rate, sca
                            without_noise)
 
 __all__ += ["PostselectedLER", "postselected_logical_error_rate", "scale_noise", "without_noise"]
+
+# The operator model of section 5.4 of `MAGIC.md` lives in its own module.
+from ._magic_law import MagicLaw  # noqa: E402
+from ._magic_sample import MagicCoins  # noqa: E402
+from ._magic_operator import MagicOperatorModel, operator_model  # noqa: E402
+from ._magic_loop import (CliffordCorrection, CliffordCorrector, InfidelityResult, MagicLoop,  # noqa: E402
+                          MagicStatus, compile_loop, score_plain)

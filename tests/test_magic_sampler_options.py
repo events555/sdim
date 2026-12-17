@@ -1,0 +1,237 @@
+"""
+Tests of the options of `sdim.magic.MagicSampler.sample`: fired faults, coins, counts with
+post-selection, threads and bit packing.
+
+The rows with any option are those of the default call for the same seed. Every shot's values lie
+in the support of the exact law of the faults the sampler reports for it, and a shot whose faults
+rotate no axis is exactly their summed shift. With the coins it reports, the faults give each
+shot's values exactly.
+"""
+from __future__ import annotations
+
+import dataclasses
+
+import numpy as np
+import pytest
+
+from sdim import magic
+from sdim._magic_sample import fired_hypothesis, fired_rows
+
+from . import _magic_circuits as circuits
+from .test_magic_model import LARGE, SMALL, noisy
+from .test_magic_operator import with_observable
+
+
+def noisy_protocol(d, seed=3):
+    circ = circuits.magic_protocol(d if d <= 7 else 5)
+    if d > 7:
+        circ = circuits.magic_protocol(5).__class__(d, circ.n, circ.ops, circ.detectors, name=circ.name)
+    circuit, _ = noisy(circ, rng=np.random.default_rng(seed))
+    return circuit
+
+
+def in_support(law, x: dict, d: int) -> bool:
+    diff = dict(x)
+    for j, y in law.offset.items():
+        diff[j] = (diff.get(j, 0) - y) % d
+    diff = {j: y for j, y in diff.items() if y}
+    for row in law.basis:
+        p = min(row)
+        if p in diff:
+            f = diff[p]
+            for t, y in row.items():
+                diff[t] = (diff.get(t, 0) - f * y) % d
+            diff = {j: y for j, y in diff.items() if y}
+    return not diff
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE[-1:])
+def test_fired_rows_are_the_default_rows_and_explain_each_shot(d):
+    model = magic.model(noisy_protocol(d))
+    plain = magic.compile_sampler(model, seed=11).sample(1000)
+    s = magic.compile_sampler(model, seed=11)
+    # Mix calls with and without fired lists, and split inside a block.
+    parts = [s.sample(100), s.sample(300, return_fired=True), s.sample(77), s.sample(523, return_fired=True)]
+    det = np.concatenate([p[0] for p in parts])
+    obs = np.concatenate([p[1] for p in parts])
+    assert np.array_equal(det, plain[0]) and np.array_equal(obs, plain[1])
+    for det, obs, fired in (parts[1], parts[3]):
+        assert fired.num_shots == len(det)
+        for shot in range(len(det)):
+            faults = fired_rows(model, fired, shot)
+            law = model.law(faults)
+            x = {j: int(v) for j, v in enumerate(list(det[shot]) + list(obs[shot])) if v}
+            assert in_support(law, x, d)
+            if not law.basis:
+                assert x == law.offset
+        hyp = fired_hypothesis(model, fired)
+        for shot in range(len(det)):
+            a, b = int(hyp.shot_ptr[shot]), int(hyp.shot_ptr[shot + 1])
+            rows = dict(zip(hyp.row[a:b].tolist(), hyp.coefficient[a:b].tolist()))
+            F, T = model.totals(fired_rows(model, fired, shot))
+            F2, T2 = {}, {}
+            for r, c in rows.items():
+                for j, y in model.f(r).items():
+                    F2[j] = (F2.get(j, 0) + c * y) % d
+                for g, y in model.tau(r).items():
+                    T2[g] = (T2.get(g, 0) + c * y) % d
+            assert F == {j: y for j, y in F2.items() if y} and T == {g: y for g, y in T2.items() if y}
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE[-1:])
+def test_fired_faults_and_coins_give_each_shot(d):
+    model = magic.model(noisy(circuits.shared_gauge(d), everywhere=True)[0])
+    plain = magic.compile_sampler(model, seed=12).sample(1200)
+    s = magic.compile_sampler(model, seed=12)
+    # Mix the options, split calls inside a block, and use two threads.
+    parts = [s.sample(100), s.sample(300, return_fired=True, return_coins=True, threads=2),
+             s.sample(77, return_coins=True), s.sample(723, return_fired=True, return_coins=True)]
+    assert np.array_equal(np.concatenate([p[0] for p in parts]), plain[0])
+    assert np.array_equal(np.concatenate([p[1] for p in parts]), plain[1])
+    assert isinstance(parts[2][2], magic.MagicCoins) and parts[2][2].num_shots == 77
+    drawn = 0
+    for det, obs, fired, coins in (parts[1], parts[3]):
+        assert coins.num_shots == len(det)
+        for shot in range(len(det)):
+            faults = fired_rows(model, fired, shot)
+            u = coins.of_shot(shot)
+            x, columns = s._shot(faults, u)
+            # The shot drew exactly the coins its terms read, and they give its values.
+            assert sorted(u) == columns and all(0 <= v < d for v in u.values())
+            assert np.array_equal(x, np.concatenate((det[shot], obs[shot])))
+            drawn += len(u)
+    assert drawn > 0
+    # Post-selection keeps the coins of the kept shots.
+    nd = model.analysis.num_detectors
+    full_det, _, full_coins = magic.compile_sampler(model, seed=12).sample(1200, return_coins=True)
+    det, obs, coins, discarded = magic.compile_sampler(model, seed=12).sample(1200, postselect=range(nd),
+                                                                              return_coins=True)
+    kept = np.flatnonzero(~(full_det != 0).any(axis=1))
+    assert discarded == 1200 - len(kept) and coins.num_shots == len(kept)
+    assert [coins.of_shot(i) for i in range(len(kept))] == [full_coins.of_shot(k) for k in kept.tolist()]
+
+
+@pytest.mark.parametrize("d", (3, 5))
+def test_threads_do_not_change_the_rows(d):
+    model = magic.model(noisy_protocol(d))
+    want = magic.compile_sampler(model, seed=4).sample(3000)
+    for threads in (1, 2, 4):
+        got = magic.compile_sampler(model, seed=4).sample(3000, threads=threads)
+        assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
+    with pytest.raises(ValueError):
+        magic.compile_sampler(model, seed=4).sample(10, threads=0)
+    with pytest.raises(TypeError):
+        magic.compile_sampler(model, seed=4).sample(10, threads=1.5)
+
+
+@pytest.mark.parametrize("d", (3, 7))
+def test_counts_with_postselection(d):
+    model = magic.model(noisy_protocol(d))
+    nd = model.analysis.num_detectors
+    det, obs, discarded = magic.compile_sampler(model, seed=8).sample(2000, postselect=range(nd))
+    det2, obs2, fired, tally = magic.compile_sampler(model, seed=8).sample(2000, postselect=range(nd), counts=True,
+                                                                          return_fired=True)
+    assert np.array_equal(det, det2) and np.array_equal(obs, obs2)
+    assert tally["attempts"] == 2000 and tally["discarded"] == discarded and tally["passed"] == len(det)
+    assert fired.num_shots == len(det)
+    # early: the rejected shots whose masked detectors no coin value could have set to 0.
+    full_det, _, full_fired = magic.compile_sampler(model, seed=8).sample(2000, return_fired=True)
+    rejected = np.flatnonzero((full_det != 0).any(axis=1))
+    early = 0
+    for shot in rejected.tolist():
+        law = model.law(fired_rows(model, full_fired, shot))
+        zero = {j: (-v) % d for j, v in law.offset.items() if j < nd}
+        can = in_support(magic.CosetLaw({}, [{j: y for j, y in row.items() if j < nd} for row in law.basis
+                                             if any(j < nd for j in row)]), zero, d)
+        early += not can
+    assert tally["early"] == early <= tally["discarded"]
+    plain = magic.compile_sampler(model, seed=8).sample(10, counts=True)
+    assert plain[-1] == {"attempts": 10, "passed": 10, "discarded": 0, "early": 0}
+
+
+def test_bit_packed_needs_q_2():
+    model = magic.model(noisy_protocol(3))
+    with pytest.raises(ValueError, match="q = 2"):
+        magic.compile_sampler(model, seed=1).sample(8, bit_packed=True)
+
+
+def test_bit_packed_rows_at_q_2():
+    """At q = 2 the packed rows are stim's packing of the rows of the plain call, with every other option."""
+    model = magic.model(with_observable(dataclasses.replace(circuits.magic_protocol(5), d=2)))
+    nd, no = model.analysis.num_detectors, model.analysis.num_observables
+    det, obs = magic.compile_sampler(model, seed=6).sample(1000)
+    assert det.any() and obs.any()
+    packed = magic.compile_sampler(model, seed=6).sample(1000, bit_packed=True, return_fired=True)
+    assert packed[0].dtype == np.uint8 and packed[0].shape == (1000, (nd + 7) // 8)
+    assert np.array_equal(packed[0], np.packbits(det.astype(np.uint8), axis=1, bitorder="little"))
+    assert np.array_equal(packed[1], np.packbits(obs.astype(np.uint8), axis=1, bitorder="little"))
+    assert packed[2].num_shots == 1000
+    kept_det, kept_obs, discarded = magic.compile_sampler(model, seed=6).sample(1000, postselect=[0], bit_packed=True)
+    keep = det[:, 0] == 0
+    assert discarded == int((~keep).sum())
+    assert np.array_equal(kept_det, np.packbits(det[keep].astype(np.uint8), axis=1, bitorder="little"))
+
+
+def test_counters():
+    model = magic.model(noisy_protocol(5))
+    s = magic.compile_sampler(model, seed=1)
+    s.sample(10)
+    s.sample(20, return_fired=True)
+    s.sample(30, postselect=[0], counts=True)
+    c = s.counters()
+    assert c["shots"] == 50 and c["fired_shots"] == 20 and c["postselected"] == 30
+
+
+def enumerate_law(law, d, n):
+    span = [{}]
+    for row in law.basis:
+        span = [{t: (x.get(t, 0) + a * row.get(t, 0)) % d for t in set(x) | set(row)} for x in span for a in range(d)]
+    return [tuple((law.offset.get(j, 0) + x.get(j, 0)) % d for j in range(n)) for x in span]
+
+
+@pytest.mark.parametrize("d", (3, 5))
+def test_postselected_law_matches_enumeration(d):
+    model = magic.model(noisy_protocol(d))
+    an = model.analysis
+    nd, no = an.num_detectors, an.num_observables
+    rng = np.random.default_rng(d)
+    s = magic.compile_sampler(model, seed=2)
+    _, _, fired = s.sample(400, return_fired=True)
+    for shot in range(400):
+        faults = fired_rows(model, fired, shot)
+        for mask in ([], [0], list(range(nd)), [int(rng.integers(nd))]):
+            law = model.law(faults, postselect=mask)
+            plain = model.law(faults)
+            assert (law.offset, law.basis) == (plain.offset, plain.basis)
+            points = enumerate_law(plain, d, nd + no)
+            kept = [x for x in points if all(x[j] == 0 for j in mask)]
+            assert law.acceptance == pytest.approx(len(kept) / len(points))
+            if not kept:
+                assert np.isnan(law.p_observables_all_zero) and law.accepted_rank == -1
+                continue
+            for k in range(no):
+                assert law.observable_marginals[k] == pytest.approx(sum(x[nd + k] != 0 for x in kept) / len(kept))
+            assert law.p_observables_all_zero == pytest.approx(
+                sum(all(x[nd + k] == 0 for k in range(no)) for x in kept) / len(kept))
+
+
+def test_postselected_law_at_a_large_prime():
+    d = 2147483629
+    model = magic.model(noisy_protocol(d))
+    nd = model.analysis.num_detectors
+    _, _, fired = magic.compile_sampler(model, seed=3).sample(300, return_fired=True)
+    for shot in range(300):
+        law = model.law(fired_rows(model, fired, shot), postselect=np.ones(nd, dtype=bool))
+        if law.accepted_rank >= 0:
+            assert law.acceptance == float(d) ** -law.accepted_rank
+            assert set(law.observable_marginals.tolist()) <= {0.0, 1.0, 1.0 - 1.0 / d}
+        else:
+            assert law.acceptance == 0.0
+
+
+def test_sampler_properties():
+    model = magic.model(noisy_protocol(5))
+    s = magic.compile_sampler(model, seed=1)
+    assert s.num_axes == model.analysis.num_axes and s.num_lines == model.num_mechanisms
+    assert s.num_gauge == model.analysis.num_gauge_columns
+    assert 0 < s.num_rotating <= s.num_lines

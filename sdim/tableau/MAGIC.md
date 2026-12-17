@@ -264,6 +264,14 @@ Equation (5.2) needs an $X[\chi]$ with $\kappa_g\cdot\chi = \tau_g$ for all $g$,
 
 This reduced model has the same law as the model of 5.2. It is the model of the paper's equations (10) and (11) with $\mathbb{Z}_q$ exponents. It costs an elimination over the $N$ gauge rows and is not on the path of the sampler.
 
+`sdim.magic.operator_model` builds it from the sweep of section 5.1 as follows:
+
+1. The strict $\tau_g$ of a gate before the fault. Both $v_g$ and $p$ are pushed through the gates after the fault, so $[v_g, p]$ is the product of the fault with $Z_{\nu_g}$ pushed forward from gate $g$ to the fault. The sweep of section 5.1 run over the reversed circuit, with every Clifford gate inverted and every T gate a virtual record of its own axis, reads this product at the place of the fault. In that circuit `M` and `M_X` are the identity, because they leave the component on their qudit that a later fault sees, and a `RESET` drops the component.
+2. The hidden qudits. A relation $R = \sum_ge_gv_g$ that is a stabilizer label is $\sum_ka_k\,\mathrm{gen}_k$ with independent generators, so it is the identity exactly when every $a_k$ is 0. With the destabilizer $X_k$ of each fresh qudit pushed forward, $a_k = [R, X_k] = \sum_ge_g\,\tau_g(X_k)$, the response of the axes to a unit X fault right after the preparation $k$. A record's fresh qudit gets only X components from an axis, through the `CNOT` of the normal form, so records do not enter, and the starts and `RESET`s suffice. The hidden pivots are the non-pivot axes whose vector $a$ is independent of the earlier ones, and $\varsigma_g$ are the coordinates.
+3. The faults. A fault whose rows $(f, \tau)$ are empty but whose strict $\tau$ is not, a fault that only an earlier axis sees, changes no law and has an X string. `operator_model` keeps it as a mechanism, as xtim keeps a line with an `x` field, and it merges two faults on one line only when their strict $\tau$ agree as well. It also keeps a fault whose X part is a stabilizer of the state where it acts, such as an X right after a preparation in $\lvert+\rangle$. Its response is a gauge shift, so `sdim.magic.model` leaves it out (section 7). It changes no law, but a decoder's hypothesis can name it, and the corrections of section 20 read its shifts, as xtim's do.
+
+`tests/test_magic_operator.py` compares the strict $\tau$ of every unit fault, the pivots, $\kappa'$, $b'$, the hidden pivots and $\varsigma$ with the dense reference of `tests/_magic_reference.py` at $q = 3, 5, 7$, and the law of the dense reduced model with the law of section 6.
+
 #### 5.5 Compression of the gauge rows
 
 The raw gauge row of an axis has one entry per gauge event in its backward cone, which grows with the number of rounds. After the sweep the rows are restricted to a column basis as follows:
@@ -545,7 +553,7 @@ One larger sweep was run once with the same code (it is not part of the committe
 
 1. First-order models for decoders. By (6.3) a rotating fault with coefficient $c$ has a coin space that does not depend on $c \ne 0$, but an offset that is quadratic in $c$, so a mechanism "offset plus uniform subgroup" describes one value of $c$ only. Section 6.6 writes each mechanism as the lines of the smallest span (6.6) of its outcomes. The lines keep the support and not the law. A decoder model that keeps more of the law, the weight of each line within $S$, is not worked out. Section 14 uses the exact law after decoding instead.
 2. The triangular change of gauge columns of section 5.5, for circuits with T layers at several rounds, is not implemented in the reference code of section 12. Section 15.4 gives one such change, per chain, and `sdim.magic` uses it for the law.
-3. Corrections that depend on measured detectors (Corollary 1 of the paper) are not treated. They need the operator model of 5.4.
+3. Corrections that depend on measured detectors (Corollary 1 of the paper) are treated in section 20, on the operator model of 5.4.
 4. Gates that multiply to a Clifford (`T; T_INV`, three `T` at $q = 3$) are merged before the commutation test by section 17, when no fault between them fails to commute with their axis. Section 15.3 shows that merging without that condition would accept circuits whose laws are not uniform on a coset.
 
 ### 14. Exact correction after decoding
@@ -624,7 +632,7 @@ Reading: compiling builds the first-order model once and, per mechanism with a l
 
 #### 14.6 What is not covered
 
-1. The correction is a prediction of the observables, a Pauli frame. Corrections that apply Cliffords before the readout to undo the rotation of the hypothesis, xtim's `"optimal"` and `"r2b"`, can turn a lossy readout into a determined one. They are not treated.
+1. The correction is a prediction of the observables, a Pauli frame. Corrections that apply Cliffords before the readout to undo the rotation of the hypothesis, xtim's `"optimal"` and `"r2b"`, can turn a lossy readout into a determined one. Section 20 treats them.
 2. The hypothesis is the one that the decoder returns. No search over hypotheses near it is made, and the probabilities of the faults do not enter the prediction.
 3. Rows that fail (R1) or (R2) are read as 14.4 says, which can name the wrong rows.
 
@@ -1876,6 +1884,152 @@ The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statev
 | `output_state` against xtim's on `cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`: the same Pauli stabilizers with the same signs, and the same state $R\lvert S\rangle$ | `test_output_state_matches_xtim_on_its_examples` | 2 |
 | Proposition 22.5: the mean of $1 - F$ and the acceptance against xtim's `RecordFidelity` on `cultivation_d3_faithful` at noise 0.01, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
 | The same against xtim itself, where `SDIM_XTIM_PYTHON` is set | `test_output_state_matches_live_xtim` | 2 |
+
+### 20. Clifford corrections and the decoder in the loop
+
+Section 14 turns a decoder's hypothesis into a Pauli frame: a prediction of the observables. xtim offers two more corrections (`docs/xdem.md` of [2], section 4). They act on the state before the observables are read. `"r2b"` applies one Pauli at the point after the last detector record, and `"optimal"` applies a diagonal Clifford built from the hypothesis' rotation. This section defines both for qudits on the operator model of section 5.4, proves what they do, and defines the per-shot score of a decoder. `sdim.magic.compile_corrector(..., correction=...)` and `sdim.magic.compile_loop` implement it, in `sdim/_magic_correct.py` and `sdim/_magic_loop.py`.
+
+#### 20.1 The model with a correction
+
+We number the model qudits as follows: readout $j$ (detector $j$, or observable $j - D$) is $j$, gauge qudit $t$ is $n + t$ and hidden qudit $t$ is $n + r + t$. Axis $g$ is $\widehat Z_g = \omega^{b'_g}Z[\phi_g]$ with $\phi_g = (\mathrm{img}_g\,\vert\,\kappa'_g\,\vert\,\varsigma_g)$. A fault set with the totals $F$, $T$ and $\chi = \sum_i\chi_i$ acts as
+
+$$E = X[\chi]\,Z[F]\prod_g\widehat Z_g^{M_g}S_{\widehat Z_g}(\eta_g), \qquad \eta_g = \lambda\sigma_gT_g, \quad M_g = \eta_gT_g/2, \tag{20.1}$$
+
+up to a phase. The proof of section 4 carries over to the model: the X string of fault $i'$ shifts $\widehat Z_g$ by $\phi_g\cdot\chi_{i'} = \tau^{\mathrm{strict}}_{i'g}$, and only gates $g$ after fault $i$ carry a rotation $E_{ig}$, so only the shifts of gates after both faults enter the cross terms. There the strict and the plain $\tau$ agree. So the composite has the same $(F, T)$ as in section 4 and the X string $\chi$.
+
+A correction is a Clifford $K = Z[\nu]\,D_\Gamma$ that acts after every fault, with
+
+$$D_\Gamma\lvert y\rangle = \omega^{y^{\mathsf T}\Gamma y/2}\lvert y\rangle$$
+
+on the computational basis of the model qudits, $\Gamma$ symmetric over $\mathbb{F}_q$ with no entry on a detector readout, and $\nu$ on the readouts. $K$ commutes with every detector readout, so it can act after the detectors are read, which is how it is applied.
+
+**Proposition 20.1.** The readouts of $K E$ on the model state are uniform on $L_R + \mathrm{colspan}\,A_{R, R\cup G}$, where $A$ and $L$ are the quadratic and the linear part of the phase of the state on the readout and gauge qudits:
+
+$$A = \sum_g\eta_g\,\bar\phi_g\bar\phi_g^{\mathsf T} + \Gamma_{RG,RG}, \qquad L = (F, 0) + \sum_g(M_g + \eta_gb'_g)\,\bar\phi_g + \Gamma_{RG,GH}\,\chi + (\nu, 0),$$
+
+with $\bar\phi_g = (\mathrm{img}_g\,\vert\,\kappa'_g)$ and $R$, $G$, $H$ the readout, gauge and hidden qudits.
+
+*Proof.* The model state is $q^{-(n+r)/2}\sum_{y_R, y_G}\lvert y_R, y_G, 0_H\rangle$. The rotations of (20.1) act on it first, and $\widehat Z_g$ has the value $b'_g + \bar\phi_g\cdot y$ there, since $y_H = 0$. So $D_E$, $Z[F]$ and then $X[\chi]$ give $\sum_y\omega^{\Phi_E(y)}\lvert y_R, y_G + \chi_G, \chi_H\rangle$ with $\Phi_E$ quadratic. $K$ evaluates its phase at the shifted state, $y + \chi$, which adds $y^{\mathsf T}\Gamma\chi$ to the linear part, $\nu\cdot y_R$, and terms without $y_R$. The gauge and hidden qudits end in computational basis states, so tracing them out gives the mixture over $y_G$ of the readout states $\sum_{y_R}\omega^{\Phi(y_R, y_G)}\lvert y_R\rangle$. Measuring $X^{-1}$ on the readouts gives $x$ with the amplitude $q^{-n}\sum_{y_R}\omega^{\Phi(y_R, y_G) - x\cdot y_R}$. For odd $q$ and symmetric $A_{RR}$, $\lvert\sum_y\omega^{y^{\mathsf T}A_{RR}y/2 + c\cdot y}\rvert^2$ is $q^{n + \dim\ker A_{RR}}$ when $c$ lies in the image of $A_{RR}$ and 0 otherwise. Here $c = A_{RG}y_G + L_R - x$. So $\Pr(x)$ is proportional to the number of $y_G$ with $x \in L_R + A_{RG}y_G + \mathrm{im}\,A_{RR}$, which is the same for every $x$ of the coset. $\square$
+
+With $K = 1$ this is the law of section 6: the coin rows of (6.2) are the columns of $A_{RG}$, and the columns of $A_{RR}$ lie in their span by the theorem of section 8. With $K \ne 1$ the readout columns can add directions, and the code reads them. Every term of (20.1) and of $K$ is a residue below $q$, and the column space is found by elimination over $\mathbb{F}_q$, as for the law of section 6.
+
+#### 20.2 Scores
+
+Let a shot have the detectors $s$, the faults $E$ that fired and the correction $K$ of the decoder's hypothesis $\widehat E$, with the prediction $c$ of the observables. Its **pass** is
+
+$$\mathrm{pass} = \Pr(x_L = c \mid x_D = s, E, K).$$
+
+By Proposition 14.1 applied to the law of Proposition 20.1, the observables given $s$ are uniform on a coset of dimension $k$, so the pass is $q^{-k}$ when $c$ lies in it and 0 otherwise. The infidelity of a decoder is one minus the mean pass over the kept shots. A score is exact per shot, so its mean has the variance of the pass and not of a 0 or 1 outcome.
+
+The status of a shot keeps what a decoder's flips need: the sampled observables and the reduced basis of their coset given $s$ under $E$ (`MagicStatus`). For flips $c$ the pass is $q^{-k}$ when $c$ minus the sampled observables lies in the span of that basis.
+
+#### 20.3 The frame rule
+
+The rule `"frame"` is the correction of section 14: $K = 1$ and $c$ is the prediction of `ExactCorrector`. It is xtim's `"none"`, with one difference. When the hypothesis leaves an observable open, xtim predicts the hypothesis' observable flips $\widehat F_L$, and sdim predicts the point of the support whose difference from $\widehat F_L$ is lexicographically least. The two agree whenever $\widehat F_L$ is in the support. Otherwise, with the true hypothesis, xtim's pass is 0 and sdim's is $q^{-k}$. With another hypothesis the support of the hypothesis' law is not the true one, and either prediction can be the one that passes.
+
+#### 20.4 The rule "optimal"
+
+Let the hypothesis have the exponents $\hat\eta_g$ and let $\iota_g$ be the detector part of $\mathrm{img}_g$. We define
+
+$$\Omega = \sum_g\hat\eta_g\,\iota_g\iota_g^{\mathsf T}, \qquad \beta_k = \sum_g\hat\eta_g\,\mathrm{img}_g(L_k)\,\iota_g,$$
+
+over the detectors. The pivot columns of $\Omega$ are taken greedily in detector order. Observable $k$ is **lossy** when $-\beta_k$ is not in their span. Otherwise $P_k$, supported on the pivots, solves $\Omega P_k = -\beta_k$, and $J_k = e_{L_k} + P_k$. With $w_{kg} = \mathrm{img}_g\cdot J_k$ we set, for every model qudit $c$ that is not a detector,
+
+$$\Gamma_{L_k, c} = \Gamma_{c, L_k} = -\sum_g\hat\eta_g\,w_{kg}\,\phi_g(c). \tag{20.2}$$
+
+A lossy observable gets no row of its own, only the entries that (20.2) gives it from the other observables. The frame of observable $k$ that is not lossy is $\nu_{L_k} = P_k\cdot s - J_k\cdot\widehat L_R$, with $\widehat L$ the linear part of Proposition 20.1 for the hypothesis and $K = D_\Gamma$. The frame of a lossy observable is minus the point that the rule of section 14.3 picks in the support of the law of $[\widehat E, D_\Gamma, \nu]$ given $s$, on the lossy observables, with the reference $\widehat F_L$ (xtim's rule, spec erratum E4 of [2]). When $s$ is outside that law the frame there is 0. The prediction is $c = 0$ on every observable.
+
+**Proposition 20.2.**
+
+1. $\Gamma$ is symmetric and has no entry on a detector readout, so $K$ commutes with the detector readouts.
+2. Under the hypothesis' own law, $J_k\cdot x$ is fixed for every observable $k$ that is not lossy, for every syndrome.
+3. With the true hypothesis, $\widehat E = E$, every observable that is not lossy has pass 1. With no lossy observable every shot passes with probability 1.
+4. With the true hypothesis, the pass of `"optimal"` is at least the pass of the frame rule on every shot.
+
+*Proof.* 1. The entries on a detector $j$ are $-\sum_g\hat\eta_gw_{kg}\iota_g(j) = -(\beta_k + \Omega P_k)_j = 0$. The entries between two observables $k$, $k'$ that are not lossy differ by $\sum_g\hat\eta_g\big((\iota_g\cdot P_k)\,\mathrm{img}_g(L_{k'}) - (\iota_g\cdot P_{k'})\,\mathrm{img}_g(L_k)\big) = P_k^{\mathsf T}\beta_{k'} - P_{k'}^{\mathsf T}\beta_k = -P_k^{\mathsf T}\Omega P_{k'} + P_{k'}^{\mathsf T}\Omega P_k = 0$, since $\Omega$ is symmetric. An entry between an observable and a lossy one is written to both places.
+
+2. A coin column $c$ of Proposition 20.1 for the hypothesis is $A_{R,c} = \sum_g\hat\eta_g\,\mathrm{img}_g\,\bar\phi_g(c) + \Gamma_{R,c}$. Its product with $J_k$ is $\sum_g\hat\eta_gw_{kg}\bar\phi_g(c) + \Gamma_{L_k,c}$, because $\Gamma$ has no detector row. By (20.2) this is 0. So $J_k\cdot x = J_k\cdot\widehat L_R$ on the whole support.
+
+3. With $\widehat E = E$ the law is the hypothesis' law. By part 2 the observable $x_{L_k} = J_k\cdot x - P_k\cdot s$ is fixed given $s$, and with the frame its value is $J_k\cdot\widehat L_R + \nu_{L_k} - P_k\cdot s = 0$.
+
+4. With $\widehat E = E$ both laws contain $s$. The frame rule predicts a point of the support, so its pass is $q^{-k_0}$, with $k_0$ the dimension of the open observables given $s$ under $E$. The prediction 0 of `"optimal"` is in the support of $[E, K]$ by part 3 on the observables that are not lossy, and by the frame of the lossy ones, which moves a point of the support to 0. So its pass is $q^{-k_1}$, and we show $k_1 \le k_0$. For a law let $U$ be the space of the parts $J_L$ of the parities $J$ of the readouts that it fixes, so that $k = \lvert L\rvert - \dim U$. Let $N$ be the set of the observables that are not lossy. By part 2, $U_K$ contains $e_{L_k}$ for every $k \in N$. Now let $J$ be fixed under $E$ with $J_{L_k} = 0$ for every $k \in N$. Its product with a coin column $c$ of $[E, K]$ is its product with the column under $E$, which is 0, plus $\sum_tJ_t\Gamma_{t,c}$. $\Gamma$ has no detector row, and a lossy observable $t$ has entries only in the columns $L_k$ with $k \in N$. There
+
+$$\sum_tJ_t\Gamma_{t,L_k} = -\sum_g\hat\eta_g\,w_{kg}\,(J\cdot\mathrm{img}_g - J_D\cdot\iota_g).$$
+
+The first part is the product of the row $J\cdot A$ under $E$ with $J_k$, since $w_{kg} = \bar\phi_g\cdot J_k$, and that row is 0. The second part is $J_D\cdot(\beta_k + \Omega P_k) = 0$. So $J$ is fixed under $[E, K]$ as well, and $U_K$ contains the space $W$ of the $J_L$ in $U_0$ that vanish on $N$. $W$ is the kernel of the projection of $U_0$ to the coordinates $N$, so $\dim U_0 \le \dim W + \lvert N\rvert \le \dim U_K$, and $k_1 \le k_0$. $\square$
+
+The proof reads only which parities a law fixes, so at $q = 2$ it holds with the matrix $M$ of Proposition 20.3 in place of $A$. With another hypothesis the two rules can order either way.
+
+What the correction does physically. By the formula $D_\Gamma^{\dagger}X_tD_\Gamma = \omega^{-\Gamma_{tt}/2}X_tZ[-\Gamma_t]$, reading $X^{-1}$ on observable $k$ after $K$ is reading $X^{-1}_{L_k}Z[\Gamma_{L_k}]$ before it, up to its phase and frame. By (20.2) this is $X^{-1}_{L_k}\prod_g\widehat Z_g^{-\hat\eta_gw_{kg}}$ up to a phase. In the circuit $X^{-1}_{L_k}$ is the observable $O_{L_k}$ and $\widehat Z_g$ the axis $Q_g$, so the correction measures
+
+$$O_{L_k}\prod_gQ_g^{-e_{kg}}, \qquad e_{kg} = \hat\eta_g\,w_{kg}, \tag{20.3}$$
+
+in place of $O_{L_k}$. These commute with the detectors by part 1. The phase is as follows. Inverting the formula above gives $D_\Gamma^{\dagger}X^{-1}_tD_\Gamma = \omega^{-\Gamma_{tt}/2}X^{-1}_tZ[\Gamma_t]$, since $Z_t^aX^{-1}_t = \omega^{-a}X^{-1}_tZ_t^a$. With $Z[\phi_g] = \omega^{-b'_g}\widehat Z_g$ the readout that $K = D_\Gamma$ reads is
+
+$$\omega^{c_k}\,X^{-1}_{L_k}\prod_g\widehat Z_g^{-e_{kg}}, \qquad c_k = \sum_gb'_g\,e_{kg} - \Gamma_{L_kL_k}/2,$$
+
+and the frame $Z[\nu]$ adds $\nu_{L_k}$ to its value. In the circuit the readout $X^{-1}_{L_k}$ is $\omega^{-r_{L_k}}O_{L_k}$, with $r_{L_k}$ the noiseless value of the observable (`MagicAnalysis.reference`), and $\widehat Z_g$ is the axis $Q_g$. The prediction 0 then says that measuring the Pauli $O_{L_k}\prod_gQ_g^{-e_{kg}}$ gives $\omega^a$ with
+
+$$a = r_{L_k} - c_k - \nu_{L_k}. \tag{20.4}$$
+
+`CliffordCorrection` exports $e_{kg}$ (the field `axes`), $c_k$ (the field `phase`, at odd $q$), $P_k$, the pivots, $\Gamma$ and the frame. The test `test_optimal_correction_is_the_measurement_of_the_corrected_observable` measures (20.3) on the statevector of circuits in normal form at $q = 3$, one of them with a non-zero $r_{L}$, and finds the law of Proposition 20.1 with the observable moved by $c_k - r_{L_k}$. At $q = 2$ the phase is a power of $i$, and sdim does not export it yet. A product $\prod_gQ_g^{-e_{kg}}$ that does not commute with a record that no detector reads is not a measurement of the circuit as it runs, only of its normal form. The score is defined on the model, as xtim defines it.
+
+Why this definition. The hypothesis rotates the readout $X^{-1}_{L_k}$ into $X^{-1}_{L_k}\prod_g\widehat Z_g^{\hat\eta_g\,\mathrm{img}_g(L_k)}$, and the gauge and hidden parts of that Z string make it random. Multiplying by detector readouts $J_k$ moves the string to $\sum_g\hat\eta_gw_{kg}\phi_g$, and $\Omega P_k = -\beta_k$ asks exactly that this string has no detector part, so that a diagonal Clifford that does not touch the detectors can remove it. The greedy pivots make $P_k$ unique and give xtim's choice at $q = 2$.
+
+#### 20.5 The rule "r2b"
+
+Let $t_c$ be the point right after the instruction that measures the last record a detector reads (the start of the circuit when no detector reads one). The late axes are those of the T gates after $t_c$. We group the late axes by their operator: two late axes are in one group when they have the same row $\phi_g$ and the same $b'_g$. A fault rotates the late axes when for some group the sum of its exponents $\eta_g = \lambda w_g\tau_g$ is not 0 mod $q$. At $q = 2$ the exponents are $-w_g(\tau_g \bmod 2) \bmod 4$, and a group counts when its sum is odd, since an even sum is a Clifford rotation. The rule is defined when no mechanism after $t_c$ shifts a detector or rotates the late axes, and no late axis has a detector in its row $\mathrm{img}$ (`MagicOperatorModel.r2b_available`, xtim's `r2b_available`). A late fault can still shift late axes whose rotations cancel, such as a `T` and a `T_INV` with nothing between them on the qudit. We define $K$ as a Pauli at $t_c$ with the shifts $\tau_{K,g} = -\widehat T_g$ on the late axes and no shift of a readout. It is a fault of section 4: it acts after every fault before $t_c$ and before every late gate, so the law of $[E, K]$ is the law of section 6 at the totals $(F_E, T_E + \tau_K)$. With $E = \widehat E$ the late totals vanish, and so do the late rotations.
+
+$K$ acts when the hypothesis rotates the late axes: for some group the sum of its exponents $\hat\eta_g$ is not 0 (mod 4 at $q = 2$), as in xtim, where such a group is one axis and the sum is its late exponent $\eta^>$. It is then applied when the dimension $k_1$ of the open observables given $s$ under $[\widehat E, K]$ is at most the dimension $k_0$ under $\widehat E$ (xtim's guard), and withheld otherwise. A shot whose hypothesis has no late rotation is neither applied nor withheld (xtim's action "none"), and its correction is the frame of $\widehat E$. The prediction is xtim's: the value of the observables that the chosen law fixes given $s$, and the hypothesis' observable flips $\widehat F_L$ when it fixes none or when $s$ is outside it. The guard reads $k_0$ and $k_1$ only, which depend on the coin spaces and not on $s$. A physical Pauli at $t_c$ with the exported late shifts also has a Z part, which can shift an observable. The model's $K$ shifts no readout, so a physical implementation must add that shift to the prediction.
+
+`canonical_report` of [2] (sdim: `MagicOperatorModel.canonical`) checks (C1') every observable reads a record after $t_c$ and (C2') no noise gate with a non-zero probability sits between $t_c$ and the last T gate after $t_c$. On a canonical circuit `"r2b"` is defined.
+
+#### 20.6 Reduction to xtim at q = 2
+
+At $q = 2$ a rotation is $e^{i\pi\eta\widehat Z/4}$ with $\eta \in \mathbb{Z}_4$, and conjugating a readout $X_t$ that anticommutes with $\widehat Z$ multiplies it by $\widehat Z$ exactly when $\eta$ is odd. So the linear coefficient $\hat\eta_g$ of the formulas above is $\hat\eta_g \bmod 2$, the set $O_d$ of the odd axes, and $\Omega = \sum_{g\in O_d}\iota_g\iota_g^{\mathsf T}$ over GF(2) with greedy pivots in detector order. This is xtim's `k_optimal`: $P_k$ is the set of pivots that solves $\Omega P_k = \beta_k$ (signs do not matter mod 2), $S_k = \{g \in O_d : w_{kg} = 1\}$ is the field `S` (xtim's `axes`), the entries of (20.2) mod 2 are the edges of its CZ gates to the gauge, hidden and other observable qubits, and the diagonal entry is its S gate on the readout (the field `y`). The frame is the readout bit that makes the corrected readout predict 0, and the lossy rule is the same. For `"r2b"` the Pauli at $t_c$ with the late shifts $\widehat T_g \bmod 2$ is xtim's $K_{\mathrm{R2b}} = X[\chi_K]\prod_ae^{i\pi\eta^>_a\widehat Z_a/4}$, and the guard and the prediction are the same.
+
+xtim multiplies the diagonal gates that follow each other on a qubit before it makes its axes, also across gates and noise on other qubits, so a product such as `T T_DAG` or `T S_DAG T` gives it no axis. sdim keeps one axis per `T` gate, and the groups of section 20.5 play the part of xtim's axes: the rotations of such a product cancel within its group, so a fault in front of it rotates nothing in either. So the availability of `"r2b"`, whether $K$ acts, the scores and the counters `lines_applied` and `lines_withheld` agree. `tests/test_magic_corrections_xtim.py` compares the infidelity of the zero decoder, the pass of the genie under each rule and its counters with xtim's on five qubit circuits, from Stim text that both read, and `tests/test_review_section20.py` compares the three rules shot by shot with xtim for the genie and for hypotheses with a line added or dropped.
+
+The law of Proposition 20.1 at $q = 2$. There is no $1/2$, so the proof by Gauss sums does not apply. The state is $\sum_y i^{\Phi(y)}\lvert y\rangle$ on the readout and gauge qubits (the hidden qubits and the gauge shift $\chi$ enter $\Phi$ as constants), with $S_{\widehat Z_g}(\eta_g)$ contributing $\eta_g\,j_g(y)$, $j_g(y) = b'_g \oplus \bar\phi_g\cdot y$ the bit of the axis, $Z[F]$ and the frame contributing $2F\cdot y$, an S gate of $K$ contributing $y_t$ and a CZ $2y'_ay'_b$ at the shifted bits $y' = y \oplus \chi$. For bits, $[a_0 \oplus \cdots \oplus a_m] \equiv \sum a_i + 2\sum_{i<i'}a_ia_{i'} \pmod 4$, so $\Phi(y) = \sum_k\alpha_ky_k + 2\sum_{k<l}M_{kl}y_ky_l + \text{const} \pmod 4$ with $M_{kk} = \alpha_k \bmod 2$, and $M = \sum_g(\eta_g \bmod 2)\,\bar\phi_g\bar\phi_g^{\mathsf T}$ plus the S and CZ gates of $K$.
+
+**Proposition 20.3.** At $q = 2$ a parity $J$ of the readouts is fixed exactly when $M(J, 0) = 0$, and then its value is $(\Phi(J, 0) - \Phi(0))/2$. So the readouts are uniform on a coset whose coins are the column space of $M$ on the readouts, as at odd $q$.
+
+*Proof.* With $D\lvert y\rangle = i^{\Phi(y)}\lvert y\rangle$ the state is $D\lvert +\rangle^{\otimes}$ on the readout and gauge qubits, and $DX[c]D^{\dagger}$ maps $\lvert y\rangle$ to $i^{\Phi(y \oplus c) - \Phi(y)}\lvert y \oplus c\rangle$. With $(y \oplus c)_k = y_k + c_k - 2y_kc_k$, the difference is a constant plus $2\sum_ky_k(Mc)_k \bmod 4$. It is constant in $y$ exactly when $Mc = 0$, and then $DX[c]D^{\dagger} = i^{\Phi(c) - \Phi(0)}X[c]$ is a stabilizer of the state. A parity $J$ of the X readouts, with the gauge qubits traced out, is fixed exactly when $X[(J, 0)]$ is $\pm$ a stabilizer, and its value is the sign. $\square$
+
+`sdim._magic_correct` evaluates $\Phi(J, 0) - \Phi(0)$ term by term, without expanding the products of the axes. Without $K$ it agrees with Theorem 19.1 on every fault set of the test circuits at $q = 2$, and with $K$ it agrees with a dense simulation of the qubit model.
+
+#### 20.7 The decoder in the loop
+
+`compile_loop(circuit, seed)` builds the operator model of section 5.4 and samples it with the fired faults of each shot (`MagicSampler.sample(return_fired=True)`). A fault whose rows change no outcome but whose X part an earlier axis sees still fires, through one more chain position whose run has no row $\mathrm{img}$: its X string enters the score of `"optimal"` through $\Gamma\chi$ in Proposition 20.1. The fired faults of a shot are its genie hypothesis. `score` takes a decoder's flips, its hypothesis or the lines it fired, and a rule. `infidelity(shots, decoder, seed, postselect, correction)` samples, decodes and scores in batches and returns the mean, its standard error, the accepted shots, the fraction of shots the decoder gave up on, and xtim's counters: `lines_applied` and `lines_withheld` (`"r2b"`), `lines_coin_after` (an observable left open after the correction), `lines_lossy` (`"optimal"`) and `lines_outside` (a syndrome with probability 0 under the hypothesis). shepherd's `Task(correction="r2b" or "optimal")` runs the same loop in its workers and draws each kept shot's failure from its pass.
+
+A shot in which neither the fired faults nor the hypothesis rotate an axis with a non-empty row $\mathrm{img}$ has the plain law $F_E$. Its pass under every rule is read off the arrays: the corrections reduce to the frame $-\widehat F_L$ there. Only the other shots run the per-shot code.
+
+#### 20.8 Cost
+
+Building the operator model costs the sweep of `model`, one sweep over the reversed circuit (the pairs of faults and earlier axes that meet), and the elimination over the $N$ gauge rows of section 5.4. A plain shot costs its share of the array operations. A shot with a rotation costs, for the hypothesis and the fired faults, their per-axis totals, the rows $\phi_g$ of the rotated axes, the column space of Proposition 20.1 (an elimination of the columns of the rotated axes over the readouts they touch) and, for `"optimal"`, the pivots of $\Omega$ over the detectors the rotated axes touch. Nothing depends on $q$: every number is a residue below $q < 2^{31}$, products are reduced at once, and inverses are modular powers. Shots that share their hypothesis, their fired faults and their syndrome get the same score, so `MagicLoop` keeps each result under these inputs, as xtim keeps its laws, and computes it once.
+
+#### 20.9 Tests
+
+| What | Test | Dimensions |
+|---|---|---|
+| The strict $\tau$, the pivots, $\kappa'$, $b'$ and the hidden qudits of 5.4 against the dense reference | `test_strict_tau_and_reduced_model_match_the_dense_reference` | 3, 5, 7 |
+| The operator model of the decomposed gates (`CH`, `CS`, `CCZ`, `TPP`, `SPP`): the law of its rows is the law of the model, and the annotations `OUTPUT_QUBITS` and `DECISION` change nothing | `test_decomposed_gates_in_the_operator_model`, `test_annotations_change_nothing` | 2, 3, 5, 2147483629 |
+| The dense reduced model, fault by fault in time order, has the law of the model | `test_dense_reduced_model_has_the_law_of_the_model` | 3, 5 |
+| Proposition 20.1 for the correction of `"optimal"`, every syndrome, against the dense model | `test_optimal_correction_law_matches_the_dense_model` | 3, 5 |
+| (20.3): the corrected readout measured on the statevector | `test_optimal_correction_is_the_measurement_of_the_corrected_observable` | 3 |
+| Proposition 20.2, part 3, and the genie | `test_scores_agree_with_the_reference_shot_by_shot` | 3, 5, 7, 2147483629 |
+| Proposition 20.2, part 4, on circuits with lossy readouts | `test_optimal_never_scores_below_the_frame_rule_with_the_true_hypothesis` | 2, 3, 5 |
+| (20.3) with hidden qudits: the corrected readout measured on the statevector, which fails if the hidden columns of $\Gamma$ are dropped | `test_optimal_reads_the_hidden_qudits` | 3, 5 |
+| The scores of `MagicLoop` against the definitions shot by shot, every rule | `test_scores_agree_with_the_reference_shot_by_shot`, `test_r2b_scores_agree_with_the_reference` | 3, 5, 7, 2147483629 |
+| The frame rule is `ExactCorrector` | `test_frame_rule_is_the_exact_corrector` | 5 |
+| `infidelity`, its batches, post-selection and give-up flags | `test_infidelity_*`, `test_postselected_infidelity_counts_only_accepted_shots` | 3, 5 |
+| shepherd's tasks with `"r2b"` and `"optimal"`: the drawn failures follow the exact pass (z-test) | `shepherd/tests/test_magic_loop_tasks.py` | 3, 5 |
+| The fired faults and the coins of a shot give its values | `test_fired_faults_and_coins_give_each_shot`, `test_the_status_gives_each_shot_from_its_faults_and_coins` | 3, 5, 7, 2147483629 |
+| Late gates that undo each other do not count for `"r2b"` | `test_late_gates_that_undo_each_other_do_not_count_for_r2b` | 3, 5 |
+| Proposition 20.3: the law at $q = 2$ without a correction is the law of section 19, and with a correction $K$ the law of a dense simulation of the reduced model | `tests/test_magic_corrections_q2.py` | 2 |
+| Section 20.6, lossy readouts (xtim's errata E2 and E4): the three rules shot by shot against xtim's stored scores, for the genie and for hypotheses with a line added or dropped | `test_lossy_optimal_matches_xtim_shot_by_shot` with `tests/testdata/xtim/lossy_scores.json` | 2 |
+| Section 20.6, shot by shot against live xtim on the magic protocol, the stabilizer faults included | `test_q2_scores_match_xtim_shot_by_shot` | 2 |
+| Section 20.6: the zero decoder (with and without post-selection) and the genie under each rule against xtim's `XdemSampler`, within 5 standard errors, and the availability of `"r2b"` | `tests/test_magic_corrections_xtim.py` with `tests/testdata/xtim/corrections.json` | 2 |
 
 ### References
 

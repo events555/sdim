@@ -139,10 +139,10 @@ Every refusal is a `ValueError` (`MagicCircuitError` is a subclass whose message
 | `compile_corrector(dem, lines=...)` | first-order lines of a model of another dimension or size | `ValueError` |
 | `ExactCorrector.read_lines` | lines of the right sizes that do not belong to the model: a line that is not in the span of the outcomes of its mechanism | `ValueError` |
 | shepherd `collect` | `sampling="fault_count"` for a task with T gates: the exact sampler draws no shots of a fixed fault count | `ValueError` |
-| shepherd `collect` | a decoder that reads the fired mechanisms of each shot (`needs_fired`, the `genie`) for a task with T gates: the exact sampler reports none | `ValueError` |
 | `shepherd.debug.failed_shots` | a task with T gates, for the same reason | `ValueError` |
-| shepherd `Task` | `correction` other than `"first_order"` or `"exact"`, and `correction="exact"` for a circuit without T gates, whose first-order prediction is already exact | `ValueError` |
-| shepherd `collect` and worker | `correction="exact"` with a decoder that does not name the lines of its correction: every registered decoder but `union_find` and `pymatching` (`none`, `pymatching_keppens`, ...), or a custom decoder without `decode_shots_with_lines` | `ValueError` |
+| shepherd `Task` | `correction` other than `"first_order"`, `"exact"`, `"r2b"` or `"optimal"`, and a correction other than `"first_order"` for a circuit without T gates, whose first-order prediction is already exact | `ValueError` |
+| shepherd `collect` and worker | a correction other than `"first_order"` with a decoder that does not name the lines of its correction: every registered decoder but `union_find`, `pymatching` and `genie` (`none`, `pymatching_keppens`, ...), or a custom decoder without `decode_shots_with_lines` | `ValueError` |
+| `compile_corrector`, `MagicLoop.score`, shepherd `collect` | `correction="r2b"` on a circuit where it is not defined (a fault after t_c that shifts a detector or rotates the T gates after t_c, see `MagicOperatorModel.r2b_available`), and `"r2b"` or `"optimal"` from a model without its circuit | `ValueError` |
 | shepherd `Task.dem()` | a circuit with T gates outside the accepted class, with the error of `sdim.magic` | `MagicCircuitError` |
 
 ```python
@@ -159,7 +159,7 @@ except MagicCircuitError as err:
     print(err.code, err.gates, err.twirl_class)   # NONCOMMUTING_T_GATES (0, 2) OUTSIDE_T_DEPTH_1
 ```
 
-Not covered, so not offered: corrections that apply a Clifford gate before the readout (xtim's `"optimal"` and `"r2b"` rules, section 14.6 of `MAGIC.md`). shepherd samples tasks with T gates in dense batches, since the exact sampler has no sparse output.
+shepherd samples tasks with T gates in dense batches, since the exact sampler has no sparse output.
 
 `err.twirl_class` is the class under which xtim refuses the same circuit at q = 2. The classes of xtim's `XtimTwirlRefusal` map to sdim as follows:
 
@@ -548,3 +548,59 @@ Four helpers describe the noiseless output of a circuit on any list of qudits, w
 xtim's `RecordFidelity` conditions on every measurement record. sdim conditions on the detectors and the observables, the values a decoder reads. Per shot the two differ, and their means over any post-selection on the detectors and observables are equal (section 22.6 of `MAGIC.md`). `RecordFidelity(fidelity).evaluate(...)` is the sdim form under xtim's name. The tests check `evaluate` against a statevector at q = 2, 3, 5 and 7, for every single fault and for pairs of faults, with and without a correction, and the closed forms of a T state at q = 65537, 1000003 and 2147483629.
 
 At q = 2 everything above runs as at odd q. On xtim's examples that `sdim.magic` accepts (`cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`), `output_state` gives xtim's Pauli stabilizers with xtim's signs and the same state, and on two of them the same rotations and Clifford Paulis. On `cultivation_d3_faithful` sdim writes the rotation as `T**3` about `Z21*Z22*Z24` where xtim writes `T` about `Z21*Z23*Z26`: the two axes agree on the state, and `T**3 = T S` moves a Clifford into `|S>`. With every noise rate raised to 0.01, a million shots of each give the mean 1 - F 0.94578 (sdim) and 0.94590 (xtim), with standard errors of 0.00023, and the same acceptance (0.02501 and 0.02504). The examples with `FEEDBACK` are refused until `sdim.magic` reads Pauli feedback.
+
+## Clifford corrections
+
+`compile_corrector(source, correction=...)` takes three rules (section 20 of `sdim/tableau/MAGIC.md`):
+
+- `"frame"`, the default (xtim's name `"none"` is accepted): the `ExactCorrector` above, a Pauli frame from the exact law of the decoder's hypothesis.
+- `"r2b"`: the hypothesis' rotation of the T gates after t_c, the point after the last detector record, is undone by one Pauli at t_c, and it is applied only when it does not leave an observable open that the hypothesis' law fixes (xtim's guard). It is defined when no fault after t_c shifts a detector or rotates those T gates. A fault in front of a `T` and a `T_INV` that undo each other rotates nothing.
+- `"optimal"`: a diagonal Clifford before the readout that undoes the hypothesis' rotation of every observable readout that a combination of detectors can fix, with a Pauli frame. With the true hypothesis and no lossy readout, every shot passes. In the circuit it measures `O_L prod_g Q_g^(-e_g)` in place of each observable `O_L`, `Q_g` the axes and `e_g` the exponents it exports.
+
+The last two need the operator model of the circuit (`operator_model(circuit)`, section 5.4 of `MAGIC.md`): the reduced model of the paper with its gauge and hidden qudits, and per fault the X string that every axis sees, the axes of the earlier T gates included. Its `canonical` and `r2b_available` say whether the circuit has its detectors first and a noiseless non-Clifford readout after them, and whether `"r2b"` is defined. This magic state protocol has its noise before t_c:
+
+```python
+from sdim import Circuit
+from sdim.magic import compile_corrector, compile_loop, operator_model
+
+protocol = Circuit(4, 3)
+checks = [("H", 0), ("CNOT", 0, 1), ("H", 2), ("T", 0), ("T", 1), ("T_INV", 0), ("T_INV", 1),
+          ("CNOT", 2, 0), ("CNOT", 2, 1), ("M_X", 2), ("T", 0), ("T", 1), ("CNOT", 0, 3), ("CNOT_INV", 1, 3)]
+for gate in checks:
+    protocol.add_gate("N1", [0, 1, 2, 3], prob=0.01)   # noise before every gate of the checks
+    protocol.add_gate(*gate)
+protocol.add_gate("N1", [0, 1, 2, 3], prob=0.01)
+for gate in [("M", 3), ("T_INV", 0), ("T_INV", 1), ("M_X", 0), ("M_X", 1)]:
+    protocol.add_gate(*gate)                           # the readout after t_c, without noise
+protocol.add_gate("DETECTOR", expr="rec[0]")
+protocol.add_gate("DETECTOR", expr="rec[1]")
+protocol.add_gate("LOGICAL_OBSERVABLE", expr="rec[2] + rec[3]")
+
+op = operator_model(protocol)
+print(op.num_gauge, op.num_hidden, op.late_axes, op.r2b_available)  # 2 1 [6, 7] (True, None)
+```
+
+`CliffordCorrector.correct(syndromes, hypothesis)` returns the correction of each shot for a physical implementation: the predictions, which observables are lossy, whether a Clifford or the late Pauli is applied, and per shot with a rotation the matrix of the Clifford, its frame, the pivots and the exponents of the axes (xtim's `XdemSampler.correction`).
+
+## Decoding in the loop
+
+`compile_loop(source, seed=...)` is xtim's `XdemSampler` for qudits. `sample` draws shots of the operator model with the faults that fired in each and a status: what the observables can still be given the detectors, and the coins each shot drew. `score` gives each shot's pass, the probability that the observables equal the prediction given the detectors, the faults and the correction, which is 0 or q**-k. It takes a decoder's flips, or its faults (a `Hypothesis`, or the lines it fired) with a rule. `infidelity(shots, decoder, seed=..., postselect=..., correction=...)` samples, decodes and scores in batches and returns the mean, its standard error, the accepted shots and the fraction of shots the decoder gave up on, and `counters()` counts the shots where the late Pauli was applied or held back, where an observable stayed open, and lossy and outside shots. `score_plain(observables, flips)` compares the predictions of any sampler.
+
+The genie, whose hypothesis is the faults that fired, fails under `"frame"` where its faults leave the readout open, less often under `"r2b"`, and never under `"optimal"` on this circuit, whose readouts the detectors can always fix. The zero decoder applies nothing:
+
+```python
+loop = compile_loop(op, seed=1)
+det, obs, status = loop.sample(20_000)
+genie = {rule: loop.score(status, hypothesis=status.faults, correction=rule) for rule in ("frame", "r2b", "optimal")}
+print(round(1 - genie["frame"].mean(), 4))  # 0.0339
+print(round(1 - genie["r2b"].mean(), 4))  # 0.0066
+print(round(1 - genie["optimal"].mean(), 4))  # 0.0
+zero = loop.infidelity(20_000, None, seed=2)
+print(round(zero.mean, 4))  # 0.1863
+result = compile_corrector(op, correction="optimal").correct(det, status.faults)
+print(int(result.applied.sum()), int(result.lossy.any(axis=1).sum()))  # 1026 0
+```
+
+A shot in which neither the faults nor the hypothesis rotate an axis that reaches a detector or an observable is scored on arrays. The others run the per-shot code of section 20, whose cost follows the rotated axes and does not depend on q. shepherd runs the same loop: `Task(circuit, decoder, correction="r2b")` or `"optimal"` samples the operator model in its workers, decodes on its first-order lines (the genie takes the fired faults), and draws whether each kept shot fails from its pass (see [Circuits with T gates](shepherd.md#circuits-with-t-gates)).
+
+`MagicSampler.sample` also takes `return_fired=True` (the fired faults of each shot), `return_coins=True` (the coins each shot drew for its rotation terms, a `MagicCoins` of gauge columns in the coordinates of section 15.4 of `MAGIC.md` and their values, which with the fired faults give the shot's values exactly), `counts=True` with `postselect` (the dict of attempted, passed and discarded shots and those whose faults alone rejected them, xtim's `early`), `threads` (the rows do not depend on it) and, at q = 2, `bit_packed`. `law(faults, postselect=mask)` adds the acceptance of the mask, the probability that each observable is not 0 given acceptance and the probability that all are 0, as xtim's `XdemLaw`.
