@@ -355,7 +355,7 @@ def test_a_large_first_call_leaves_the_instructions_as_small_as_the_constructor_
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
 
     def sizes(how):
-        out = subprocess.run([sys.executable, "-c", _INSTRUCTION_SIZES, how], env=env, capture_output=True,
+        out = subprocess.run([sys.executable, "-P", "-c", _INSTRUCTION_SIZES, how], env=env, capture_output=True,
                              text=True, timeout=600)
         assert out.returncode == 0, out.stderr
         return json.loads(out.stdout)

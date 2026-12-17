@@ -86,7 +86,7 @@ def test_signal_during_to_lines_kernel_raises_cleanly():
     import sdim
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)), env.get("PYTHONPATH", "")])
-    proc = subprocess.run([sys.executable, "-c", _SCRIPT, "5"], env=env, capture_output=True, text=True, timeout=300)
+    proc = subprocess.run([sys.executable, "-P", "-c", _SCRIPT, "5"], env=env, capture_output=True, text=True, timeout=300)
     if proc.stdout.startswith("slow"):
         pytest.skip(f"the kernel would take {proc.stdout.split()[1]} s on this machine")
     assert proc.returncode == 0, (proc.returncode, proc.stderr[-2000:])
