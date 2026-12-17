@@ -598,6 +598,11 @@ def expectation_model(circuit: Circuit, expectations=None) -> ExpectationModel:
     """
     if not isinstance(circuit, Circuit):
         raise TypeError(f"expectation_model takes an sdim Circuit, not {type(circuit).__name__}")
+    if circuit.dimension == 2:
+        raise MagicCircuitError(
+            "UNSUPPORTED_DIMENSION",
+            "Pauli expectations at q = 2 need the Weyl phases of section 19.1 and a Gauss sum over a quadratic form "
+            "mod 4, which section 24.9 of MAGIC.md does not yet give. sdim offers them at every odd prime.")
     with _gc_paused():
         plain, decl = _declarations(circuit, expectations)
         return ExpectationModel(plain, decl)

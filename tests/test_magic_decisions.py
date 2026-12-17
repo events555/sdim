@@ -452,3 +452,30 @@ def test_ninth_root_reference_at_q3(sign):
         law = _statevector_law(c, d, dm.expressions, [sv.Fault(places[pi][0], places[pi][1], x, z)
                                                      for pi, x, z in fs])
         _same_law(law, dm._law(F, chain), d, dm.num_targets)
+
+
+def test_qubit_decisions_against_the_statevector():
+    """q = 2: decisions that see no T axis, on random circuits with T gates, every Pauli at every noise place."""
+    d = 2
+    checked = refused = 0
+    for seed in range(60):
+        c = _random_circuit(d, seed)
+        records = _all_records(c)
+        places = _places(c)
+        if not records or len(records) > 5 or not places:
+            continue
+        try:
+            dm = decision_model(c, records)
+        except MagicCircuitError as e:
+            assert e.code in ("QUBIT_ROTATED_DECISION", "NONCOMMUTING_T_GATES", "NONDETERMINISTIC_DETECTOR")
+            refused += e.code == "QUBIT_ROTATED_DECISION"
+            continue
+        rows = _unit_rows(c, records)
+        n = dm.num_targets
+        for fs in _fault_sets(c, d, len(places), seed, pairs=3):
+            F, chain = _totals(rows, fs, d, n)
+            law = _statevector_law(c, d, dm.expressions, [sv.Fault(places[pi][0], places[pi][1], x, z)
+                                                         for pi, x, z in fs])
+            _same_law(law, dm._law(F, chain), d, n)
+            checked += 1
+    assert checked > 20 and refused > 0

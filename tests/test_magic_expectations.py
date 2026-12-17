@@ -240,3 +240,11 @@ def test_parse_pauli():
         parse_pauli("Q0", 3)
     with pytest.raises(ValueError):
         parse_pauli("X5", 3, num_qudits=2)
+
+
+def test_qubit_expectations_are_refused_by_name():
+    c = Circuit(1, 2)
+    c.add_gate("H", 0)
+    with pytest.raises(MagicCircuitError) as info:
+        expectation_model(c, ["X0"])
+    assert info.value.code == "UNSUPPORTED_DIMENSION"

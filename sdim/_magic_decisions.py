@@ -45,7 +45,7 @@ from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .dem import (DetectorErrorModel, ErrorMechanism, _gc_paused, _hypothesis_terms, _sample_dtype)
 from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyze, _build_model, _chain_lists,
-                    _chain_rows, _chains_of, _expand, _determinism, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
+                    _chain_rows, _chains_of, _expand, _law_chain, _determinism, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
                     _terms, _true_kappa)
 
 __all__ = ["DecisionModel", "DecisionSampler", "compile_decision_sampler", "decision_model"]
@@ -300,6 +300,8 @@ class DecisionModel:
         return self._law(F, chain)
 
     def _law(self, F: dict, chain: dict) -> CosetLaw:
+        if self.dimension == 2:
+            return self._law_qubit(F, chain)
         law = self._law_formula(F, chain)
         if self.dimension == 3 and self.num_decisions and chain:
             law = self._exact_at_q3(law, F, chain)
@@ -377,6 +379,25 @@ class DecisionModel:
                 if not offset[j]:
                     del offset[j]
         return CosetLaw(dict(sorted(offset.items())), law.basis)
+
+    def _law_qubit(self, F: dict, chain: dict) -> CosetLaw:
+        """At q = 2: the law of section 19 on every target, with the decisions' references and coins added."""
+        an = self.model.analysis
+        base = _law_chain(an, F, chain)
+        n_real = self.num_detectors + self.num_observables
+        offset = dict(base.offset)
+        for k, r in enumerate(self.reference.tolist()):
+            _add_row(offset, {n_real + k: r}, 1, 2)
+        coins: dict = {}
+        for k, row in enumerate(self.coin_rows):
+            for c in row:
+                _add_row(coins.setdefault(c, {}), {n_real + k: 1}, 1, 2)
+        basis = _row_reduce(list(base.basis) + list(coins.values()), 2)
+        for row in basis:
+            pivot = min(row)
+            if pivot in offset:
+                _add_row(offset, row, -offset[pivot], 2)
+        return CosetLaw(dict(sorted(offset.items())), [dict(sorted(row.items())) for row in basis])
 
     def _law_formula(self, F: dict, chain: dict) -> CosetLaw:
         an = self.model.analysis
@@ -551,9 +572,7 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
     # The determinism test on the detectors and observables, as `sdim.magic` runs it.
     ch = an.__dict__["_chain_form"]
     n_cols = max(an.num_gauge_columns, 1)
-    random, _ = _determinism(d, int(an.lam), n_all, n_cols, an.axis_sign, an.axis_phase, an.target_phase,
-                             an.img_ptr, an.img_target, an.img_value, an.zeta_ptr, an.zeta_column, an.zeta_value, ch,
-                             _net_run_kappas(d, ch, an.kappa_ptr, an.kappa_column, an.kappa_value, n_cols))
+    random = _random_targets(an)
     bad = np.flatnonzero(random[:n_real]).tolist()
     if bad:
         names = [_target_name(j, n_det) for j in bad]
@@ -562,6 +581,8 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
             "These detectors / observables are random without noise, so the circuit has no extended detector "
             f"error model: {', '.join(names[:20])}" + (" ..." if len(names) > 20 else "")
             + ". Declare a random record as a decision instead.", targets=tuple(names))
+    if d == 2:
+        return _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows)
     coin, born, ref = _decision_rows(an, n_real, n_dec)
     if born:
         names = [f"C{k}" for k in born]
@@ -578,6 +599,75 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
     chain_coin = _to_chain_coordinates(coin, _restart_rows(an), d)
     model = _build_model(an, faults, merge)
     dm = DecisionModel(model, n_det, n_real - n_det, n_dec, coin, chain_coin, ref, exprs)
+    dm.port_rows = port_rows
+    return dm
+
+
+def _random_targets(an) -> np.ndarray:
+    """The targets that fail the determinism test of `sdim.magic` (section 7, or 19.6 at q = 2)."""
+    d = int(an.dimension)
+    ch = an.__dict__["_chain_form"]
+    n_cols = max(an.num_gauge_columns, 1)
+    net = _net_run_kappas(d, ch, an.kappa_ptr, an.kappa_column, an.kappa_value, n_cols)
+    if d == 2:
+        from . import _magic_qubit
+        random, _ = _magic_qubit.determinism(an.num_targets, an.axis_sign, an.axis_phase, an.target_phase, an.img_ptr,
+                                             an.img_target, an.zeta_ptr, an.zeta_column, ch, net, n_cols)
+        return random
+    random, _ = _determinism(d, int(an.lam), an.num_targets, n_cols, an.axis_sign, an.axis_phase, an.target_phase,
+                             an.img_ptr, an.img_target, an.img_value, an.zeta_ptr, an.zeta_column, an.zeta_value, ch,
+                             net)
+    return random
+
+
+def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows) -> DecisionModel:
+    """
+    Decisions at q = 2 that see no T axis (section 24.9 of `MAGIC.md`).
+
+    Such a decision is a Clifford record: no rotation term reaches it, so its raw value is
+    r_k + zeta_k . u + F_k, with zeta_k its gauge row mod 2. When its gauge columns are not in
+    the row kappa' of a run that can be a term, its coins are independent of those of the terms,
+    and the joint law is the law of section 19 on the detectors and observables with the
+    decisions' coins added. The reference r is solved as at q = 3: section 19.6 gives the value of
+    each combination of decisions with no coin, read as one more observable of the sweep.
+    A decision that sees a T axis, or shares a gauge column with a term, is refused by name.
+    """
+    d = 2
+    rotated = sorted({int(t) - n_real for t in an.img_target.tolist() if t >= n_real})
+    if rotated:
+        names = [f"C{k}" for k in rotated]
+        raise MagicCircuitError(
+            "QUBIT_ROTATED_DECISION",
+            f"These decisions read a T axis at q = 2: {', '.join(names[:20])}. Their joint law with the detectors "
+            "is not yet worked out at q = 2 in sdim (section 24.9 of MAGIC.md); decisions that commute with every "
+            "T axis are supported.", targets=tuple(names))
+    coin = [{c: 1 for c, v in an.zeta(n_real + k).items() if v % 2} for k in range(n_dec)]
+    live_cols = set(_chains_of(an).kap_col.tolist())
+    shared = [k for k in range(n_dec) if live_cols.intersection(coin[k])]
+    if shared:
+        names = [f"C{k}" for k in shared]
+        raise MagicCircuitError(
+            "QUBIT_ROTATED_DECISION",
+            f"These decisions share a gauge column with a T axis at q = 2: {', '.join(names[:20])}. Their coins "
+            "are tied to the axis values, which section 24.9 of MAGIC.md does not yet treat at q = 2.",
+            targets=tuple(names))
+    # The combinations with no coin, each pivoting on its last decision, as extra observables.
+    width = max([max(r) + 1 for r in coin if r] + [0])
+    rows = [{**coin[k], width + (n_dec - 1 - k): 1} for k in range(n_dec)]
+    kernel = [{n_dec - 1 - (t - width): y for t, y in row.items()} for row in _row_reduce(rows, d)
+              if min(row) >= width]
+    ref = np.zeros(n_dec, dtype=np.int64)
+    if kernel:
+        combos = [" + ".join(f"({exprs[k]})" for k in sorted(J)) for J in kernel]
+        extra = _with_targets(plain, exprs + combos)
+        an2 = _analyze(extra, True, check=False)
+        values = an2.reference[n_real + n_dec:].tolist()
+        for J, value in sorted(zip(kernel, values), key=lambda item: max(item[0])):
+            pivot = max(J)
+            rest = sum(int(ref[k]) for k in J if k != pivot)
+            ref[pivot] = (int(value) - rest) % 2
+    model = _build_model(an, faults, merge)
+    dm = DecisionModel(model, n_det, n_real - n_det, n_dec, coin, coin, ref, exprs)
     dm.port_rows = port_rows
     return dm
 

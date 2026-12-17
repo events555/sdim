@@ -28,12 +28,16 @@ def _decision_sampler(text):
         if "not d = 2" in str(e):
             pytest.skip("sdim has no T gate at q = 2 yet")
         raise
-    decisions = [info.decisions[k] for k in sorted(info.decisions)]
+    # from_stim writes each DECISION(k) as a DECISION instruction, which the sampler reads itself.
+    decisions = None if any(op.name == "DECISION" for op in circuit.operations) else \
+        [info.decisions[k] for k in sorted(info.decisions)]
     try:
         return compile_decision_sampler(circuit, decisions, seed=5)
     except MagicCircuitError as e:
         if e.code == "UNSUPPORTED_DIMENSION":
             pytest.skip("sdim.magic has no q = 2 law yet")
+        if e.code == "QUBIT_ROTATED_DECISION":
+            pytest.skip("decisions on a T axis at q = 2 are refused by name (MAGIC.md 24.9, 24.11)")
         raise
 
 
@@ -57,6 +61,8 @@ def test_decisions_against_stored_xtim(name):
         except MagicCircuitError as e:
             assert e.code == "BORN_DECISION"
             return
+        except pytest.skip.Exception:
+            raise
         pytest.fail("a Born decision at q = 2 is sampled by xtim and must be sampled or refused by sdim")
     sampler = _decision_sampler(entry["text"])
     _, _, dec = sampler.sample(DATA["shots"])
