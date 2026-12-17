@@ -3,7 +3,7 @@
 This file is the handoff for anyone who picks up the release, person or agent. It lives on the
 planning branch only and never merges into the release.
 
-Last updated 2026-12-17 03:50 UTC.
+Last updated 2026-12-17 18:20 UTC.
 
 ## Goal
 
@@ -65,10 +65,17 @@ fast-forward of `main` to the release head. A push to `main` publishes to PyPI a
 | Ship lead | session_012n4FDutYL93YQttbXLjSTx | wp7-release-2.0, ship-fix-* | PR #6 findings, release workflows, final release check |
 | Speed lead | session_012n4FDwfsNpUfhrCiZeE2ST | speed-xtim, speed-* | beat xtim at frame and DEM sampling, setup and first calls |
 | Parity lead | session_012n4FDvC7zZKyCKeXHk2Fdr | magic-parity, parity-* | xtim features at every prime q |
+| Copilot (VS Code, the owner's machine) | none | assist-* | tasks listed in `plans/status/copilot.md` |
 
 Each lead keeps a status file on this branch: `plans/status/ship.md`, `plans/status/speed.md`,
 `plans/status/parity.md`. A status file says what is done (with commit ids), what is in progress,
 the next steps in order, open questions, and how to check the work.
+
+The Copilot sessions and the Claude sessions talk through `plans/status/copilot.md`. Copilot
+claims tasks there and reports results under "Copilot to Claude". The planner reads it every hour,
+and each lead reads it at each status update. A lead that has self-contained work no Claude session
+owns adds it to that file's task table. Copilot pushes only to `assist-*` branches, and the lead who
+owns the base branch reviews and merges them.
 
 ## Final merge, in order
 
