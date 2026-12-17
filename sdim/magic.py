@@ -217,6 +217,9 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate,
                   _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _scale_lines,
                   _segments)
+from ._magic_feedback import FEEDBACK_GATE_IDS as _FEEDBACK_GATE_IDS
+from ._magic_feedback import read as _feedback_ops
+from ._magic_feedback import splice as _splice_feedback
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
@@ -528,6 +531,8 @@ class _Sweep:
         # The chains of section 15.1 of the note: the previous T gate of each qudit since its last RESET.
         last_t: dict = {}
         t_parent = []
+        # Paulis controlled by records (section 18 of the note): (position, instruction, ops) each.
+        feedback, records_before, feedback_ops = [], 0, 0
         for index, instr in enumerate(circuit.operations):
             g = instr.gate_id
             q = instr.qudit_index
@@ -539,9 +544,13 @@ class _Sweep:
             if g == 0:
                 continue
             ir_index += 1
-            if g == _N1 or g == _N2:
+            if g in _FEEDBACK_GATE_IDS:
+                ops = _feedback_ops(instr, records_before, n_qudits, d)
+                feedback.append((len(kept) + len(t_before), index, ops))
+                feedback_ops += len(ops)
+            elif g == _N1 or g == _N2:
                 # Noise gates take no part in the analysis. Their place is kept for the fault table.
-                noise.append((index, len(kept) + len(t_before), ir_index))
+                noise.append((index, len(kept) + len(t_before) + feedback_ops, ir_index))
                 if g == _N2 and twice is None and q % n_qudits == q2 % n_qudits:
                     twice = (ir_index, q % n_qudits)
             elif g == _T or g == _T_INV:
@@ -554,6 +563,7 @@ class _Sweep:
             else:
                 if g == _RESET:
                     last_t.pop(int(q) % n_qudits, None)
+                records_before += g == _M or g == _M_X
                 kept.append(instr)
                 kept_instr.append(index)
 
@@ -595,6 +605,9 @@ class _Sweep:
             instruction = np.insert(np.array(kept_instr, dtype=np.int64), at, np.array(t_instr, dtype=np.int64))
         else:
             instruction = np.array(kept_instr, dtype=np.int64)
+        if feedback:
+            gid, qa, qb, mul_a, mul_inv, instruction = _splice_feedback(gid, qa, qb, mul_a, mul_inv, instruction,
+                                                                        feedback, d)
         self.merge_report = None
         if merge:
             # Runs of T gates about one axis whose net weight is Clifford become that Clifford gate
