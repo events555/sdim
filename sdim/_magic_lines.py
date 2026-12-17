@@ -610,15 +610,17 @@ class LineForm:
     """
     A decoder model with Clifford records: Pauli lines plus the pattern or erasure lines of each record.
 
-    `dem` holds every line as a rank-1 mechanism of `sdim.dem` (each adds a uniform multiple of its
-    vector with its probability): first the lines of the Pauli mechanisms, merged by vector, then
-    the kept lines of each record in record order. `line_record[i]` is the record of line i, or -1
-    for a Pauli line. In the erasure form `dem` holds the Pauli lines only, and `records` the
-    erasure lines.
+    The lines are rank-1 mechanisms of `sdim.dem`: each adds a uniform multiple of its vector with
+    its probability. First come the lines of the Pauli mechanisms, merged by vector, then the kept
+    lines of each record in record order. They are held as flat arrays: line i has the probability
+    `line_probability[i]`, the entries `line_ptr[i]:line_ptr[i + 1]` of `line_target` and
+    `line_value` (targets in increasing order, the first value 1), and the record `line_record[i]`,
+    -1 for a Pauli line. `dem` builds them as a `DetectorErrorModel` when it is first read. In the
+    erasure form the lines are the Pauli lines only, and `records` holds the erasure lines.
 
     Attributes:
-        dem (DetectorErrorModel): The lines.
-        line_record (list): Per line of `dem`, its record or -1.
+        dimension (int), num_detectors (int), num_observables (int): The sizes.
+        line_probability, line_ptr, line_target, line_value, line_record (np.ndarray): The lines.
         records (list): The `CliffordRecord`s.
         cutoff (int or None): The detector weight cutoff, None for the exact split.
         erasure (bool): Whether the records are erasure lines.
@@ -630,8 +632,14 @@ class LineForm:
         circuit (Circuit or None): The circuit it came from, for `absorbed_faults` and `absorbed_mass`.
     """
 
-    dem: DetectorErrorModel
-    line_record: list
+    dimension: int
+    num_detectors: int
+    num_observables: int
+    line_probability: np.ndarray
+    line_ptr: np.ndarray
+    line_target: np.ndarray
+    line_value: np.ndarray
+    line_record: np.ndarray
     records: list
     cutoff: object
     erasure: bool
@@ -641,7 +649,35 @@ class LineForm:
     record_dropped: list
     approximate: bool = False
     circuit: object = field(default=None, repr=False, compare=False)
+    detector_labels: list = field(default_factory=list, repr=False)
+    observable_labels: list = field(default_factory=list, repr=False)
     _absorbed: tuple | None = field(default=None, repr=False, compare=False)
+    _dem: object = field(default=None, repr=False, compare=False)
+
+    @property
+    def num_lines(self) -> int:
+        """The number of lines."""
+        return len(self.line_probability)
+
+    def line(self, i: int) -> dict:
+        """The vector of line i, {target: value}."""
+        a, b = int(self.line_ptr[i]), int(self.line_ptr[i + 1])
+        return dict(zip(self.line_target[a:b].tolist(), self.line_value[a:b].tolist()))
+
+    @property
+    def dem(self) -> DetectorErrorModel:
+        """The lines as a `DetectorErrorModel` of rank-1 mechanisms, a record's lines named `clifford:f<id>`."""
+        if self._dem is None:
+            ptr, tgt, val = self.line_ptr.tolist(), self.line_target.tolist(), self.line_value.tolist()
+            mechanisms = []
+            for i, (pi, r) in enumerate(zip(self.line_probability.tolist(), self.line_record.tolist())):
+                vec = dict(zip(tgt[ptr[i]:ptr[i + 1]], val[ptr[i]:ptr[i + 1]]))
+                mechanisms.append(ErrorMechanism(pi, [vec], f"clifford:f{r}" if r >= 0 else ""))
+            dem = DetectorErrorModel(self.dimension, self.num_detectors, self.num_observables, mechanisms,
+                                     list(self.detector_labels), list(self.observable_labels))
+            dem.approximate = bool(self.approximate)
+            self._dem = dem
+        return self._dem
 
     def _absorbed_report(self) -> tuple:
         if self._absorbed is None:
@@ -664,10 +700,6 @@ class LineForm:
     def absorbed_mass(self):
         """Their total probability, or None without a circuit."""
         return self._absorbed_report()[1]
-
-    @property
-    def dimension(self) -> int:
-        return self.dem.dimension
 
     @property
     def num_clifford_faults(self) -> int:
@@ -699,70 +731,86 @@ class LineForm:
 
 def _pauli_lines(split: _Split, approximate: bool) -> tuple:
     """
-    The lines of the Pauli mechanisms, merged by vector: (lines in first-appearance order, approximate).
+    The lines of the Pauli mechanisms, merged by vector: (probability, ptr, target, value, approximate).
 
-    A subgroup mechanism of rank k becomes its (q**k - 1) / (q - 1) exact lines. A table mechanism
-    of a channel without Clifford alternatives is solved exactly when it factors, and otherwise
-    refused unless `approximate` (Stim's `approximate_disjoint_errors`), which gives its first-order
-    lines. The Pauli sub-channel of a rotating channel is solved alone, and written as first-order
-    lines when it does not factor, as xtim does.
+    The lines are CSR rows with targets in increasing order and a leading value 1, in order of
+    first appearance. A subgroup mechanism of rank k becomes its (q**k - 1) / (q - 1) exact lines,
+    by the vectorized expansion of `DetectorErrorModel.to_lines` (correctly rounded). A table
+    mechanism of a channel without Clifford alternatives is solved exactly when it factors, and
+    otherwise refused unless `approximate` (Stim's `approximate_disjoint_errors`), which gives its
+    first-order lines. The Pauli sub-channel of a rotating channel is solved alone, and written as
+    first-order lines when it does not factor, as xtim does.
     """
     d = split.dimension
-    merged: dict = {}
-    order = []
     used_first_order = False
-
-    def put(vec, pi):
-        vec = {t: y % d for t, y in vec.items() if y % d}
-        if not vec or not pi > 0.0:
-            return
-        key = _key(_normalized(vec, d))
-        if key in merged:
-            merged[key] = merge_subgroup_probabilities(merged[key], pi)
+    prob: list = []
+    ptr: list = [0]
+    tgt: list = []
+    val: list = []
+    plain = [m for m, t in zip(split.pauli, split.pauli_tables) if t is None and m.table is None]
+    if plain:
+        dem = DetectorErrorModel(d, split.num_detectors, split.num_observables, plain)
+        arrays = dem._line_arrays(False)
+        if arrays is None:
+            for line in dem.to_lines().mechanisms:
+                vec = _normalized({t: y % d for t, y in line.generators[0].items() if y % d}, d)
+                if vec and line.probability > 0.0:
+                    prob.append(float(line.probability))
+                    tgt.extend(vec)
+                    val.extend(vec.values())
+                    ptr.append(len(tgt))
         else:
-            merged[key] = pi
-            order.append(key)
-
+            probability, lptr, ltgt, lval = arrays
+            prob = probability.tolist()
+            ptr, tgt, val = lptr.tolist(), ltgt.tolist(), lval.tolist()
+    extra = []
     for mech, shifts in zip(split.pauli, split.pauli_tables):
-        if shifts is not None:
+        if shifts is None and mech.table is None:
+            continue
+        if shifts is None:
+            shifts = {}
+            coeffs = mech.table.coefficients.tolist()
+            for row, p in zip(coeffs, mech.table.probabilities.tolist()):
+                vec: dict = {}
+                for g, c in zip(mech.generators, row):
+                    _add(vec, g, int(c), d)
+                if vec:
+                    key = _key(vec)
+                    shifts[key] = shifts.get(key, 0.0) + float(p)
+            lines = solve_channel(shifts, d)
+            if lines is None:
+                if not approximate:
+                    raise ValueError(f"the Pauli channel {mech.source or '(unnamed)'} has no exact split into "
+                                     "independent lines. Pass approximate_disjoint_errors=True for its first-order "
+                                     "lines (each shift an independent line with its disjoint probability), as in "
+                                     "Stim")
+                lines = first_order_lines(shifts, d)
+                used_first_order = True
+        else:
             lines = solve_channel(shifts, d)
             if lines is None:
                 lines = first_order_lines(shifts, d)
                 used_first_order = True
-            for vec, pi in lines:
-                put(vec, pi)
-            continue
-        if mech.table is None:
-            gens = [g for g in mech.generators if g]
-            basis = _rref(gens, d)
-            k = len(basis)
-            if k == 0:
+        extra.extend(lines)
+    if extra:
+        index = {}
+        for i in range(len(prob)):
+            index[(tuple(tgt[ptr[i]:ptr[i + 1]]), tuple(val[ptr[i]:ptr[i + 1]]))] = i
+        for vec, pi in extra:
+            vec = _normalized({t: y % d for t, y in vec.items() if y % d}, d)
+            if not vec or not pi > 0.0:
                 continue
-            # The pushforward of the uniform law on the coefficients is uniform on the span.
-            lp = line_probability(mech.probability, d, k)
-            for c in _projective_points(k, d):
-                put(_combine(basis, c, d), lp)
-            continue
-        shifts = {}
-        coeffs = mech.table.coefficients.tolist()
-        for row, p in zip(coeffs, mech.table.probabilities.tolist()):
-            vec: dict = {}
-            for g, c in zip(mech.generators, row):
-                _add(vec, g, int(c), d)
-            if vec:
-                key = _key(vec)
-                shifts[key] = shifts.get(key, 0.0) + float(p)
-        lines = solve_channel(shifts, d)
-        if lines is None:
-            if not approximate:
-                raise ValueError(f"the Pauli channel {mech.source or '(unnamed)'} has no exact split into independent "
-                                 "lines. Pass approximate_disjoint_errors=True for its first-order lines (each "
-                                 "shift an independent line with its disjoint probability), as in Stim")
-            lines = first_order_lines(shifts, d)
-            used_first_order = True
-        for vec, pi in lines:
-            put(vec, pi)
-    return [(dict(k), merged[k]) for k in order], used_first_order
+            key = (tuple(vec), tuple(vec.values()))
+            i = index.get(key)
+            if i is None:
+                index[key] = len(prob)
+                prob.append(pi)
+                tgt.extend(key[0])
+                val.extend(key[1])
+                ptr.append(len(tgt))
+            else:
+                prob[i] = merge_subgroup_probabilities(prob[i], pi)
+    return prob, ptr, tgt, val, used_first_order
 
 
 def _check_cutoff(cutoff):
@@ -820,12 +868,12 @@ def _spread_records(split: _Split) -> _Split:
 def _build(split: _Split, *, cutoff, erasure: bool, max_lines: int, approximate: bool) -> LineForm:
     d = split.dimension
     nd = split.num_detectors
-    pauli_lines, used_first_order = _pauli_lines(split, approximate)
+    *pauli_lines, used_first_order = _pauli_lines(split, approximate)
     record_lines = []
     if not erasure:
         split = _spread_records(split)
         counts = [_pattern_candidates(rec, nd, d, cutoff) for rec in split.records]
-        total = sum(counts) + len(pauli_lines)
+        total = sum(counts) + len(pauli_lines[0])
         if total > max_lines:
             worst = max(range(len(counts)), key=counts.__getitem__)
             rec = split.records[worst]
@@ -846,28 +894,26 @@ def _build(split: _Split, *, cutoff, erasure: bool, max_lines: int, approximate:
                 omitted = 0.0
                 mass_each = rec.probability * (d - 1) / d ** rec.v
             record_lines.append(_RecordLines(rec, lines, pi, omitted, len(lines), mass_each * n_dropped))
-    mechanisms, line_record = [], []
-    for vec, pi in pauli_lines:
-        mechanisms.append(ErrorMechanism(pi, [vec], ""))
-        line_record.append(-1)
+    prob, ptr, tgt, val = pauli_lines[0], pauli_lines[1], pauli_lines[2], pauli_lines[3]
+    record = [-1] * len(prob)
     for rl in record_lines:
         for vec in rl.lines:
-            mechanisms.append(ErrorMechanism(rl.probability, [vec], f"clifford:f{rl.record.index}"))
-            line_record.append(rl.record.index)
-    dem = DetectorErrorModel(d, nd, split.num_observables, mechanisms, list(split.detector_labels),
-                             list(split.observable_labels))
-    dem.approximate = bool(used_first_order)
+            prob.append(rl.probability)
+            tgt.extend(vec)
+            val.extend(vec.values())
+            ptr.append(len(tgt))
+            record.append(rl.record.index)
+    arrays = (np.array(prob, dtype=np.float64), np.array(ptr, dtype=np.int64), np.array(tgt, dtype=np.int64),
+              np.array(val, dtype=np.int64), np.array(record, dtype=np.int64))
+    common = dict(approximate=bool(used_first_order), detector_labels=list(split.detector_labels),
+                  observable_labels=list(split.observable_labels))
     if erasure:
         n = len(split.records)
-        form = LineForm(dem, line_record, list(split.records), cutoff, True,
-                        [rec.probability for rec in split.records], [0.0] * n, [1] * n, [0.0] * n,
-                        approximate=bool(used_first_order))
-    else:
-        form = LineForm(dem, line_record, list(split.records), cutoff, False,
-                        [rl.probability for rl in record_lines], [rl.omitted for rl in record_lines],
-                        [rl.kept for rl in record_lines], [rl.dropped for rl in record_lines],
-                        approximate=bool(used_first_order))
-    return form
+        return LineForm(d, nd, split.num_observables, *arrays, list(split.records), cutoff, True,
+                        [rec.probability for rec in split.records], [0.0] * n, [1] * n, [0.0] * n, **common)
+    return LineForm(d, nd, split.num_observables, *arrays, list(split.records), cutoff, False,
+                    [rl.probability for rl in record_lines], [rl.omitted for rl in record_lines],
+                    [rl.kept for rl in record_lines], [rl.dropped for rl in record_lines], **common)
 
 
 # ------------------------------------------------------------------------------ text
@@ -886,51 +932,59 @@ def _targets_sdim(vec: dict, nd: int) -> str:
     return " ".join((f"D{t}={y}" if t < nd else f"L{t - nd}={y}") for t, y in sorted(vec.items()))
 
 
-def _stim_sort_key(vec: dict):
-    return tuple(sorted(vec))
-
-
 def _write_text(form: LineForm) -> str:
     d = form.dimension
-    nd = form.dem.num_detectors
-    no = form.dem.num_observables
+    nd = form.num_detectors
+    no = form.num_observables
     out = []
     stim = d == 2
     if not stim:
         out += [f"DIMENSION {d}", f"DETECTORS {nd}", f"OBSERVABLES {no}"]
-        if form.dem.approximate:
+        if form.approximate:
             out.append("APPROXIMATE")
     records = form.records
     if records:
         cut = "inf" if form.cutoff is None else str(form.cutoff)
         mode = " mode=erasure" if form.erasure else ""
         out.append(f"# clifford faults={len(records)} cutoff={cut} dropped_mass={_g17(form.dropped_mass)}{mode}")
-    touched = set()
-    pauli = [(m.generators[0], m.probability) for m, r in zip(form.dem.mechanisms, form.line_record) if r < 0]
-    if stim:
-        pauli.sort(key=lambda item: _stim_sort_key(item[0]))
-    for vec, pi in pauli:
-        touched.update(vec)
-        if stim:
-            out.append(f"error({_g17(pi / 2)}) {_targets_stim(vec, nd)}")
-        else:
-            out.append(f"ERROR({pi!r}) {_targets_sdim(vec, nd)}")
+    ptr, tgt, val = form.line_ptr.tolist(), form.line_target.tolist(), form.line_value.tolist()
+    prob, rec_of = form.line_probability.tolist(), form.line_record.tolist()
+    names = [f"D{t}" for t in range(nd)] + [f"L{k}" for k in range(no)]
+    touched = np.zeros(nd + no, dtype=bool)
+    touched[form.line_target] = True
     by_record: dict = {}
-    for m, r in zip(form.dem.mechanisms, form.line_record):
-        if r >= 0:
-            by_record.setdefault(r, []).append(m.generators[0])
-    for i, rec in enumerate(records):
-        support = ",".join(f"D{t}" if t < nd else f"L{t - nd}" for t in rec.support)
+    pauli = []
+    for i, r in enumerate(rec_of):
+        if r < 0:
+            pauli.append(i)
+        else:
+            by_record.setdefault(r, []).append(i)
+    if stim:
+        keys = [tuple(tgt[ptr[i]:ptr[i + 1]]) for i in pauli]
+        heads: dict = {}
+        name = names.__getitem__
+        for key, i in sorted(zip(keys, pauli)):
+            p = prob[i]
+            head = heads.get(p)
+            if head is None:
+                head = heads[p] = f"error({_g17(p / 2)}) "
+            out.append(head + " ".join(map(name, key)))
+    else:
+        for i in pauli:
+            out.append(f"ERROR({prob[i]!r}) " + " ".join([f"{names[t]}={y}" for t, y in
+                                                          zip(tgt[ptr[i]:ptr[i + 1]], val[ptr[i]:ptr[i + 1]])]))
+    for k, rec in enumerate(records):
+        support = ",".join(names[t] for t in rec.support)
         head = f"# clifford f{rec.index}: p={_g17(rec.probability)} v={rec.v} offset={int(rec.has_offset)}"
         if rec.has_offset and not form.erasure:
-            omitted = form.record_omitted[i] / 2 if stim else form.record_omitted[i]
+            omitted = form.record_omitted[k] / 2 if stim else form.record_omitted[k]
             head += f" qW={_g17(omitted)}"
         head += (f" support={support} loc={rec.source} alt={'|'.join(rec.alternatives)} "
-                 f"kept={form.record_kept[i]} dropped={_g17(0.0 if form.erasure else form.record_dropped[i])}")
+                 f"kept={form.record_kept[k]} dropped={_g17(0.0 if form.erasure else form.record_dropped[k])}")
         out.append(head)
         if form.erasure:
             parts = [rec.offset] + list(rec.basis)
-            touched.update(rec.support)
+            touched[rec.support] = True
             write = _targets_stim if stim else _targets_sdim
             body = (" " + write(parts[0], nd) if parts[0] else "") + "".join(" | " + write(g, nd) for g in parts[1:])
             if stim:
@@ -938,20 +992,19 @@ def _write_text(form: LineForm) -> str:
             else:
                 out.append(f"ERASURE({rec.probability!r}){body} # clifford:f{rec.index}")
             continue
-        pi = form.record_probability[i]
-        for vec in by_record.get(rec.index, []):
-            touched.update(vec)
+        pi = form.record_probability[k]
+        for i in by_record.get(rec.index, []):
+            pairs = list(zip(tgt[ptr[i]:ptr[i + 1]], val[ptr[i]:ptr[i + 1]]))
             if stim:
-                out.append(f"error[clifford:f{rec.index}]({_g17(pi / 2)}) {_targets_stim(vec, nd)}")
+                out.append(f"error[clifford:f{rec.index}]({_g17(pi / 2)}) " + " ".join(names[t] for t, _ in pairs))
             else:
-                out.append(f"ERROR({pi!r}) {_targets_sdim(vec, nd)} # clifford:f{rec.index}")
+                out.append(f"ERROR({pi!r}) " + " ".join(f"{names[t]}={y}" for t, y in pairs)
+                           + f" # clifford:f{rec.index}")
     if stim:
-        for j in range(nd):
-            if j not in touched:
-                out.append(f"detector D{j}")
-        for k in range(no):
-            if nd + k not in touched:
-                out.append(f"logical_observable L{k}")
+        for j in np.flatnonzero(~touched[:nd]).tolist():
+            out.append(f"detector D{j}")
+        for k in np.flatnonzero(~touched[nd:]).tolist():
+            out.append(f"logical_observable L{k}")
     return "\n".join(out) + "\n"
 
 
