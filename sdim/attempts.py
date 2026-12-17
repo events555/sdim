@@ -23,8 +23,10 @@ result.drawn, result.calls
 ## The samplers
 
 `compile_attempts` reads a `Circuit`, a `sdim.magic.MagicModel`, a `MagicDetectorErrorModel` or a
-`sdim.dem.DetectorErrorModel`. A circuit with a non-Clifford gate (`sdim.gatedata.NON_CLIFFORD_GATES`)
-is read by `sdim.magic.model` and sampled by `sdim.magic.compile_sampler`. A circuit without one is
+`sdim.dem.DetectorErrorModel`. A circuit with a gate that only `sdim.magic` runs (the non-Clifford gates
+of `sdim.gatedata.NON_CLIFFORD_GATES`, and `SPP`, `SPP_INV` and Paulis controlled by records, the
+Clifford gates of `MAGIC_ONLY_CLIFFORD_GATES` that `sdim.dem` refuses) is read by `sdim.magic.model`
+and sampled by `sdim.magic.compile_sampler`. A circuit without one is
 read by `DetectorErrorModel.from_circuit` and sampled by its compiled sampler, at every prime q,
 q = 2 included. Both samplers are exact, and both refuse a circuit with a detector that is random
 without noise (`MagicCircuitError` `NONDETERMINISTIC_DETECTOR`, or the `ValueError` of `sdim.dem`).
@@ -113,13 +115,17 @@ import numpy as np
 
 from ._lazy_jit import _kernel
 from .circuit import Circuit
-from .gatedata import NON_CLIFFORD_GATES
+from .gatedata import MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATES
 
 # `compile` is public, as xtim.attempts.compile, but not in __all__, so a star import does not shadow the builtin.
 __all__ = ["ACCEPT", "AttemptProgram", "AttemptRefusal", "UntilAccept", "compile_attempts", "sample_until_accept"]
 
 #: The stage code of an accepted attempt: no checked detector is non-zero.
 ACCEPT = 255
+
+# The gates that only sdim.magic runs: the non-Clifford gates and the Clifford gates that sdim.dem
+# refuses (SPP, SPP_INV and Paulis controlled by records).
+_MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
 
 _AUTO_K = 24        # "auto": m_j is about 24 / P(accept), from the counts so far ...
 _AUTO_CAP = 4096    # ... at most 4096 shots
@@ -201,8 +207,8 @@ class AttemptProgram:
         stage_of_detector (np.ndarray): int64[num_detectors], read-only. The stage of each detector,
             -1 for a detector that is not checked.
         num_stages (int): The number of stages, the width of `aborts`.
-        accept_lower_bound (float): prod_m h_m of the proof, rounded to a float. It can underflow
-            to 0.0 although the exact bound is positive.
+        accept_lower_bound (float): prod_m h_m of the proof, rounded down to a float, so it is never
+            above the exact bound. It can underflow to 0.0 although the exact bound is positive.
         log10_accept_lower_bound (float): Its base-10 logarithm, which does not underflow.
         harmless (tuple): h_m of every mechanism, as exact fractions.
     """
@@ -259,8 +265,12 @@ class AttemptProgram:
             raise ValueError(f"classify takes an array of shape (shots, {self.num_detectors}), not {det.shape}")
         if det.dtype.kind not in "iub":
             raise ValueError(f"classify takes an integer array, not dtype {det.dtype}")
-        if det.dtype.kind == "i" or det.dtype.itemsize > 4:
-            det = np.mod(det, self.dimension) if det.dtype.kind == "i" else det % self.dimension
+        # Every value is reduced mod q in a dtype that holds it: int64 for signed values, uint64 for
+        # unsigned ones. A bool is 0 or 1, which is its residue at every q.
+        if det.dtype.kind == "i":
+            det = det.astype(np.int64) % np.int64(self.dimension)
+        elif det.dtype.kind == "u":
+            det = det.astype(np.uint64) % np.uint64(self.dimension)
         return _classify(det, self._order, self._order_stage)
 
     def report(self) -> dict:
@@ -293,6 +303,9 @@ def _stage_array(stage_of_detector, n_det: int, num_stages) -> tuple:
         raise AttemptRefusal("ATTEMPT_STAGE_MAP", f"stage_of_detector must be one-dimensional, got shape {a.shape}")
     if a.size and (a.dtype == np.bool_ or not np.issubdtype(a.dtype, np.integer)):
         raise AttemptRefusal("ATTEMPT_STAGE_MAP", f"stage_of_detector must hold integers, got dtype {a.dtype}")
+    # An unsigned stage above 2**63 - 1 would wrap to a negative int64: check the range before the cast.
+    if a.size and a.dtype.kind == "u" and int(a.max()) >= ACCEPT:
+        raise AttemptRefusal("ATTEMPT_STAGE_MAP", f"at most 255 stages (stage <= 254), got {int(a.max())}")
     stage = a.astype(np.int64)
     if stage.size != n_det:
         raise AttemptRefusal("ATTEMPT_STAGE_MAP", f"stage_of_detector has {stage.size} entries, the circuit has "
@@ -350,11 +363,14 @@ def _harmless(p: float, rows: list, table, d: int) -> Fraction:
     if table is None:
         k = _rank(rows, d)
         return 1 - p + p / Fraction(d) ** k
-    total = Fraction(float(table.probability))
+    # The exact sum of the rows, not the float total: the float total can round below the sum, and
+    # the ratio good / total would then exceed 1.
+    total = Fraction(0)
     good = Fraction(0)
     for coefs, pk in zip(table.coefficients.tolist(), table.probabilities.tolist()):
         if pk <= 0:
             continue
+        total += Fraction(float(pk))
         acc = {}
         for c, row in zip(coefs, rows):
             if c % d:
@@ -363,7 +379,7 @@ def _harmless(p: float, rows: list, table, d: int) -> Fraction:
         if not any(acc.values()):
             good += Fraction(float(pk))
     # The sampler fires the mechanism with probability p and then draws row k with probability p_k / total.
-    return 1 - p + (p * good / total if total else 0)
+    return min(Fraction(1), 1 - p + (p * good / total if total else 0))
 
 
 def _source(model, m: int) -> str:
@@ -415,6 +431,12 @@ def _refuse_mechanism(model, m: int, source: str):
                          "harmless faults; give its detectors stage -1 or lower its probability", mechanism=m)
 
 
+def _float_down(x: Fraction) -> float:
+    """The largest float that is at most x, so that a rounded lower bound stays a lower bound."""
+    f = float(x)
+    return math.nextafter(f, -math.inf) if Fraction(f) > x else f
+
+
 def _log10(x: Fraction) -> float:
     """log10 of a positive fraction whose numerator and denominator may be far beyond the float range."""
     return math.log10(x.numerator) - math.log10(x.denominator)
@@ -432,7 +454,7 @@ def _model_of(source, merge: bool):
                              "sampled; compile the attempts from the circuit or from the exact model")
         return source, "dem"
     if isinstance(source, Circuit):
-        if any(op.name in NON_CLIFFORD_GATES for op in source.operations):
+        if any(op.name in _MAGIC_GATES for op in source.operations):
             return model(source, merge=merge), "magic"
         return DetectorErrorModel.from_circuit(source, merge=merge), "dem"
     raise TypeError(f"compile_attempts takes a Circuit, a MagicModel, a MagicDetectorErrorModel or a "
@@ -446,7 +468,8 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
 
     Args:
         source (Circuit, MagicModel, MagicDetectorErrorModel or DetectorErrorModel): The attempt
-            circuit, or its exact model. A circuit with a non-Clifford gate is read by
+            circuit, or its exact model. A circuit with a gate that only `sdim.magic` runs (a
+            non-Clifford gate, `SPP`, `SPP_INV` or a Pauli controlled by a record) is read by
             `sdim.magic.model`, any other by `DetectorErrorModel.from_circuit`.
         stage_of_detector: One integer per detector, its stage in [0, num_stages), or -1 for a
             detector that is not checked and never rejects.
@@ -490,7 +513,7 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
     from .dem import _sample_dtype
     for name, value in (("model", mdl), ("backend", backend), ("dimension", d), ("num_detectors", n_det),
                         ("stage_of_detector", stage), ("num_stages", n_st), ("harmless", hs),
-                        ("accept_lower_bound", float(bound)), ("log10_accept_lower_bound", _log10(bound)),
+                        ("accept_lower_bound", _float_down(bound)), ("log10_accept_lower_bound", _log10(bound)),
                         ("_order", order), ("_order_stage", stage[order].astype(np.uint8)),
                         ("_dtype", _sample_dtype("auto", d))):
         object.__setattr__(prog, name, value)
