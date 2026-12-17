@@ -86,7 +86,7 @@ def test_plain_dem_reads_as_lines():
     # As in Stim: the shift of the repeat block stays, so the declared detector is D5.
     assert (model.num_detectors, model.num_observables, model.num_lines) == (6, 2, 3)
     assert model.detector_coords == {5: "1, 2"}
-    assert [sorted(line.targets) for line in model.lines] == [[0, 1, 4], [0], [1]]
+    assert [sorted(line.targets) for line in model.lines] == [[0, 1, 6], [0], [1]]   # L0 is target 6
     law = model.law([1, 2])
     assert canonical(law.offset, law.coins) == (0b11, [])
 
