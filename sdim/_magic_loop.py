@@ -54,6 +54,28 @@ def _rows_of(hyp, shot: int) -> dict:
     return out
 
 
+# The per-shot results of the Python code are kept in a dict keyed by the shot's inputs, as xtim keeps
+# its laws. Many shots of a run share their faults, hypothesis and syndrome, and such a shot reads its
+# result back at the cost of the key. The dict is emptied when it holds this many entries.
+_CACHE_CAP = 65536
+
+
+def _key_of(hyp, shot: int) -> bytes:
+    """The rows and coefficients of one shot of a `Hypothesis` as bytes, a key for the caches."""
+    a, b = int(hyp.shot_ptr[shot]), int(hyp.shot_ptr[shot + 1])
+    return hyp.row[a:b].tobytes() + b"|" + hyp.coefficient[a:b].tobytes()
+
+
+def _cached(cache: dict, key, compute):
+    """cache[key], computed by compute() and stored when it is missing."""
+    found = cache.get(key)
+    if found is None:
+        if len(cache) >= _CACHE_CAP:
+            cache.clear()
+        found = cache[key] = compute()
+    return found
+
+
 class CliffordCorrection(NamedTuple):
     """
     The corrections of a batch of shots under one rule, for a physical implementation.
@@ -314,6 +336,8 @@ class MagicLoop:
         self._correctors: dict = {}
         self._counters = _zero_counters()
         self._lock = threading.Lock()
+        self._score_cache: dict = {}
+        self._open_cache: dict = {}
 
     # ------------------------------------------------------------------ properties
     @property
@@ -419,10 +443,13 @@ class MagicLoop:
         if base.outside.any():
             raise AssertionError("a sampled shot is outside the law of its own faults")
         open_ = [None] * len(det)
+        cache = self._open_cache
+        det_i = np.asarray(det, dtype=np.int64)
         for shot in np.flatnonzero(base.rank > 0).tolist():
             data = self.data()
-            g = given(data, law(data, composite(data, _rows_of(faults, shot))), [int(v) for v in det[shot]])
-            open_[shot] = g.basis
+            s = [int(v) for v in det_i[shot]]
+            open_[shot] = _cached(cache, (_key_of(faults, shot), det_i[shot].tobytes()), lambda: given(
+                data, law(data, composite(data, _rows_of(faults, shot))), s).basis)
         return MagicStatus(det, obs, fired, faults, base.rank.copy(), open_, rotating, coins)
 
     # ------------------------------------------------------------------ scores
@@ -496,26 +523,34 @@ class MagicLoop:
         if slow:
             data = self.data()
             late = set(self.late_axes)
-            for shot in slow:
-                s = [int(v) % d for v in det[shot]]
+            cache = self._score_cache
+            det_i = np.asarray(det, dtype=np.int64) % d
+
+            def one(shot):
+                """(pass, applied, withheld, lossy, coin after) of one shot."""
+                s = [int(v) for v in det_i[shot]]
                 hyp = composite(data, _rows_of(hypothesis, shot))
                 true = composite(data, _rows_of(status.faults, shot))
                 if rule == "r2b":
                     corr = r2b(data, hyp, s, late)
-                    if corr.applied or corr.withheld:
-                        counts["lines_applied" if corr.applied else "lines_withheld"] += 1
                     T = dict(true.T)
                     if corr.applied:
                         for g_, t in corr.late.items():
                             _add(T, {g_: t}, 1, d)
                     g = given(data, law(data, Composite(true.F, T, true.chi)), s)
-                    out[shot] = passes(data, g, corr.prediction)
-                else:
-                    corr = optimal(data, hyp, s)
-                    counts["lines_lossy"] += any(corr.lossy)
-                    g = given(data, law(data, true, corr.K), s)
-                    out[shot] = passes(data, g, [0] * no)
-                coin_after[shot] = g.rank > 0
+                    return passes(data, g, corr.prediction), corr.applied, corr.withheld, False, g.rank > 0
+                corr = optimal(data, hyp, s)
+                g = given(data, law(data, true, corr.K), s)
+                return passes(data, g, [0] * no), False, False, any(corr.lossy), g.rank > 0
+
+            for shot in slow:
+                key = (rule, _key_of(hypothesis, shot), _key_of(status.faults, shot), det_i[shot].tobytes())
+                value, applied, withheld, lossy, open_after = _cached(cache, key, lambda: one(shot))
+                out[shot] = value
+                counts["lines_applied"] += applied
+                counts["lines_withheld"] += withheld
+                counts["lines_lossy"] += lossy
+                coin_after[shot] = open_after
         counts["lines_coin_after"] = int(coin_after.sum())
         self._add_counts(counts)
         return out
