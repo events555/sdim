@@ -311,6 +311,33 @@ def test_fit_exponent():
     assert fit_exponent([2, 4, 8], [3 * 2 ** 2.5, 3 * 4 ** 2.5, 3 * 8 ** 2.5]) == pytest.approx(2.5)
 
 
+def test_missing_windows_metrics_do_not_stop_a_run(monkeypatch, tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    import run
+
+    monkeypatch.delattr(os, "getloadavg", raising=False)
+    monkeypatch.setattr(harness, "resource", None)
+    suite = SimpleNamespace(__name__="suite_probe", jobs=lambda quick: [])
+    monkeypatch.setattr(run, "load_suites", lambda names: [suite])
+    assert run.main(["--quick", "--out", str(tmp_path)]) == 0
+    raw = json.loads((tmp_path / "raw" / "probe.json").read_text())
+    assert raw["machine"]["load"] is None
+    assert raw["load"] == {"start": None, "end": None}
+    assert harness.peak_rss_mb() is None
+
+
+@pytest.mark.parametrize("platform,peak", [("darwin", 128 * 1024**2), ("linux", 128 * 1024)])
+def test_peak_rss_units(monkeypatch, platform, peak):
+    from types import SimpleNamespace
+
+    usage = SimpleNamespace(ru_maxrss=peak)
+    monkeypatch.setattr(harness, "resource", SimpleNamespace(RUSAGE_SELF=0, getrusage=lambda who: usage))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert harness.peak_rss_mb() == 128
+
+
 def test_report_sections_and_links():
     from pathlib import Path
 
