@@ -1496,20 +1496,36 @@ _MAX_TABLE_SAMPLERS = 1024
 
 def _sampler_content(table, num_qudits: int):
     """
-    The content key of a table for _TABLE_SAMPLERS: (num_qudits, its items) for a dict of tuple keys
-    and float values, the stored form (see sdim.pauli_channel), else _table_content's key.  Two
-    such dicts with equal items have the same sampling form: equal tuples, and floats equal but for
-    0.0 and -0.0, which a table never applies (pauli_table_sampler leaves out zero entries).  Keys
-    of the two kinds never compare equal (their items are pairs and quadruples).
+    The content key of a table for _TABLE_SAMPLERS, which spans builds: (num_qudits, its items) for
+    a dict of tuple keys whose entries are exact ints or strs and float values, the stored form (see
+    sdim.pauli_channel), else (num_qudits, each item as its key's type and value, the types of a
+    tuple key's entries, its value's type and repr), or None.  Two dicts with equal keys of either
+    kind have the same sampling form, or are both refused: the entry types tell (True, 0), which
+    pauli_table_sampler refuses, from (1, 0).  In the stored form floats are equal but for 0.0 and
+    -0.0, which a table never applies (pauli_table_sampler leaves out zero entries).  Keys of the
+    two kinds never compare equal (their items are pairs and quintuples).
     """
-    if type(table) is dict:
-        items = tuple(table.items())
-        for key, value in items:
-            if type(value) is not float or type(key) is not tuple:
+    if type(table) is not dict:
+        return None
+    items = tuple(table.items())
+    for key, value in items:
+        if type(value) is not float or type(key) is not tuple:
+            break
+        for entry in key:
+            if type(entry) is not int and type(entry) is not str:
                 break
         else:
-            return num_qudits, items
-    return _table_content(table, num_qudits)
+            continue
+        break
+    else:
+        return num_qudits, items
+    try:
+        content = (num_qudits, tuple((type(k), k, tuple(map(type, k)) if type(k) is tuple else None, type(v), repr(v))
+                                     for k, v in items))
+        hash(content)
+    except Exception:
+        return None
+    return content
 
 
 def _cached_table_sampler(table, dimension: int, num_qudits: int, name: str):
