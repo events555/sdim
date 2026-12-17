@@ -9,6 +9,7 @@ sdim samples noisy qudit Clifford+T circuits exactly at every prime q below 2**3
 3. `compile_sampler(circuit)` samples detectors and observables exactly.
 4. `to_dem(circuit)` exports the model, and its `to_generator_lines(approximate=True)` is the first-order model that decoders read.
 5. `compile_corrector(dem)` corrects a decoder's prediction with the exact law after decoding.
+6. `compile_fidelity(circuit)` gives the exact fidelity of the state that the circuit leaves on its output qudits, shot by shot.
 
 shepherd runs such circuits as tasks (see [Circuits with T gates](shepherd.md#circuits-with-t-gates)).
 
@@ -65,6 +66,47 @@ analysis = analyze(circuit)
 print(analysis.axis_sign.tolist())               # [-2, -2, -1, 1, 2, 2]: 1/2 = 3 = -2 mod 5
 ```
 
+### CH, TPP and SPP in sdim.magic
+
+Sections 16.4 to 16.6 of `MAGIC.md` give the decompositions of these gates, their proofs at q = 2, q = 3 and q >= 5, the axes each gate adds, and the error a fault leaves when it crosses a `CH`.
+
+- `CH c t` is two rotations on its target: a `T_INV` (rotation 1) and a `T` (rotation 2) around the `CZ`, in the list `S_Z(1)^dag, H, T_INV, H_INV, CZ, H, T, H_INV, S_Z(1)` with `S_Z(1) = diag(w^(k^2 / 2))`. That is 9 gates at q = 2, where the list is xtim's, 11 at q = 3 and 15 at q >= 5, exact with no global phase. Right after the `CH` the axes of the two rotations are `Z_c Y_t` and `Y_t`. So a magic state fed into a `CH` must have an axis that commutes with `Y` on the target, as xtim requires: prepare it with `TPP Y0` (or `H`, `T`, `H_INV`, `S_Z(1)`), not with a bare `T`.
+- `TPP P` is one rotation, whose axis at the gate is the product `P` itself: a basis change onto the qudit of the first factor, a `CNOT` ladder, `T` there, and the ladder undone. At q = 2 this is xtim's ladder gate for gate, and a negated product (`TPP !X0*Y1`) is `TPP_INV` of the product up to a global phase, as xtim parses it. The list is linear in the number of factors and does not grow with q. The product is the Weyl operator of the summed label, not the operator product of its factors: `X0*Z0` and `Z0*X0` both read as `W(1, 1) = w^(1/2) X Z`. The gate depends on the scalar of the product, since the scalar relabels its eigenspaces, so `TPP X0*Z0` is the T gate about `w^(1/2) X Z` and not about `X Z`.
+- `SPP P` is the same list with `P` in place of `T`. It is Clifford and adds no axis.
+
+No noise gate sits inside these lists, so a fault acts before or after the whole gate. A fault that crosses a `CH` leaves a Clifford error on the control and the target (rotations about its two axes), not a Pauli. `sdim.magic` treats it like any fault that rotates an axis: the law is exact, the sampler draws it, and `to_dem` exports it with its first-order lines. The commutation test refuses a `CH` or `TPP` whose axis does not commute with another rotation and names the gate.
+
+```python
+from sdim import Circuit
+from sdim.magic import MagicCircuitError, analyze, compile_sampler
+
+# Three CH checks of a qudit prepared in T_Y |0> = TPP Y0 |0>: the qudit form of xtim's ch_cultivation.
+circuit = Circuit(4, 5)
+circuit.add_gate("TPP", "Y0")
+for check in (1, 2, 3):
+    circuit.add_gate("H", check)
+    circuit.add_gate("N1", [0, check], prob=0.001)
+    circuit.add_gate("CH", check, 0)
+    circuit.add_gate("M_X", check)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+print(analyze(circuit).axis_sign.tolist())       # [1, -1, 1, -1, 1, -1, 1]: TPP, then 2 rotations per CH
+detectors, observables = compile_sampler(circuit, seed=7).sample(100_000)
+
+refused = Circuit(2, 5)
+refused.add_gate("H", 0)
+refused.add_gate("T", 0)                         # axis Z on the target, which does not commute with Y
+refused.add_gate("H", 1)
+refused.add_gate("CH", 1, 0)
+refused.add_gate("M_X", 1)
+refused.add_gate("DETECTOR", expr="rec[0]")
+try:
+    analyze(refused)
+except MagicCircuitError as err:
+    print(err.code, err.gates)                   # NONCOMMUTING_T_GATES (1, 3): the T and the CH
+```
+
+The prep `T` and rotation 1 of the first `CH` have the same axis and opposite signs, and so do rotation 2 of each `CH` and rotation 1 of the next. So the chain form of section 15 of `MAGIC.md` keeps the model linear in the number of checks, and noise on the target between two checks is exact without merging any gates. Two `CH` gates on one target with noise between them are accepted in the same way. xtim's documentation lists that case under `NONCOMMUTING_MAGIC`, a limit of its merging of same-axis gates, but xtim 4.4.0 accepted every such circuit tested, and its law of one of them agrees with sdim's. xtim's laws of such circuits at q = 2, and of circuits with `TPP` and `SPP`, are stored in `tests/testdata/xtim/ch_tpp.json` and checked against the statevector and against `sdim.magic` in `tests/test_magic_ch_tpp.py`.
+
 `OUTPUT_QUBITS` (`add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 1])`) and `DECISION` (`add_gate("DECISION", index=0, rec=-1)`) are annotations that every simulator skips, like `TICK`.
 
 ## Which circuits are accepted
@@ -87,7 +129,7 @@ Every refusal is a `ValueError` (`MagicCircuitError` is a subclass whose message
 |---|---|---|
 | `Circuit.add_gate`, circuit files | `T`, `T_INV` or any gate of [Gates beyond T](#gates-beyond-t) at composite q: sdim has no T gate there | `ValueError` |
 | `Program` (tableau and Pauli frame simulators), `sdim.dem`, `sdim.dem_legacy` | any circuit with `T`, `T_INV` or a gate of [Gates beyond T](#gates-beyond-t), `SPP` and the Paulis controlled by records included, before any other work. The message names the gate and its instruction and points to `sdim.magic` | `ValueError` |
-| `sdim.magic` | q = 2 (the qubit law is not in `sdim.magic` yet) or composite q (only a circuit without T gates gets this far, since `add_gate` refuses T there), or q >= 2**31 (not reachable through `Circuit`, which refuses that dimension first) | `MagicCircuitError` `UNSUPPORTED_DIMENSION` |
+| `sdim.magic` | composite q (only a circuit without T gates gets this far, since `add_gate` refuses T there), or q >= 2**31 (not reachable through `Circuit`, which refuses that dimension first) | `MagicCircuitError` `UNSUPPORTED_DIMENSION` |
 | `sdim.magic` | a gate of [Gates beyond T](#gates-beyond-t) that `sdim.magic` has no decomposition for yet. `err.gates` holds its instruction index | `MagicCircuitError` `UNSUPPORTED_GATE` |
 | `sdim.magic` | two T gates whose axes do not commute after merging. The message names both gates, and `err.gates` holds their instruction indices. `T; H; T` on one qudit is refused, and so is `T; H; T; T` at q >= 5, where `T T` is not a Clifford gate | `MagicCircuitError` `NONCOMMUTING_T_GATES` |
 | `sdim.magic` | two gates about one axis that would merge, and make the axes commute, but a noise gate between them can fire a fault that does not commute with their axis. `err.gates` holds the two gates and `err.noise_gates` the noise gate | `MagicCircuitError` `FAULT_BETWEEN_MERGED_GATES` |
@@ -116,6 +158,8 @@ try:
 except MagicCircuitError as err:
     print(err.code, err.gates, err.twirl_class)   # NONCOMMUTING_T_GATES (0, 2) OUTSIDE_T_DEPTH_1
 ```
+
+Not covered, so not offered: corrections that apply a Clifford gate before the readout (xtim's `"optimal"` and `"r2b"` rules, section 14.6 of `MAGIC.md`). shepherd samples tasks with T gates in dense batches, since the exact sampler has no sparse output.
 
 `err.twirl_class` is the class under which xtim refuses the same circuit at q = 2. The classes of xtim's `XtimTwirlRefusal` map to sdim as follows:
 
@@ -337,3 +381,170 @@ What it measured: the exact correction has not beaten first-order decoding on an
 - On one copy of the magic state verification protocol at p = 0.01 (50,000 shots at q = 3, 5 and 7), the hypothesis holds one rotating fault on 7.4% to 9.1% of the shots, and never two, and both decoders still predict exactly as first order. A single rotating fault has, on the circuits measured here, an offset equal to its first-order shift, so there a change needs two read faults on a common axis. Other circuits differ: on some random circuits of the tests one read fault already has a determined law whose observable part is not its first-order shift (section 14.4 of `MAGIC.md`). Union-find and matching explain a syndrome with as few lines as they can and do not name such pairs: on the 458 syndromes of pairs at q = 3 whose exact prediction differs from first order, neither named a rotating fault, while the exact correction of the true pair would have changed the prediction on about half of them.
 
 So exact correction is only as good as the decoder's hypothesis. It is exact and cheap. On the d = 7 surface memory it costs about 0.4 us plus 0.09 us per fired row per shot at both q = 3 and q = 2147483629, 1.3% to 31% on top of union-find decoding, the larger figure at the lowest noise. Where coins survive and the elimination runs (64 copies of the magic state protocol) it costs about 0.8 us plus 0.3 us per row. No search over hypotheses and no Clifford correction is made (section 14.6 of `MAGIC.md`).
+
+## Sampling until accept
+
+A protocol that prepares a magic state runs until one run passes all its checks. `sdim.attempts` samples this at every prime q, q = 2 included, as xtim's `xtim.attempts` does. Each detector gets a stage, or -1 when it is not checked. A stage rejects an attempt when one of its detectors is non-zero, that is when the detector differs from its noiseless value mod q. At q = 2 this is a fired detector. An attempt aborts at the smallest stage that rejects it, and it is accepted when no stage does.
+
+```python
+from sdim.attempts import compile_attempts, sample_until_accept
+from sdim.examples import example_stages, load_example
+
+circuit = load_example("magic_state_verification", dimension=5)
+program = compile_attempts(circuit, example_stages(circuit))     # [0, 1, 2]: one stage per check
+until = sample_until_accept(program, rows=4096, seed=7, min_round="auto")
+until.attempts      # int64[4096]: the attempts of each row, up to its first accept
+until.aborts        # int64[4096, 3]: the aborts of each row by stage
+```
+
+- `compile_attempts` reads a circuit with T gates through `sdim.magic` and any other circuit through `sdim.dem`, so a Clifford circuit runs at q = 2 too. Both are exact samplers. Both refuse a circuit with a detector that is random without noise, where xtim accepts it when the detector is not checked.
+- It proves that an attempt is accepted with positive probability, or refuses with `AttemptRefusal` `ATTEMPT_ACCEPT_NOT_PROVABLE` and names the mechanism. The proof counts, for each mechanism, the probability `h` of a harmless fault: one that changes no checked detector and rotates no T gate axis that a checked detector sees. Then `P(accept) >= prod h` (section 25 of `MAGIC.md`). A subgroup mechanism always has `h > 0`, since it adds zero with probability at least `q**-rank`. So only a table that fires with probability 1 and whose every row is harmful is refused. xtim's proof uses the probability that a mechanism does not fire, which is never larger, so every circuit that xtim accepts is accepted here. `program.accept_lower_bound` and `log10_accept_lower_bound` keep the bound.
+- The round rule is xtim's, with its constants (`min_round="auto"`: 24 and 4096). Each row reads its own shots of one stream up to its first accept, so the attempts of a row are geometric with parameter P(accept), the stages of its aborts follow the law of an abort, and rows are independent. The stream is that of `program.compile_sampler(seed)`, whose values do not depend on how its shots are split or on the number of threads. The result is a function of (program, seed, rows, `min_round`), and these rules are frozen: a different rule gets a new value of `min_round`.
+- `p_factor=` scales the noise of a circuit first, as xtim's does.
+
+The statistics agree with xtim's at q = 2 on the examples below, the magic forms and their Clifford twins (`tests/test_attempts.py`, with stored xtim data and a live comparison when `SDIM_XTIM_PYTHON` is set).
+
+## The segment port
+
+`sdim.port` is xtim's `xtim.port`: a consumer declares what it reads, and gets that and nothing else.
+
+```python
+from sdim.port import Consume, compile_segment
+
+segment = compile_segment(circuit, Consume(detectors=True, groups=True))
+run = segment.run(shots=10_000, seed=42)
+run.detectors, run.group_id, run.num_groups, run.group_keys
+run.group_law(0)          # the exact law of the shots of group 0 (a CosetLaw)
+run.group_totals(0)       # their totals (F, T)
+```
+
+`detectors` and `observables` come from the exact sampler. `groups` runs the record route: it draws the faults of each shot, adds their rows into the totals (F, T) of section 4 of `MAGIC.md`, and groups the shots by their totals. Shots with equal totals have one law, so the group key, the canonical bytes of the totals, is the sdim counterpart of xtim's record keys. The route draws each shot exactly from its group's law, a second exact stream of the same law, as xtim's record surface is. `model` puts the model on the segment. xtim's plan contents, layout-3 keys, `group_prefix`, `group_outcomes`, `signs` and plan read model describe its engine's stored output state, which sdim does not keep. Section 25.5 of `MAGIC.md` gives the sdim meaning of each.
+
+## Reports
+
+`sdim.reports.report(obj)` gives the sizes of a model, sampler, attempt program or port segment, and the counters of a port result: the axes, chains, runs and runs with a net sign of section 15, the gauge columns, the rows and entries of the fault table, the bytes the arrays hold, and for the record route the fired faults, the shots that rotate an axis, the terms of section 15.3 and the coins drawn. `engine_report(obj)` names the code that serves the object (`sdim.magic` or `sdim.dem`, native or numba). These are sdim's counterparts of xtim's `record_report()`, `engine_report()`, `live_state_bytes` and `state_budget_bytes`. sdim keeps no state vector, so its memory is the model's arrays and, per call, the output.
+
+## Examples
+
+`sdim.examples` bundles circuits with the package:
+
+```python
+from sdim.examples import example_path, example_stages, list_examples, load_example
+
+list_examples()
+circuit = load_example("surface_memory_t_layer", dimension=7)
+```
+
+| Example | What it is | Stages |
+|---|---|---|
+| `magic_state_verification` | T\|+> on one qudit, checked 3 times with an ancilla that controls T X T^-1, then rotated back and read in X | one per check |
+| `encoded_magic_state` | a distillation-like protocol: a magic state in a repetition code of 3 qudits, with 2 rounds of its logical X check (stage 0) and its Z checks (stage 1) | 0 and 1 |
+| `surface_memory_t_layer` | a distance-3 rotated surface code memory in the Z basis, 3 rounds, with `T` then `T_INV` on every data qudit after round 0 | one per round, and the final checks |
+
+Each has a Clifford twin with the suffix `_clifford`, with `P` for `T` and `P_INV` for `T_INV`, sampled by `sdim.dem`. Both forms run at every prime q, q = 2 included. Every gate has depolarizing noise of 1e-3, and every detector is labelled with its stage, which `example_stages` reads. The files are written at q = 3 and load at any prime q. The builders (`sdim.examples.magic_state_verification` and the others) take the size, the rounds and the noise as arguments.
+
+Speed against xtim at q = 2, on one core, for 200,000 rows or shots of the Clifford twins (`benchmarks/bench_attempts.py`, best of 5 alternating runs, noise 0.02, 0.01 and 0.002):
+
+| Example | `sample_until_accept` | port, detectors | port, groups |
+|---|---|---|---|
+| `magic_state_verification_clifford` | 0.76 | 0.52 | 2.18 |
+| `encoded_magic_state_clifford` | 0.90 | 0.74 | 2.33 |
+| `surface_memory_t_layer_clifford` | 0.90 | 1.19 | 1.58 |
+
+The numbers are sdim's time over xtim's, so below 1 means sdim is faster. The record route of the port is slower: most of its time is the list of fired mechanisms that the walk of `sdim.dem` returns, which costs about ten times the walk itself.
+
+## T gates at q = 2
+
+At q = 2 the T gate is xtim's gate, `diag(1, exp(i pi / 4))`, and all of `sdim.magic` works as at odd q: `analyze`, `model`, `compile_sampler`, `to_dem` and the `.qxdem` text, `to_generator_lines`, `compile_corrector` and `exact_correction`, and shepherd tasks with T gates. A circuit is accepted under the same two conditions. Section 19 of `sdim/tableau/MAGIC.md` gives the qubit theory with its proofs.
+
+```python
+from sdim import Circuit
+from sdim.magic import analyze, compile_sampler
+
+check = Circuit(2, 2)                      # two qubits
+check.add_gate("H", 0)
+check.add_gate("T", 0)
+check.add_gate("CNOT", 0, 1)
+check.add_gate("N1", 0, prob=0.01)
+check.add_gate("CNOT", 0, 1)
+check.add_gate("T_INV", 0)
+check.add_gate("H", 0)
+check.add_gate("M", 0)
+check.add_gate("M", 1)
+check.add_gate("DETECTOR", expr="rec[0]")
+check.add_gate("DETECTOR", expr="rec[1]")
+print(analyze(check).reference)            # [0 0]
+detectors, observables = compile_sampler(check, seed=1).sample(10_000)
+```
+
+Three steps work differently at q = 2, and each costs a little more than at odd q.
+
+- Labels and phases. sdim lifts Pauli labels to Z_4 and counts phases in units of i, so the noiseless values need the weights mod 8.
+- Signs of the axes. At odd q each axis carries its own sign. At q = 2 the signs are one choice for all axes together. sdim takes the pivots of the gauge rows and reads the sign of each product of an axis with its pivots in a second backward sweep, so `analyze` sweeps twice.
+- Offsets. A shot whose faults rotate two or more axes by an odd exponent may need a small elimination over those axes. The sampler skips it when each of them has a gauge column of its own, which holds for most shots.
+
+The first-order lines of a mechanism with r rows come from the laws of its faults with one or two rows, r + r (r - 1) / 2 laws (Proposition 19.3 of `MAGIC.md`).
+
+The laws of sdim equal xtim's `XdemSampler.law` on every line set of ten stored circuits, 6330 sets in all, with `cultivation_d3_faithful` and `ch_cultivation` among them. Samples of `compile_sampler` pass statistical tests against xtim's `compile_twirl_sampler` and `XdemSampler.sample`. xtim's results are stored under `tests/testdata/xtim/` with the scripts that made them, and with `SDIM_XTIM_PYTHON` set to the Python of an xtim install the tests also run xtim on new random circuits (`tests/test_magic_qubit_xtim.py`).
+
+Sampling time per shot, the median of three interleaved runs of 100,000 shots, each the best of three calls, on one pinned core. The surface memories have d rounds at p = 0.001 with a layer of `T`, a depolarizing gate and `T_DAG` on the data qubits halfway.
+
+| Circuit | sdim `compile_sampler` | xtim `compile_twirl_sampler` | xtim `XdemSampler` |
+|---|---|---|---|
+| `cultivation_d3_faithful` | 0.139 us | 0.032 us | 0.023 us |
+| surface memory, d = 3 | 0.023 us | 0.017 us | 0.008 us |
+| surface memory, d = 5 | 0.092 us | 0.043 us | 0.022 us |
+| surface memory, d = 7 | 0.255 us | 0.110 us | 0.050 us |
+| surface memory, d = 11 | 0.926 us | 1.624 us | 0.183 us |
+
+sdim is 2.7 to 6 times slower than `XdemSampler` here. Part of the gap is the output. xtim returns bit-packed rows, and `MagicSampler` writes one byte per detector, which takes most of a shot of the d = 11 memory. On the cultivation circuit about 8% of the shots need the elimination of the offsets.
+
+## Exact output fidelity
+
+A circuit that prepares a state for later use, such as a magic state, leaves some qudits unmeasured. `OUTPUT_QUBITS` names them, with `circuit.add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 1])` or the line `OUTPUT_QUBITS out 0 1` in a circuit file, and every simulator reads it as a `TICK`. `sdim.magic.compile_fidelity(noisy)` takes the register that the circuit declares (`name=` picks one of several, and `output=[...]` lists the qudits instead) and returns an `OutputFidelity`. Its `sample` draws shots with their faults, and its `evaluate` gives the fidelity of each shot,
+
+    F = <phi| P rho P^dag |phi>,
+
+with `|phi>` the output of the noiseless circuit, `rho` the state of the output given the faults of the shot and its detector and observable values, and `P` an optional Pauli correction. The theory is section 22 of [`sdim/tableau/MAGIC.md`](https://github.com/events555/sdim/blob/main/sdim/tableau/MAGIC.md). Rotations about output Paulis that commute with every T gate's axis undo the T gates that act on the output. After them a noisy shot is a Clifford error on a stabilizer state, so F is `q**-rho` or 0 for an integer rho (Theorem 22.3), and `evaluate` computes it exactly with the elimination of `ExactCorrector`. The F of each shot is exact, so the only noise in a mean 1 - F comes from sampling the faults:
+
+```python
+from sdim import Circuit
+from sdim.magic import compile_fidelity, output_state
+
+noisy = Circuit(2, 5)
+noisy.add_gate("H", 0)
+noisy.add_gate("T", 0)
+noisy.add_gate("N1", 0, prob=0.01)
+noisy.add_gate("T_INV", 0)
+noisy.add_gate("H", 1)
+noisy.add_gate("CNOT", 1, 0)
+noisy.add_gate("M_X", 1)                         # checks X on qudit 0
+noisy.add_gate("DETECTOR", expr="rec[0]")
+noisy.add_gate("N1", 0, prob=0.01)
+noisy.add_gate("T", 0)
+noisy.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+fidelity = compile_fidelity(noisy)               # the register of OUTPUT_QUBITS
+shots = fidelity.sample(20_000, seed=1)
+F = fidelity.evaluate(shots)                     # one exact value per shot, 5**-rho or 0
+kept = ~shots.detectors.any(axis=1)
+infidelity = 1 - F[kept].mean()                  # about 0.008
+state = output_state(noisy, [0])
+print(state.rotations, state.clifford_paulis)    # (('Z0', 1),) (('X0', 0),)
+```
+
+`evaluate(shots, correction=c)` applies the Pauli `X**x Z**z` to the output first, with `c[shot, 0]` the powers of X and `c[shot, 1]` the powers of Z of the output qudits in register order. `correction_from_observables(fidelity, predictions, duals)` builds `c` from a decoder's predicted observable shifts, with `duals[j]` the output Pauli that undoes a shift 1 of observable j. `evaluate` takes any detectors, observables and faults that belong together, with the faults as a `Hypothesis` on the rows of `fidelity.model`. It costs what `ExactCorrector.correct` costs for the faults of a shot, about 1 us per shot on the example above at q = 5 and at q = 2147483629, and a shot without faults costs nothing.
+
+`compile_fidelity` accepts a circuit in which the noiseless output is one pure state given the detectors and observables (section 22.4 of `MAGIC.md`). T gates on other qudits are allowed. The refusals are `MagicCircuitError`s with xtim's codes:
+
+| Code | When |
+|---|---|
+| `RF_NO_OUTPUT` | the circuit declares no register, several without `name=`, or an empty one |
+| `RF_RECORD_ON_OUTPUT` | an output qudit is measured |
+| `RF_OUTPUT_NOT_STRICT` | the construction of section 22.3 does not show the noiseless output to be one pure state, for example when it depends on a measurement outcome. The message lists the output Paulis that are fixed. A Pauli controlled by the outcomes (`CNOT rec[-1] q`) closes such a frame, and `extract_frame` names the records it must read |
+| `RF_CORRECTION_OFF_OUTPUT` | a correction is not of the shape (shots, 2, n_O) |
+
+Four helpers describe the noiseless output of a circuit on any list of qudits, with xtim's names. `output_candidates(circuit)` lists the qudits whose last event is a gate, not a measurement or a reset. `output_is_deterministic(circuit, qudits)` decides whether their state is pure and the same for every outcome, and raises `RF_OUTPUT_UNDECIDED` when it can prove neither answer, as when a rotation acts on the qudits and on the rest of the circuit together. `output_state(circuit, qudits)` returns the state as `R |S>`: the rotations R about output Paulis, the Pauli stabilizers of the state in reduced row echelon form, and the Paulis that complete them to the stabilizers of `|S>`. `extract_frame(circuit, pauli)` returns the records whose combination fixes the value of a Pauli at the end of the circuit, as pairs `(k, alpha)` for `rec[-k]`, preferring the earliest records. A qudit measured after its last gate raises `RF_OUTPUT_MEASURED`, and a Pauli that no records fix raises `RF_NO_FRAME`.
+
+xtim's `RecordFidelity` conditions on every measurement record. sdim conditions on the detectors and the observables, the values a decoder reads. Per shot the two differ, and their means over any post-selection on the detectors and observables are equal (section 22.6 of `MAGIC.md`). `RecordFidelity(fidelity).evaluate(...)` is the sdim form under xtim's name. The tests check `evaluate` against a statevector at q = 2, 3, 5 and 7, for every single fault and for pairs of faults, with and without a correction, and the closed forms of a T state at q = 65537, 1000003 and 2147483629.
+
+At q = 2 everything above runs as at odd q. On xtim's examples that `sdim.magic` accepts (`cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`), `output_state` gives xtim's Pauli stabilizers with xtim's signs and the same state, and on two of them the same rotations and Clifford Paulis. On `cultivation_d3_faithful` sdim writes the rotation as `T**3` about `Z21*Z22*Z24` where xtim writes `T` about `Z21*Z23*Z26`: the two axes agree on the state, and `T**3 = T S` moves a Clifford into `|S>`. With every noise rate raised to 0.01, a million shots of each give the mean 1 - F 0.94578 (sdim) and 0.94590 (xtim), with standard errors of 0.00023, and the same acceptance (0.02501 and 0.02504). The examples with `FEEDBACK` are refused until `sdim.magic` reads Pauli feedback.

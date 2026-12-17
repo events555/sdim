@@ -34,9 +34,9 @@ the same measurement records in the same order:
   controlled Paulis from it, which applies the product exactly when the flip fires. These forms
   compile to subgroup mechanisms. A chain of several alternatives on three or more qubits has no exact
   sdim noise gate and is refused.
-- `TPP P` and `SPP P` (and `_DAG`) are a basis change of each factor to Z, a CNOT ladder onto the
-  first factor's qubit, `T` (or `P`) there, and the ladder undone, as xtim and Stim parse them. A
-  negated factor `!` conjugates the middle gate by `X`.
+- `TPP P` and `SPP P` (and `_DAG`) are sdim's gates `TPP`, `SPP` (and `_INV`) about the same product,
+  `!` included, so `to_stim` writes them back as they were read and `sdim.magic` names them in its
+  refusals.
 - `DETECTOR` and `OBSERVABLE_INCLUDE` read absolute record indices. Each detector is written where it
   stands. The observables are written at the end, observable k as the sum of every record any of its
   `OBSERVABLE_INCLUDE(k)` lines lists (a record listed twice cancels at q = 2), and an observable no
@@ -274,26 +274,12 @@ class _Reader:
             self.emit("H", q)
             self.emit("P", q)
 
-    def rotation(self, factors, middle, line_no):
-        """TPP / SPP: the gate `middle` about the product of factors [(negated, letter, qubit)]."""
+    def rotation(self, name, factors, line_no):
+        """TPP / SPP: sdim's gate of the same name about the product of factors [(negated, letter, qubit)]."""
         qubits = [q for _, _, q in factors]
         if len(set(qubits)) != len(qubits):
             self.fail(line_no, "a Pauli product names one qubit twice")
-        negated = sum(n for n, _, _ in factors) % 2
-        for _, letter, q in factors:
-            self.to_z(letter, q)
-        first = qubits[0]
-        for q in qubits[1:]:
-            self.emit("CNOT", q, first)
-        if negated:
-            self.emit("X", first)
-        self.emit(middle, first)
-        if negated:
-            self.emit("X", first)
-        for q in reversed(qubits[1:]):
-            self.emit("CNOT", q, first)
-        for _, letter, q in reversed(factors):
-            self.from_z(letter, q)
+        self.emit(name, pauli="*".join(f"{'!' if n else ''}{letter}{q}" for n, letter, q in factors))
 
     # -- instructions --------------------------------------------------------------------------
     def products(self, targets, line_no):
@@ -480,9 +466,8 @@ class _Reader:
                 self.emit("CCZ", qs[i], [qs[i + 1], qs[i + 2]])
             return
         if name in ("TPP", "TPP_INV", "SPP", "SPP_INV"):
-            middle = {"TPP": "T", "TPP_INV": "T_INV", "SPP": "P", "SPP_INV": "P_INV"}[name]
             for factors in self.products(targets, line_no):
-                self.rotation(factors, middle, line_no)
+                self.rotation(name, factors, line_no)
             return
         p = args[0] if args else 0.0
         if name in ("M", "MX", "MY", "MR", "MRX", "MRY"):

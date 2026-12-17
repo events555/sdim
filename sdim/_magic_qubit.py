@@ -23,8 +23,8 @@ from .dem import _segments
 
 
 @_kernel(nogil=True)
-def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind, probe_dedupe,
-                  n_qudits, n_targets):
+def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
+                  probe_dedupe, n_qudits, n_targets):
     """
     One backward sweep over a qubit Clifford+T circuit, on labels lifted to Z_4 (section 19.2 of `MAGIC.md`).
 
@@ -39,10 +39,23 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
         M_X            phase <- phase - c X(t), then Z <- Z + R
         RESET          phase <- phase + x z  for every target, then X <- 0, Z <- 0
         MUL            nothing (a = 1 at q = 2)
+        DIAG a b       X <- X + a Z,  phase <- phase + 2 b Z   (P^a Z^b: P = S changes no phase)
+        FEEDBACK_X     S <- S + c X(qa)      FEEDBACK_Z   S <- S + c Z(qa)
+        M, M_X         with qb >= 0, the reads S of slot qb are added as the record's reads R are,
+                       then S <- 0
 
     and the start of every qubit acts as a RESET after the last op. A record (a measurement, or
     the virtual record of a T gate) multiplies its readers on the right by Z (or X) of its qubit,
     with the phase i^(-c x) of the normal form's fresh qubit, so the phases are exact.
+
+    Paulis controlled by a record (`sdim.magic._FEEDBACK_X`, `_FEEDBACK_Z`, with c = mul_a and the
+    record's slot qb) are, in the normal form, a CNOT or a CZ from the record's fresh qubit, whose
+    lifted rules change no phase. Going backward they add c times the qubit's X map (or Z map) to
+    the slot's map, which holds the Z part of every target on that fresh qubit, and the M or M_X
+    op of the record reads the slot as more readers of the record: the phase -c' x for a total read
+    c' is linear in c', so the record's own reads and the slot's add up. The fresh qubit is
+    prepared just before that record, so the op then clears the slot, and a slot can be used
+    again by an earlier record.
 
     A probe reads its map just before the sweep goes back over op probe_op, as in `_magic_kernel`,
     and its response is the set of targets with an odd value (the values mod 2). With
@@ -56,7 +69,12 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
     """
     n_ops = gid.shape[0]
     n_probes = visit.shape[0]
-    n_maps = 2 * n_qudits
+    # The maps of the qubits, then one map per record slot of the feedback ops.
+    n_dyn = 0
+    for op in range(n_ops):
+        if (gid[op] == 1001 or gid[op] == 1002) and qb[op] + 1 > n_dyn:
+            n_dyn = qb[op] + 1
+    n_maps = 2 * n_qudits + n_dyn
     phase = np.zeros(n_targets, dtype=np.int64)
     mstart = np.zeros(n_maps, dtype=np.int64)
     mlen = np.zeros(n_maps, dtype=np.int64)
@@ -156,6 +174,7 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
             break
         g = gid[op]
         n_act = 0
+        clear = -1
         if g >= 9 and g <= 13:
             if qb[op] >= 0:
                 xa = 2 * qa[op]
@@ -189,6 +208,24 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
             for i in range(mstart[m], mstart[m] + mlen[m]):
                 t = pool_t[i]
                 phase[t] = (phase[t] + 2 * pool_v[i]) & 3
+        elif g == 1000:  # DIAG: P^a Z^b with a = mul_a, b = mul_inv
+            x = 2 * qa[op]
+            z = x + 1
+            if mul_inv[op] & 1:
+                for i in range(mstart[z], mstart[z] + mlen[z]):
+                    t = pool_t[i]
+                    phase[t] = (phase[t] + 2 * pool_v[i]) & 3
+            if mul_a[op] & 3:
+                n_act = 1
+                act[0, 0] = x
+                act[0, 1] = z
+                act[0, 2] = mul_a[op] & 3
+        elif g == 1001 or g == 1002:  # FEEDBACK_X, FEEDBACK_Z: the slot qb reads c X or c Z of qubit qa
+            if mul_a[op] & 3:
+                n_act = 1
+                act[0, 0] = 2 * n_qudits + qb[op]
+                act[0, 1] = 2 * qa[op] + (0 if g == 1001 else 1)
+                act[0, 2] = mul_a[op] & 3
         elif g >= 5 and g <= 8 or g == 22 or g >= 14 and g <= 16 or g == 23 or g == 24:
             x = 2 * qa[op]
             z = x + 1
@@ -214,14 +251,23 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
                 mlen[z] = 0
             else:  # M, T and T_INV read Z and add to X, M_X reads X and adds to Z
                 rec = rec_of_op[op]
-                if g == 15:
-                    _record_phase(rtgt, rcoef, rptr[rec], rptr[rec + 1], pool_t, pool_v, mstart[x], mlen[x], phase, 3)
-                else:
-                    _record_phase(rtgt, rcoef, rptr[rec], rptr[rec + 1], pool_t, pool_v, mstart[z], mlen[z], phase, 1)
+                other = x if g == 15 else z
+                sign = 3 if g == 15 else 1
+                _record_phase(rtgt, rcoef, rptr[rec], rptr[rec + 1], pool_t, pool_v, mstart[other], mlen[other],
+                              phase, sign)
                 n_act = 1
                 act[0, 0] = z if g == 15 else x
                 act[0, 1] = -1 - rec
                 act[0, 2] = 1
+                if g != 23 and g != 24 and qb[op] >= 0:  # the reads that feedback ops added to this record
+                    slot = 2 * n_qudits + qb[op]
+                    _record_phase(pool_t, pool_v, mstart[slot], mstart[slot] + mlen[slot], pool_t, pool_v,
+                                  mstart[other], mlen[other], phase, sign)
+                    n_act = 2
+                    act[1, 0] = act[0, 0]
+                    act[1, 1] = slot
+                    act[1, 2] = 1
+                    clear = slot
             if neg >= 0:
                 for i in range(mstart[neg], mstart[neg] + mlen[neg]):
                     pool_v[i] = 4 - pool_v[i]
@@ -287,6 +333,8 @@ def _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, pr
             mstart[dst] = used
             mlen[dst] = k - used
             used = k
+        if clear >= 0:  # the fresh qubit of the record is prepared here: its slot is dropped
+            mlen[clear] = 0
         op -= 1
     # The start of every qubit prepares |0>: the phase x z of every component that is left.
     for u in range(n_qudits):
@@ -344,7 +392,8 @@ def run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chain
     visit = np.argsort(-probe_op, kind="stable")
     n_targets = sweep.num_detectors + sweep.num_observables + sweep.num_axes
     rptr, rtgt, rcoef = sweep.chain_records if chains else (sweep.rptr, sweep.rtgt, sweep.rcoef)
-    return _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
+    return _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.rec_of_op, rptr, rtgt,
+                         rcoef, visit, probe_op,
                          np.ascontiguousarray(probe_qudit, dtype=np.int64),
                          np.ascontiguousarray(probe_kind, dtype=np.int64),
                          np.ascontiguousarray(probe_dedupe, dtype=np.int64), sweep.num_qudits, n_targets)
@@ -472,8 +521,8 @@ def query_phases(sweep, queries) -> np.ndarray:
     rtgt = np.ascontiguousarray(np.array(tgt, dtype=np.int64)[order])
     rcoef = np.ascontiguousarray(np.array(coef, dtype=np.int64)[order])
     empty = np.zeros(0, dtype=np.int64)
-    _, _, _, out, _ = _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.rec_of_op, rptr, rtgt, rcoef, empty, empty,
-                                    empty, empty, empty, sweep.num_qudits, len(queries))
+    _, _, _, out, _ = _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.rec_of_op, rptr,
+                                    rtgt, rcoef, empty, empty, empty, empty, empty, sweep.num_qudits, len(queries))
     return out
 
 
@@ -515,6 +564,9 @@ def determinism(n_real, weight, b, cprime, img_ptr, img_tgt, zeta_ptr, zeta_col,
     n_two = pre_two[re] - pre_two[rs]
     w_odd = pre_signed[re] - pre_signed[rs]
     rb = chains.run_phase[runs] & 1
+    # n_two is 0 for every circuit that sdim.magic analyzes: at q = 2 every axis of `_Sweep` has an
+    # odd weight (T, T_INV and the gates that decompose into them). Theorem 19.2 allows weights
+    # 2 mod 4, and the reference code tests them.
     lin = (n_two + rb * n_odd) & 1                 # the F_2 part of (D2)
     kappa_ptr, kappa_col, _ = net_kappa
     klen = np.diff(kappa_ptr)
@@ -617,6 +669,24 @@ def _offset_and_coins(axes, F, terms) -> tuple:
     return offset, coins
 
 
+def _canonical_offset(offset: set, coins: list) -> tuple:
+    """
+    The point of the coset offset + span(coins) over F_2 that the RREF of the coin rows reduces to.
+
+    Returns:
+        tuple: (point, basis): the point as a set of targets, and the RREF basis of the coin rows as
+            dicts {target: 1}, each with its pivot at its smallest target.
+    """
+    from .magic import _row_reduce
+
+    basis = _row_reduce([{j: 1 for j in row} for row in coins if row], 2)
+    point = set(offset)
+    for row in basis:
+        if min(row) in point:
+            point ^= row.keys()
+    return point, basis
+
+
 def law_chain(axes, F: dict, increments: dict):
     """
     `sdim.magic._law_chain` at q = 2: Theorem 19.1 of `MAGIC.md` on the terms of the chain form.
@@ -624,19 +694,11 @@ def law_chain(axes, F: dict, increments: dict):
     The offset and the coin rows are those of `_offset_and_coins`. The result is canonical, so it
     does not depend on the gauge coordinates.
     """
-    from .magic import CosetLaw, _row_reduce, _terms
+    from .magic import CosetLaw, _terms
 
     offset, coins = _offset_and_coins(axes, {j for j, v in F.items() if v % 2}, _terms(axes, [increments])[0])
-    basis = _row_reduce([{j: 1 for j in row} for row in coins.values() if row], 2)
-    off = {j: 1 for j in offset}
-    for row in basis:
-        if min(row) in off:
-            for j in row:
-                if j in off:
-                    del off[j]
-                else:
-                    off[j] = 1
-    return CosetLaw(dict(sorted(off.items())), [dict(sorted(row.items())) for row in basis])
+    point, basis = _canonical_offset(offset, list(coins.values()))
+    return CosetLaw({j: 1 for j in sorted(point)}, [dict(sorted(row.items())) for row in basis])
 
 
 # ------------------------------------------------------------------------------ first-order lines (section 19.9)
@@ -644,14 +706,16 @@ def batched_support_parts(mechanism_rows: list, axes) -> list:
     """
     `sdim.magic._batched_support_parts` at q = 2 (section 19.9 of `MAGIC.md`): (A, others) per mechanism.
 
-    A mechanism with r rows has the 2**r - 1 faults c != 0 over F_2. The span of their outcomes is
-    that of the offsets offset(c) and the coin rows of their laws. A[i] is offset(e_i), the offset
-    of row i alone, an empty dict when it is 0. `others` holds the coefficients D_M of the expansion
-    offset(c) = sum_i c_i A_i + sum_(|M| >= 2) (prod_(i in M) c_i) D_M, D_M = sum over the subsets S
-    of M of offset(S), then the coin rows of every fault. The span of A and `others` is the span of
-    all outcomes, and the A coordinates of an outcome read the coefficients c as in section 14.4.
-    The terms of every fault of every mechanism come from one call of the terms kernel. A mechanism
-    whose chain rows are all empty rotates nothing: A_i = f_i and `others` is empty.
+    A mechanism with r rows has the faults c in F_2^r. Write off(c) for the canonical offset of the
+    law of c, the point of its coset that the RREF of its coin rows reduces to, so that off(c)
+    depends on the law alone and not on the form of the model. A[i] is off(e_i), an empty dict when
+    it is 0. `others` holds D_ii' = off(e_i + e_i') + off(e_i) + off(e_i') for i < i', in the order
+    (0, 1), (0, 2), ..., (1, 2), ..., with the zero ones left out, then the coin rows of the faults
+    e_i, row by row in gauge column order. By Proposition 19.3 the span of A and `others` is the
+    span of all outcomes of all 2**r faults, from r + r (r - 1) / 2 laws. The A coordinates of an
+    outcome read the coefficients c as in section 14.4. The terms of every fault of every mechanism
+    come from one call of the terms kernel. A mechanism whose chain rows are all empty rotates
+    nothing: A_i = f_i and `others` is empty.
     """
     from .magic import _terms
 
@@ -662,7 +726,8 @@ def batched_support_parts(mechanism_rows: list, axes) -> list:
             out[m] = ([{j: 1 for j, v in f.items() if v % 2} for f, _ in rows], [])
             continue
         r = len(rows)
-        for c in range(1, 1 << r):
+        faults = [1 << i for i in range(r)] + [(1 << i) | (1 << k) for i in range(r) for k in range(i + 1, r)]
+        for c in faults:
             F, inc = set(), {}
             for i in range(r):
                 if c >> i & 1:
@@ -679,23 +744,19 @@ def batched_support_parts(mechanism_rows: list, axes) -> list:
         coins_of: dict = {}
         for (F, _), (m, c), t in zip(flat, owner, terms):
             offset, coins = _offset_and_coins(axes, F, t)
-            offsets.setdefault(m, {})[c] = offset
-            coins_of.setdefault(m, []).extend(row for row in coins.values() if row)
-        for m, by_c in offsets.items():
+            offsets.setdefault(m, {})[c] = _canonical_offset(offset, list(coins.values()))[0]
+            if c & (c - 1) == 0:
+                coins_of.setdefault(m, []).extend(coins[k] for k in sorted(coins) if coins[k])
+        for m, off in offsets.items():
             r = len(mechanism_rows[m])
-            a_rows = [{j: 1 for j in by_c[1 << i]} for i in range(r)]
+            a_rows = [{j: 1 for j in sorted(off[1 << i])} for i in range(r)]
             others = []
-            for M in range(1, 1 << r):
-                if bin(M).count("1") < 2:
-                    continue
-                D: set = set()
-                S = M
-                while S:
-                    D ^= by_c[S]
-                    S = (S - 1) & M
-                if D:
-                    others.append({j: 1 for j in D})
-            others.extend({j: 1 for j in row} for row in coins_of.get(m, []))
+            for i in range(r):
+                for k in range(i + 1, r):
+                    D = off[(1 << i) | (1 << k)] ^ off[1 << i] ^ off[1 << k]
+                    if D:
+                        others.append({j: 1 for j in sorted(D)})
+            others.extend({j: 1 for j in sorted(row)} for row in coins_of.get(m, []))
             out[m] = (a_rows, others)
     return out
 

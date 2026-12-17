@@ -259,8 +259,8 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
     if d == 2:
         # The qubit sweep (section 19 of the note): labels mod 2 for the rows, phases mod 4.
         from ._magic_qubit import _qubit_kernel
-        ptr, tgt, val, phase, _ = _qubit_kernel(gid, qa, qb, rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
-                                                probe_qudit, probe_kind, dedupe, n_qudits, n_axes)
+        ptr, tgt, val, phase, _ = _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
+                                                probe_op, probe_qudit, probe_kind, dedupe, n_qudits, n_axes)
     else:
         ptr, tgt, val, phase, _ = _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
                                                 probe_op, probe_qudit, probe_kind, dedupe, d, n_qudits, n_axes)

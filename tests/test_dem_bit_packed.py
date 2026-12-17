@@ -105,3 +105,17 @@ def test_bit_packed_needs_qubits(d):
         dem.sample(10, 1, bit_packed=True)
     with pytest.raises(ValueError, match="bit_packed=True needs qubits"):
         dem.compile_sampler(1).sample(10, bit_packed=True)
+
+
+@pytest.mark.parametrize("n_mech", [0, 5])
+@pytest.mark.parametrize("bit_packed", [False, True])
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize("postselect", [None, [0]])
+def test_every_sample_call_refuses_a_negative_shot_count_alike(n_mech, bit_packed, fast, postselect):
+    """DetectorErrorModel.sample raised NumPy's 'negative dimensions' unless fast, the sampler's message elsewhere."""
+    dem = _model(2, 4, 1, n_mech, _MIXED)
+    for shots in (-1, np.int64(-1)):
+        with pytest.raises(ValueError, match=r"^cannot draw -1 shots$"):
+            dem.sample(shots, 1, bit_packed=bit_packed, fast=fast, postselect=postselect)
+        with pytest.raises(ValueError, match=r"^cannot draw -1 shots$"):
+            dem.compile_sampler(1, fast=fast).sample(shots, bit_packed=bit_packed, postselect=postselect)

@@ -215,6 +215,7 @@ import numpy as np
 from ._lazy_jit import _kernel, njit
 from . import _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
+from .gatedata import signed_t_weight, t_phase_order
 from .circuit import Circuit, CircuitInstruction
 from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
                   _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
@@ -2671,7 +2672,7 @@ def _batched_support_parts(mechanism_rows: list, d: int, axes) -> list:
     vectors B, and it needs no terms.
     """
     if d == 2:
-        # The 2**r faults of each mechanism over F_2 (section 19.9 of the note).
+        # The faults of one and two rows of each mechanism over F_2 (section 19.9 of the note).
         return _magic_qubit.batched_support_parts(mechanism_rows, axes)
     rotating = [any(chain for _, chain in rows) for rows in mechanism_rows]
     increments = [_support_increments(rows, axes) if rot else [] for rows, rot in zip(mechanism_rows, rotating)]
@@ -3185,16 +3186,10 @@ _SIGN_NAMES = {1: "T", -1: "T_INV"}
 _SIGN_OF_NAME = {"T": 1, "T_INV": -1}
 
 
-def _weight_modulus(d: int) -> int:
-    """The modulus of the weight of a rotation, the order of T: q for q >= 5, 9 at q = 3, 8 at q = 2."""
-    return 8 if d == 2 else 9 if d == 3 else d
-
-
-def _signed_weight(w: int, d: int) -> int:
-    """The weight w as its signed residue in (-W/2, W/2], W = _weight_modulus(d): +1 for T, -1 for T_INV."""
-    modulus = _weight_modulus(d)
-    w %= modulus
-    return w - modulus if 2 * w > modulus else w
+# The modulus of the weight of a rotation, the order of T (q for q >= 5, 9 at q = 3, 8 at q = 2), and
+# a weight as its signed residue: the helpers of sdim.gatedata.
+_weight_modulus = t_phase_order
+_signed_weight = signed_t_weight
 
 
 def _is_rotation_weight(w: int, d: int) -> bool:
@@ -5251,6 +5246,15 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
     """
     return ExactCorrector(model).correct(syndromes, hypothesis, first_order)
 
+
+# The output register and its exact fidelity (section 22 of MAGIC.md).
+from ._magic_output import (OutputFidelity, OutputShots, OutputState, RecordFidelity, compile_fidelity,  # noqa: E402
+                            correction_from_observables, extract_frame, output_candidates, output_is_deterministic,
+                            output_state)
+
+__all__ += ["OutputFidelity", "OutputShots", "OutputState", "RecordFidelity", "compile_fidelity",
+            "correction_from_observables", "extract_frame", "output_candidates", "output_is_deterministic",
+            "output_state"]
 
 # Studies of noisy circuits (sdim/_magic_tools.py), as xtim's names.
 from ._magic_tools import (PostselectedLER, postselected_logical_error_rate, scale_noise,  # noqa: E402
