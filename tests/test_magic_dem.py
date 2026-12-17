@@ -270,7 +270,7 @@ def test_file_keeps_unicode_sources_and_reads_crlf(tmp_path):
     (("ERROR(0.1)", "ERROR(0.١)"), "line 9: expected ERROR"),
     (("0.02:2,3", "2e-２:2,3"), "line 8: bad table row"),
     (("DIMENSION 5", "DIMENSION 9"), "not prime"),
-    (("DIMENSION 5", "DIMENSION 2"), "d = 2"),
+    (("DIMENSION 5", "DIMENSION 2"), "outside 0 .. 1"),
     (("DETECTORS 2\n", ""), "DETECTORS must come before"),
     (("GAUGE 2", "GAUGE 2\nAXES 2"), "given twice"),
     (("AXIS A1 T_INV 0 | K1=4\n", ""), "declares 2 axes and has 1"),

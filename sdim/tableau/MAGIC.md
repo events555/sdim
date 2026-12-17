@@ -1,6 +1,6 @@
 ## Qudit T gates: the extended detector error model for odd prime dimensions
 
-This note is the theory behind `sdim.magic`. It gives the qudit version of the extended detector error model of I. H. Kim, "Extended detector error model" (arXiv 2612.09313, equations (5), (6), (9), (10), (11), Theorem 1 and appendix A) and of the model definition in xtim (`docs/xdem.md`, sections 1 to 3). It covers every prime $q \ge 3$. The qutrit case $q = 3$ is included from the start, and section 9 lists every place where it differs from $q \ge 5$.
+This note is the theory behind `sdim.magic`. It gives the qudit version of the extended detector error model of I. H. Kim, "Extended detector error model" (arXiv 2612.09313, equations (5), (6), (9), (10), (11), Theorem 1 and appendix A) and of the model definition in xtim (`docs/xdem.md`, sections 1 to 3). It covers every prime $q \ge 3$. The qutrit case $q = 3$ is included from the start, and section 9 lists every place where it differs from $q \ge 5$. Section 19 gives the qubit case $q = 2$, with xtim's T gate, and shows where it agrees with xtim's model.
 
 Every formula below is in integers mod $q$, with one sum mod 9 at $q = 3$. No formula needs a $q \times q$ matrix, a loop over residues or a stabilizer tableau. Section 11 gives the cost of every object. Every formula is implemented as plain reference code in `tests/_magic_sparse.py` and `tests/_magic_reference.py` and checked in `tests/test_magic_theory.py` against a dense statevector at $q = 3, 5, 7$. Section 12 maps formulas to tests.
 
@@ -867,6 +867,269 @@ This section is kept for the decompositions of `CH`, `TPP`, `TPP_INV`, `SPP` and
 | Proposition 16.1 on the decomposed gates: the law of every fault against the statevector | `test_magic_laws_of_the_new_gates_match_the_statevector` | 3, 5, 7 |
 | Proposition 16.1 on the decomposed gates against the sparse reference with weighted rotations: rows, gauge rows, phases, verdicts, noiseless values and laws | `test_diagonal_gates_match_the_sparse_reference` | 3, 5, 7 and the three large primes |
 | The refusals of the stabilizer simulators and `sdim.dem` | `test_stabilizer_simulators_and_dems_refuse_the_new_gates` | 2, 3, 2147483629 |
+
+### 19. q = 2
+
+This section gives the qubit version of sections 3 to 7, 14 and 15, with proofs, and shows where it agrees with the qubit model of I. H. Kim as xtim implements it (`docs/xdem.md`, sections 1 to 4, of [2]). The T gate is xtim's gate. Three things change at $q = 2$:
+
+1. $1/2$ does not exist mod 2, so the Weyl form of section 1.3 is not available. We lift labels to $\mathbb{Z}_4$ and count phases in units of $i$ (section 19.1).
+2. An X part of a fault negates the later rotations about the axes it does not commute with, as in the paper. The exponents of the rotations live in $\mathbb{Z}_4$ (section 19.3).
+3. Commuting Paulis multiply with a sign that depends on the pair. So a sign for each axis that makes every product of axes come out right is a global choice, not a phase that each axis carries (section 19.4).
+
+The law of a fault set is still uniform on a coset. Its offset is no longer a closed form: it needs a small elimination over the odd rotations of the fault set (section 19.5). Everything in this section is checked against a dense statevector at $q = 2$ by the reference code `tests/_magic_qubit.py` (section 19.12).
+
+#### 19.1 Gates and labels
+
+At $q = 2$ sdim's gates are the usual qubit gates: $X$, $Z$, $H$, $P = S = \mathrm{diag}(1, i)$, CNOT and CZ. `M` measures $Z$ and `M_X` measures $X^{-1} = X$. Let $\zeta = e^{i\pi/4}$. The T gate with weight $w \in \mathbb{Z}_8$ is
+
+$$T^w = \mathrm{diag}(1, \zeta^w).$$
+
+`T` has weight 1 and `T_INV` has weight $-1 = 7$. A gate of even weight is a Clifford gate ($T^2 = S$, $T^4 = Z$), and we allow every weight, because gates built from several T rotations about one axis add their weights. The axis $Q_g$ of gate $g$ is defined as in section 2.
+
+For $x, z \in \mathbb{Z}_4^n$ we define
+
+$$W(x, z) = i^{x\cdot z}\,X^{x}Z^{z},$$
+
+where $x \cdot z$ is taken over the integers and $X^x$ means $X^{x \bmod 2}$. With the integer symplectic form $[u, v] = z_u\cdot x_v - x_u\cdot z_v$ the following hold:
+
+$$W(u)\,W(v) = i^{[u, v]}\,W(u + v), \qquad W(u + 4w) = W(u), \qquad W(u + 2w) = (-1)^{[w, u]}\,W(u). \tag{19.1}$$
+
+Every $W(u)$ is Hermitian with $W(u)^2 = 1$, and $W(u)^e = W(eu)$.
+
+Proof. $X^aZ^b\,X^cZ^d = (-1)^{bc}X^{a+c}Z^{b+d}$ for integers $a, b, c, d$. So $W(u)W(v) = i^{\,x_u\cdot z_u + x_v\cdot z_v + 2z_u\cdot x_v - (x_u + x_v)\cdot(z_u + z_v)}\,W(u + v) = i^{\,z_u\cdot x_v - x_u\cdot z_v}\,W(u+v)$. The other two identities follow from $i^{(x + 2a)\cdot(z + 2b)} = i^{x\cdot z}(-1)^{b\cdot x + a\cdot z}$. Hermiticity follows from $W(u)^{\dagger} = i^{-x\cdot z}Z^{z}X^{x} = i^{-x\cdot z}(-1)^{x\cdot z}X^xZ^z = W(u)$.
+
+Two Paulis $W(u)$ and $W(v)$ commute exactly when $[u, v]$ is even, and then $W(u)W(v) = (-1)^{[u, v]/2}\,W(u + v)$. At odd $q$ commuting Weyl operators multiply without a phase (section 1.3). At $q = 2$ they multiply with the sign $(-1)^{[u,v]/2}$, and this sign is the source of the third difference above.
+
+#### 19.2 The backward sweep
+
+The sweep of section 5.1 runs on labels in $\mathbb{Z}_4$ and phases $c \in \mathbb{Z}_4$, an operator being $i^{c}\,W(x, z)$. The rules are as follows (right-hand sides use the values before the step):
+
+| Step backward through | Update of $(x, z)$ on its qubits | Update of $c$ |
+|---|---|---|
+| `H`, `H_INV` | $(x, z) \to (z, -x)$ | none |
+| `P` | $z \to z - x$ | none |
+| `P_INV` | $z \to z + x$ | none |
+| `X`, `X_INV` | none | $c \to c + 2z$ |
+| `Z`, `Z_INV` | none | $c \to c + 2x$ |
+| `CNOT` $(c, t)$, `CNOT_INV` | $x_t \to x_t - x_c,\ z_c \to z_c + z_t$ | none |
+| `CZ` $(c, t)$, `CZ_INV` | $z_t \to z_t - x_c,\ z_c \to z_c - x_t$ | none |
+| `SWAP` | exchange | none |
+
+Each rule gives $U^{\dagger}\,i^{c}W(u)\,U$ exactly, not only up to a sign. Proof. $H^{\dagger}W(x, z)H = i^{xz}Z^xX^z = i^{-xz}X^zZ^{-x} = W(z, -x)$. $S^{\dagger}XS = -iXZ = W(1, -1)$, so $S^{\dagger}W(x, z)S = i^{xz}W(1,-1)^xW(0, z) = i^{xz}\,i^{-xz}\,W(x, z - x)$ by (19.1). $X^{\dagger}W(u)X = (-1)^{z}W(u)$ and $Z^{\dagger}W(u)Z = (-1)^xW(u)$. For CNOT, $X_c \to X_cX_t^{-1}$ and $Z_t \to Z_cZ_t$, and reordering $X_c^{x_c}X_t^{-x_c}Z_c^{z_c}X_t^{x_t}Z_c^{z_t}Z_t^{z_t}$ needs no exchange of an $X$ and a $Z$ on one qubit, so the phase $i^{x\cdot z}$ of the old label equals the phase of the new label, $i^{x_c(z_c + z_t) + (x_t - x_c)z_t}$. For CZ, $X_c \to X_cZ_t^{-1}$ and $X_t \to Z_c^{-1}X_t$, the reordering gives $(-1)^{x_cx_t}$, and the new label has the phase $i^{x\cdot z - 2x_cx_t}$, so the two signs cancel. The inverse gates are the same operators at $q = 2$. Their labels from the odd-$q$ rules differ from these by $2w$ with $[w, u]$ even, so by (19.1) they give the same operator. $\square$
+
+The rules for the gate updates of $(x, z)$ are those of section 5.1, read mod 4. Only the phase rules change: `P` changes no phase, and a Pauli gate changes it by twice its symplectic product. The events of the sweep change as follows.
+
+1. Record. In the normal form an `M` of qubit $\nu$ is a CNOT from $\nu$ to a fresh qubit $f$, measured at the end. A target that reads the record holds $Z_f$ there. Going backward through the CNOT, it gains $(0, 1)$ on $\nu$ and holds $(-x_\nu, 1)$ on $f$, and at the preparation of $f$ (item 4) it adds $-x_\nu$ to its phase. So: every operator whose X part on $\nu$ is odd writes the gauge entry 1, and a target that reads the record adds $-x_\nu$ to its phase and $(0, 1)$ to its component on $\nu$. For `M_X` the entry is read from $z_\nu$, the phase change is $-z_\nu$ and the component gains $(-1, 0)$. Here $(x_\nu, z_\nu)$ is the component before the update, lifted to $\mathbb{Z}_4$.
+2. Gate $g$ on qubit $\nu$. $\mathrm{img}_{gj}$ is the X part of target $j$ on $\nu$, mod 2. Rotations commute unless a later axis has an odd X part on $\nu$. Axis $g$ starts as $(0, 1)$ on $\nu$ with phase 0.
+3. Noise. The unit X fault reads the Z parts mod 2 and the unit Z fault the X parts mod 2, as in section 5.1.
+4. Preparation of $\nu$ (a `RESET` or the start of the circuit). The operator is $i^{c}\,W_\nu(x, z) \otimes W(\text{rest})$, and $W_\nu(x, z) = i^{xz}X^xZ^z$. So the operator writes $x \bmod 2$ to its gauge row and $z \bmod 2$ to its Z row, adds $xz$ to its phase, and drops the component.
+
+At the end of the sweep every target $t$ is
+
+$$B_t = C^{\dagger}O_tC = i^{\mu_t}\,X^{\kappa_t}Z^{\hat z_t} \tag{19.2}$$
+
+on the prepared qubits of the normal form, with bits $\kappa_t$ (the gauge row of section 5) and $\hat z_t$ (the Z row), and a phase $\mu_t \in \mathbb{Z}_4$. For a detector of a Clifford circuit with $\zeta_j = 0$, the noiseless value is $\mu_j/2$: $B_j$ acts on $\lvert 0\rangle$ as $i^{\mu_j}$. The compression of section 5.5 is the same over $\mathbb{F}_2$, and it is exact for the same three reasons.
+
+#### 19.3 One fault and the composite
+
+For a Pauli $Q$ and $e \in \mathbb{Z}_4$ we define $S_Q(e) = \sum_j i^{ej}\,\Pi^Q_j$, with $j \in \{0, 1\}$ and $Q = (-1)^j$ on $\Pi^Q_j$. Then $S_Q(e)S_Q(e') = S_Q(e + e')$, $S_Q(2) = Q$ and $S_Z(e) = S^e$. The single gate identity is
+
+$$T^{w}XT^{-w} = \zeta^{w}\,X\,S_Z(-w). \tag{19.3}$$
+
+Proof. $T^wXT^{-w}$ maps $\lvert 0\rangle$ to $\zeta^w\lvert 1\rangle$ and $\lvert 1\rangle$ to $\zeta^{-w}\lvert 0\rangle$, so it is $X\,\mathrm{diag}(\zeta^w, \zeta^{-w}) = \zeta^wX\,\mathrm{diag}(1, i^{-w})$. $\square$
+
+The rotation that a fault leaves has the exponent $-w$, an element of $\mathbb{Z}_4$, and no Pauli is left beside it: the role of the Pauli $Q^{E\tau/2}$ of section 3 is played by the odd exponents of $S_Q$. For $a = [v, p] \bmod 2$, the shift of the axis $Q = \pm W(v)$ by $p$,
+
+$$W(p)^{\dagger}\,S_Q(e)\,W(p) = i^{ea}\,S_Q\big((-1)^a e\big). \tag{19.4}$$
+
+Proof. $W(p)^{\dagger}\Pi^Q_jW(p) = \Pi^Q_{j+a}$, and $\sum_j i^{ej}\Pi_{j+1} = i^{e}\sum_k i^{-ek}\Pi_k$. $\square$
+
+So, as in section 3.3, a fault with pushed label $p$ and shift row $\tau$ (over the gates after it, each $\tau_g \in \{0, 1\}$) leaves the error $W(p)\prod_g S_{Q_g}(-w_g\tau_g)$, the rotations first.
+
+Composite. Let faults $i = 1, \dots, k$ fire, with totals $F = \sum_i f_i$ and $T_g = \sum_i\tau_{ig}$ (mod 2). Then
+
+$$E_k\cdots E_1 \;\propto\; W(P)\prod_g S_{Q_g}(\eta_g), \qquad \eta_g = -w_g\,(T_g \bmod 2) \bmod 4, \qquad P = \sum_ip_i. \tag{19.5}$$
+
+Proof. Take the faults in circuit order and move the rotation of fault $i$ to the right past $W(p_{i'})$ for $i' < i$. By (19.4) every earlier fault whose shift of axis $g$ is 1 negates the exponent of $g$, and the factors $i^{ea}$ are scalars. The shift of axis $g$ by $p_{i'}$ is $\tau_{i'g}$, because gate $g$ comes after fault $i$ and so after fault $i'$. So $\eta_g = \sum_i(-1)^{\sum_{i' < i}\tau_{i'g}}(-w_g\tau_{ig})$. Each $\tau_{ig}$ is 0 or 1, so the non-zero terms are $-w_g, +w_g, -w_g, \dots$ in turn, and their sum is $-w_g$ if their number is odd and 0 if it is even. $\square$
+
+The composite depends on $(F, T \bmod 2)$ only, and the order of the faults drops out again. The reason differs from section 4. At odd $q$ an X part adds a Pauli and the cross terms are symmetric. At $q = 2$ an X part negates the later exponents, as in the paper, but all faults rotate axis $g$ by the same exponent $-w_g$, so the alternating sum depends only on how many there are. xtim composes $\eta_a = \sum_j(-1)^{\tau_{<j}(a)}E_{i_j,a}$ after it sorts the fired lines by time (`docs/xdem.md`, section 3). Where every line on an axis carries the same exponent up to its shift, as for the lines of a circuit, this is (19.5), and the sort is not needed. xtim writes a rotation as $e^{i\pi E\widehat Z/4} = \zeta^{E}S_{\widehat Z}(-E)$, so its exponent $E$ is our $-e$, and $E = w\tau$ for the lines of a circuit.
+
+#### 19.4 Signs of the axes and Clifford values
+
+Let $\lvert S\rangle = C\lvert 0\rangle$ be the state of the Clifford skeleton in the normal form. For a set $B$ of axes we write $Q^B = \prod_{g\in B}Q_g$ (the axes commute) and $\kappa_B = \sum_{g\in B}\kappa_g$. $Q^B$ commutes with every stabilizer generator of $\lvert S\rangle$ exactly when $\kappa_B = 0$, and then $Q^B = (-1)^{\sigma(B)}$ times a stabilizer. We call $\sigma(B) \in \mathbb{F}_2$ the sign of $B$. Let $N_\kappa = \{B : \kappa_B = 0\}$, a subspace of $\mathbb{F}_2^N$.
+
+$\sigma$ is linear on $N_\kappa$. Proof: $Q^BQ^{B'} = Q^{B + B'}$, since the axes commute and $Q_g^2 = 1$, and the product of two stabilizers is a stabilizer. $\square$
+
+A sign function is a vector $b \in \mathbb{F}_2^N$ with $b\cdot B = \sigma(B)$ for every $B \in N_\kappa$. It exists, since a linear functional on a subspace extends. With a sign function, the gauge model of section 5.2 holds at $q = 2$: the joint law of the values of the axes, measured on $\lvert S\rangle$, is that of
+
+$$j_g(u) = b_g + \kappa_g\cdot u, \qquad u \text{ uniform on } \mathbb{F}_2^{K}. \tag{19.6}$$
+
+Proof. Both laws have the characteristic function $e \mapsto (-1)^{b\cdot e}\,[\kappa_e = 0]$: on the left it is $\langle S\rvert Q^e\lvert S\rangle$, on the right $(-1)^{b\cdot e}\,\mathbb{E}(-1)^{\kappa_e\cdot u}$. $\square$
+
+Why the axes do not carry their signs. By (19.2) each axis is $B_g = i^{\mu_g}X^{\kappa_g}Z^{\hat z_g}$ at the start, and $B_g\lvert y\rangle = i^{\mu_g}(-1)^{\hat z_g\cdot y}\lvert y + \kappa_g\rangle$. So for $B = \{g_1, \dots, g_m\} \in N_\kappa$,
+
+$$2\sigma(B) = \sum_{t}\mu_{g_t} + 2\sum_{s < t}\hat z_{g_t}\cdot\kappa_{g_s} \pmod 4. \tag{19.7}$$
+
+The first sum is linear in $B$ only mod 4, $\mu_g$ is odd for an axis with an odd number of $Y$ components on the prepared qubits, and the second sum is quadratic in $B$. At odd $q$ the Weyl form makes both disappear and $b_g$ is the phase of one axis. At $q = 2$ a sign function needs global information, and section 19.10 shows that xtim builds it from the noiseless state.
+
+The sign function of sdim. Take the axes in circuit order and eliminate their gauge rows. Axis $g$ is a pivot if $\kappa_g$ is not in the span of the earlier rows. Otherwise $\kappa_g = \kappa_{P_g}$ for a set $P_g$ of earlier pivots. We set
+
+$$b_g = 0 \ \text{ on pivots}, \qquad b_g = \sigma(\{g\} \cup P_g) \ \text{ otherwise}. \tag{19.8}$$
+
+This is a sign function. Proof: the sets $\{g\} \cup P_g$ of the non-pivots form a basis of $N_\kappa$, since each holds one non-pivot and the pivot rows are independent. $b$ agrees with $\sigma$ on this basis, and both are linear on $N_\kappa$. $\square$ This is xtim's rule for $\hat b$ ("0 on pivot axes and the stabilizer sign on non-pivot ones"). In chain form the rule is applied to the chain targets (section 19.8).
+
+The query sweep. The sign $\sigma(\{g\}\cup P_g)$ is read by a second backward sweep with one target per non-pivot, the product $T = Q_gQ^{P_g}$. More generally, let $T = O_jQ^{E}$ for a detector $j$ (or none) and a set $E$ of axes. Going backward, at each record of $O_j$ and at each gate of $E$ the sweep multiplies $T$ on the right by the Pauli of that factor at that time: by (19.1), $i^{c}W(u)\,W(0, 1)_\nu = i^{c - x_\nu}W(u + (0, 1)_\nu)$, which is the phase rule of the record event. If $\kappa_T = \zeta_j + \kappa_E = 0$, the sweep ends with $i^{t}Z^{\hat z}$ on $\lvert 0\rangle$, and
+
+$$O_jQ^E = i^{t}\times\text{a stabilizer of } \lvert S\rangle. \tag{19.9}$$
+
+Proof. The factors are multiplied in decreasing order of the time at which they start, so the sweep builds the product of the factors in that order. A record that starts before gate $h$ commutes with $Q_h$, since the fresh qubit of the record is touched by nothing after its CNOT, so the axis of a later gate has no component on it. The records commute among themselves and so do the axes. So the product equals $O_jQ^E$. Every rule of the sweep is exact (section 19.2), and at each preparation the X part of $T$ is even because $T$ commutes with the generator there. $\square$
+
+The query sweep costs what the first sweep costs, per (query, gate) pair that meets, and it needs no tableau. A noiseless reference shot of the skeleton with every T gate replaced by a virtual $Z$ measurement would also give a sign function, but it costs a tableau run (quadratic in the qubits per measurement), and it does not give the values $c'_j$ below: a detector that does not commute with a measured axis becomes random in that shot.
+
+Clifford values. For a detector $j$ with $\zeta_j$ in the span of the gauge rows, take any set $E$ of axes with $\kappa_E = \zeta_j$ and write $O_jQ^E = i^{t_E}\times$ a stabilizer. We define
+
+$$c'_j = t_E + 2\,b\cdot E \pmod 4. \tag{19.10}$$
+
+$c'_j$ does not depend on $E$. Proof: another choice is $E + s$ with $s \in N_\kappa$, which multiplies $O_jQ^E$ by $Q^s = (-1)^{\sigma(s)}\times$ a stabilizer. So $t$ changes by $2\sigma(s)$ and $2\,b\cdot E$ by $2\,b\cdot s = 2\sigma(s)$. $\square$ $c'_j$ is a residue mod 4, not mod 2: $O_j$ can anticommute with $Q^E$, and then $O_jQ^E$ is $\pm i$ times a Hermitian stabilizer. sdim reduces $\zeta_j$ by the same pivots, so $b\cdot E = 0$ and $c'_j = t_E$ is read by the query sweep. When $\zeta_j = 0$, $E = \emptyset$ and $c'_j = \mu_j$ from the first sweep.
+
+#### 19.5 The law
+
+Let a fault set have the totals $(F, T)$ and the exponents $\eta$ of (19.5). Let
+
+$$\mathrm{Od} = \{g : \eta_g \text{ odd},\ \mathrm{img}_g \ne 0\}, \qquad \eta_g = 1 + 2h_g \ (g \in \mathrm{Od}), \qquad L = \{s \subseteq \mathrm{Od} : \kappa_s = 0\}.$$
+
+**Theorem 19.1.** For a circuit whose rotations commute and whose detectors are deterministic, the outcome $x$ (relative to the noiseless values) is uniform on $\text{offset} + \text{coins}$ with
+
+$$\text{coins} = \mathrm{span}\Big\{\sum_{g\in\mathrm{Od}}\kappa_{gk}\,\mathrm{img}_g : k\Big\}, \tag{19.11}$$
+
+$$\text{offset} = F + \sum_{\eta_g = 2}\mathrm{img}_g + \sum_{g\in\mathrm{Od}}(h_g + b_g + y_g)\,\mathrm{img}_g, \tag{19.12}$$
+
+where $b$ is a sign function and $y \in \mathbb{F}_2^{\mathrm{Od}}$ is any vector with $y\cdot s = \lvert s\rvert/2 \bmod 2$ for every $s$ in the radical $\mathrm{rad}\,L = L \cap L^{\perp}$. Such a $y$ exists, and a sample is
+
+$$x = \text{offset} + \sum_{g\in\mathrm{Od}}(\kappa_g\cdot u)\,\mathrm{img}_g, \qquad u \text{ uniform}. \tag{19.13}$$
+
+Proof. As in section 6.5, $\mathbb{E}(-1)^{J\cdot x} = (-1)^{J\cdot r}\langle\Psi\rvert E^{\dagger}O^JE\lvert\Psi\rangle$ with $O^J = \prod_jO_j^{J_j}$. Let $A_J = \{g : J\cdot\mathrm{img}_g = 1\}$, the axes that $O^J$ does not commute with. By (19.4), $S_{Q}(-\eta)\,O^J = O^J\,i^{-\eta}S_Q(\eta)$ for $g \in A_J$, so
+
+$$E^{\dagger}O^JE = (-1)^{[o_J, P]}\;O^J\prod_{g\in A_J}i^{-\eta_g}\,Q_g^{\eta_g}.$$
+
+$O^J$ stabilizes $\lvert\Psi\rangle$ with the value $(-1)^{J\cdot r}$, and the axes commute with $R$, so with $B_J = A_J \cap \mathrm{Od}$ (axes with $\mathrm{img}_g = 0$ are never in $A_J$),
+
+$$\mathbb{E}(-1)^{J\cdot x} = (-1)^{J\cdot F}\;i^{-\sum_{g\in A_J}\eta_g}\;\langle S\rvert Q^{B_J}\lvert S\rangle = \begin{cases}(-1)^{J\cdot F}\,i^{-\sum_{A_J}\eta_g}\,(-1)^{b\cdot B_J} & \text{if } \kappa_{B_J} = 0,\\ 0 & \text{otherwise.}\end{cases}$$
+
+The set of $J$ of the first case is the annihilator of the span (19.11), since $\kappa_{B_J} = \sum_{g\in\mathrm{Od}}(J\cdot\mathrm{img}_g)\,\kappa_g$. It remains to show that on this set the exponent is $J\cdot\text{offset}$. Write $s(J) \in \mathbb{F}_2^{\mathrm{Od}}$ for the indicator of $B_J$.
+
+1. Every $s \in L$ has $\sum_{g\in s}\mathrm{img}_g = 0$. Proof: $Q^s$ is $\pm$ a stabilizer of $\lvert S\rangle$ and a product of axes, so it commutes with $R$ and is $\pm$ a stabilizer of $\lvert\Psi\rangle$. So it commutes with every $O_j$.
+2. $s(J) \in \mathrm{rad}\,L$ for every $J$ of the first case. Proof: $s(J) \in L$ by definition. For $s \in L$, $s\cdot s(J) = J\cdot\sum_{g\in s}\mathrm{img}_g = 0$ by item 1.
+3. $\mathrm{rad}\,L$ is self-orthogonal and each of its vectors has even weight ($\lvert s\rvert \equiv s\cdot s = 0$). So $s \mapsto \lvert s\rvert/2 \bmod 2$ is linear on it: $\lvert s + s'\rvert/2 = \lvert s\rvert/2 + \lvert s'\rvert/2 - \lvert s\cap s'\rvert$. Hence a $y$ with $y\cdot s = \lvert s\rvert/2$ on $\mathrm{rad}\,L$ exists.
+4. The terms with $\eta_g = 2$ give $i^{-2} = -1$ for each $g \in A_J$, which is $J\cdot\mathrm{img}_g$. On $B_J$, $\sum\eta_g = \lvert B_J\rvert + 2h\cdot s(J)$ with $\lvert B_J\rvert$ even by item 2, so $i^{-\sum_{B_J}\eta_g} = (-1)^{\lvert B_J\rvert/2 + h\cdot s(J)} = (-1)^{(y + h)\cdot s(J)}$.
+
+Together the exponent is $J\cdot F + \sum_{\eta_g = 2}J\cdot\mathrm{img}_g + (h + b + y)\cdot s(J) = J\cdot\text{offset}$. A law with this characteristic function is uniform on $\text{offset} + \text{coins}$, and (19.13) is uniform there because $u \mapsto \sum_g(\kappa_g\cdot u)\mathrm{img}_g$ is linear onto the coins. $\square$
+
+The vector $y$ comes from three small eliminations over $\mathrm{Od}$: a basis of $L$ from the rows $\kappa_g$, $g \in \mathrm{Od}$, tracking the combinations, then the radical of the Gram matrix of that basis, then a reduced basis of the radical. Each vector $s$ of the reduced basis with $\lvert s\rvert/2$ odd puts its pivot in $y$. A row $\kappa_g$ with a column that no other row of $\mathrm{Od}$ has is in no vector of $L$. Removing such rows until none is left decides most shots without an elimination: when all are removed, $L = 0$ and $y = 0$. Two odd rotations about one axis need not be merged first. Their rows form a vector of weight 2 in $\mathrm{rad}\,L$, so $y$ flips their $\mathrm{img}$ once, and with $h$ the offset holds $\mathrm{img}$ exactly when $(\eta + \eta')/2$ is odd, as $S_Q(\eta)S_Q(\eta') = Q^{(\eta + \eta')/2}$ requires.
+
+Agreement with xtim. `docs/xdem.md`, section 3, states: $J$ is deterministic iff $\kappa_{B_J} = 0$, its value is $f\cdot J + (\sum_{a\in A_J}\eta_a)/2 + \hat b_{B_J}$, and the coins are the row space of $\sum_{a\in\mathrm{Od}}\kappa_a\mathrm{img}_a^{\mathsf T}$. These are the characteristic function above and (19.11). The value agrees with ours although xtim's $\eta$ is our $-\eta$, because $-N/2 \equiv N/2 \bmod 2$ for an even integer $N$. xtim computes the offset in graph-state form, by an elimination on the odd axes. We compute it from $y$.
+
+#### 19.6 Determinism and noiseless values
+
+For detector $j$ let $A_j$ be the axes with $\mathrm{img}_{gj} = 1$, $A_{\mathrm{odd}}$ those of odd weight and $A_2$ those with $w_g \equiv 2 \bmod 4$.
+
+**Theorem 19.2.** Detector $j$ is deterministic without noise if and only if
+
+$$\text{(D1)}\qquad \sum_{g\in A_{\mathrm{odd}}}\kappa_g\kappa_g^{\mathsf T} = 0 \quad\text{over } \mathbb{F}_2,$$
+
+$$\text{(D2)}\qquad \zeta_j = \sum_{g\in A_2}\kappa_g + \sum_{g\in A_{\mathrm{odd}}}b_g\,\kappa_g + \frac12\sum_{g\in A_{\mathrm{odd}}}w_g\,\kappa_g \quad\text{over } \mathbb{F}_2,$$
+
+where the last sum is taken over the integers, with $w_g = \pm 1$ for $w_g \equiv \pm1 \bmod 4$, and is even by (D1). Its noiseless value is then
+
+$$r_j = \frac14\Big(2c'_j + \sum_{g\in A_j}w_g\,(2b_g - 1)\Big) \bmod 2, \tag{19.14}$$
+
+with the sum taken mod 8. It is a multiple of 4 whenever (D1) and (D2) hold.
+
+Proof. As in section 7, $R^{\dagger}O_jR = O_j\prod_{g\in A_j}\big(O_j^{\dagger}T_{Q_g}^{-w_g}O_jT_{Q_g}^{w_g}\big)$, and $O_j$ exchanges the eigenspaces of $Q_g$, so the factor is $(\Pi_1 + \zeta^{-w}\Pi_0)(\Pi_0 + \zeta^{w}\Pi_1) = \zeta^{-w_g}S_{Q_g}(w_g)$. If no set of axes completes $O_j$ to a stabilizer, then $\langle\Psi\rvert O_j\lvert\Psi\rangle = 0$, the outcome is random, and (D2) fails since its right side is in the span of the gauge rows. Otherwise take $E$ with $\kappa_E = \zeta_j$, so $O_j = i^{t_E}\,\text{stab}\;Q^E$. By (19.6), with $f$ the function of the axis values above,
+
+$$\langle\Psi\rvert O_j\lvert\Psi\rangle = i^{t_E}\langle S\rvert Q^Ef(Q)\lvert S\rangle = \zeta^{-\sum_{A_j}w_g}\;\mathbb{E}_u\, i^{\,t_E + 2E\cdot j(u) + \sum_{A_j}w_gj_g(u)}.$$
+
+Here $j_g(u) \in \{0, 1\}$ is the bit $b_g + \kappa_g\cdot u$. The outcome is deterministic exactly when the exponent $\Phi(u)$ is constant mod 4. For bits, $[a_0 \oplus \cdots \oplus a_m] \equiv \sum a_i + 2\sum_{i<i'}a_ia_{i'} \pmod 4$, so for odd $w_g$
+
+$$w_g\,j_g(u) \equiv w_gb_g + \sum_k(w_g + 2b_g)\kappa_{gk}u_k + 2\sum_{k<l}\kappa_{gk}\kappa_{gl}u_ku_l \pmod 4,$$
+
+for $w_g \equiv 2$ it is $2b_g + 2\kappa_g\cdot u$, and $2E\cdot j(u) \equiv 2b\cdot E + 2\zeta_j\cdot u$. A function $\sum_ka_ku_k + 2\sum_{k<l}B_{kl}u_ku_l$ on $\mathbb{F}_2^K$ is constant mod 4 exactly when every $a_k \equiv 0 \bmod 4$ and every $B_{kl} \equiv 0 \bmod 2$ (evaluate at $e_k$ and $e_k + e_l$). The coefficients $B_{kl}$ and $a_k \bmod 2$ give (D1), and $a_k/2 \bmod 2$ gives (D2). The constant is $\Phi(0) = t_E + 2b\cdot E + \sum_{A_j}w_gb_g = c'_j + \sum_{A_j}w_gb_g$, so $(-1)^{r_j} = \zeta^{2c'_j + \sum_{A_j}w_g(2b_g - 1)}$, which is (19.14). $\square$
+
+Compared with section 7, (D1) and (D2) are the odd-$q$ conditions with $\lambda\sigma_gs_g$ replaced by $w_g$ and $s_g = 1$, the term $s_g/2$ becoming $\frac12\sum w_g\kappa_g$ over the integers. The value needs the weights mod 8 and $c'_j$ mod 4, which is where the phases mod 8 of $q = 2$ enter, as the phases mod 9 do at $q = 3$.
+
+#### 19.7 A worked example
+
+The circuit of section 10 at $q = 2$: `H 0`, `H 1`, `T 0` (gate 1), `T_INV 0` (gate 2), `CNOT 1 0`, `T 0` (gate 3), `M_X 1`, `T_INV 0` (gate 4), `M_X 0`, with the detectors $O_0 = X_1$ and $O_1 = X_0$. The axes are $Q_1 = Q_2 = Z_0Z_1$ and $Q_3 = Q_4 = Z_0$, with
+
+$$\mathrm{img}_1 = \mathrm{img}_2 = (1, 1),\quad \mathrm{img}_3 = \mathrm{img}_4 = (0, 1),\quad \kappa_1 = \kappa_2 = (1, 0),\quad \kappa_3 = \kappa_4 = (1, 1)$$
+
+on the gauge events (start of qubit 0, start of qubit 1). The pivots are gates 1 and 3, $b = 0$, $\zeta = 0$ and $c' = 0$. Both detectors are deterministic with $r = (0, 0)$.
+
+Fault A, $X$ on qubit 0 before gate 2: $\tau = (0, 1, 1, 1)$ and $\eta = -w\tau = (0, 1, 3, 1)$. All three rotated axes are odd. $L = \{\emptyset, \{3, 4\}\}$ is its own radical, $\lvert\{3,4\}\rvert/2 = 1$, so $y = \{3\}$. The offset is $(0 + 0)\mathrm{img}_2 + (1 + 0 + 1)\mathrm{img}_3 + (0 + 0)\mathrm{img}_4 = 0$, and the coin rows are $\mathrm{img}_2 + \mathrm{img}_3 + \mathrm{img}_4 = (1, 1)$ (start of qubit 0) and $\mathrm{img}_3 + \mathrm{img}_4 = 0$ (start of qubit 1). The law is uniform on $\{(0, 0), (1, 1)\}$.
+
+Fault B, $X$ on qubit 0 after the CNOT: $\tau = (0, 0, 1, 1)$ and $\eta = (0, 0, 3, 1)$. Again $y = \{3\}$, the offset is $(1 + 1)\mathrm{img}_3 = 0$ and both coin rows are 0. The fault is invisible: the rotations $S_{Z_0}(-1)$ and $S_{Z_0}(1)$ cancel. Without $y$ the offset would be $\mathrm{img}_3 = (0, 1)$, which is wrong. A and B together have $T = (0, 1, 0, 0)$, one odd axis, and the law of A. All numbers are checked against the statevector in `tests/test_magic_qubit_theory.py`.
+
+#### 19.8 The chain form at q = 2
+
+Section 15 carries over with three changes.
+
+1. Chain targets. The target of gate $h$ holds $\widetilde Q_h = Q_hQ_{\mathrm{parent}(h)}$ (and $Q_h$ for the first gate of a chain), a product of commuting axes, so $Q_g = \prod_{h \le g}\widetilde Q_h$ along the chain. The sweep builds it as at odd $q$: at gate $g$ the target of the child of $g$ is multiplied by $Z_\nu$ on the right, with the phase $-x_\nu$ of (19.1). The chain rows $\tilde\tau$, $\tilde\kappa$ are differences mod 2, as in (15.1).
+2. Signs. The rule (19.8) is applied to the chain targets in circuit order: $\tilde b_h = 0$ on the pivots of their rows $\tilde\kappa_h$, and the sign of the product with its pivots, read by the query sweep, on the others. $b_g = \sum_{h\le g}\tilde b_h$ along the chain is then a sign function for the axes, because a product of axes is the product of the chain targets with the summed multiplicities, and the map between the two is unitriangular. The values $c'_j$ are read with the same pivots.
+3. Weights. The total of a chain is a prefix sum mod 2, and a run (equal $\mathrm{img}$, $\kappa$ and $b$) with the weight $W$ of its gates inside a piece of odd total adds $S_Q(-W)$. So a term is (run, $\eta = -W \bmod 4$): runs with $W \equiv 0 \bmod 4$ drop out of the law, $W \equiv 2$ is a Pauli flip of $\mathrm{img}$, and odd $W$ is an odd term of Theorem 19.1. The runs with a net weight inside a piece are those with $W \not\equiv 0 \bmod 4$. (D1) and (D2) group the axes by runs with $n_{\mathrm{odd}}$, $n_2$ and the integer weight of their odd gates, and (19.14) reads $W \bmod 8$ per run, so a `T` and the `T_INV` that undoes it cost nothing there either.
+
+The gauge coordinates of section 15.4 are the same over $\mathbb{F}_2$. Theorem 19.1 holds in any gauge coordinates: (19.11) and (19.13) change by an invertible map of $u$, and $L$ is the same set of combinations.
+
+#### 19.9 First-order lines and exact correction
+
+A mechanism with rows $(f_i, \tau_i)$, $i = 1, \dots, r$, has $2^r$ faults $c \in \mathbb{F}_2^r$, and the smallest span (6.6) that holds all their outcomes is
+
+$$S = \mathrm{span}\{\text{offset}(c),\ \text{coin rows}(c) : c \in \mathbb{F}_2^r\}.$$
+
+The proof of section 6.6 needs no polynomial here: every offset and every offset plus a coin row is an outcome. At $q = 2$ sdim's mechanisms have $r \le 4$ (`N2` has 4 rows), so the $2^r$ laws are cheap. For the reading of section 14.4, write $\text{offset}(c) = \sum_ic_iA_i + \sum_{\lvert M\rvert\ge2}\big(\prod_{i\in M}c_i\big)D_M$, the expansion of a function on $\mathbb{F}_2^r$ in monomials ($A_i = \text{offset}(e_i)$, and $D_M$ the sum of $\text{offset}$ over the subsets of $M$). The $c_i^2$ terms of section 6.6 fold into $A_i$. Proposition 14.3 holds with $B_{ii'}$ replaced by $D_M$, with the same proof. Sections 14.1 to 14.3 hold over $\mathbb{F}_2$ with the law of Theorem 19.1 at the totals of the hypothesis, and the tie rule orders residues $0 < 1$. The cost per shot adds the solve for $y$ over the odd axes of the hypothesis.
+
+#### 19.10 The model of the paper and of xtim at q = 2
+
+`docs/xdem.md`, section 1, defines the model at $q = 2$: readout and gauge qubits in $\lvert +\rangle$, hidden-syndrome qubits in $\lvert 0\rangle$, axes $\widehat Z_a = (-1)^{\hat b_a}Z[\mathrm{img}_a \mid \kappa_a \mid \sigma_a]$, and lines $Z[f]X[\chi]\prod_ae^{i\pi E_a\widehat Z_a/4}$ applied in time order. Its theorem is the qubit case of Theorem 19.1 and of section 8, and the objects match as follows:
+
+| xtim | this note |
+|---|---|
+| $\mathrm{img}_a$, $\kappa_a$ (one gauge qubit per pivot) | $\mathrm{img}_g$, $\kappa_g$ (compressed, section 5.5) |
+| $\hat b_a$: 0 on pivots, the stabilizer sign on the others | $b$ of (19.8), the same rule, in chain form on chain targets |
+| $E_a \in \mathbb{Z}_4$ per line, $\pm 1$ written and 2 folded into the flips | $-w_g\tau_g$ per fault, $\eta_g = 2$ folded into (19.12) |
+| strict $\tau$ (every axis the end Pauli does not commute with) | $\tau$ over the later gates only. The law reads $\tau_{<j}(a)$ only for lines before gate $a$, where both agree |
+| lines sorted by time before composing | no sort: (19.5) depends on $T \bmod 2$ |
+| hidden-syndrome qubits $\sigma_a$ | not stored. They are needed for an operator model (section 5.4), not for the law |
+| reference values from the noiseless circuit | $r_j$ of (19.14) |
+| `T; H; T; T` merged and accepted | refused, as at odd $q$ (sections 8 and 15.3) |
+
+Two sign functions can differ, but the laws do not: Theorem 19.1 holds for every sign function. So sdim's laws equal xtim's `XdemSampler.law` on the same fault sets, which the tests check (section 19.12).
+
+#### 19.11 What differs at q = 2
+
+| Item | odd $q$ | $q = 2$ |
+|---|---|---|
+| Labels and phases | $\mathbb{Z}_q$, Weyl form | $\mathbb{Z}_4$, phases in units of $i$ (19.1) |
+| Rotation left by $X$ before $T^w$ | $S_Z(\lambda\sigma)$ and a Pauli | $S_Z(-w)$, $e \in \mathbb{Z}_4$, no Pauli (19.3) |
+| Effect of an earlier X part | adds a Pauli | negates the exponent (19.4) |
+| Composite | $\eta_g = \lambda\sigma_gT_g$, $T_g \in \mathbb{Z}_q$ | $\eta_g = -w_g(T_g \bmod 2)$ in $\mathbb{Z}_4$ (19.5) |
+| Signs $b_g$ | Weyl phase of the axis | a sign function, from pivots and a query sweep (19.8), (19.9) |
+| Offset | closed form (6.1) | (19.12), with a solve for $y$ over the odd axes |
+| Determinism | (D1), (D2) of section 7 | Theorem 19.2 |
+| Noiseless value | phases mod $q$ (mod 9 at $q = 3$) | $c'_j \in \mathbb{Z}_4$, weights mod 8 (19.14) |
+| Runs in chain form | net sign mod $q$ | net weight mod 4 (mod 8 for values) |
+| First-order lines | $r + r(r+1)/2 + rK$ generators | the $2^r$ laws of a mechanism |
+
+#### 19.12 Tests
+
+| Formula | Test |
+|---|---|
+| (19.1) and the lifted rules of section 19.2, against dense matrices | `test_s19_lifted_rules_are_exact` |
+| (19.3) for every weight | `test_s19_single_gate_identity` |
+| (19.5) against the ordered product of xtim, and Theorem 19.1 on the fixed circuits of `tests/_magic_circuits.py` with every single fault and random sets of 2 and 3 | `test_s19_fixed_circuits_law` |
+| Theorems 19.1 and 19.2 on random circuits with mid-circuit measurements, `RESET` and every weight, the detectors chosen among the parities that the statevector finds deterministic | `test_s19_random_circuits` |
+| (19.7) against the query sweep (19.9), and the chain form of section 19.8 with its own signs | `test_s19_chain_form_and_query_signs` |
+
+All tests are in `tests/test_magic_qubit_theory.py`, and its dense oracle (`tests/_magic_qubit.py`) has its own T matrix. One larger sweep was run once with the same code: 600 random circuits (weights $\pm1$, and weights 1 to 7), 78 080 fault sets with no law mismatch, and 1 772 determinism verdicts (870 deterministic) with no mismatch.
 
 ### 21. Line forms for decoders
 

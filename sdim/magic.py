@@ -1,5 +1,5 @@
 """
-Analysis of qudit Clifford+T circuits: the extended detector error model for odd prime q.
+Analysis of qudit Clifford+T circuits: the extended detector error model for prime q.
 
 `analyze` takes a circuit with `T` and `T_INV` gates next to the Clifford gates, measurements,
 resets, detectors and observables of sdim, and builds the sparse model of
@@ -209,6 +209,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._lazy_jit import _kernel, njit
+from . import _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
 from .circuit import Circuit, CircuitInstruction
 from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
@@ -246,7 +247,7 @@ class MagicCircuitError(ValueError):
 
     The message starts with the name of the refusal, which is also in `code`:
 
-    - `UNSUPPORTED_DIMENSION`: q is 2, composite or not below 2**31.
+    - `UNSUPPORTED_DIMENSION`: q is composite or not below 2**31.
     - `NONCOMMUTING_T_GATES`: two T or T_INV gates have axes that do not commute. `gates` holds
       their two instruction indices.
     - `NONDETERMINISTIC_DETECTOR`: a detector or observable is random without noise. `targets`
@@ -282,7 +283,7 @@ class MagicAnalysis:
     arrays of int64 with entries in increasing column order and values in [1, q).
 
     Attributes:
-        dimension (int): The qudit dimension q, an odd prime.
+        dimension (int): The qudit dimension q, a prime.
         num_qudits (int): Number of qudits of the circuit.
         num_detectors (int): Number of detectors.
         num_observables (int): Number of logical observables.
@@ -360,7 +361,7 @@ class MagicAnalysis:
 
     @property
     def axis_weight(self) -> np.ndarray:
-        """The weight w_g of each axis as a residue in [0, W), W = 9 at q = 3 and q otherwise."""
+        """The weight w_g of each axis as a residue in [0, W), W = 8 at q = 2, 9 at q = 3 and q otherwise."""
         return self.axis_sign % _weight_modulus(self.dimension)
 
     @property
@@ -475,17 +476,14 @@ def _target_name(j: int, n_det: int) -> str:
 
 def _check_dimension(d: int) -> None:
     """
-    Raises unless q is an odd prime below 2**31.
+    Raises unless q is a prime below 2**31. q = 2 is the qubit case of section 19 of `MAGIC.md`.
 
     Raises:
         MagicCircuitError: `UNSUPPORTED_DIMENSION`.
     """
-    if d == 2:
-        raise MagicCircuitError("UNSUPPORTED_DIMENSION", "sdim.magic needs an odd prime dimension, and d = 2 is not "
-                                "one. The qudit T gate is defined for odd primes only.")
     if d < 2 or not _is_prime(d):
-        raise MagicCircuitError("UNSUPPORTED_DIMENSION", f"sdim.magic needs an odd prime dimension, and d = {d} is "
-                                "not prime. T and T_INV are defined for odd primes only.")
+        raise MagicCircuitError("UNSUPPORTED_DIMENSION", f"sdim.magic needs a prime dimension, and d = {d} is "
+                                "not prime. T and T_INV are defined for primes only.")
     if d > _MAX_DIMENSION:
         raise MagicCircuitError("UNSUPPORTED_DIMENSION", f"sdim.magic needs d < 2**31, and d = {d} is larger. Its "
                                 "arithmetic keeps a product of two residues in 62 bits.")
@@ -1227,7 +1225,8 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
     np.cumsum(np.asarray(sign, dtype=np.int64)[order], out=sign_prefix[1:])
     run_axis = order[run_start]
     run_live = (img_len[run_axis] > 0).astype(np.int64)
-    net = (sign_prefix[run_end] - sign_prefix[run_start]) % d != 0
+    # A run rotates by its net weight mod q, and by S_Q(-W) with W mod 4 at q = 2 (section 19.8 of the note).
+    net = (sign_prefix[run_end] - sign_prefix[run_start]) % (4 if d == 2 else d) != 0
     net_runs = np.flatnonzero(net & (run_live > 0)).astype(np.int64)
     run_phase = (np.asarray(phase, dtype=np.int64) % d)[run_axis]
     r_img_len = img_len[run_axis]
@@ -1640,7 +1639,7 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
     Analyzes a Clifford+T circuit and builds its sparse extended detector error model.
 
     The circuit can hold the Clifford gates of sdim, `T`, `T_INV`, `M`, `M_X`, `RESET`,
-    `DETECTOR`, `LOGICAL_OBSERVABLE` and noise gates, at an odd prime dimension. A measured
+    `DETECTOR`, `LOGICAL_OBSERVABLE` and noise gates, at a prime dimension. A measured
     qudit can be used again with or without a `RESET`. Noise gates are ignored: the result
     describes the noiseless circuit and the objects that every fault law is built from. `model`
     reads the noise gates as well.
@@ -1668,7 +1667,7 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         MagicAnalysis: The model of the accepted circuit.
 
     Raises:
-        MagicCircuitError: A `ValueError`. `UNSUPPORTED_DIMENSION` if q is 2, composite or not
+        MagicCircuitError: A `ValueError`. `UNSUPPORTED_DIMENSION` if q is composite or not
             below 2**31. `NONCOMMUTING_T_GATES` if two `T` or `T_INV` gates have axes that do not
             commute; the message names the first such pair by instruction index and qudit.
             `NONDETERMINISTIC_DETECTOR` if a detector or observable is random without noise; the
@@ -1724,7 +1723,12 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
         probe_qudit = np.concatenate((probe_qudit, parsed.probe_qudit))
         probe_kind = np.concatenate((probe_kind, parsed.probe_kind))
         probe_dedupe = np.concatenate((probe_dedupe, np.zeros(len(parsed.probe_op), dtype=np.int64)))
-    ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe, chains=chains)
+    if d == 2:
+        # Labels lifted to Z_4 and phases mod 4 (section 19.2 of the note).
+        ptr, tgt, val, phase, rep = _magic_qubit.run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe,
+                                                           chains=chains)
+    else:
+        ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe, chains=chains)
 
     # Commutation: no later axis has an X component on the qudit of an earlier T gate.
     end = int(ptr[n_axes])
@@ -1785,17 +1789,30 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     gauge_qudit = np.where(is_start, event, sweep.qa[event_op] if len(gid) else 0)
 
     lam = 2 if d == 3 else 1
-    # The sweep gives the chain rows of the phases. b_g is their prefix sum along the chain (15.1).
-    b = phase[n_real:].copy()
     parent = sweep.axis_parent if chains else np.full(n_axes, -1, dtype=np.int64)
-    for g in np.flatnonzero(parent >= 0).tolist():
-        b[g] = (b[g] + b[parent[g]]) % d
     kappa_col, kappa_val = col[split:].copy(), value[split:].copy()
+    if d == 2:
+        # A sign function from the pivots of the chain rows and a second sweep, and the Clifford
+        # values of the targets (section 19.4 of the note).
+        btilde, target_phase = _magic_qubit.signs(sweep, parent, kappa_ptr, kappa_col, zeta_ptr, col[:split], phase,
+                                                  n_real)
+        b = _magic_qubit.axis_signs(btilde, parent)
+    else:
+        # The sweep gives the chain rows of the phases. b_g is their prefix sum along the chain (15.1).
+        b = phase[n_real:].copy()
+        for g in np.flatnonzero(parent >= 0).tolist():
+            b[g] = (b[g] + b[parent[g]]) % d
+        target_phase = phase[:n_real].copy()
     chain_form = _build_chains(d, sweep.axis_sign, b, img_ptr, img_tgt, img_val, kappa_ptr, kappa_col, kappa_val,
                                parent, n_cols)
     net_kappa = _net_run_kappas(d, chain_form, kappa_ptr, kappa_col, kappa_val, n_cols)
-    random, reference = _determinism(d, lam, n_real, max(n_cols, 1), sweep.axis_sign, b, phase, img_ptr, img_tgt,
-                                     img_val, zeta_ptr, col[:split], value[:split], chain_form, net_kappa)
+    if d == 2:
+        random, reference = _magic_qubit.determinism(n_real, sweep.axis_sign, b, target_phase, img_ptr, img_tgt,
+                                                     zeta_ptr, col[:split], chain_form, net_kappa, max(n_cols, 1))
+    else:
+        random, reference = _determinism(d, lam, n_real, max(n_cols, 1), sweep.axis_sign, b, phase, img_ptr,
+                                         img_tgt, img_val, zeta_ptr, col[:split], value[:split], chain_form,
+                                         net_kappa)
     if check and random.any():
         bad = np.flatnonzero(random).tolist()
         names = [_target_name(j, n_det) for j in bad]
@@ -1813,7 +1830,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
         axis_phase=b, img_ptr=img_ptr, img_target=img_tgt, img_value=img_val,
         kappa_ptr=kappa_ptr, kappa_column=kappa_col, kappa_value=kappa_val,
         zeta_ptr=zeta_ptr, zeta_column=col[:split].copy(), zeta_value=value[:split].copy(),
-        target_phase=phase[:n_real].copy(), reference=reference,
+        target_phase=target_phase, reference=reference,
         gauge_kind=gauge_kind.astype(np.int64), gauge_instruction=gauge_instruction.astype(np.int64),
         gauge_qudit=gauge_qudit.astype(np.int64), num_gauge_events=num_events, compressed=bool(compress),
         axis_parent=parent, _sweep=sweep)
@@ -1922,6 +1939,8 @@ def _law_chain(axes, F: dict, increments: dict) -> CosetLaw:
     does not depend on the coordinates.
     """
     d = int(axes.dimension)
+    if d == 2:
+        return _magic_qubit.law_chain(axes, F, increments)
     lam = int(axes.lam)
     inv2 = (d + 1) // 2
     runs = _run_table(axes)
@@ -2542,6 +2561,9 @@ def _batched_support_parts(mechanism_rows: list, d: int, axes) -> list:
     A mechanism whose chain rows are all empty rotates nothing: its vectors are A_i = f_i and zero
     vectors B, and it needs no terms.
     """
+    if d == 2:
+        # The 2**r faults of each mechanism over F_2 (section 19.9 of the note).
+        return _magic_qubit.batched_support_parts(mechanism_rows, axes)
     rotating = [any(chain for _, chain in rows) for rows in mechanism_rows]
     increments = [_support_increments(rows, axes) if rot else [] for rows, rot in zip(mechanism_rows, rotating)]
     flat = [inc for incs in increments for inc in incs]
@@ -3203,12 +3225,13 @@ class MagicDetectorErrorModel(_FaultTable):
     is read mod q, and repeated entries of one row add up.
 
     Attributes:
-        dimension (int): The qudit dimension q, an odd prime below 2**31.
+        dimension (int): The qudit dimension q, a prime below 2**31.
         num_detectors (int): Number of detectors.
         num_observables (int): Number of logical observables.
         num_gauge_columns (int): Number of gauge columns, the columns of the rows kappa.
         axis_sign (np.ndarray): The weight of each axis: +1 for `T`, -1 for `T_INV`, and in general a
-            signed residue in (-W/2, W/2] with W = 9 at q = 3 and q otherwise, not 0 mod q.
+            signed residue in (-W/2, W/2] with W = 8 at q = 2, 9 at q = 3 and q otherwise, odd at q = 2
+            and not 0 mod q otherwise.
         axis_phase (np.ndarray): b_g of each axis, a residue in [0, q).
         img_ptr, img_target, img_value (np.ndarray): img_g of each axis as CSR rows over the
             targets.
@@ -3229,7 +3252,7 @@ class MagicDetectorErrorModel(_FaultTable):
             gives every axis no parent.
 
     Raises:
-        MagicCircuitError: `UNSUPPORTED_DIMENSION`, if q is not an odd prime below 2**31.
+        MagicCircuitError: `UNSUPPORTED_DIMENSION`, if q is not a prime below 2**31.
         TypeError: If an array does not hold integers (probability: numbers), or a table is not
             a `PauliTable`.
         ValueError: If a count is negative, an array has the wrong length, a pointer array is not
@@ -3383,7 +3406,7 @@ class MagicDetectorErrorModel(_FaultTable):
 
     @property
     def axis_weight(self) -> np.ndarray:
-        """The weight w_g of each axis as a residue in [0, W), W = 9 at q = 3 and q otherwise."""
+        """The weight w_g of each axis as a residue in [0, W), W = 8 at q = 2, 9 at q = 3 and q otherwise."""
         return self.axis_sign % _weight_modulus(self.dimension)
 
     @property
@@ -3995,8 +4018,11 @@ def _sampler_arrays(model) -> _SamplerArrays:
     ent_tgt, ent_val = row_tgt[ents], row_val[ents]
     tables = model.table_index if len(model.tables) else None
     pack_dtype = np.int32 if n_real + n_pos <= np.iinfo(np.int32).max else np.int64
+    # Montgomery products for odd q, plain residues at q = 2, as in sdim.dem.
+    montgomery = d % 2 == 1
     pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, _ = _sample_plan(
-        np.asarray(model.probability, dtype=np.float64), n_gens, sizes, ent_tgt, ent_val, d, True, pack_dtype, tables)
+        np.asarray(model.probability, dtype=np.float64), n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype,
+        tables)
     tab = _pack_tables(model, d) if len(model.tables) else _NO_TABLES
 
     packed = _chain_arrays(an)
@@ -4009,7 +4035,7 @@ def _sampler_arrays(model) -> _SamplerArrays:
     prob = np.minimum(np.asarray(model.probability, dtype=np.float64), 1.0)
     cost += float((np.nan_to_num(prob[ent_mech]) * weight[ent_tgt]).sum())
     cost += len(bin_pmax) / _SAMPLE_CHUNK
-    nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32))
+    nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
     thresh = np.uint64((1 << 32) % d)
     walk = (pack, d, thresh, nprime) + tuple(tab)
     return _SamplerArrays(cost, (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off), walk,
@@ -4653,6 +4679,9 @@ class ExactCorrector:
         outside = np.zeros(shots, dtype=np.bool_)
         n_real = self._axes[0]
         terms = _hypothesis_terms(ptr, row, coef % d, *self._rows, n_real, d, *self._chain)
+        if d == 2:
+            # The solve of Theorem 19.1 of the note, as extra terms that flip img.
+            terms = _magic_qubit.flip_terms(*terms, self._model._axes)
         _correct_batch(ptr, row, coef % d, syn_ptr, syn_det, syn_val, p0, use_p0, *self._rows, *terms,
                        *self._axes, out, rank, outside)
         return ExactCorrection(out, rank > 0, outside, rank)
@@ -4877,12 +4906,23 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
         nent = 0
         for i in range(term_ptr[shot], term_ptr[shot + 1]):
             a = term_run[i]
-            tg = term_a[i]
-            ea = (((lam * term_w[i]) % d) * tg) % d
-            acc = (tg * inv2) % d + run_phase[a]
-            if acc >= d:
-                acc -= d
-            c = (ea * acc) % d
+            if d == 2:
+                # S_Q(eta), eta = -W mod 4: a flip of img for eta = 2, and for an odd term the
+                # coin rows kappa' and the offset (h + b) img, eta = 1 + 2 h (Theorem 19.1).
+                eta = (4 - term_w[i]) & 3
+                if eta == 2:
+                    ea = 0
+                    c = 1
+                else:
+                    ea = 1
+                    c = (eta >> 1) ^ (run_phase[a] & 1)
+            else:
+                tg = term_a[i]
+                ea = (((lam * term_w[i]) % d) * tg) % d
+                acc = (tg * inv2) % d + run_phase[a]
+                if acc >= d:
+                    acc -= d
+                c = (ea * acc) % d
             if c != 0:
                 for e in range(img_ptr[a], img_ptr[a + 1]):
                     nx = _add_entry(x, x_seen, x_list, nx, img_tgt[e], (c * img_val[e]) % d, d, stamp)
@@ -5101,6 +5141,13 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
         ValueError: As `ExactCorrector.correct` raises.
     """
     return ExactCorrector(model).correct(syndromes, hypothesis, first_order)
+
+
+# Studies of noisy circuits (sdim/_magic_tools.py), as xtim's names.
+from ._magic_tools import (PostselectedLER, postselected_logical_error_rate, scale_noise,  # noqa: E402
+                           without_noise)
+
+__all__ += ["PostselectedLER", "postselected_logical_error_rate", "scale_noise", "without_noise"]
 
 
 # ------------------------------------------------------------------------------ line forms for decoders

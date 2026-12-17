@@ -86,12 +86,15 @@ def test_dimension_refusals_of_the_section_table():
     with pytest.raises(ValueError, match="odd prime dimension"):
         Circuit(1, 9).add_gate("T", 0)
     Circuit(1, 2).add_gate("T", 0)          # the qubit T gate, diag(1, exp(i pi / 4))
-    for d in (2, 9):
-        c = Circuit(1, d)
-        c.add_gate("M", 0)
-        c.add_gate("DETECTOR", expr="rec[0]")
-        with pytest.raises(MagicCircuitError, match="^UNSUPPORTED_DIMENSION"):
-            analyze(c)
+    c = Circuit(1, 9)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    with pytest.raises(MagicCircuitError, match="^UNSUPPORTED_DIMENSION"):
+        analyze(c)
+    c = Circuit(1, 2)                         # q = 2 is accepted (section 19 of MAGIC.md)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    assert analyze(c).reference.tolist() == [0]
     c = Circuit(1, 3)
     for gate in ["T", "H", "T", "T", "T", "M"]:
         c.add_gate(gate, 0)
