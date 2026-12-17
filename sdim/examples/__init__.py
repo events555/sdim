@@ -142,7 +142,7 @@ def load_example(name, dimension: int | None = None):
             break
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, os.path.basename(path))
-        with open(p, "w", encoding="utf-8") as f:
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines))
         return read_circuit(p)
 
