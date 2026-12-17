@@ -344,7 +344,7 @@ def test_stored_chain_rows_add_up_to_the_per_axis_rows(d):
             assert a.law(F, T) == plain.law(faults)
 
 
-@pytest.mark.parametrize("d", SMALL + LARGE)
+@pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
 def test_lines_and_corrections_do_not_depend_on_the_form(d):
     """The first-order lines, their reading and the exact corrections are those of the per-axis form."""
     rng = np.random.default_rng(d % 1000)

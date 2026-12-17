@@ -2563,7 +2563,7 @@ def _batched_support_parts(mechanism_rows: list, d: int, axes) -> list:
     vectors B, and it needs no terms.
     """
     if d == 2:
-        # The 2**r faults of each mechanism over F_2 (section 19.9 of the note).
+        # The faults of one and two rows of each mechanism over F_2 (section 19.9 of the note).
         return _magic_qubit.batched_support_parts(mechanism_rows, axes)
     rotating = [any(chain for _, chain in rows) for rows in mechanism_rows]
     increments = [_support_increments(rows, axes) if rot else [] for rows, rot in zip(mechanism_rows, rotating)]

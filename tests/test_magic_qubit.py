@@ -294,3 +294,173 @@ def test_verification_rounds_stay_linear():
         sizes.append((len(model.tau_value), len(model.analysis.kappa_column)))
     assert sizes[2][0] - sizes[1][0] == 2 * (sizes[1][0] - sizes[0][0])
     assert sizes[2][1] - sizes[1][1] == 2 * (sizes[1][1] - sizes[0][1])
+
+
+
+class _DiagSweep(magic._Sweep):
+    """
+    `sdim.magic._Sweep` in which every P, P_INV, Z and Z_INV op is the op P^a Z^b (`_DIAG`, with
+    a = mul_a and b = mul_inv), with a and b drawn among the lifts of the gate: a mod 4 and b mod 2
+    are what count, and S^2 = Z.
+    """
+
+    LIFTS = {7: ((1, 0), (5, 0), (1, 2), (3, 1)), 8: ((3, 0), (7, 2), (1, 1), (5, 1)),
+             3: ((0, 1), (2, 0), (4, 1), (6, 2)), 4: ((0, 1), (2, 0), (4, 1), (6, 2))}
+    rng = np.random.default_rng(0)
+
+    def __init__(self, circuit):
+        super().__init__(circuit)
+        gid, a, b = self.gid.copy(), self.mul_a.copy(), self.mul_inv.copy()
+        for i in np.flatnonzero(np.isin(gid, (3, 4, 7, 8))).tolist():
+            lifts = self.LIFTS[int(gid[i])]
+            a[i], b[i] = lifts[int(self.rng.integers(len(lifts)))]
+            gid[i] = magic._DIAG
+        self.gid, self.mul_a, self.mul_inv = gid, a, b
+
+
+def test_diag_ops_are_the_gates_they_lift(monkeypatch):
+    """
+    The op P^a Z^b of the sweep at q = 2 (`_DIAG`), which a merged run of T gates leaves, against
+    the gates it lifts: with every P, P_INV and Z written as P^a Z^b, the reference values and the
+    law of every unit fault and of sets of faults stay those of the circuit.
+    """
+    rng = np.random.default_rng(7)
+    checked = 0
+    for circ in _circuits(43, 20):
+        circuit, _ = noisy(circ, everywhere=True)
+        if not any(op[0] in ("P", "P_INV", "Z") for op in circ.ops):
+            continue
+        plain = magic.model(circuit, merge=False)
+        with monkeypatch.context() as patch:
+            patch.setattr(magic, "_Sweep", _DiagSweep)
+            model = magic.model(circuit, merge=False)
+        assert model.analysis.reference.tolist() == plain.analysis.reference.tolist(), circ.name
+        rows, plain_rows = unit_rows(model), unit_rows(plain)
+        singles = [[(g, ((int(model.noise_qudits[g, 0]), x, z),))] for g in range(len(model.noise_code))
+                   for x, z in ((1, 0), (0, 1), (1, 1))]
+        sets = singles + [[singles[i][0] for i in rng.choice(len(singles), size=k, replace=False)]
+                          for k in (2, 3) for _ in range(8)]
+        for faults in sets:
+            laws = []
+            for m, r in ((model, rows), (plain, plain_rows)):
+                F, T = {}, {}
+                for g, pauli in faults:
+                    f, t = fault_totals(m, r, g, pauli)
+                    F, T = _xor(F, f), _xor(T, t)
+                laws.append(points(m, m.analysis.law(F, T)))
+            assert laws[0] == laws[1], (circ.name, faults)
+        checked += 1
+    assert checked >= 10
+
+class _FeedbackSweep(magic._Sweep):
+    """
+    `sdim.magic._Sweep` in which a CNOT or CZ right after an M of its control becomes the Pauli
+    controlled by that record: X^m (op `_FEEDBACK_X`) or Z^m (op `_FEEDBACK_Z`) on the target,
+    each with a record slot of its own.
+    """
+
+    def __init__(self, circuit):
+        super().__init__(circuit)
+        gid, qa, qb = self.gid.copy(), self.qa.copy(), self.qb.copy()
+        hit = np.flatnonzero((gid[:-1] == 14) & np.isin(gid[1:], (9, 11)) & (qa[1:] == qa[:-1]))
+        for slot, i in enumerate(hit.tolist()):
+            assert qb[i] < 0
+            gid[i + 1] = magic._FEEDBACK_X if gid[i + 1] == 9 else magic._FEEDBACK_Z
+            qa[i + 1], qb[i + 1], qb[i] = qb[i + 1], slot, slot
+        self.gid, self.qa, self.qb = gid, qa, qb
+        _FeedbackSweep.replaced += len(hit)
+
+    replaced = 0
+
+
+def _feedback_circuits(seed: int, count: int, gate: str, length=None) -> list:
+    """
+    Random circuits with an M of qubit a right before a `gate` from a to b, with their deterministic
+    parities as detectors. Returns (circuit, pairs, clash) for each: pairs is the set of (index of
+    the M, its qubit) of every M right before a CNOT or CZ from its qubit, which `_FeedbackSweep`
+    turns into feedback, and clash says whether two T gates have axes that do not commute once
+    each such pair is written with the record as a qubit of its own: M a becomes CNOT a f, the gate
+    comes from f, and f is measured at the end.
+    """
+    from .test_magic_qubit_theory import _deterministic_parities, _random_ops
+    rng = np.random.default_rng(seed)
+    out = []
+    while len(out) < count:
+        n = int(rng.integers(2, 4))
+        drawn = int(rng.integers(5, 11))
+        ops = _random_ops(rng, n, drawn if length is None else length)
+        a, b = (int(v) for v in rng.choice(n, size=2, replace=False))
+        at = int(rng.integers(1, len(ops) - n + 1))
+        ops = ops[:at] + [("M", a), (gate, a, b)] + ops[at:]
+        records = sum(1 for op in ops if op[0] in ("M", "M_X"))
+        if records > 8:
+            continue
+        probe = Circuit(2, n, ops, [{r: 1} for r in range(records)], name="probe")
+        if mq.analyze(probe).clashes:
+            continue
+        basis = _deterministic_parities(mq.dense_law(probe), records)
+        if basis:
+            pairs = {(i, op[1]) for i, op in enumerate(ops[:-1])
+                     if op[0] == "M" and ops[i + 1][0] in ("CNOT", "CZ") and ops[i + 1][1] == op[1]}
+            normal = list(ops)
+            for k, (i, c) in enumerate(sorted(pairs)):
+                normal[i] = ("CNOT", c, n + k)
+                normal[i + 1] = (normal[i + 1][0], n + k, normal[i + 1][2])
+            normal += [("M", n + k) for k in range(len(pairs))]
+            clash = bool(mq.analyze(Circuit(2, n + len(pairs), normal, [{0: 1}], name="normal")).clashes)
+            out.append((Circuit(2, n, ops, [{r: 1 for r in s} for s in basis], name=f"feedback({seed}, {len(out)})"),
+                        pairs, clash))
+    return out
+
+
+@pytest.mark.parametrize("gate, seed, count, length", [("CNOT", 29, 12, None), ("CZ", 31, 12, None),
+                                                      ("CZ", 112, 2, 14), ("CZ", 121, 4, 14), ("CNOT", 239, 4, 16)])
+def test_record_controlled_paulis_have_the_statevector_law(gate, seed, count, length, monkeypatch):
+    """
+    The feedback ops of the sweep at q = 2 (`_FEEDBACK_X`, `_FEEDBACK_Z` with their record slots).
+    A CNOT or CZ right after an M of its control acts as X^m or Z^m on its target, with m the
+    record, so the sweep with the feedback op in place of the gate must give the statevector law
+    of the circuit: the reference values, and the law of every unit fault and of sets of faults.
+    An X fault on the control between the M and the gate is the one fault that tells the two
+    apart, and it is left out. A CNOT or CZ of the random part right after an M of its control
+    becomes feedback as well. The two forms make the same states but not the same T axes, so the
+    feedback form is refused exactly when its axes clash with the record written as a qubit.
+    The cases of seeds 112, 121 and 239 need the phase that a slot adds at its record.
+    """
+    monkeypatch.setattr(magic, "_Sweep", _FeedbackSweep)
+    monkeypatch.setattr(_FeedbackSweep, "replaced", 0)
+    rng = np.random.default_rng(23)
+    checked = shifted = 0
+    for circ, pairs, clash in _feedback_circuits(seed, count, gate, length):
+        circuit, place = noisy(circ, everywhere=True)
+        before = _FeedbackSweep.replaced
+        if clash:
+            with pytest.raises(magic.MagicCircuitError) as error:
+                magic.model(circuit, merge=False)
+            assert error.value.code == "NONCOMMUTING_T_GATES"
+            assert _FeedbackSweep.replaced > before
+            checked += 1
+            continue
+        model = magic.model(circuit, merge=False)
+        assert _FeedbackSweep.replaced > before
+        law = sv.detector_law(circuit, with_noise=False, reference="zero")
+        values = [int(np.argmax(law.sum(axis=tuple(i for i in range(law.ndim) if i != j))))
+                  for j in range(len(circ.detectors))]
+        assert model.analysis.reference.tolist() == values, circ.name
+        rows = unit_rows(model)
+        an = model.analysis
+        singles = [[(g, ((int(model.noise_qudits[g, 0]), x, z),))] for g in range(len(model.noise_code))
+                   for x, z in ((1, 0), (0, 1), (1, 1))
+                   if not (x and (place[g], int(model.noise_qudits[g, 0])) in pairs)]
+        sets = singles + [[singles[i][0] for i in rng.choice(len(singles), size=k, replace=False)]
+                          for k in (2, 3) for _ in range(6)]
+        for faults in sets:
+            F, T = {}, {}
+            for g, pauli in faults:
+                f, t = fault_totals(model, rows, g, pauli)
+                F, T = _xor(F, f), _xor(T, t)
+            expect = oracle_points(circuit, model, faults)
+            assert points(model, an.law(F, T)) == expect, (circ.name, faults)
+            shifted += expect != {tuple(values)}
+        checked += 1
+    assert checked == count and shifted >= 10 * count
