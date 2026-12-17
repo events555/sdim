@@ -16,7 +16,7 @@ one() {
   rc=$?
   last=$(grep -E "(passed|failed|error|skipped|no tests ran)" $OUT/$b.log | tail -1)
   # proot can exit 0 although pytest failed: the status comes from pytest's summary line (results.sh).
-  . $T/results.sh
+  . $T/results.sh || return 1
   rc=$(pytest_status $OUT/$b.log $rc)
   echo "$b rc=$rc $(( $(date +%s) - s ))s $last" >> $OUT/summary.txt
 }

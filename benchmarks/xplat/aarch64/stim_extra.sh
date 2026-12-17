@@ -4,7 +4,7 @@
 # built from its sdist (build_dep.sh). One pytest process per (mode, file), installed wheel, python -P.
 #   stim_extra.sh <cand> [native] [numba]   (default both; output in /tmp/sdim-arm64/work/stim<cand>/summary.txt)
 T=$(dirname "$(readlink -f "$0")"); V=/tmp/sdim-arm64; W=$V/work; C=$1; shift; O=$W/stim$C
-. $T/results.sh
+. $T/results.sh || exit 1
 S=${STIM_WHEEL:-/pscratch/sd/s/sohan100/sdim-xplat/wheels-aarch64-cp313/stim-1.16.0-cp313-cp313-linux_aarch64.whl}
 modes=${*:-native numba}
 mkdir -p $O; s0=$(date +%s)

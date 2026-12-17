@@ -61,7 +61,11 @@ def test_compare_dumps(tmp_path):
         result = _run(script, *args)
         assert result.returncode == 1, result.stdout
         assert "comparison failed" in result.stdout
-        assert "No such file or directory" in result.stdout
+        assert "missing is not a directory" in result.stdout
+    # A regular file with the reference's contents, given as a dump directory.
+    (tmp_path / "a").write_text("0x1.0p+0\n")
+    result = _run(script, ref, tmp_path / "a")
+    assert result.returncode == 1 and "is not a directory" in result.stdout, result.stdout
     # No directory to compare with.
     assert _run(script, ref).returncode == 1
 
@@ -121,6 +125,14 @@ def test_aarch64_rootfs_complete_only_after_every_layer(tmp_path):
     assert (root / ".complete").exists()
     assert (root / "etc" / "a").read_text() == "1" and (root / "etc" / "b").read_text() == "3"
     assert not (root / "etc" / "gone").exists()
+
+    # A layers.txt with no layer is not a rootfs.
+    shutil.rmtree(tmp_path / "base")
+    env = _aarch64_downloads(tmp_path / "empty", [])
+    env["ARM64_BASE"] = str(tmp_path / "base")
+    result = _run(script, env=env)
+    assert result.returncode != 0 and "no layers" in result.stderr
+    assert not (root / ".complete").exists()
 
     # Without a newline after its last line, layers.txt still applies every layer.
     shutil.rmtree(tmp_path / "base")
@@ -212,7 +224,42 @@ def test_pytest_status_counts_every_run(tmp_path):
         cmd = f'. "{XPLAT / "aarch64" / "results.sh"}"; pytest_status "{log}" 0 {runs}'
         return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True).stdout.strip()
 
+    assert status("\n9 deselected in 0.01s\n", 1) == "5"
+    assert status("\n== 2 passed, 7 deselected in 0.10s ==\n", 1) == "0"
+    assert status("..\n3 subtests passed, 2 passed in 0.10s\n", 1) == "0"
+    assert status("..\n1 subtests failed, 2 passed in 0.10s\n", 1) == "1"
+    assert status("..\n2 passed in 61.20s (0:01:01)\n", 1) == "0"
     ok = "..\n2 passed in 0.10s\n"
     assert status(ok * 5, 5) == "0"
     assert status(ok * 4, 5) == "99"
     assert status(ok * 2 + "F.\n1 failed, 1 passed in 0.10s\n" + ok * 2, 5) == "1"
+
+
+def test_aarch64_race_rerun_reads_only_its_own_runs(tmp_path):
+    """qworker.sh's race job runs pytest five times into one log: a rerun must not count the old runs."""
+    d = _runner_dir(tmp_path, "qworker.sh")
+    q = tmp_path / "queue"
+    q.mkdir()
+    env = {"ONLY": "race:native:x", "FAKE_LOG": str(tmp_path / "pytest.log"), "STRESS": "/nonexistent"}
+
+    def rerun(log):
+        (tmp_path / "pytest.log").write_text(log)
+        result = _run(d / "qworker.sh", q, 1, tmp_path, tmp_path / "vn", tmp_path / "vp", env=env)
+        assert result.returncode == 0, result.stderr
+        return (q / "results" / "race__native__x").read_text()
+
+    assert rerun("..\n2 passed in 0.10s\n").startswith("rc=0 ")
+    assert rerun("..Fatal Python error: Segmentation fault\n").startswith("rc=99 ")
+    assert rerun("F.\n1 failed, 1 passed in 0.10s\n").startswith("rc=1 ")
+    assert rerun("..\n2 passed in 0.10s\n").startswith("rc=0 ")
+
+
+def test_aarch64_runner_without_results_sh_reports_no_pass(tmp_path):
+    d = _runner_dir(tmp_path, "run_tests.sh")
+    (d / "results.sh").unlink()
+    (tmp_path / "pytest.log").write_text("F\n1 failed in 0.10s\n")
+    out = tmp_path / "out"
+    _run(d / "run_tests.sh", tmp_path / "venv", tmp_path, out, 1, "X=1", "tests/test_x.py",
+         env={"FAKE_LOG": str(tmp_path / "pytest.log")})
+    summary = (out / "summary.txt").read_text() if (out / "summary.txt").exists() else ""
+    assert "rc=0" not in summary and "rc= " not in summary, summary

@@ -1,7 +1,7 @@
 #!/bin/bash
 # b11 stim extra coverage: the 5 stim-using test files, native + numba, installed wheel.
 T=$HOME/sdim-wp7-val/tools/arm64; V=/tmp/sdim-arm64; W=$V/work; O=$W/stim11; S=/pscratch/sd/s/sohan100/sdim-xplat/wheels-aarch64-cp313/stim-1.16.0-cp313-cp313-linux_aarch64.whl
-. "$(dirname "$(readlink -f "$0")")/results.sh"
+. "$(dirname "$(readlink -f "$0")")/results.sh" || exit 1
 mkdir -p $O; s0=$(date +%s)
 for m in n p; do
   rm -rf $V/v11${m}s; cp -a $V/v11$m $V/v11${m}s

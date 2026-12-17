@@ -9,7 +9,7 @@
 apply_layer() {
   local f=$1 root=$2 listing err status=0 other w d b
   shift 2
-  if ! listing=$(tar tzf "$f"); then
+  if ! listing=$(LC_ALL=C tar tzf "$f"); then
     echo "apply_layer: cannot list $f" >&2
     return 1
   fi
@@ -22,7 +22,7 @@ apply_layer() {
       rm -rf "$root/$d/${b#.wh.}" || return 1
     fi
   done < <(printf '%s\n' "$listing" | grep -E '(^|/)\.wh\.' || true)
-  err=$(tar xzf "$f" -C "$root" --no-same-owner "$@" --exclude='.wh.*' --exclude='*/.wh.*' 2>&1 >/dev/null) || status=$?
+  err=$(LC_ALL=C tar xzf "$f" -C "$root" --no-same-owner "$@" --exclude='.wh.*' --exclude='*/.wh.*' 2>&1 >/dev/null) || status=$?
   if [ "$status" -ne 0 ]; then
     other=$(printf '%s\n' "$err" | grep -v -E 'Cannot mknod|Exiting with failure status due to previous errors' | grep . || true)
     if [ "$status" -ne 2 ] || [ -n "$other" ]; then
