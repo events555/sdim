@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import copy
 import operator
+import re
 from typing import NamedTuple
 
 import numpy as np
@@ -216,12 +217,19 @@ def _measured_qudits(circuit: Circuit) -> dict:
     return out
 
 
-def _extended_copy(circuit: Circuit, output: list, kind: str) -> Circuit:
-    """The circuit with an M (kind "Z") or an M_X (kind "X") of every output qudit appended, read as observables."""
+def _extended_copy(circuit: Circuit, output: list, kind: str, records: bool = False) -> Circuit:
+    """
+    The circuit with an M (kind "Z") or an M_X (kind "X") of every output qudit appended, read as
+    observables after the circuit's own. With `records`, every record of the circuit is read as an
+    observable too, before the output reads.
+    """
     c = copy.deepcopy(circuit)
     first = _num_records(circuit)
     for v in output:
         c.add_gate("M" if kind == "Z" else "M_X", v)
+    if records:
+        for i in range(first):
+            c.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[{i}]")
     for i in range(len(output)):
         c.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[{first + i}]")
     return c
@@ -232,10 +240,14 @@ class _Rows:
     """
     The rows of the circuit's axes, of its detectors and observables, and of the output targets
     Z_v and X_v**-1 at the end (generators a = 2 i for Z of output qudit i and 2 i + 1 for X**-1),
-    from two sweeps. Gauge columns are the raw events, matched between the two sweeps.
+    from two sweeps. Gauge columns are the raw events, matched between the two sweeps. With
+    `records`, every record is a target too (rec_zeta, rec_phase, img_rec).
+
+    The targets of each sweep are the detectors (n_det), the observables (n_obs), the records
+    (n_rec_t: 0, or every record) and the output reads (n_o), in this order.
     """
 
-    def __init__(self, circuit: Circuit, output: list):
+    def __init__(self, circuit: Circuit, output: list, records: bool = False):
         m = _magic()
         self.circuit = circuit
         self.output = list(output)
@@ -243,7 +255,7 @@ class _Rows:
         self.n_o = n_o
         res = {}
         for kind in "ZX":
-            ext = _extended_copy(circuit, output, kind)
+            ext = _extended_copy(circuit, output, kind, records)
             res[kind] = m._analyze(ext, compress=False, check=False, noise=True, chains=True)
         an_z, faults_z = res["Z"]
         an_x, faults_x = res["X"]
@@ -253,8 +265,11 @@ class _Rows:
         self.d = d
         self.lam = an_z.lam
         self.n_det = an_z.num_detectors
-        self.n_real = an_z.num_targets          # detectors, observables, then the n_O output targets
-        self.n_obs = self.n_real - self.n_det - n_o
+        self.n_rec_t = _num_records(circuit) if records else 0
+        self.n_real = an_z.num_targets
+        self.n_obs = self.n_real - self.n_det - n_o - self.n_rec_t
+        self.first_rec = self.n_det + self.n_obs
+        self.first_gen = self.first_rec + self.n_rec_t
         self.n_axes = an_z.num_axes
         if not (np.array_equal(an_z.axis_sign, an_x.axis_sign) and np.array_equal(an_z.axis_parent, an_x.axis_parent)):
             raise RuntimeError("the two sweeps disagree on the axes")
@@ -270,43 +285,48 @@ class _Rows:
         self.col_keys = list(keys)
         self.n_cols = len(keys)
         mz = self.col_maps["Z"]
-        # Circuit axes: weight, phase, parent, chain rows kappa~ (raw columns), img over detectors and observables.
+        # Circuit axes: weight, phase, parent, chain rows kappa~ (raw columns), img over the targets.
         self.weight = an_z.axis_sign.astype(np.int64)
         self.phase = (an_z.axis_phase % d).astype(np.int64)
         self.parent = an_z.axis_parent.astype(np.int64)
         self.kappa_chain = [{int(mz[k]): v for k, v in _csr_row(an_z.kappa_ptr, an_z.kappa_column, an_z.kappa_value,
                                                                 g).items()}
                             for g in range(self.n_axes)]
-        n_do = self.n_det + self.n_obs
+        n_do, first_gen = self.first_rec, self.first_gen
         self.img_do = []
+        self.img_rec = []                       # per axis: {record: value}
         self.img_gen = []                       # per axis: {generator: value}
         for g in range(self.n_axes):
             row_z = _csr_row(an_z.img_ptr, an_z.img_target, an_z.img_value, g)
             row_x = _csr_row(an_x.img_ptr, an_x.img_target, an_x.img_value, g)
             self.img_do.append({j: v for j, v in row_z.items() if j < n_do})
+            self.img_rec.append({j - n_do: v for j, v in row_z.items() if n_do <= j < first_gen})
             gen = {}
             for j, v in row_z.items():
-                if j >= n_do:
-                    gen[2 * (j - n_do)] = v
+                if j >= first_gen:
+                    gen[2 * (j - first_gen)] = v
             for j, v in row_x.items():
-                if j >= n_do:
-                    gen[2 * (j - n_do) + 1] = v
+                if j >= first_gen:
+                    gen[2 * (j - first_gen) + 1] = v
             self.img_gen.append(gen)
         # The output targets: gauge row and phase of each generator.
         self.gen_zeta = []
         self.gen_phase = []
         for i in range(n_o):
             for kind, an in (("Z", an_z), ("X", an_x)):
-                j = n_do + i
+                j = first_gen + i
                 mp = self.col_maps[kind]
                 self.gen_zeta.append({int(mp[k]): v for k, v in _csr_row(an.zeta_ptr, an.zeta_column, an.zeta_value,
                                                                          j).items()})
                 self.gen_phase.append(int(an.target_phase[j]) % d)
-        # Detector and observable rows (raw columns) and values, for the extended model.
+        # Detector, observable and record rows (raw columns) and values.
         self.do_zeta = [{int(mz[k]): v for k, v in _csr_row(an_z.zeta_ptr, an_z.zeta_column, an_z.zeta_value,
                                                             j).items()} for j in range(n_do)]
         self.do_phase = an_z.target_phase[:n_do].astype(np.int64)
         self.do_reference = an_z.reference[:n_do].astype(np.int64)
+        self.rec_zeta = [{int(mz[k]): v for k, v in _csr_row(an_z.zeta_ptr, an_z.zeta_column, an_z.zeta_value,
+                                                             j).items()} for j in range(n_do, first_gen)]
+        self.rec_phase = an_z.target_phase[n_do:first_gen].astype(np.int64)
         self._kappa = None
 
     # labels of output Paulis: {output position i: (x, z)} <-> generator coefficients
@@ -353,20 +373,23 @@ class _Axis(NamedTuple):
     s: dict
 
 
-def _circuit_axes(rows: _Rows) -> list:
+def _circuit_axes(rows: _Rows, records: bool = False) -> list:
     """
     The axes that act on the output, merged: axes with equal kappa, b and img over the output
     generators add their weights (they act on the output as one rotation, section 15.2). Only axes
-    with a non-empty img on the output generators are kept.
+    with a non-empty img on the output generators are kept. With `records`, the axes that a record
+    target sees are kept too, and s also holds the entries ("r", j) of record j.
     """
     d = rows.d
     groups: dict = {}
     for g in range(rows.n_axes):
-        gen = rows.img_gen[g]
+        gen = dict(rows.img_gen[g])
+        if records:
+            gen.update({("r", j): v for j, v in rows.img_rec[g].items()})
         if not gen:
             continue
         kap = rows.kappa(g)
-        key = (tuple(sorted(kap.items())), int(rows.phase[g]), tuple(sorted(gen.items())))
+        key = (tuple(sorted(kap.items())), int(rows.phase[g]), tuple(sorted(gen.items(), key=repr)))
         groups[key] = groups.get(key, 0) + int(rows.weight[g])
     out = []
     for (kap, b, gen), w in groups.items():
@@ -396,16 +419,20 @@ def _pair_key(k1, k2):
     return (k1, k2) if k1 <= k2 else (k2, k1)
 
 
-def _deterministic_outputs(rows: _Rows, axes: list) -> list:
+def _target_zeta(rows: _Rows, ident) -> dict:
+    """The raw gauge row of output generator `ident` (an int) or of record target ("r", j)."""
+    return rows.rec_zeta[ident[1]] if isinstance(ident, tuple) else rows.gen_zeta[ident]
+
+
+def _columns(rows: _Rows, axes: list, idents: list) -> list:
     """
-    A basis of the kernel (22.1): the output labels whose Weyl operator has the state as an
-    eigenvector, as generator coefficient vectors (dicts {a: c_a}).
+    The columns of the linear map (22.1) for the targets `idents` (output generators and record
+    targets): (D1) on pairs of gauge columns, and the linear form of (D2) on gauge columns.
     """
     d, lam = rows.d, rows.lam
     columns = []
-    for a in range(2 * rows.n_o):
+    for a in idents:
         col: dict = {}
-        # (D1): sum_g w_g s_g kappa_g kappa_g^T, upper triangle.
         for ax in axes:
             sa = ax.s.get(a, 0)
             w = ax.weight % d
@@ -416,18 +443,29 @@ def _deterministic_outputs(rows: _Rows, axes: list) -> list:
             for i, (k1, v1) in enumerate(items):
                 for k2, v2 in items[i:]:
                     _add(col, {("D1", k1, k2): v1 * v2 % d}, f, d)
-        # linear (D2): zeta - lam sum_g w_g s_g b_g kappa_g.
-        for k, v in rows.gen_zeta[a].items():
-            _add(col, {("D2", k): v}, 1, d)
-        for ax in axes:
-            sa = ax.s.get(a, 0)
-            w = ax.weight % d
-            if not sa or not w:
-                continue
-            f = (-lam * w * sa % d) * (ax.phase % d) % d
-            _add(col, {("D2", k): v for k, v in ax.kappa.items()}, f, d)
+            g = (-lam * f % d) * (ax.phase % d) % d
+            _add(col, {("D2", k): v for k, v in ax.kappa.items()}, g, d)
+        _add(col, {("D2", k): v for k, v in _target_zeta(rows, a).items()}, 1, d)
         columns.append(col)
-    return _kernel(columns, d)
+    return columns
+
+
+def _deterministic_outputs(rows: _Rows, axes: list) -> list:
+    """
+    A basis of the kernel (22.1): the output labels whose Weyl operator has the state as an
+    eigenvector, as generator coefficient vectors (dicts {a: c_a}).
+    """
+    return _kernel(_columns(rows, axes, list(range(2 * rows.n_o))), rows.d)
+
+
+def _frame_kernel(rows: _Rows, axes: list) -> list:
+    """
+    A basis of the combinations of output generators and records that are deterministic, as dicts
+    over the generators a and the records ("r", j): the frames of section 22.8.
+    """
+    idents = list(range(2 * rows.n_o)) + [("r", j) for j in range(rows.n_rec_t)]
+    basis = _kernel(_columns(rows, axes, idents), rows.d)
+    return [{idents[i]: v for i, v in vec.items()} for vec in basis]
 
 
 def _value(rows: _Rows, axes: list, coefficients) -> int:
@@ -654,7 +692,7 @@ def _check_outputs_unmeasured(circuit: Circuit, output: list) -> None:
                      "before the end.")
 
 
-def _extended_model(out: _Output):
+def _extended_model(out: _Output, merge: bool = True):
     """
     The model of the extended circuit (section 22.5): detectors are the circuit's detectors and
     observables, observables are the V_k, axes are the circuit's axes and the undo rotations. The
@@ -665,6 +703,8 @@ def _extended_model(out: _Output):
     rows = out.rows
     d = rows.d
     n_o, n_do = rows.n_o, rows.n_det + rows.n_obs
+    if rows.n_rec_t:
+        raise RuntimeError("the extended model is built from rows without record targets")
     n_real = n_do + n_o
     n_ax = rows.n_axes
     undo = out.undo
@@ -793,7 +833,7 @@ def _extended_model(out: _Output):
     # Gauge shifts against the raw columns of the extended rows.
     shift = m._gauge_shifts(cptr, ctgt, cval, fptr, ftgt, fval, d) if len(raw_cols) else np.zeros(n_probes,
                                                                                                    dtype=bool)
-    model = m._build_model(analysis, (noise, fptr, ftgt, fval, shift), True)
+    model = m._build_model(analysis, (noise, fptr, ftgt, fval, shift), merge)
     dem = model.to_dem()
     # The correction rows: X and Z of each output qudit after the last instruction.
     cf_ptr, cf_tgt, cf_val = [0], [], []
@@ -872,7 +912,7 @@ class OutputFidelity:
             output (`output_state`).
     """
 
-    def __init__(self, circuit: Circuit, output=None, *, name=None):
+    def __init__(self, circuit: Circuit, output=None, *, name=None, merge: bool = True):
         if not isinstance(circuit, Circuit):
             raise TypeError(f"compile_fidelity needs a Circuit, not {type(circuit).__name__}")
         qudits = _output_qudits(circuit, output, name)
@@ -887,7 +927,7 @@ class OutputFidelity:
         self.output = qudits
         self.num_detectors = out.rows.n_det
         self.num_observables = out.rows.n_obs
-        self.model, self._num_fault_rows, self._magic_model = _extended_model(out)
+        self.model, self._num_fault_rows, self._magic_model = _extended_model(out, merge)
         self._corrector = None
 
     @property
@@ -1017,7 +1057,7 @@ class OutputFidelity:
         return float(f[0]) if scalar else f
 
 
-def compile_fidelity(circuit: Circuit, output=None, *, name=None) -> OutputFidelity:
+def compile_fidelity(circuit: Circuit, output=None, *, name=None, merge: bool = True) -> OutputFidelity:
     """
     The exact per-shot fidelity of a circuit's output register (section 22 of `MAGIC.md`).
 
@@ -1025,6 +1065,9 @@ def compile_fidelity(circuit: Circuit, output=None, *, name=None) -> OutputFidel
         circuit (Circuit): A noisy circuit accepted by `sdim.magic`.
         output (optional): The output qudits. Defaults to the circuit's `OUTPUT_QUBITS` register.
         name (str, optional): The register to use when the circuit declares several.
+        merge (bool): Merge mechanisms with one generator on the same line, as `sdim.magic.model`
+            does. With False every noise gate is one mechanism with one row per unit fault.
+            Defaults to True.
 
     Returns:
         OutputFidelity: Its `sample` and `evaluate` give shots and their fidelities.
@@ -1034,7 +1077,7 @@ def compile_fidelity(circuit: Circuit, output=None, *, name=None) -> OutputFidel
             an output qudit is measured, `RF_OUTPUT_NOT_STRICT` if the noiseless output is not
             shown to be one fixed pure state (section 22.4), and the refusals of `sdim.magic.analyze`.
     """
-    return OutputFidelity(circuit, output, name=name)
+    return OutputFidelity(circuit, output, name=name, merge=merge)
 
 
 def _not_strict_message(out: _Output) -> str:
@@ -1085,3 +1128,334 @@ def _state_of(out: _Output) -> OutputState:
         if p is not None:
             cliff.append((out.text(c), int(v)))
     return OutputState(tuple(rows.output), rotations, stabs, tuple(cliff))
+
+
+# ------------------------------------------------------------------------------- the helpers
+def _qudits_of(op, n: int) -> list:
+    """The qudits that an instruction acts on (a gate, a measurement, a reset or a noise gate)."""
+    params = op.params or {}
+    if op.name == "CCZ":
+        return [int(q) % n for q in params.get("qudits", ())]
+    if op.name in ("TPP", "TPP_INV", "SPP", "SPP_INV"):
+        return [int(q) % n for q in _pauli_qudits(params["pauli"])]
+    out = []
+    if op.qudit_index is not None:
+        out.append(int(op.qudit_index) % n)
+    if op.target_index is not None:
+        out.append(int(op.target_index) % n)
+    return out
+
+
+def _pauli_qudits(pauli) -> list:
+    """The qudits of a Pauli product, text or structured, without reading its powers."""
+    if isinstance(pauli, str):
+        return [int(m.group(1)) for m in re.finditer(r"[XYZxyz]\s*([0-9]+)", pauli)]
+    return [int(f[0]) for f in pauli]
+
+
+def _last_events(circuit: Circuit) -> tuple:
+    """Per qudit: the index of its last gate, and of its last M, M_X or RESET (-1 for none)."""
+    n = circuit.num_qudits
+    last_gate = [-1] * n
+    last_end = [-1] * n
+    for i, op in enumerate(circuit.operations):
+        name = op.name
+        if name in _ANNOTATIONS or name in ("N1", "N2"):
+            continue
+        qs = _qudits_of(op, n)
+        if name in _M_GATES or name == "RESET":
+            for q in qs:
+                last_end[q] = i
+        else:
+            for q in qs:
+                last_gate[q] = i
+    return last_gate, last_end
+
+
+def output_candidates(circuit: Circuit) -> list:
+    """
+    The qudits that are live at the end of the circuit: acted on by a gate, with no `M`, `M_X` or
+    `RESET` on them after their last gate, in increasing order.
+
+    A candidate is not a promise: `output_is_deterministic` decides it. A qudit measured and then
+    gated again (`M 0`, `H 0`) is a candidate, but its state depends on the outcome.
+
+    Args:
+        circuit (Circuit): The circuit.
+
+    Returns:
+        list: The candidate qudits.
+    """
+    if not isinstance(circuit, Circuit):
+        raise TypeError(f"output_candidates needs a Circuit, not {type(circuit).__name__}")
+    last_gate, last_end = _last_events(circuit)
+    return [q for q in range(circuit.num_qudits) if last_gate[q] >= 0 and last_gate[q] > last_end[q]]
+
+
+def _helper_qudits(circuit: Circuit, qudits, surface: str) -> list:
+    if not isinstance(circuit, Circuit):
+        raise TypeError(f"{surface} needs a Circuit, not {type(circuit).__name__}")
+    qudits = list(qudits)
+    if not qudits:
+        raise ValueError(f"{surface}: malformed qudit list: it is empty")
+    out = _output_qudits(circuit, qudits, None)
+    last_gate, last_end = _last_events(circuit)
+    measured = _measured_qudits(circuit)
+    for q in out:
+        late = [i for i in measured.get(q, []) if i > last_gate[q]]
+        if late:
+            raise _error("RF_OUTPUT_MEASURED", f"qudit {q} is measured after its last gate ({circuit.operations[late[0]].name} "
+                         f"at instruction {late[0]}): its state is the outcome. Move the output to a fresh qudit "
+                         "(RESET and SWAP) or leave the qudit out.")
+    return out
+
+
+def _decide(circuit: Circuit, qudits: list) -> tuple:
+    """(verdict, message, out): verdict True, False, or None for undecided."""
+    out = _Output(circuit, qudits)
+    if out.verdict == "strict":
+        return True, "", out
+    rows = out.rows
+    d = rows.d
+    # Certificate 1: an output Pauli whose value the records fix but the state does not.
+    rec_rows = _Rows(circuit, qudits, records=True)
+    axes = _circuit_axes(rec_rows, records=True) + _undo_axes(rec_rows, out.undo)
+    frames = _frame_kernel(rec_rows, axes)
+    det = _Echelon(d)
+    for c in out.generators:
+        det.insert({a: v for a, v in enumerate(c) if v})
+    for vec in frames:
+        gen = {a: v for a, v in vec.items() if not isinstance(a, tuple)}
+        if not gen:
+            continue
+        rest, _ = det.reduce(gen)
+        if rest:
+            label = rec_rows.label([gen.get(a, 0) for a in range(2 * rec_rows.n_o)])
+            text = out.text(rec_rows.coefficients(label))
+            recs = sorted(j for j in ((a[1]) for a in vec if isinstance(a, tuple)))
+            msg = (f"RF_OUTPUT_NOT_DETERMINISTIC: the output Pauli {text} is fixed by the measurements {recs} (0-based, "
+                   "in circuit order) and not by the state alone, so the output depends on their outcomes. Close "
+                   "its frame with Pauli feedback that undoes the byproduct of each outcome (extract_frame gives the "
+                   "records and their coefficients).")
+            return False, msg, out
+    # Certificate 2: no rotation of non-Clifford weight acts on the output, so the output is the
+    # reduced state of a stabilizer state, and it is mixed when it has fewer than n_O stabilizers.
+    lam = rows.lam
+    if all((lam * ax.weight) % d == 0 for ax in out.circuit_axes):
+        msg = (f"RF_OUTPUT_NOT_DETERMINISTIC: the output on qudits {rows.output} is a stabilizer state with "
+               f"{len(out.stabilizers)} of {rows.n_o} stabilizers: it is entangled with the rest of the circuit or "
+               "depends on measurement outcomes.")
+        return False, msg, out
+    # Certificate 3: every axis that acts on the output is its output part times stabilizers of the
+    # T-free state, so the rotations are local, and the output is pure exactly when the T-free output is.
+    if _rotations_are_local(rows):
+        skeleton = _kernel([dict(z) and {("D2", k): v for k, v in z.items()} for z in rows.gen_zeta], d)
+        if len(skeleton) < rows.n_o:
+            msg = (f"RF_OUTPUT_NOT_DETERMINISTIC: the output on qudits {rows.output} is entangled with the rest of the "
+                   f"circuit: its rotations act on it alone, and without them it has {len(skeleton)} of {rows.n_o} "
+                   "stabilizers.")
+            return False, msg, out
+    return None, _not_strict_message(out), out
+
+
+def _rotations_are_local(rows: _Rows) -> bool:
+    """
+    Whether every axis that acts on the output equals, on the state of the T-free circuit, the
+    rotation about its own output part: that part commutes with every axis and has the gauge row
+    of the axis.
+    """
+    d = rows.d
+    for g in range(rows.n_axes):
+        gen = rows.img_gen[g]
+        if not gen:
+            continue
+        # The output part of the axis, read from its shifts of the generators: s(Z_i) = -x_i and s(X_i^-1) = -z_i.
+        label = {}
+        for a, v in gen.items():
+            i, kind = divmod(a, 2)
+            x, z = label.get(i, (0, 0))
+            if kind == 0:
+                x = v % d
+            else:
+                z = v % d
+            label[i] = (x, z)
+        c = rows.coefficients(label)
+        if _combine(rows.gen_zeta, c, d) != rows.kappa(g):
+            return False
+        for h in range(rows.n_axes):
+            if sum(int(c[a]) * v for a, v in rows.img_gen[h].items()) % d:
+                return False
+    return True
+
+
+def output_is_deterministic(circuit: Circuit, qudits, explain: bool = False):
+    """
+    Whether the noiseless state on `qudits` is pure and the same for every measurement outcome.
+
+    True when the construction of section 22.3 of `MAGIC.md` undoes the rotations of the output
+    and leaves n_O deterministic Paulis on it (Proposition 22.2). False when an output Pauli is
+    fixed by measurement records but not by the state alone (its value depends on the outcomes),
+    or when no rotation of non-Clifford weight acts on the qudits and they have fewer than n_O
+    stabilizers. Every True and False is proven.
+
+    Args:
+        circuit (Circuit): The circuit. Noise is ignored.
+        qudits: The qudits, in any order.
+        explain (bool): Return (bool, message) with the reason for False ("" for True).
+
+    Returns:
+        bool, or (bool, str) with `explain`.
+
+    Raises:
+        MagicCircuitError: `RF_OUTPUT_UNDECIDED` when neither holds (the rotations that act on the
+            qudits are not undone by rotations about output Paulis), `RF_OUTPUT_MEASURED` when a
+            qudit is measured after its last gate, and the refusals of `sdim.magic` for a circuit
+            whose T gates do not commute.
+        ValueError: For an empty list, a repeated qudit or a qudit the circuit does not have.
+    """
+    qs = _helper_qudits(circuit, qudits, "output_is_deterministic")
+    verdict, message, _ = _decide(circuit, qs)
+    if verdict is None:
+        raise _error("RF_OUTPUT_UNDECIDED", message)
+    return (verdict, message) if explain else verdict
+
+
+def output_state(circuit: Circuit, qudits) -> OutputState:
+    """
+    The noiseless output of `circuit` on `qudits` as |phi> = R |S> (section 22.7 of `MAGIC.md`).
+
+    Args:
+        circuit (Circuit): The circuit. Noise is ignored.
+        qudits: The qudits. `OutputState.qudits` keeps their order, and the other fields do not
+            depend on it.
+
+    Returns:
+        OutputState: The rotations R, the Pauli stabilizers of |phi> and the Clifford Paulis that
+            complete them to the stabilizers of |S>.
+
+    Raises:
+        MagicCircuitError: `RF_OUTPUT_NOT_DETERMINISTIC` (with its reason) when
+            `output_is_deterministic` is False, and what it raises.
+    """
+    qs = _helper_qudits(circuit, qudits, "output_state")
+    verdict, message, out = _decide(circuit, sorted(qs))
+    if verdict is None:
+        raise _error("RF_OUTPUT_UNDECIDED", message)
+    if not verdict:
+        raise _error("RF_OUTPUT_NOT_DETERMINISTIC", message.split(": ", 1)[1])
+    state = _state_of(out)
+    return OutputState(tuple(qs), state.rotations, state.pauli_stabilizers, state.clifford_paulis)
+
+
+def extract_frame(circuit: Circuit, operator_, *, minimal: bool = True) -> list:
+    """
+    The records whose combination fixes the value of a Pauli at the end of the circuit (section 22.8).
+
+    The Pauli P = W(mu) of `operator_` (the text of `TPP`, such as "X3*Z5^2", or (qudit, x, z)
+    triples) has, on every shot of the noiseless circuit, the eigenvalue omega**v with
+    v = r + sum_i alpha_i m_i, m_i the record values. The frame is alpha.
+
+    Args:
+        circuit (Circuit): The circuit. Noise is ignored.
+        operator_: The Pauli product.
+        minimal (bool): Reduce alpha by the deterministic combinations of records, so that it reads
+            the earliest records it can. Defaults to True. With False the first solution found is
+            returned.
+
+    Returns:
+        list: Pairs (k, alpha) with rec[-k] the record (k = num_records - index) and alpha its
+            coefficient, in increasing record index. At q = 2 every alpha is 1, and the list of k
+            is xtim's `extract_frame`. An empty list means that P is deterministic.
+
+    Raises:
+        MagicCircuitError: `RF_NO_FRAME` when no combination of records fixes P.
+        ValueError: For a malformed Pauli product.
+    """
+    if not isinstance(circuit, Circuit):
+        raise TypeError(f"extract_frame needs a Circuit, not {type(circuit).__name__}")
+    d = circuit.dimension
+    product = parse_pauli_product(operator_, d, circuit.num_qudits)
+    factors = sorted(product.factors)
+    qudits = [q for q, _, _ in factors]
+    rows = _Rows(circuit, qudits, records=True)
+    label = {i: (x, z) for i, (_, x, z) in enumerate(factors)}
+    target = rows.coefficients(label)
+    axes = _circuit_axes(rows, records=True)
+    idents = list(range(2 * rows.n_o)) + [("r", j) for j in range(rows.n_rec_t)]
+    cols = _columns(rows, axes, idents)
+    gen_part = _combine(cols[:2 * rows.n_o], target, d)
+    sol = _solve(cols[2 * rows.n_o:], {k: (-v) % d for k, v in gen_part.items()}, d)
+    if sol is None:
+        raise _error("RF_NO_FRAME", f"no combination of measurement records fixes the value of {product.text}: it has a "
+                     "direction that the state leaves random and no measurement reads")
+    alpha = {j: (-v) % d for j, v in sol.items() if v % d}
+    if minimal and alpha:
+        det_rec = _kernel(cols[2 * rows.n_o:], d)
+        ech = _Echelon(d, order=lambda j: -j)
+        for vec in det_rec:
+            ech.insert(vec)
+        alpha, _ = ech.reduce(alpha)
+    n_rec = rows.n_rec_t
+    return [(n_rec - j, int(v)) for j, v in sorted(alpha.items())]
+
+
+def correction_from_observables(fidelity: OutputFidelity, predictions, duals) -> np.ndarray:
+    """
+    The Pauli correction on the output from a decoder's predicted observable shifts.
+
+    `duals[j]` is the Pauli on the output register that undoes a shift 1 of observable j: its
+    row 0 holds the powers of X and row 1 the powers of Z of the output qudits in register order.
+    The correction of a shot is sum_j predictions[shot, j] duals[j] mod q, the Pauli that undoes
+    the predicted shifts.
+
+    Args:
+        fidelity (OutputFidelity): For q, the observables and the output register.
+        predictions: (shots, num_observables) integers, the predicted shifts. Read mod q.
+        duals: (num_observables, 2, n_O) integers. Read mod q.
+
+    Returns:
+        np.ndarray: (shots, 2, n_O) int64, for `OutputFidelity.evaluate(..., correction=)`.
+
+    Raises:
+        ValueError: If a shape is wrong.
+    """
+    d = fidelity.dimension
+    n_obs = fidelity.num_observables
+    n_o = len(fidelity.output)
+    p = np.asarray(predictions)
+    du = np.asarray(duals)
+    if p.ndim != 2 or p.shape[1] != n_obs:
+        raise ValueError(f"predictions must have the shape (shots, {n_obs}), one column per observable; got {p.shape}")
+    if du.shape != (n_obs, 2, n_o):
+        raise ValueError(f"duals must have the shape ({n_obs}, 2, {n_o}): per observable a Pauli on the {n_o} output "
+                         f"qudits; got {du.shape}")
+    p = p.astype(np.int64) % d
+    du = du.astype(np.int64).reshape(n_obs, 2 * n_o) % d
+    out = np.zeros((p.shape[0], 2 * n_o), dtype=np.int64)
+    for j in range(n_obs):
+        out = (out + p[:, j:j + 1] * du[j] % d) % d
+    return out.reshape(-1, 2, n_o)
+
+
+class RecordFidelity:
+    """
+    xtim's name for the fidelity evaluator: `RecordFidelity(fidelity).evaluate(shots, shot_index, correction=)`.
+
+    It conditions on the faults, detectors and observables of each shot (Theorem 22.3 of
+    `MAGIC.md`). xtim conditions on every record; the two have the same mean under any
+    post-selection on the detectors and observables.
+
+    Args:
+        fidelity (OutputFidelity or Circuit): The evaluator, or a circuit to compile one from.
+    """
+
+    def __init__(self, fidelity):
+        self._fidelity = fidelity if isinstance(fidelity, OutputFidelity) else compile_fidelity(fidelity)
+
+    def evaluate(self, shots, shot_index=None, *, correction=None):
+        return self._fidelity.evaluate(shots, shot_index, correction=correction)
+
+
+__all__ = ["OutputFidelity", "OutputShots", "OutputState", "RecordFidelity", "compile_fidelity",
+           "correction_from_observables", "extract_frame", "output_candidates", "output_is_deterministic",
+           "output_state"]
