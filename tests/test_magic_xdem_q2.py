@@ -122,3 +122,30 @@ def test_live_laws_are_xtims():
             got = _xtim.xtim_law(text, lines)
             law = model.law(lines)
             assert canonical(law.offset, law.coins) == canonical(got["offset"], got["coins"])
+
+
+@pytest.mark.parametrize("name", ["ccz_toy_obs", "ex422_obs", "ch_cultivation", "tdag_cycle"])
+def test_sampler_draws_the_exact_law(name):
+    """
+    The sampler of a file against the file's exact law over every subset of its lines (each line's
+    probability raised to 0.2 so that every outcome is seen): no outcome outside the support, and a
+    z-test per outcome. With at most 32 outcomes per file and the bound |z| <= 5, the chance of a
+    false alarm is below 32 * 5.8e-7 per file.
+    """
+    model = mx.read_xdem((TESTDATA / "xdem" / f"{name}.xdem").read_text())
+    for line in model.lines:
+        line.p = 0.2
+    exact = model.exact_law()
+    assert len(exact) <= 32
+    shots = 60_000
+    dets, obs = model.sample(shots, seed=5)
+    rows = np.concatenate([dets, obs], axis=1).astype(np.int64)
+    keys = (rows << np.arange(rows.shape[1])).sum(axis=1)
+    values, counts = np.unique(keys, return_counts=True)
+    got = dict(zip(values.tolist(), counts.tolist()))
+    assert set(got) <= set(exact)
+    for x, p in exact.items():
+        z = (got.get(x, 0) - shots * p) / np.sqrt(shots * p * (1 - p))
+        assert abs(z) < 5, (x, p, got.get(x, 0))
+    kept_dets, kept_obs, counts = model.sample(1000, seed=6, postselect=range(model.num_detectors))
+    assert counts["attempts"] == 1000 and counts["passed"] == len(kept_dets) and not kept_dets.any()

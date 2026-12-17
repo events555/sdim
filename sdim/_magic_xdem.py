@@ -279,6 +279,106 @@ class XdemModel:
         all_zero = 0.0 if _reduce_into(kl, x0 & obs_mask) else 2.0 ** -len(kl)
         return XdemLaw(off, cmat, acceptance, marg, all_zero)
 
+    # -------------------------------------------------------------- sampling
+    def sample(self, shots: int, *, seed=None, postselect=None):
+        """
+        Exact samples of the detectors and observables of the file, relative to their noiseless values.
+
+        Each line fires with its probability, independently. A shot whose fired lines are all plain
+        (no `x`, `rot` or `late`) is the XOR of their targets. Any other shot draws from the law of its
+        fired lines (`law`): its offset plus a uniform element of its coin space. The laws are cached
+        per set of fired lines.
+
+        Args:
+            shots (int): Number of shots. With `postselect`, the attempted shots.
+            seed: Seed of numpy's default generator.
+            postselect: A bool mask over the detectors, or detector indices. The shots in which a
+                masked detector is 1 are discarded.
+
+        Returns:
+            tuple: (dets, obs), uint8 arrays of shape (shots, D) and (shots, O). With `postselect`,
+                the kept shots and a third item, a dict with `attempts`, `passed` and `discarded`.
+        """
+        shots = int(shots)
+        if shots < 0:
+            raise ValueError(f"shots must be non-negative, not {shots}")
+        rng = np.random.default_rng(seed)
+        nd, n = self.num_detectors, self.num_detectors + self.num_observables
+        out = np.zeros((shots, n), dtype=np.uint8)
+        fired_shot, fired_line = [], []
+        for i, line in enumerate(self.lines):
+            k = int(rng.binomial(shots, line.p)) if line.p < 1.0 else shots
+            if k:
+                fired_shot.append(rng.choice(shots, size=k, replace=False))
+                fired_line.append(np.full(k, i, dtype=np.int64))
+        if fired_shot:
+            fs = np.concatenate(fired_shot)
+            fl = np.concatenate(fired_line)
+            extended = np.array([bool(line.x or line.rot or line.late) for line in self.lines], dtype=bool)
+            special = np.zeros(shots, dtype=bool)
+            special[fs[extended[fl]]] = True
+            plain = ~special[fs]
+            for i in np.unique(fl[plain]).tolist():
+                rows = fs[plain & (fl == i)]
+                cols = np.array(sorted(self.lines[i].targets), dtype=np.int64)
+                if len(cols):
+                    out[np.ix_(rows, cols)] ^= 1
+            order = np.argsort(fs, kind="stable")
+            fs, fl = fs[order], fl[order]
+            starts = np.flatnonzero(np.r_[True, fs[1:] != fs[:-1]])
+            ends = np.r_[starts[1:], len(fs)]
+            cache: dict = {}
+            for a, b in zip(starts.tolist(), ends.tolist()):
+                shot = int(fs[a])
+                if not special[shot]:
+                    continue
+                ids = fl[a:b].tolist()
+                count: dict = {}
+                for i in ids:
+                    count[i] = count.get(i, 0) ^ 1
+                key = tuple(sorted(i for i, c in count.items() if c))
+                law = cache.get(key)
+                if law is None:
+                    law = cache[key] = self._law_bits(key)
+                offset, coins = law
+                for c in coins:
+                    if rng.random() < 0.5:
+                        offset ^= c
+                out[shot] = [(offset >> j) & 1 for j in range(n)]
+        dets, obs = out[:, :nd], out[:, nd:]
+        mask = _mask_of(postselect, nd)
+        if mask is None:
+            return dets, obs
+        keep = ~(dets[:, mask] != 0).any(axis=1)
+        counts = {"attempts": shots, "passed": int(keep.sum()), "discarded": int(shots - keep.sum())}
+        return dets[keep], obs[keep], counts
+
+    def exact_law(self, max_lines: int = 16) -> dict:
+        """
+        The joint law of the file over all its lines, {outcome bits: probability}, by enumerating the subsets of lines.
+
+        For tests on small files. Raises ValueError above `max_lines` lines.
+        """
+        if self.num_lines > max_lines:
+            raise ValueError(f"exact_law enumerates 2**{self.num_lines} subsets of lines, above 2**{max_lines}")
+        out: dict = {}
+        for mask in range(1 << self.num_lines):
+            ids = [i for i in range(self.num_lines) if (mask >> i) & 1]
+            w = 1.0
+            for i, line in enumerate(self.lines):
+                w *= line.p if (mask >> i) & 1 else 1.0 - line.p
+            if w == 0.0:
+                continue
+            offset, coins = self._law_bits(ids)
+            share = w / (1 << len(coins))
+            for sub in range(1 << len(coins)):
+                x = offset
+                for j, c in enumerate(coins):
+                    if (sub >> j) & 1:
+                        x ^= c
+                out[x] = out.get(x, 0.0) + share
+        return out
+
     # -------------------------------------------------------------- text
     def to_text(self) -> str:
         """The file in xtim's canonical spelling: what `read_xdem` reads back to an equal model."""
