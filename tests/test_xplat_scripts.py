@@ -185,7 +185,10 @@ def _runner_dir(tmp_path, script):
     ("F...\n1 failed, 3 passed in 1.10s\n", 0, 1),
     ("E\n1 error in 0.50s\n", 0, 1),
     ("EE\n1 passed, 2 errors in 0.50s\n", 0, 1),
-    ("\nno tests ran in 0.01s\n", 0, 5),
+    # One file per run: a file that holds no tests is an empty shard, whatever proot reports.
+    ("\nno tests ran in 0.01s\n", 0, 0),
+    ("\nno tests ran in 0.01s\n", 5, 0),
+    ("\n9 deselected in 0.01s\n", 0, 5),
     ("....Fatal Python error: Segmentation fault\n", 0, 99),
     ("....\n4 passed in 1.02s\n", 3, 3),
 ])
@@ -228,6 +231,8 @@ def test_pytest_status_counts_every_run(tmp_path):
         return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True).stdout.strip()
 
     assert status("\n9 deselected in 0.01s\n", 1) == "5"
+    # Without empty-ok (the race job's -k, several files in one run) no tests is a failure.
+    assert status("\nno tests ran in 0.01s\n", 1) == "5"
     assert status("\n== 2 passed, 7 deselected in 0.10s ==\n", 1) == "0"
     assert status("..\n3 subtests passed, 2 passed in 0.10s\n", 1) == "0"
     assert status("F.\n3 failed, 6 deselected, 1 subtests passed in 0.10s\n", 1) == "1"
@@ -267,3 +272,27 @@ def test_aarch64_runner_without_results_sh_reports_no_pass(tmp_path):
     assert result.returncode != 0
     summary = (out / "summary.txt").read_text() if (out / "summary.txt").exists() else ""
     assert "rc=0" not in summary and "rc= " not in summary, summary
+
+
+@pytest.mark.parametrize("log, rc, want", [
+    ("..\n2 passed in 0.10s\n", 0, 0),
+    ("\nno tests ran in 0.01s\n", 5, 0),
+    ("F.\n1 failed, 1 passed in 0.10s\n", 1, 1),
+    ("\n3 deselected in 0.01s\n", 5, 5),
+])
+def test_windows_shard_passes_a_file_without_tests(tmp_path, log, rc, want):
+    """benchmarks/xplat/windows/shard.sh: pytest's 5 for a file that holds no tests is an empty shard."""
+    d = tmp_path / "windows"
+    d.mkdir()
+    for name in ("shard.sh", "winenv.sh"):
+        shutil.copy(XPLAT / "windows" / name, d / name)
+    wine = tmp_path / "wine-0-amd64-wow64" / "bin"
+    wine.mkdir(parents=True)
+    (wine / "wine").write_text('#!/bin/bash\ncat "$FAKE_LOG"\nexit "$FAKE_RC"\n')
+    (wine / "wine").chmod(0o755)
+    (tmp_path / "pytest.log").write_text(log)
+    result = _run(d / "shard.sh", "lab", "tests/test_x.py",
+                  env={"SDIM_WIN": str(tmp_path), "FAKE_LOG": str(tmp_path / "pytest.log"), "FAKE_RC": str(rc)})
+    assert result.returncode == 0, result.stderr
+    summary = (tmp_path / "out" / "lab" / "summary.txt").read_text()
+    assert summary.startswith(f"test_x rc={want} "), summary

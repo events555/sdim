@@ -19,7 +19,7 @@ for m in $modes; do
   for f in dem_compact dem_gates dem_table_sampler law_oracle pauli_classes; do
     ( s=$(date +%s); AWD=$W/b$C AENV="$e" nice -n 19 $T/arun.sh $v/bin/python -P -m pytest -q -p no:cacheprovider \
         --import-mode=append tests/test_$f.py > $O/$m-$f.log 2>&1
-      rc=$(pytest_status $O/$m-$f.log $?)   # results.sh: proot can exit 0 although pytest failed
+      rc=$(pytest_status $O/$m-$f.log $? 1 empty-ok)   # results.sh: proot can exit 0 although pytest failed
       echo "$m $f rc=$rc $(( $(date +%s) - s ))s $(tail -1 $O/$m-$f.log)" >> $O/summary.txt ) &
   done
 done; wait

@@ -17,7 +17,7 @@ one() {
   last=$(grep -E "(passed|failed|error|skipped|no tests ran)" $OUT/$b.log | tail -1)
   # proot can exit 0 although pytest failed: the status comes from pytest's summary line (results.sh).
   . $T/results.sh || return 1
-  rc=$(pytest_status $OUT/$b.log $rc)
+  rc=$(pytest_status $OUT/$b.log $rc 1 empty-ok)   # one file: a file without tests passes
   echo "$b rc=$rc $(( $(date +%s) - s ))s $last" >> $OUT/summary.txt
 }
 export -f one

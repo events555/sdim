@@ -49,7 +49,7 @@ run_job() {
   # proot exits with the status of the last process to end: pytest jobs take their status from pytest's
   # summary lines (results.sh, five runs for race), other jobs need a result line at all.
   case $kind in
-    t) rc=$(pytest_status $log $rc) ;;
+    t) rc=$(pytest_status $log $rc 1 empty-ok) ;;   # one file: a file without tests passes
     race) rc=$(pytest_status $log $rc 5) ;;
     *) [ -z "$last" ] && [ $rc = 0 ] && rc=99 ;;
   esac
