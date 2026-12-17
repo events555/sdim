@@ -233,3 +233,63 @@ def test_tomography_runs_on_main_without_naming_another_branch():
                 and "--ignore" not in s)
     assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in step
     assert "github.event_name == 'pull_request' && github.base_ref == 'main'" in step
+
+
+def _trigger_filters(name):
+    """Each event of a workflow's `on:` with its filters, e.g. {"push": {"branches": ["main"]}}."""
+    events, event, key = {}, None, None
+    for line in _triggers(name).splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if m := re.fullmatch(r"  ([\w-]+):\s*", line):
+            event = m.group(1)
+            events[event] = {}
+        elif m := re.fullmatch(r"    ([\w-]+):\s*(?:\[(.*)\])?\s*", line):
+            key = m.group(1)
+            events[event][key] = [v.strip().strip("\"'") for v in m.group(2).split(",")] if m.group(2) else []
+        elif m := re.fullmatch(r"      - (.*)", line):
+            events[event][key].append(m.group(1).strip().strip("\"'"))
+    return events
+
+
+def _runs(kind, ref):
+    """How many times each workflow runs for one event: a push of branch `ref` ("push"), of tag
+    `ref` ("tag"), or a pull request into branch `ref` ("pull_request"), counting the workflows
+    that a triggered workflow calls."""
+    import collections
+    import fnmatch
+    runs = collections.Counter()
+    for name in _workflow_names():
+        filters = _trigger_filters(name).get("push" if kind == "tag" else kind)
+        if filters is None:
+            continue
+        match = lambda key: any(fnmatch.fnmatchcase(ref, p) for p in filters[key])
+        if kind == "tag":
+            hit = not filters or ("tags" in filters and match("tags"))
+        elif "branches" in filters:
+            hit = match("branches")
+        elif "branches-ignore" in filters:
+            hit = not match("branches-ignore")
+        else:
+            hit = "tags" not in filters
+        if hit:
+            runs[name] += 1
+            for called in re.findall(r"^    uses: \./\.github/workflows/(\S+)$", _workflow(name), re.M):
+                assert not re.search(r"^    uses: \./", _workflow(called), re.M), called
+                runs[called] += 1
+    return dict(runs)
+
+
+@pytest.mark.parametrize("kind, ref, expected", [
+    ("pull_request", "main", {"publish.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("pull_request", "feature", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("push", "main", {"publish.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1, "docs.yml": 1}),
+    ("push", "dev", {"publish_test.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("push", "feature", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("tag", "v9.9.9", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+])
+def test_every_event_runs_the_tests_and_wheels_once(kind, ref, expected):
+    """A pull request into main runs tests.yml and wheels.yml once, inside publish.yml's dry run,
+    and a push to main or dev once, inside the publish workflow. Every other branch, pull request
+    and tag runs them directly, as before the publish workflows called them."""
+    assert _runs(kind, ref) == expected
