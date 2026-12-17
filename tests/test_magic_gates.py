@@ -646,7 +646,7 @@ def _fault_points(model, rows, gate, pauli):
     return points(model, model.analysis.law(F, T))
 
 
-@pytest.mark.parametrize("d", (3, 5, 7))
+@pytest.mark.parametrize("d", (2, 3, 5, 7))
 def test_magic_laws_of_the_new_gates_match_the_statevector(d):
     from sdim import magic
     from tests.test_magic_model import oracle_points, unit_rows

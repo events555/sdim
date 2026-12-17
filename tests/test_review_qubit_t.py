@@ -1,18 +1,16 @@
 """
 Cases from the independent review of section 19 of sdim/tableau/MAGIC.md (T gates at q = 2), at de86979 and bd26b61.
 
-Two tests fail on the branch as reviewed:
-
 1. `test_line_readings_do_not_depend_on_the_form` and `test_a_line_reads_as_the_same_row_in_both_forms`:
-   the chain form and the per-axis form read some lines as different rows of the fault table, because
+   the chain form and the per-axis form read some lines as different rows of the fault table when
    `sdim._magic_qubit.batched_support_parts` takes A_i = offset(e_i) without reducing it modulo the
-   coins of e_i, and the sign function b (so the offset) depends on the form.
-2. `test_first_order_lines_are_polynomial_in_the_rows_of_a_mechanism`: the first-order lines enumerate
-   the 2**r faults of a mechanism with r rows. `test_lines_of_a_large_mechanism_hold_every_outcome`
-   passes and checks that a faster construction keeps every outcome in the lines.
+   coins of e_i, since the sign function b (so the offset) depends on the form. A_i is now the
+   canonical offset (section 19.9).
+2. `test_first_order_lines_are_polynomial_in_the_rows_of_a_mechanism`: the first-order lines read the
+   laws of the faults with one or two rows of a mechanism (Proposition 19.3), not all 2**r.
+   `test_lines_of_a_large_mechanism_hold_every_outcome` checks that they keep every outcome.
 
-The other tests pass on the branch. Each fails on a change of the code that the q = 2 tests of the
-branch let through:
+Each of the other tests fails on a change of the code that the other q = 2 tests let through:
 
 3. `test_values_of_detectors_that_read_an_x_record`: dropping the M_X record phase in
    `sdim._magic_qubit._qubit_kernel` (phase -= c z). `test_signs_of_the_axes_enter_the_law`: setting
@@ -22,7 +20,8 @@ branch let through:
    at a preparation. `test_reference_laws_where_the_cocycle_matters`: dropping the term 2 |zrow & y|, or
    the phase x z of an axis at a preparation.
    `test_reference_value_with_a_lifted_x_of_two_at_a_record`: dropping the M record phase of a detector.
-5. `test_magic_laws_of_the_new_gates_at_q_2`: the statevector test of CS, CCZ, CH and TPP at q = 2.
+
+The statevector test of CS, CCZ, CH and TPP runs at q = 2 in tests/test_magic_gates.py.
 """
 from __future__ import annotations
 
@@ -206,9 +205,3 @@ def test_reference_value_with_a_lifted_x_of_two_at_a_record():
     assert _dense_verdicts(circ) == [(True, 0)]
     assert mq.determinism(mq.analyze(circ), 0) == (True, 0)
 
-
-# ------------------------------------------------------------------------------ 5. the new gates at q = 2
-def test_magic_laws_of_the_new_gates_at_q_2():
-    """tests/test_magic_gates.py runs this at q = 3, 5 and 7 only. It passes at q = 2 as well."""
-    from .test_magic_gates import test_magic_laws_of_the_new_gates_match_the_statevector
-    test_magic_laws_of_the_new_gates_match_the_statevector(2)

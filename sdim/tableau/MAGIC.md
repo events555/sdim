@@ -1027,7 +1027,7 @@ The set of $J$ of the first case is the annihilator of the span (19.11), since $
 
 Together the exponent is $J\cdot F + \sum_{\eta_g = 2}J\cdot\mathrm{img}_g + (h + b + y)\cdot s(J) = J\cdot\text{offset}$. A law with this characteristic function is uniform on $\text{offset} + \text{coins}$, and (19.13) is uniform there because $u \mapsto \sum_g(\kappa_g\cdot u)\mathrm{img}_g$ is linear onto the coins. $\square$
 
-The vector $y$ comes from three small eliminations over $\mathrm{Od}$: a basis of $L$ from the rows $\kappa_g$, $g \in \mathrm{Od}$, tracking the combinations, then the radical of the Gram matrix of that basis, then a reduced basis of the radical. Each vector $s$ of the reduced basis with $\lvert s\rvert/2$ odd puts its pivot in $y$. A row $\kappa_g$ with a column that no other row of $\mathrm{Od}$ has is in no vector of $L$. Removing such rows until none is left decides most shots without an elimination: when all are removed, $L = 0$ and $y = 0$. Two odd rotations about one axis need not be merged first. Their rows form a vector of weight 2 in $\mathrm{rad}\,L$, so $y$ flips their $\mathrm{img}$ once, and with $h$ the offset holds $\mathrm{img}$ exactly when $(\eta + \eta')/2$ is odd, as $S_Q(\eta)S_Q(\eta') = Q^{(\eta + \eta')/2}$ requires.
+The vector $y$ comes from three small eliminations over $\mathrm{Od}$: a basis of $L$ from the rows $\kappa_g$, $g \in \mathrm{Od}$, tracking the combinations, then the radical of the Gram matrix of that basis, then a reduced basis of the radical. Each vector $s$ of the reduced basis with $\lvert s\rvert/2$ odd puts its pivot in $y$. A row $\kappa_g$ with a column that no other row of $\mathrm{Od}$ has is in no vector of $L$. Removing such rows until none is left decides most shots without an elimination: when all are removed, $L = 0$ and $y = 0$. Theorem 19.1 holds for any list of commuting rotations, so two odd rotations about one axis need not be merged first. Their pair $s$ lies in $L$ but not always in $\mathrm{rad}\,L$, and $y$ need not flip either of them.
 
 Agreement with xtim. `docs/xdem.md`, section 3, states: $J$ is deterministic iff $\kappa_{B_J} = 0$, its value is $f\cdot J + (\sum_{a\in A_J}\eta_a)/2 + \hat b_{B_J}$, and the coins are the row space of $\sum_{a\in\mathrm{Od}}\kappa_a\mathrm{img}_a^{\mathsf T}$. These are the characteristic function above and (19.11). The value agrees with ours although xtim's $\eta$ is our $-\eta$, because $-N/2 \equiv N/2 \bmod 2$ for an even integer $N$. xtim computes the offset in graph-state form, by an elimination on the odd axes. We compute it from $y$.
 
@@ -1041,7 +1041,7 @@ $$\text{(D1)}\qquad \sum_{g\in A_{\mathrm{odd}}}\kappa_g\kappa_g^{\mathsf T} = 0
 
 $$\text{(D2)}\qquad \zeta_j = \sum_{g\in A_2}\kappa_g + \sum_{g\in A_{\mathrm{odd}}}b_g\,\kappa_g + \frac12\sum_{g\in A_{\mathrm{odd}}}w_g\,\kappa_g \quad\text{over } \mathbb{F}_2,$$
 
-where the last sum is taken over the integers, with $w_g = \pm 1$ for $w_g \equiv \pm1 \bmod 4$, and is even by (D1). Its noiseless value is then
+where the last sum is taken over the integers, with $w_g = \pm 1$ for $w_g \equiv \pm1 \bmod 4$, and is even by (D1). So (D2) is linear in the rows $\kappa_g$ only once (D1) holds: the half of a sum over a part of $A_{\mathrm{odd}}$ need not be defined. sdim sums $w_g\kappa_g$ over the integers per (detector, gauge column) over all of $A_{\mathrm{odd}}$, checks that the sum is even, and halves it. Its noiseless value is then
 
 $$r_j = \frac14\Big(2c'_j + \sum_{g\in A_j}w_g\,(2b_g - 1)\Big) \bmod 2, \tag{19.14}$$
 
@@ -1087,7 +1087,21 @@ A mechanism with rows $(f_i, \tau_i)$, $i = 1, \dots, r$, has $2^r$ faults $c \i
 
 $$S = \mathrm{span}\{\text{offset}(c),\ \text{coin rows}(c) : c \in \mathbb{F}_2^r\}.$$
 
-The proof of section 6.6 needs no polynomial here: every offset and every offset plus a coin row is an outcome. At $q = 2$ sdim's mechanisms have $r \le 4$ (`N2` has 4 rows), so the $2^r$ laws are cheap. For the reading of section 14.4, write $\text{offset}(c) = \sum_ic_iA_i + \sum_{\lvert M\rvert\ge2}\big(\prod_{i\in M}c_i\big)D_M$, the expansion of a function on $\mathbb{F}_2^r$ in monomials ($A_i = \text{offset}(e_i)$, and $D_M$ the sum of $\text{offset}$ over the subsets of $M$). The $c_i^2$ terms of section 6.6 fold into $A_i$. Proposition 14.3 holds with $B_{ii'}$ replaced by $D_M$, with the same proof. Sections 14.1 to 14.3 hold over $\mathbb{F}_2$ with the law of Theorem 19.1 at the totals of the hypothesis, and the tie rule orders residues $0 < 1$. The cost per shot adds the solve for $y$ over the odd axes of the hypothesis.
+The proof of section 6.6 needs no polynomial here: every offset and every offset plus a coin row is an outcome. Here $\text{offset}(c)$ is the canonical offset of the law of $c$, the point of its coset that the reduced row echelon basis of its coin rows reduces to. It depends on the law alone. The point (19.12) depends on the sign function $b$, which differs between the chain form and the per-axis form, so without the reduction the two forms would read a line as different rows. We expand $\text{offset}(c) = \sum_ic_iA_i + \sum_{\lvert M\rvert\ge2}\big(\prod_{i\in M}c_i\big)D_M$ in monomials, with $A_i = \text{offset}(e_i)$ and $D_M$ the sum of $\text{offset}$ over the subsets of $M$. Let $W$ be the span of the coin rows of the faults $e_1, \dots, e_r$.
+
+**Proposition 19.3.** $S = \mathrm{span}\{A_i,\ D_{ii'}\ (i < i'),\ W\}$.
+
+Proof. Let $t_g(c) \in \{0, 1\}$ be the total of axis $g$ mod 2. It is linear in $c$ over $\mathbb{F}_2$. The coin rows (19.11) of $c$ are $\sum_g t_g(c)\,[w_g \text{ odd}]\,\kappa_{gk}\,\mathrm{img}_g$, so they are sums of coin rows of the $e_i$, and the coins of every fault lie in $W$. Now take $J \in W^{\perp}$. Then $J$ is orthogonal to the coins of every fault, and the proof of Theorem 19.1 gives
+
+$$(-1)^{J\cdot\text{offset}(c)} = (-1)^{J\cdot F(c) + b\cdot B_J(c)}\;i^{-\sum_{g\in A_J}\eta_g(c)}.$$
+
+$F(c)$ is linear in $c$, and so is $B_J(c) = \{g \in A_J : w_g \text{ odd},\ t_g(c) = 1\}$. We have $-\eta_g(c) \equiv w_g\,t_g(c) \pmod 4$, and for bits $t_g(c) \equiv \sum_ic_i\,t_g(e_i) + 2\sum_{i<i'}c_ic_{i'}\,t_g(e_i)\,t_g(e_{i'}) \pmod 4$. So the exponent of $i$ is $\sum_ic_i\alpha_i + 2\sum_{i<i'}c_ic_{i'}\beta_{ii'} \bmod 4$ with integers $\alpha_i$ and $\beta_{ii'}$ that do not depend on $c$. At $c = e_i$ the power of $i$ is $\pm 1$, so every $\alpha_i$ is even. Hence
+
+$$J\cdot\text{offset}(c) = J\cdot F(c) + b\cdot B_J(c) + \sum_ic_i\frac{\alpha_i}{2} + \sum_{i<i'}c_ic_{i'}\beta_{ii'} \pmod 2$$
+
+is a polynomial of degree at most 2 in $c$. Its coefficient on a monomial $\prod_{i\in M}c_i$ is $J\cdot D_M$, so $J\cdot D_M = 0$ for $\lvert M\rvert \ge 3$. This holds for every $J \in W^{\perp}$, so $D_M \in W$ for $\lvert M\rvert \ge 3$. Every $\text{offset}(c) = \sum_{\emptyset \ne M \subseteq \mathrm{supp}\,c}D_M$ then lies in the span on the right, and so does every coin row. Conversely $A_i$ and $D_{ii'}$ are sums of offsets, and $W$ is spanned by differences of outcomes. $\square$
+
+So sdim reads $r + r(r-1)/2$ laws per mechanism, those of the faults with one or two rows, and the cost is polynomial in $r$ as at odd $q$. The $c_i^2$ terms of section 6.6 fold into $A_i$, and the $D_{ii'}$ take the place of the $B_{ii'}$. Proposition 14.3 holds with $B_{ii'}$ replaced by $D_{ii'}$, with the same proof. Sections 14.1 to 14.3 hold over $\mathbb{F}_2$ with the law of Theorem 19.1 at the totals of the hypothesis, and the tie rule orders residues $0 < 1$. The cost per shot adds the solve for $y$ over the odd axes of the hypothesis.
 
 #### 19.10 The model of the paper and of xtim at q = 2
 
@@ -1119,19 +1133,28 @@ Two sign functions can differ, but the laws do not: Theorem 19.1 holds for every
 | Determinism | (D1), (D2) of section 7 | Theorem 19.2 |
 | Noiseless value | phases mod $q$ (mod 9 at $q = 3$) | $c'_j \in \mathbb{Z}_4$, weights mod 8 (19.14) |
 | Runs in chain form | net sign mod $q$ | net weight mod 4 (mod 8 for values) |
-| First-order lines | $r + r(r+1)/2 + rK$ generators | the $2^r$ laws of a mechanism |
+| First-order lines | $r + r(r+1)/2 + rK$ generators | $r + r(r-1)/2 + rK$ generators, from the laws of the faults with one or two rows (Proposition 19.3) |
 
 #### 19.12 Tests
+
+The theory is checked by reference code with no sdim code in it, and sdim is checked against that code, against the statevector and against xtim.
 
 | Formula | Test |
 |---|---|
 | (19.1) and the lifted rules of section 19.2, against dense matrices | `test_s19_lifted_rules_are_exact` |
 | (19.3) for every weight | `test_s19_single_gate_identity` |
-| (19.5) against the ordered product of xtim, and Theorem 19.1 on the fixed circuits of `tests/_magic_circuits.py` with every single fault and random sets of 2 and 3 | `test_s19_fixed_circuits_law` |
+| (19.5) against the reference code's emulation of xtim's ordered product, and Theorem 19.1 on the fixed circuits of `tests/_magic_circuits.py` with every single fault and random sets of 2 and 3 | `test_s19_fixed_circuits_law` |
 | Theorems 19.1 and 19.2 on random circuits with mid-circuit measurements, `RESET` and every weight, the detectors chosen among the parities that the statevector finds deterministic | `test_s19_random_circuits` |
 | (19.7) against the query sweep (19.9), and the chain form of section 19.8 with its own signs | `test_s19_chain_form_and_query_signs` |
+| sdim's values, acceptance and laws against the reference code and the statevector, in chain form and per axis | `test_analysis_matches_the_reference_code`, `test_unit_faults_and_fault_sets_have_the_statevector_law` |
+| The sampler: every coin value of a shot against the law, and samples against the exact noisy law | `test_sampler_shot_is_uniform_on_the_law`, `test_samples_follow_the_exact_noisy_law` |
+| Proposition 19.3, the reading of section 14.4 and exact correction | `test_lines_hold_every_outcome_and_correction_is_the_best_prediction` |
+| The text form, verification rounds in chain form, and section 19.13 | `test_text_form_and_sampling_of_the_export`, `test_verification_rounds_stay_linear`, `test_diag_ops_are_the_gates_they_lift`, `test_record_controlled_paulis_have_the_statevector_law` |
+| Laws equal to xtim's `XdemSampler.law` on stored circuits (and on random circuits when xtim is installed), the same refusals, and samples against xtim's two samplers | `test_laws_equal_xtims`, `test_xtim_refuses_what_sdim_refuses`, `test_samples_agree_with_xtims_samplers` |
+| The cases of the review of this section: readings that do not depend on the form, Proposition 19.3 for a mechanism of 18 rows, and values, signs and phases that the tests above let through | `tests/test_review_qubit_t.py` |
+| Shepherd's tasks with T gates at $q = 2$: `Task.dem()`, `collect` and `correction="exact"` | `shepherd/tests/test_magic_qubit_tasks.py` |
 
-All tests are in `tests/test_magic_qubit_theory.py`, and its dense oracle (`tests/_magic_qubit.py`) has its own T matrix. One larger sweep was run once with the same code: 600 random circuits (weights $\pm1$, and weights 1 to 7), 78 080 fault sets with no law mismatch, and 1 772 determinism verdicts (870 deterministic) with no mismatch.
+The `test_s19_*` tests are in `tests/test_magic_qubit_theory.py`, and their dense oracle (`tests/_magic_qubit.py`) has its own T matrix. The tests of sdim are in `tests/test_magic_qubit.py` and `tests/test_magic_qubit_xtim.py`, whose xtim results are stored under `tests/testdata/xtim/` with the scripts that made them. One larger sweep was run once with the reference code: 600 random circuits (weights $\pm1$, and weights 1 to 7), 78 080 fault sets with no law mismatch, and 1 772 determinism verdicts (870 deterministic) with no mismatch.
 
 #### 19.13 The op $P^aZ^b$ and Paulis controlled by records
 

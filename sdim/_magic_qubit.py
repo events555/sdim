@@ -557,6 +557,9 @@ def determinism(n_real, weight, b, cprime, img_ptr, img_tgt, zeta_ptr, zeta_col,
     n_two = pre_two[re] - pre_two[rs]
     w_odd = pre_signed[re] - pre_signed[rs]
     rb = chains.run_phase[runs] & 1
+    # n_two is 0 for every circuit that sdim.magic analyzes: at q = 2 every axis of `_Sweep` has an
+    # odd weight (T, T_INV and the gates that decompose into them). Theorem 19.2 allows weights
+    # 2 mod 4, and the reference code tests them.
     lin = (n_two + rb * n_odd) & 1                 # the F_2 part of (D2)
     kappa_ptr, kappa_col, _ = net_kappa
     klen = np.diff(kappa_ptr)
@@ -659,6 +662,24 @@ def _offset_and_coins(axes, F, terms) -> tuple:
     return offset, coins
 
 
+def _canonical_offset(offset: set, coins: list) -> tuple:
+    """
+    The point of the coset offset + span(coins) over F_2 that the RREF of the coin rows reduces to.
+
+    Returns:
+        tuple: (point, basis): the point as a set of targets, and the RREF basis of the coin rows as
+            dicts {target: 1}, each with its pivot at its smallest target.
+    """
+    from .magic import _row_reduce
+
+    basis = _row_reduce([{j: 1 for j in row} for row in coins if row], 2)
+    point = set(offset)
+    for row in basis:
+        if min(row) in point:
+            point ^= row.keys()
+    return point, basis
+
+
 def law_chain(axes, F: dict, increments: dict):
     """
     `sdim.magic._law_chain` at q = 2: Theorem 19.1 of `MAGIC.md` on the terms of the chain form.
@@ -666,19 +687,11 @@ def law_chain(axes, F: dict, increments: dict):
     The offset and the coin rows are those of `_offset_and_coins`. The result is canonical, so it
     does not depend on the gauge coordinates.
     """
-    from .magic import CosetLaw, _row_reduce, _terms
+    from .magic import CosetLaw, _terms
 
     offset, coins = _offset_and_coins(axes, {j for j, v in F.items() if v % 2}, _terms(axes, [increments])[0])
-    basis = _row_reduce([{j: 1 for j in row} for row in coins.values() if row], 2)
-    off = {j: 1 for j in offset}
-    for row in basis:
-        if min(row) in off:
-            for j in row:
-                if j in off:
-                    del off[j]
-                else:
-                    off[j] = 1
-    return CosetLaw(dict(sorted(off.items())), [dict(sorted(row.items())) for row in basis])
+    point, basis = _canonical_offset(offset, list(coins.values()))
+    return CosetLaw({j: 1 for j in sorted(point)}, [dict(sorted(row.items())) for row in basis])
 
 
 # ------------------------------------------------------------------------------ first-order lines (section 19.9)
@@ -686,14 +699,16 @@ def batched_support_parts(mechanism_rows: list, axes) -> list:
     """
     `sdim.magic._batched_support_parts` at q = 2 (section 19.9 of `MAGIC.md`): (A, others) per mechanism.
 
-    A mechanism with r rows has the 2**r - 1 faults c != 0 over F_2. The span of their outcomes is
-    that of the offsets offset(c) and the coin rows of their laws. A[i] is offset(e_i), the offset
-    of row i alone, an empty dict when it is 0. `others` holds the coefficients D_M of the expansion
-    offset(c) = sum_i c_i A_i + sum_(|M| >= 2) (prod_(i in M) c_i) D_M, D_M = sum over the subsets S
-    of M of offset(S), then the coin rows of every fault. The span of A and `others` is the span of
-    all outcomes, and the A coordinates of an outcome read the coefficients c as in section 14.4.
-    The terms of every fault of every mechanism come from one call of the terms kernel. A mechanism
-    whose chain rows are all empty rotates nothing: A_i = f_i and `others` is empty.
+    A mechanism with r rows has the faults c in F_2^r. Write off(c) for the canonical offset of the
+    law of c, the point of its coset that the RREF of its coin rows reduces to, so that off(c)
+    depends on the law alone and not on the form of the model. A[i] is off(e_i), an empty dict when
+    it is 0. `others` holds D_ii' = off(e_i + e_i') + off(e_i) + off(e_i') for i < i', in the order
+    (0, 1), (0, 2), ..., (1, 2), ..., with the zero ones left out, then the coin rows of the faults
+    e_i, row by row in gauge column order. By Proposition 19.3 the span of A and `others` is the
+    span of all outcomes of all 2**r faults, from r + r (r - 1) / 2 laws. The A coordinates of an
+    outcome read the coefficients c as in section 14.4. The terms of every fault of every mechanism
+    come from one call of the terms kernel. A mechanism whose chain rows are all empty rotates
+    nothing: A_i = f_i and `others` is empty.
     """
     from .magic import _terms
 
@@ -704,7 +719,8 @@ def batched_support_parts(mechanism_rows: list, axes) -> list:
             out[m] = ([{j: 1 for j, v in f.items() if v % 2} for f, _ in rows], [])
             continue
         r = len(rows)
-        for c in range(1, 1 << r):
+        faults = [1 << i for i in range(r)] + [(1 << i) | (1 << k) for i in range(r) for k in range(i + 1, r)]
+        for c in faults:
             F, inc = set(), {}
             for i in range(r):
                 if c >> i & 1:
@@ -721,23 +737,19 @@ def batched_support_parts(mechanism_rows: list, axes) -> list:
         coins_of: dict = {}
         for (F, _), (m, c), t in zip(flat, owner, terms):
             offset, coins = _offset_and_coins(axes, F, t)
-            offsets.setdefault(m, {})[c] = offset
-            coins_of.setdefault(m, []).extend(row for row in coins.values() if row)
-        for m, by_c in offsets.items():
+            offsets.setdefault(m, {})[c] = _canonical_offset(offset, list(coins.values()))[0]
+            if c & (c - 1) == 0:
+                coins_of.setdefault(m, []).extend(coins[k] for k in sorted(coins) if coins[k])
+        for m, off in offsets.items():
             r = len(mechanism_rows[m])
-            a_rows = [{j: 1 for j in by_c[1 << i]} for i in range(r)]
+            a_rows = [{j: 1 for j in sorted(off[1 << i])} for i in range(r)]
             others = []
-            for M in range(1, 1 << r):
-                if bin(M).count("1") < 2:
-                    continue
-                D: set = set()
-                S = M
-                while S:
-                    D ^= by_c[S]
-                    S = (S - 1) & M
-                if D:
-                    others.append({j: 1 for j in D})
-            others.extend({j: 1 for j in row} for row in coins_of.get(m, []))
+            for i in range(r):
+                for k in range(i + 1, r):
+                    D = off[(1 << i) | (1 << k)] ^ off[1 << i] ^ off[1 << k]
+                    if D:
+                        others.append({j: 1 for j in sorted(D)})
+            others.extend({j: 1 for j in sorted(row)} for row in coins_of.get(m, []))
             out[m] = (a_rows, others)
     return out
 
