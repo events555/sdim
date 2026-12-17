@@ -46,11 +46,29 @@ _DIGITS = "0123456789"
 # A valid word other than I: X, then Z, each with an optional caret and exponent without a leading
 # zero.  It also matches the empty string, which _parse_word refuses.  _parse_word uses it to read
 # valid words fast and leaves every other word to _parse_word_slowly, which names the problem.
-_WHITESPACE = re.compile(r"\s")
-_WORD = re.compile(r"(X(?:\^?([1-9][0-9]*))?)?(Z(?:\^?([1-9][0-9]*))?)?", re.ASCII)
+class _LazyPattern:
+    """
+    A regular expression compiled at its first use, which then takes the place of this object
+    under `name` in the module: a circuit that names no Pauli key never compiles it.
+    """
+
+    __slots__ = ("_name", "_args")
+
+    def __init__(self, name: str, *args):
+        self._name = name
+        self._args = args
+
+    def __getattr__(self, attribute):
+        pattern = re.compile(*self._args)
+        globals()[self._name] = pattern
+        return getattr(pattern, attribute)
+
+
+_WHITESPACE = _LazyPattern("_WHITESPACE", r"\s")
+_WORD = _LazyPattern("_WORD", r"(X(?:\^?([1-9][0-9]*))?)?(Z(?:\^?([1-9][0-9]*))?)?", re.ASCII)
 # A class word other than I: X* then Z*, each with an optional caret before the *.  It also matches
 # the empty string, which _parse_class_word refuses.
-_CLASS_WORD = re.compile(r"(X\^?\*)?(Z\^?\*)?", re.ASCII)
+_CLASS_WORD = _LazyPattern("_CLASS_WORD", r"(X\^?\*)?(Z\^?\*)?", re.ASCII)
 # The entry of a class key on a starred coordinate, in strings and tuples alike.
 STAR = "*"
 
