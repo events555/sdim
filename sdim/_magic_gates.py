@@ -22,7 +22,7 @@ reduced at once.
 
 from __future__ import annotations
 
-from .gatedata import parse_pauli_product
+from .gatedata import parse_pauli_product, signed_t_weight
 
 __all__ = ["DECOMPOSITIONS", "INVERSE", "decompose", "decomposition", "inverse", "rotation_weights"]
 
@@ -43,14 +43,8 @@ INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "X": "X_INV",
            "Z_INV": "Z", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT", "CZ": "CZ_INV", "CZ_INV": "CZ", "MUL": "MUL"}
 
 
-def _modulus(d: int) -> int:
-    return 8 if d == 2 else 9 if d == 3 else d
-
-
-def signed_weight(w: int, d: int) -> int:
-    modulus = _modulus(d)
-    w %= modulus
-    return w - modulus if 2 * w > modulus else w
+# A weight as its signed residue mod the order of T (sdim.gatedata.signed_t_weight).
+signed_weight = signed_t_weight
 
 
 def rotation_weights(name: str, d: int) -> dict:

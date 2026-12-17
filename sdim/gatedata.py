@@ -231,6 +231,23 @@ def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
     return (-exponent) % d if inverse else exponent
 
 
+def signed_t_weight(w: int, d: int) -> int:
+    """
+    The weight w of a rotation T^w as its signed residue in (-m/2, m/2], m = t_phase_order(d): T is
+    +1, T_INV is -1.  sdim.magic stores the weight of every axis this way.
+
+    Args:
+        w (int): The weight, any integer.
+        d (int): The qudit dimension, a prime.
+
+    Returns:
+        int: The signed residue.
+    """
+    order = t_phase_order(d)
+    w %= order
+    return w - order if 2 * w > order else w
+
+
 def p_phase_order(d: int) -> int:
     """
     The order of the roots of unity in sdim's P gate: 4 at q = 2 (P = diag(1, i)), q at odd q.
