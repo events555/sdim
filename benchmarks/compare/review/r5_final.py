@@ -5,7 +5,7 @@ for l in open(sys.argv[1]):
     if not l.startswith("{"): continue
     r = json.loads(l); res = r["result"]
     if "median" not in res: continue
-    fl = ("P" if r.get("packed") else "") + ("S" if r.get("same") else "") + ("V" if r.get("vary") else "")
+    fl = ("P" if r.get("packed") else "") + ("S" if r.get("same") else "") + ("V" if r.get("vary") else "") + ("F" if r.get("fast") else "")
     D[(r["step"], r["key"], fl, r["tool"], r.get("venv") or ("t31" if r["tool"] == "sdim" else "comp"))].append(res["median"])
 def m(step, key, fl, tool, venv):
     v = D.get((step, key, fl, tool, venv)); return (S.median(v), len(v)) if v else None

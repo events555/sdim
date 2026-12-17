@@ -1,0 +1,51 @@
+magic_state_verification: One qudit in T|+>, checked `rounds` times, then rotated back and read in X. Written by sdim.examples._builders at q = 3; sdim.examples.load_example(name, dimension) loads it at any prime q.
+#
+d 3 qudits=2
+H 0
+N1 0 prob=0.001 noise_channel="d"
+T 0
+N1 0 prob=0.001 noise_channel="d"
+H 1
+N1 1 prob=0.001 noise_channel="d"
+T_INV 0
+N1 0 prob=0.001 noise_channel="d"
+CNOT 1 0
+N2 1 0 prob=0.001
+T 0
+N1 0 prob=0.001 noise_channel="d"
+N1 1 prob=0.001 noise_channel="d"
+M_X 1
+RESET 1
+N1 1 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-1]" label="stage=0"
+H 1
+N1 1 prob=0.001 noise_channel="d"
+T_INV 0
+N1 0 prob=0.001 noise_channel="d"
+CNOT 1 0
+N2 1 0 prob=0.001
+T 0
+N1 0 prob=0.001 noise_channel="d"
+N1 1 prob=0.001 noise_channel="d"
+M_X 1
+RESET 1
+N1 1 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-1]" label="stage=1"
+H 1
+N1 1 prob=0.001 noise_channel="d"
+T_INV 0
+N1 0 prob=0.001 noise_channel="d"
+CNOT 1 0
+N2 1 0 prob=0.001
+T 0
+N1 0 prob=0.001 noise_channel="d"
+N1 1 prob=0.001 noise_channel="d"
+M_X 1
+RESET 1
+N1 1 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-1]" label="stage=2"
+T_INV 0
+N1 0 prob=0.001 noise_channel="d"
+N1 0 prob=0.001 noise_channel="d"
+M_X 0
+LOGICAL_OBSERVABLE expr="rec[-1]"
