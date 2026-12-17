@@ -1,0 +1,346 @@
+surface_memory_t_layer_clifford: A rotated surface code memory in the Z basis, with a layer of T and T_INV on the data. The Clifford twin: P in place of T. Written by sdim.examples._builders at q = 3; sdim.examples.load_example(name, dimension) loads it at any prime q.
+#
+d 3 qudits=17
+CNOT 0 9
+N2 0 9 prob=0.001
+CNOT 3 9
+N2 3 9 prob=0.001
+N1 9 prob=0.001 noise_channel="d"
+M 9
+RESET 9
+N1 9 prob=0.001 noise_channel="d"
+CNOT 1 10
+N2 1 10 prob=0.001
+CNOT 2 10
+N2 2 10 prob=0.001
+CNOT 4 10
+N2 4 10 prob=0.001
+CNOT 5 10
+N2 5 10 prob=0.001
+N1 10 prob=0.001 noise_channel="d"
+M 10
+RESET 10
+N1 10 prob=0.001 noise_channel="d"
+CNOT 3 11
+N2 3 11 prob=0.001
+CNOT 4 11
+N2 4 11 prob=0.001
+CNOT 6 11
+N2 6 11 prob=0.001
+CNOT 7 11
+N2 7 11 prob=0.001
+N1 11 prob=0.001 noise_channel="d"
+M 11
+RESET 11
+N1 11 prob=0.001 noise_channel="d"
+CNOT 5 12
+N2 5 12 prob=0.001
+CNOT 8 12
+N2 8 12 prob=0.001
+N1 12 prob=0.001 noise_channel="d"
+M 12
+RESET 12
+N1 12 prob=0.001 noise_channel="d"
+H 13
+N1 13 prob=0.001 noise_channel="d"
+CNOT_INV 13 1
+N2 13 1 prob=0.001
+CNOT 13 2
+N2 13 2 prob=0.001
+N1 13 prob=0.001 noise_channel="d"
+M_X 13
+RESET 13
+N1 13 prob=0.001 noise_channel="d"
+H 14
+N1 14 prob=0.001 noise_channel="d"
+CNOT 14 0
+N2 14 0 prob=0.001
+CNOT_INV 14 1
+N2 14 1 prob=0.001
+CNOT_INV 14 3
+N2 14 3 prob=0.001
+CNOT 14 4
+N2 14 4 prob=0.001
+N1 14 prob=0.001 noise_channel="d"
+M_X 14
+RESET 14
+N1 14 prob=0.001 noise_channel="d"
+H 15
+N1 15 prob=0.001 noise_channel="d"
+CNOT 15 4
+N2 15 4 prob=0.001
+CNOT_INV 15 5
+N2 15 5 prob=0.001
+CNOT_INV 15 7
+N2 15 7 prob=0.001
+CNOT 15 8
+N2 15 8 prob=0.001
+N1 15 prob=0.001 noise_channel="d"
+M_X 15
+RESET 15
+N1 15 prob=0.001 noise_channel="d"
+H 16
+N1 16 prob=0.001 noise_channel="d"
+CNOT 16 6
+N2 16 6 prob=0.001
+CNOT_INV 16 7
+N2 16 7 prob=0.001
+N1 16 prob=0.001 noise_channel="d"
+M_X 16
+RESET 16
+N1 16 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-8]" label="stage=0"
+DETECTOR expr="rec[-7]" label="stage=0"
+DETECTOR expr="rec[-6]" label="stage=0"
+DETECTOR expr="rec[-5]" label="stage=0"
+P 0
+N1 0 prob=0.001 noise_channel="d"
+P 1
+N1 1 prob=0.001 noise_channel="d"
+P 2
+N1 2 prob=0.001 noise_channel="d"
+P 3
+N1 3 prob=0.001 noise_channel="d"
+P 4
+N1 4 prob=0.001 noise_channel="d"
+P 5
+N1 5 prob=0.001 noise_channel="d"
+P 6
+N1 6 prob=0.001 noise_channel="d"
+P 7
+N1 7 prob=0.001 noise_channel="d"
+P 8
+N1 8 prob=0.001 noise_channel="d"
+P_INV 0
+N1 0 prob=0.001 noise_channel="d"
+P_INV 1
+N1 1 prob=0.001 noise_channel="d"
+P_INV 2
+N1 2 prob=0.001 noise_channel="d"
+P_INV 3
+N1 3 prob=0.001 noise_channel="d"
+P_INV 4
+N1 4 prob=0.001 noise_channel="d"
+P_INV 5
+N1 5 prob=0.001 noise_channel="d"
+P_INV 6
+N1 6 prob=0.001 noise_channel="d"
+P_INV 7
+N1 7 prob=0.001 noise_channel="d"
+P_INV 8
+N1 8 prob=0.001 noise_channel="d"
+CNOT 0 9
+N2 0 9 prob=0.001
+CNOT 3 9
+N2 3 9 prob=0.001
+N1 9 prob=0.001 noise_channel="d"
+M 9
+RESET 9
+N1 9 prob=0.001 noise_channel="d"
+CNOT 1 10
+N2 1 10 prob=0.001
+CNOT 2 10
+N2 2 10 prob=0.001
+CNOT 4 10
+N2 4 10 prob=0.001
+CNOT 5 10
+N2 5 10 prob=0.001
+N1 10 prob=0.001 noise_channel="d"
+M 10
+RESET 10
+N1 10 prob=0.001 noise_channel="d"
+CNOT 3 11
+N2 3 11 prob=0.001
+CNOT 4 11
+N2 4 11 prob=0.001
+CNOT 6 11
+N2 6 11 prob=0.001
+CNOT 7 11
+N2 7 11 prob=0.001
+N1 11 prob=0.001 noise_channel="d"
+M 11
+RESET 11
+N1 11 prob=0.001 noise_channel="d"
+CNOT 5 12
+N2 5 12 prob=0.001
+CNOT 8 12
+N2 8 12 prob=0.001
+N1 12 prob=0.001 noise_channel="d"
+M 12
+RESET 12
+N1 12 prob=0.001 noise_channel="d"
+H 13
+N1 13 prob=0.001 noise_channel="d"
+CNOT_INV 13 1
+N2 13 1 prob=0.001
+CNOT 13 2
+N2 13 2 prob=0.001
+N1 13 prob=0.001 noise_channel="d"
+M_X 13
+RESET 13
+N1 13 prob=0.001 noise_channel="d"
+H 14
+N1 14 prob=0.001 noise_channel="d"
+CNOT 14 0
+N2 14 0 prob=0.001
+CNOT_INV 14 1
+N2 14 1 prob=0.001
+CNOT_INV 14 3
+N2 14 3 prob=0.001
+CNOT 14 4
+N2 14 4 prob=0.001
+N1 14 prob=0.001 noise_channel="d"
+M_X 14
+RESET 14
+N1 14 prob=0.001 noise_channel="d"
+H 15
+N1 15 prob=0.001 noise_channel="d"
+CNOT 15 4
+N2 15 4 prob=0.001
+CNOT_INV 15 5
+N2 15 5 prob=0.001
+CNOT_INV 15 7
+N2 15 7 prob=0.001
+CNOT 15 8
+N2 15 8 prob=0.001
+N1 15 prob=0.001 noise_channel="d"
+M_X 15
+RESET 15
+N1 15 prob=0.001 noise_channel="d"
+H 16
+N1 16 prob=0.001 noise_channel="d"
+CNOT 16 6
+N2 16 6 prob=0.001
+CNOT_INV 16 7
+N2 16 7 prob=0.001
+N1 16 prob=0.001 noise_channel="d"
+M_X 16
+RESET 16
+N1 16 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-8] - rec[-16]" label="stage=1"
+DETECTOR expr="rec[-7] - rec[-15]" label="stage=1"
+DETECTOR expr="rec[-6] - rec[-14]" label="stage=1"
+DETECTOR expr="rec[-5] - rec[-13]" label="stage=1"
+DETECTOR expr="rec[-4] - rec[-12]" label="stage=1"
+DETECTOR expr="rec[-3] - rec[-11]" label="stage=1"
+DETECTOR expr="rec[-2] - rec[-10]" label="stage=1"
+DETECTOR expr="rec[-1] - rec[-9]" label="stage=1"
+CNOT 0 9
+N2 0 9 prob=0.001
+CNOT 3 9
+N2 3 9 prob=0.001
+N1 9 prob=0.001 noise_channel="d"
+M 9
+RESET 9
+N1 9 prob=0.001 noise_channel="d"
+CNOT 1 10
+N2 1 10 prob=0.001
+CNOT 2 10
+N2 2 10 prob=0.001
+CNOT 4 10
+N2 4 10 prob=0.001
+CNOT 5 10
+N2 5 10 prob=0.001
+N1 10 prob=0.001 noise_channel="d"
+M 10
+RESET 10
+N1 10 prob=0.001 noise_channel="d"
+CNOT 3 11
+N2 3 11 prob=0.001
+CNOT 4 11
+N2 4 11 prob=0.001
+CNOT 6 11
+N2 6 11 prob=0.001
+CNOT 7 11
+N2 7 11 prob=0.001
+N1 11 prob=0.001 noise_channel="d"
+M 11
+RESET 11
+N1 11 prob=0.001 noise_channel="d"
+CNOT 5 12
+N2 5 12 prob=0.001
+CNOT 8 12
+N2 8 12 prob=0.001
+N1 12 prob=0.001 noise_channel="d"
+M 12
+RESET 12
+N1 12 prob=0.001 noise_channel="d"
+H 13
+N1 13 prob=0.001 noise_channel="d"
+CNOT_INV 13 1
+N2 13 1 prob=0.001
+CNOT 13 2
+N2 13 2 prob=0.001
+N1 13 prob=0.001 noise_channel="d"
+M_X 13
+RESET 13
+N1 13 prob=0.001 noise_channel="d"
+H 14
+N1 14 prob=0.001 noise_channel="d"
+CNOT 14 0
+N2 14 0 prob=0.001
+CNOT_INV 14 1
+N2 14 1 prob=0.001
+CNOT_INV 14 3
+N2 14 3 prob=0.001
+CNOT 14 4
+N2 14 4 prob=0.001
+N1 14 prob=0.001 noise_channel="d"
+M_X 14
+RESET 14
+N1 14 prob=0.001 noise_channel="d"
+H 15
+N1 15 prob=0.001 noise_channel="d"
+CNOT 15 4
+N2 15 4 prob=0.001
+CNOT_INV 15 5
+N2 15 5 prob=0.001
+CNOT_INV 15 7
+N2 15 7 prob=0.001
+CNOT 15 8
+N2 15 8 prob=0.001
+N1 15 prob=0.001 noise_channel="d"
+M_X 15
+RESET 15
+N1 15 prob=0.001 noise_channel="d"
+H 16
+N1 16 prob=0.001 noise_channel="d"
+CNOT 16 6
+N2 16 6 prob=0.001
+CNOT_INV 16 7
+N2 16 7 prob=0.001
+N1 16 prob=0.001 noise_channel="d"
+M_X 16
+RESET 16
+N1 16 prob=0.001 noise_channel="d"
+DETECTOR expr="rec[-8] - rec[-16]" label="stage=2"
+DETECTOR expr="rec[-7] - rec[-15]" label="stage=2"
+DETECTOR expr="rec[-6] - rec[-14]" label="stage=2"
+DETECTOR expr="rec[-5] - rec[-13]" label="stage=2"
+DETECTOR expr="rec[-4] - rec[-12]" label="stage=2"
+DETECTOR expr="rec[-3] - rec[-11]" label="stage=2"
+DETECTOR expr="rec[-2] - rec[-10]" label="stage=2"
+DETECTOR expr="rec[-1] - rec[-9]" label="stage=2"
+N1 0 prob=0.001 noise_channel="d"
+M 0
+N1 1 prob=0.001 noise_channel="d"
+M 1
+N1 2 prob=0.001 noise_channel="d"
+M 2
+N1 3 prob=0.001 noise_channel="d"
+M 3
+N1 4 prob=0.001 noise_channel="d"
+M 4
+N1 5 prob=0.001 noise_channel="d"
+M 5
+N1 6 prob=0.001 noise_channel="d"
+M 6
+N1 7 prob=0.001 noise_channel="d"
+M 7
+N1 8 prob=0.001 noise_channel="d"
+M 8
+DETECTOR expr="rec[-17] - rec[-9] - rec[-6]" label="stage=3"
+DETECTOR expr="rec[-16] - rec[-8] - rec[-7] - rec[-5] - rec[-4]" label="stage=3"
+DETECTOR expr="rec[-15] - rec[-6] - rec[-5] - rec[-3] - rec[-2]" label="stage=3"
+DETECTOR expr="rec[-14] - rec[-4] - rec[-1]" label="stage=3"
+LOGICAL_OBSERVABLE expr="rec[-9] + rec[-8] + rec[-7]"
