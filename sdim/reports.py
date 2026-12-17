@@ -209,7 +209,7 @@ def report(obj) -> dict:
     elif isinstance(obj, MagicModel):
         out = _analysis_part(obj.analysis)
         out["faults"] = _faults_part(obj)
-        out["memory"] = {"model_bytes": _nbytes(obj) + _nbytes(obj.analysis)}
+        out["memory"] = {"model_bytes": _nbytes(obj)}   # the field `analysis` is counted with the model
     elif isinstance(obj, MagicDetectorErrorModel):
         out = _analysis_part(obj)
         out["faults"] = _faults_part(obj)
