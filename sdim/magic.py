@@ -12,16 +12,20 @@ checks. This module is its implementation, and it uses the note's names.
 A circuit is accepted when both of the following hold:
 
 1. The T gates commute. The axis of a `T` or `T_INV` gate is the Z of its qudit pushed forward
-   through the later Clifford gates. Every pair of axes must commute. The test is pairwise on the
-   gates as written, so `T; H; T; T_INV` on one qudit is refused although the last two gates
-   cancel.
+   through the later Clifford gates. Every pair of axes must commute. When they do not, runs of
+   gates about one axis that multiply to a Clifford gate are merged into it first, as xtim does
+   (section 17 of the note), unless a fault between two of them fails to commute with their axis.
+   So `T; H; T; T_INV` on one qudit is accepted, with the last two gates merged away.
 2. Every detector and observable is deterministic without noise. The test is on the real
    circuit, T gates included (conditions (D1) and (D2) of section 7 of the note). The test of
    `sdim.dem` on the circuit without its T gates is not the right one: an accepted circuit can
    fail it.
 
 Anything else is refused with a `MagicCircuitError`, a `ValueError` whose message starts with
-its name: `UNSUPPORTED_DIMENSION`, `NONCOMMUTING_T_GATES` or `NONDETERMINISTIC_DETECTOR`.
+its name: `UNSUPPORTED_DIMENSION`, `NONCOMMUTING_T_GATES`, `FAULT_BETWEEN_MERGED_GATES`,
+`NONDETERMINISTIC_DETECTOR` or `UNSUPPORTED_GATE`. Paulis controlled by measurement records
+(`CNOT rec[-1] q` and the like) are accepted, as coherent gates of the deferred circuit
+(section 18 of the note).
 
 A circuit with no T gate is accepted exactly when `sdim.dem` accepts it.
 
@@ -1739,9 +1743,11 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
     Raises:
         MagicCircuitError: A `ValueError`. `UNSUPPORTED_DIMENSION` if q is 2, composite or not
             below 2**31. `NONCOMMUTING_T_GATES` if two `T` or `T_INV` gates have axes that do not
-            commute; the message names the first such pair by instruction index and qudit.
-            `NONDETERMINISTIC_DETECTOR` if a detector or observable is random without noise; the
-            message names up to 20 of them.
+            commute after merging (section 17 of `MAGIC.md`); the message names the first such
+            pair by instruction index and qudit. `FAULT_BETWEEN_MERGED_GATES` if a noise gate keeps
+            apart two gates whose merge would make the axes commute. `NONDETERMINISTIC_DETECTOR`
+            if a detector or observable is random without noise; the message names up to 20 of
+            them.
         ValueError: If a detector or observable expression is refused as in `sdim.dem` (a
             non-zero constant term, not linear in its records), or a two-qudit gate acts on one
             qudit twice, noise gates included.
