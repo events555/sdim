@@ -5101,3 +5101,13 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
         ValueError: As `ExactCorrector.correct` raises.
     """
     return ExactCorrector(model).correct(syndromes, hypothesis, first_order)
+
+
+# The output register and its exact fidelity (section 22 of MAGIC.md).
+from ._magic_output import (OutputFidelity, OutputShots, OutputState, RecordFidelity, compile_fidelity,  # noqa: E402
+                            correction_from_observables, extract_frame, output_candidates, output_is_deterministic,
+                            output_state)
+
+__all__ += ["OutputFidelity", "OutputShots", "OutputState", "RecordFidelity", "compile_fidelity",
+            "correction_from_observables", "extract_frame", "output_candidates", "output_is_deterministic",
+            "output_state"]
