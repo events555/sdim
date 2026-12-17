@@ -279,10 +279,11 @@ class _Tracked:
             self.labels.pop(qudit, None)
 
 
-def _to_z(factors: tuple, negated: bool, d: int) -> tuple:
+def _to_z(factors: tuple, d: int) -> tuple:
     """
-    A Clifford G (a list of ops) and a qudit r with G s W(u) G^dag = Z_r, for the Pauli product
-    s W(u) of the factors (qudit, x, z) in Weyl form (s = -1 when negated, q = 2 only).
+    A Clifford G (a list of ops) and a qudit r with G W(u) G^dag = Z_r, for the Pauli product
+    W(u) of the factors (qudit, x, z) in Weyl form (section 16.5 of the note).  The sign of a
+    negated product (q = 2 only) is left to the caller.
 
     Each factor is turned into Z^e on its qudit (a shear P^k that clears z, then H), scaled to Z
     with MUL, and the other qudits are folded onto the first factor's qudit r with CNOT.  The
@@ -290,7 +291,7 @@ def _to_z(factors: tuple, negated: bool, d: int) -> tuple:
     number of factors and does not depend on q.
     """
     # The product in the form e^(i pi c / q) X^x Z^z: W(x, z) = w^(x z / 2) X^x Z^z at odd q, i^(x z) X^x Z^z at q = 2.
-    phase = sum(x * z if d == 2 else x * z * (d + 1) for _, x, z in factors) + (d if negated else 0)
+    phase = sum(x * z if d == 2 else x * z * (d + 1) for _, x, z in factors)
     tracked = _Tracked(d, {qudit: (x, z) for qudit, x, z in factors}, phase)
     ops = []
 
@@ -319,9 +320,13 @@ def _to_z(factors: tuple, negated: bool, d: int) -> tuple:
 
 
 def _rotation(factors: tuple, negated: bool, weight: int, d: int) -> list:
-    """T^weight about a Pauli product: G^dag T^weight_r G, with G and r from _to_z."""
-    ops, pivot = _to_z(factors, negated, d)
-    return ops + [("T", pivot, signed_weight(weight, d))] + inverse(ops, d)
+    """
+    T^weight about the Pauli product s W(u): G^dag T^weight_r G, with G and r from _to_z.  A negated
+    product (q = 2) flips the weight, since T_(-Q) = e^(i pi / 4) T_Q^dag: `TPP !P` is
+    `TPP_DAG P` up to a global phase, as xtim parses it.
+    """
+    ops, pivot = _to_z(factors, d)
+    return ops + [("T", pivot, signed_weight(-weight if negated else weight, d))] + inverse(ops, d)
 
 
 @decomposition("TPP")
@@ -340,10 +345,14 @@ def tpp_inv(qudits: tuple, params: dict, d: int) -> list:
 
 @decomposition("SPP")
 def spp(qudits: tuple, params: dict, d: int, inverse_gate: bool = False) -> list:
-    """The P gate about the Pauli product params["pauli"]: G^dag P_r G, a Clifford."""
+    """
+    The P gate about the Pauli product params["pauli"]: G^dag P_r G, a Clifford.  A negated product
+    (q = 2) swaps P and P_INV, since SPP of -Q is i SPP_INV of Q, as in Stim.
+    """
     product = parse_pauli_product(params["pauli"], d)
-    ops, pivot = _to_z(product.factors, product.negated, d)
-    return ops + [("P_INV" if inverse_gate else "P", pivot, None, None)] + inverse(ops, d)
+    ops, pivot = _to_z(product.factors, d)
+    middle = "P_INV" if inverse_gate != product.negated else "P"
+    return ops + [(middle, pivot, None, None)] + inverse(ops, d)
 
 
 @decomposition("SPP_INV")

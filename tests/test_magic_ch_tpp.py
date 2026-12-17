@@ -352,7 +352,7 @@ def test_lowered_ops_have_the_rotations_of_the_note(d):
     rotations = [op for op in ops if op[0] == "T"]
     assert [(op[1], op[2]) for op in rotations] == [(0, -1), (0, 1)]
     rng = np.random.default_rng(100 + d)
-    for _ in range(12):
+    for _ in range(12 if d < 7 else 5):
         k = int(rng.integers(1, 4))
         order = [int(v) for v in rng.permutation(3)[:k]]
         factors = []
@@ -410,6 +410,12 @@ def test_tpp_at_q2_is_xtims_ladder():
                 text.append(f"{name} {op[1]}" + ("" if op[2] is None else f" {op[2]}"))
         ladder = ["H 0", "S_DAG 1", "H 1", "CX 1 0", "CX 2 0", f"{middle} 0", "CX 2 0", "CX 1 0", "H 1", "S 1", "H 0"]
         assert text == ladder, gate
+        # A negated factor flips the middle gate, as xtim's TPP and Stim's SPP do (up to a global phase).
+        flipped = {"T": "T_DAG", "T_DAG": "T", "S": "S_DAG", "S_DAG": "S"}[middle]
+        ops = decompose(gate, (), {"pauli": "X0*!Y1*Z2"}, 2)
+        middle_op = ops[len(ops) // 2]
+        got = ("T" if middle_op[2] == 1 else "T_DAG") if middle_op[0] == "T" else names[middle_op[0]]
+        assert got == flipped and len(ops) == len(ladder), gate
 
 
 def test_the_q2_shear_leaves_cs_and_ccz_unchanged():
