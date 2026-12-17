@@ -111,10 +111,12 @@ def _aarch64_downloads(tmp_path, layers, final_newline=True):
 def test_aarch64_rootfs_complete_only_after_every_layer(tmp_path):
     script = XPLAT / "aarch64" / "setup_rootfs.sh"
     root = tmp_path / "base" / "rootfs"
-    good = _layer(tmp_path / "good.tar.gz", [("etc", None), ("etc/a", b"1"), ("etc/gone", b"2")])
-    # The second layer deletes etc/gone and has a device node, which only root can create.
-    second = _layer(tmp_path / "second.tar.gz", [("etc/.wh.gone", b""), ("etc/b", b"3"), ("dev", None),
-                                                 ("dev/null", "chr")])
+    good = _layer(tmp_path / "good.tar.gz", [("etc", None), ("etc/a", b"1"), ("etc/gone", b"2"),
+                                             ("etc/F\u0151tan\u00fas\u00edtv\u00e1ny.pem", b"4")])
+    # The second layer deletes etc/gone and a file with a non-ASCII name, and has a device node,
+    # which only root can create.
+    second = _layer(tmp_path / "second.tar.gz", [("etc/.wh.gone", b""), ("etc/.wh.F\u0151tan\u00fas\u00edtv\u00e1ny.pem", b""),
+                                                 ("etc/b", b"3"), ("dev", None), ("dev/null", "chr")])
     corrupt = tmp_path / "corrupt.tar.gz"
     corrupt.write_bytes(good.read_bytes()[:40])
 
@@ -125,6 +127,7 @@ def test_aarch64_rootfs_complete_only_after_every_layer(tmp_path):
     assert (root / ".complete").exists()
     assert (root / "etc" / "a").read_text() == "1" and (root / "etc" / "b").read_text() == "3"
     assert not (root / "etc" / "gone").exists()
+    assert sorted(p.name for p in (root / "etc").iterdir()) == ["a", "b"]
 
     # A layers.txt with no layer is not a rootfs.
     shutil.rmtree(tmp_path / "base")
@@ -227,7 +230,7 @@ def test_pytest_status_counts_every_run(tmp_path):
     assert status("\n9 deselected in 0.01s\n", 1) == "5"
     assert status("\n== 2 passed, 7 deselected in 0.10s ==\n", 1) == "0"
     assert status("..\n3 subtests passed, 2 passed in 0.10s\n", 1) == "0"
-    assert status("..\n1 subtests failed, 2 passed in 0.10s\n", 1) == "1"
+    assert status("F.\n3 failed, 6 deselected, 1 subtests passed in 0.10s\n", 1) == "1"
     assert status("..\n2 passed in 61.20s (0:01:01)\n", 1) == "0"
     ok = "..\n2 passed in 0.10s\n"
     assert status(ok * 5, 5) == "0"
@@ -259,7 +262,8 @@ def test_aarch64_runner_without_results_sh_reports_no_pass(tmp_path):
     (d / "results.sh").unlink()
     (tmp_path / "pytest.log").write_text("F\n1 failed in 0.10s\n")
     out = tmp_path / "out"
-    _run(d / "run_tests.sh", tmp_path / "venv", tmp_path, out, 1, "X=1", "tests/test_x.py",
-         env={"FAKE_LOG": str(tmp_path / "pytest.log")})
+    result = _run(d / "run_tests.sh", tmp_path / "venv", tmp_path, out, 1, "X=1", "tests/test_x.py",
+                  env={"FAKE_LOG": str(tmp_path / "pytest.log")})
+    assert result.returncode != 0
     summary = (out / "summary.txt").read_text() if (out / "summary.txt").exists() else ""
     assert "rc=0" not in summary and "rc= " not in summary, summary

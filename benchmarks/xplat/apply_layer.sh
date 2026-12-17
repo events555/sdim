@@ -9,7 +9,8 @@
 apply_layer() {
   local f=$1 root=$2 listing err status=0 other w d b
   shift 2
-  if ! listing=$(LC_ALL=C tar tzf "$f"); then
+  # Literal names: with escapes (the C locale escapes every non-ASCII byte) a whiteout would miss its file.
+  if ! listing=$(tar --quoting-style=literal -tzf "$f"); then
     echo "apply_layer: cannot list $f" >&2
     return 1
   fi
@@ -22,6 +23,7 @@ apply_layer() {
       rm -rf "$root/$d/${b#.wh.}" || return 1
     fi
   done < <(printf '%s\n' "$listing" | grep -E '(^|/)\.wh\.' || true)
+  # The C locale for the English messages matched below.
   err=$(LC_ALL=C tar xzf "$f" -C "$root" --no-same-owner "$@" --exclude='.wh.*' --exclude='*/.wh.*' 2>&1 >/dev/null) || status=$?
   if [ "$status" -ne 0 ]; then
     other=$(printf '%s\n' "$err" | grep -v -E 'Cannot mknod|Exiting with failure status due to previous errors' | grep . || true)

@@ -18,7 +18,7 @@ pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="bash scripts for Linux hosts"),
     pytest.mark.skipif(not REVIEW.is_dir(), reason="needs the benchmarks directory of a checkout"),
     pytest.mark.skipif(shutil.which("bash") is None or shutil.which("taskset") is None
-                       or not hasattr(os, "sched_getaffinity"), reason="needs bash and taskset"),
+                       or not hasattr(os, "sched_getaffinity"), reason="needs bash, taskset and os.sched_getaffinity"),
 ]
 
 
