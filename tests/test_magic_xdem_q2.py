@@ -441,10 +441,10 @@ def test_provenance_is_xtims(name):
     qubits, the Pauli word, the record of a readout flip and the probability (the names and lines
     of the instructions are each tool's). Each Pauli of each channel is listed once with its own
     probability, absorbed ones on the none list, and the flip of a noisy measurement as
-    `M rec<k> flip`. The lines group the same locations and the none lists are equal, except on two
-    circuits. On ex422_obs, from_stim writes a Y_ERROR as an X flip between P_INV and P, so its
-    location reads X. On cultivation_d3_faithful, sdim leaves out one more line with no target and
-    no rotation, whose axes no later line rotates: its 3 locations are on sdim's none list.
+    `M rec<k> flip`, and a Y_ERROR, which from_stim writes as an X flip between P_INV and P, as Y.
+    The lines group the same locations and the none lists are equal, except on
+    cultivation_d3_faithful, where sdim leaves out one more line with no target and no rotation,
+    whose axes no later line rotates: its 3 locations are on sdim's none list.
     """
     from sdim import magic
 
@@ -453,10 +453,6 @@ def test_provenance_is_xtims(name):
     case = PROVENANCE[name]
     ours = mx.read_provenance(magic.detector_error_model_text(case["circuit"], format="xdem", provenance=True))
     theirs = mx.read_provenance(case["text"])
-    if name == "ex422_obs":
-        for loc in theirs[2]:
-            assert loc["instruction"] == "Y_ERROR"
-            loc["pauli"] = "X"
     lines, none = _grouping(ours)
     want_lines, want_none = _grouping(theirs)
     if name == "cultivation_d3_faithful":
