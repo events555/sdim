@@ -159,11 +159,10 @@ def _noise_sites(circuit, noise, d: int, n_qudits: int) -> _Sites:
     """
     The faults of the noise gates, read with the parser of `sdim.dem` (section 17.5 of the note).
 
-    A channel whose faults include a multiple of each of its unit faults (`d`, `f` and `p` of N1, the
-    depolarizing N2, and the channels of class keys at odd q) is tested on its unit faults. A table
-    of Paulis (`pauli_probs`, `prob_dist`) is tested on each of its Paulis with a non-zero
-    probability. At q = 2 a channel of class keys applies one Pauli per class, the sum of its unit
-    faults, and that Pauli is tested.
+    A row whose faults are every element of the group its unit faults span (`d`, `f` and `p` of N1,
+    the depolarizing N2, and each subgroup mechanism of a channel of class keys) is tested on its
+    unit faults. A table of Paulis (`pauli_probs`, `prob_dist`) is tested on each of its Paulis with
+    a non-zero probability.
     """
     empty = np.zeros(0, dtype=np.int64)
     if not noise:
@@ -192,8 +191,6 @@ def _noise_sites(circuit, noise, d: int, n_qudits: int) -> _Sites:
             fires = np.asarray(table.probabilities, dtype=float) > 0
             alternatives = np.asarray(table.coefficients, dtype=np.int64)[fires] % d
             alternatives = alternatives[alternatives.any(axis=1)]
-        elif code >= 6 and d == 2:
-            alternatives = np.ones((1, len(probes)), dtype=np.int64)
         first = len(gate)
         for k in probes:
             gate.append(int(gate_rows[row]))

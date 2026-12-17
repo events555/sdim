@@ -137,7 +137,10 @@ def check_laws(circuit, rng, singles=True, sets=8):
             places.append((g, q, code))
     tables = {g: [tuple(int(v) % d for v in key) for key in
                   circuit.operations[int(model.noise_instruction[g])].params["pauli_probs"]]
-              for g in range(len(model.noise_instruction)) if int(model.noise_code[g]) == 4}
+              for g in range(len(model.noise_instruction)) if int(model.noise_code[g]) in (4, 5)}
+    # A two-qudit table applies its Paulis on both qudits at once: one place per gate.
+    pairs = [(g, tuple(int(q) for q in model.noise_qudits[g])) for g in tables if int(model.noise_code[g]) == 5]
+    places = [place for place in places if place[2] != 5]
     checked = 0
 
     def law_points(faults):
@@ -148,6 +151,11 @@ def check_laws(circuit, rng, singles=True, sets=8):
             sparse.dict_add(T, t, 1, d)
         return points(model, an.law(F, T))
 
+    for g, (q0, q1) in pairs:
+        for x0, z0, x1, z1 in tables[g]:
+            faults = [(g, ((q0, x0, z0), (q1, x1, z1)))]
+            assert law_points(faults) == oracle_points(circuit, model, faults), faults
+            checked += 1
     if singles:
         for g, q, code in places:
             for x, z in tables.get(g) or itertools.product(range(d), repeat=2):
@@ -625,3 +633,72 @@ def test_the_named_blocked_pair_is_the_one_that_matters(d):
         magic.analyze(c)
     assert caught.value.code == "FAULT_BETWEEN_MERGED_GATES"
     assert caught.value.gates == (6, 8) and caught.value.noise_gates == (7,)
+
+
+
+def class_key_circuits(d, channel):
+    """
+    Two gates about one axis, kept apart or not by the channel between them (section 17.5).
+
+    With channel "N1" the axis at the noise place is Y and the channel is the uniform class-key
+    channel {X*, Z*, X*Z*}: one subgroup mechanism over X and Z, which holds X and Z. With channel
+    "N2" the axis is Z_0 Z_1 and the channel is {X*,I; I,X*; X*,X*}, the subgroup of X_0 and X_1. With
+    "table" it is the one Pauli X_0 X_1^-1, which commutes with Z_0 Z_1.
+    """
+    if channel == "N1":
+        c = sdim.Circuit(1, d)
+        for g in ("H", "T", "H", "T", "H", "P"):
+            c.add_gate(g, 0)
+        c.add_gate("N1", 0, pauli_probs={"X*": 0.05, "Z*": 0.05, "X*Z*": 0.05})
+        for g in ("P_INV", "H_INV", "T_INV", "H", "T_INV", "H_INV", "M"):
+            c.add_gate(g, 0)
+        c.add_gate("DETECTOR", expr="rec[0]")
+        return c
+    c = sdim.Circuit(2, d)
+    for g in ("H", "T", "H", "T"):
+        c.add_gate(g, 0)
+    c.add_gate("CNOT_INV", 1, 0)
+    if channel == "N2":
+        c.add_gate("N2", 0, 1, pauli_probs={"X*,I": 0.02, "I,X*": 0.02, "X*,X*": 0.02})
+    else:
+        c.add_gate("N2", 0, 1, pauli_probs={(1, 0, d - 1, 0): 0.02})
+    c.add_gate("CNOT", 1, 0)
+    for g in ("T_INV", "H_INV", "T_INV", "H_INV", "M"):
+        c.add_gate(g, 0)
+    c.add_gate("M", 1)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    return c
+
+
+@pytest.mark.parametrize("d", SMALL)
+@pytest.mark.parametrize("channel", ["N1", "N2"])
+def test_a_class_key_mechanism_keeps_gates_apart_by_its_subgroup(d, channel):
+    """
+    A mechanism of a channel of class keys applies every element of the group that its unit faults
+    span, so it keeps two gates apart when one of its unit faults fails to commute with their axis,
+    at q = 2 as at odd q, although the product of its unit faults commutes with that axis at
+    q = 2. The statevector shows a fault of the mechanism between the gates whose law is not uniform
+    on a coset.
+    """
+    if channel == "N1" and d > 2:
+        pytest.skip("the axis Y of the circuit is a qubit axis")
+    c = class_key_circuits(d, channel)
+    assert verdicts(c) == [(True, 0)] * len(verdicts(c))
+    with pytest.raises(magic.MagicCircuitError) as caught:
+        magic.model(c)
+    assert caught.value.code == "FAULT_BETWEEN_MERGED_GATES"
+    noise = caught.value.noise_gates[0]
+    qudits = (0,) if channel == "N1" else (0, 1)
+    flat = [sv.flat_on_coset(sv.detector_law(c, [sv.Fault(noise, q, 1, 0)], with_noise=False,
+                                             reference="zero"), d)[0] for q in qudits]
+    assert not all(flat)
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_a_two_qudit_table_that_commutes_with_the_axis_keeps_nothing_apart(d):
+    """The one Pauli X_0 X_1^-1 between two gates about Z_0 Z_1: the gates merge, and the law is exact."""
+    c = class_key_circuits(d, "table")
+    an = magic.analyze(c)
+    assert an.merged_gates and an.reference.tolist() == [0, 0]
+    check_laws(c, np.random.default_rng(d), sets=0)
