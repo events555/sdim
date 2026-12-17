@@ -1,0 +1,172 @@
+{
+ "xtim": "4.4.0",
+ "synthetic": [
+  {
+   "name": "usage_example",
+   "circuit": "R 0\nX_ERROR(0.02) 0\nRX 1 2\nT 1 2\nCX 0 1\nCX 0 2\nT_DAG 1 2\nMX 1 2\nDETECTOR rec[-2]\nDETECTOR rec[-1]\nM 0\nDETECTOR rec[-1]\n",
+   "detectors": 3,
+   "observables": 0,
+   "records": [
+    {
+     "p": 0.02,
+     "offset": [
+      2
+     ],
+     "gens": [
+      [
+       0
+      ],
+      [
+       1
+      ]
+     ],
+     "loc": "X_ERROR@0/site0",
+     "alt": "X3"
+    }
+   ],
+   "texts": {
+    "erasure": "# clifford faults=1 cutoff=2 dropped_mass=0 mode=erasure\n# clifford f0: p=0.02 v=2 offset=1 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X3 kept=1 dropped=0\nerasure[clifford:f0](0.02) D2 | D0 | D1\n",
+    "0": "# clifford faults=1 cutoff=0 dropped_mass=0.02\n# clifford f0: p=0.02 v=2 offset=1 qW=-5.2075197289924888e-05 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X3 kept=0 dropped=0.02\ndetector D0\ndetector D1\ndetector D2\n",
+    "1": "# clifford faults=1 cutoff=1 dropped_mass=0.014999999999999999\n# clifford f0: p=0.02 v=2 offset=1 qW=-5.2075197289924888e-05 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X3 kept=1 dropped=0.014999999999999999\nerror[clifford:f0](0.0050767996160234466) D2\ndetector D0\ndetector D1\n",
+    "2": "# clifford faults=1 cutoff=2 dropped_mass=0.0050000000000000001\n# clifford f0: p=0.02 v=2 offset=1 qW=-5.2075197289924888e-05 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X3 kept=3 dropped=0.0050000000000000001\nerror[clifford:f0](0.0050767996160234466) D0 D2\nerror[clifford:f0](0.0050767996160234466) D1 D2\nerror[clifford:f0](0.0050767996160234466) D2\n",
+    "inf": "# clifford faults=1 cutoff=inf dropped_mass=0\n# clifford f0: p=0.02 v=2 offset=1 qW=-5.2075197289924888e-05 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X3 kept=4 dropped=0\nerror[clifford:f0](0.0050767996160234466) D0 D1 D2\nerror[clifford:f0](0.0050767996160234466) D0 D2\nerror[clifford:f0](0.0050767996160234466) D1 D2\nerror[clifford:f0](0.0050767996160234466) D2\n"
+   }
+  },
+  {
+   "name": "fanout_three",
+   "circuit": "R 0\nX_ERROR(0.02) 0\nRX 1 2 3\nT 1 2 3\nCX 0 1\nCX 0 2\nCX 0 3\nT_DAG 1 2 3\nMX 1 2 3\nDETECTOR rec[-3]\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "detectors": 3,
+   "observables": 0,
+   "records": [
+    {
+     "p": 0.02,
+     "offset": [],
+     "gens": [
+      [
+       0
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ]
+     ],
+     "loc": "X_ERROR@0/site0",
+     "alt": "X4"
+    }
+   ],
+   "texts": {
+    "erasure": "# clifford faults=1 cutoff=2 dropped_mass=0 mode=erasure\n# clifford f0: p=0.02 v=3 offset=0 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X4 kept=1 dropped=0\nerasure[clifford:f0](0.02) | D0 | D1 | D2\n",
+    "0": "# clifford faults=1 cutoff=0 dropped_mass=0.017500000000000002\n# clifford f0: p=0.02 v=3 offset=0 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X4 kept=0 dropped=0.017500000000000002\ndetector D0\ndetector D1\ndetector D2\n",
+    "1": "# clifford faults=1 cutoff=1 dropped_mass=0.01\n# clifford f0: p=0.02 v=3 offset=0 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X4 kept=3 dropped=0.01\nerror[clifford:f0](0.0025189718036559804) D0\nerror[clifford:f0](0.0025189718036559804) D1\nerror[clifford:f0](0.0025189718036559804) D2\n",
+    "2": "# clifford faults=1 cutoff=2 dropped_mass=0.0025000000000000001\n# clifford f0: p=0.02 v=3 offset=0 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X4 kept=6 dropped=0.0025000000000000001\nerror[clifford:f0](0.0025189718036559804) D0\nerror[clifford:f0](0.0025189718036559804) D0 D1\nerror[clifford:f0](0.0025189718036559804) D0 D2\nerror[clifford:f0](0.0025189718036559804) D1\nerror[clifford:f0](0.0025189718036559804) D1 D2\nerror[clifford:f0](0.0025189718036559804) D2\n",
+    "inf": "# clifford faults=1 cutoff=inf dropped_mass=0\n# clifford f0: p=0.02 v=3 offset=0 support=D0,D1,D2 loc=X_ERROR@0/site0 alt=X4 kept=7 dropped=0\nerror[clifford:f0](0.0025189718036559804) D0\nerror[clifford:f0](0.0025189718036559804) D0 D1\nerror[clifford:f0](0.0025189718036559804) D0 D1 D2\nerror[clifford:f0](0.0025189718036559804) D0 D2\nerror[clifford:f0](0.0025189718036559804) D1\nerror[clifford:f0](0.0025189718036559804) D1 D2\nerror[clifford:f0](0.0025189718036559804) D2\n"
+   }
+  },
+  {
+   "name": "fanout_observable",
+   "circuit": "R 0\nX_ERROR(0.01) 0\nRX 1 2 3 4\nT 1 2 3 4\nCX 0 1\nCX 0 2\nCX 0 3\nCX 0 4\nT_DAG 1 2 3 4\nMX 1 2 3 4\nDETECTOR rec[-4]\nDETECTOR rec[-3]\nDETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]\nM 0\nDETECTOR rec[-1]\n",
+   "detectors": 4,
+   "observables": 1,
+   "records": [
+    {
+     "p": 0.01,
+     "offset": [
+      3
+     ],
+     "gens": [
+      [
+       0
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       4
+      ]
+     ],
+     "loc": "X_ERROR@0/site0",
+     "alt": "X5"
+    }
+   ],
+   "texts": {
+    "erasure": "# clifford faults=1 cutoff=2 dropped_mass=0 mode=erasure\n# clifford f0: p=0.01 v=4 offset=1 support=D0,D1,D2,D3,L0 loc=X_ERROR@0/site0 alt=X5 kept=1 dropped=0\nerasure[clifford:f0](0.01) D3 | D0 | D1 | D2 | L0\n",
+    "0": "# clifford faults=1 cutoff=0 dropped_mass=0.01\n# clifford f0: p=0.01 v=4 offset=1 qW=-3.1886229959160309e-06 support=D0,D1,D2,D3,L0 loc=X_ERROR@0/site0 alt=X5 kept=0 dropped=0.01\ndetector D0\ndetector D1\ndetector D2\ndetector D3\nlogical_observable L0\n",
+    "1": "# clifford faults=1 cutoff=1 dropped_mass=0.0087500000000000008\n# clifford f0: p=0.01 v=4 offset=1 qW=-3.1886229959160309e-06 support=D0,D1,D2,D3,L0 loc=X_ERROR@0/site0 alt=X5 kept=2 dropped=0.0087500000000000008\nerror[clifford:f0](0.00063093618799739989) D3\nerror[clifford:f0](0.00063093618799739989) D3 L0\ndetector D0\ndetector D1\ndetector D2\n",
+    "2": "# clifford faults=1 cutoff=2 dropped_mass=0.0050000000000000001\n# clifford f0: p=0.01 v=4 offset=1 qW=-3.1886229959160309e-06 support=D0,D1,D2,D3,L0 loc=X_ERROR@0/site0 alt=X5 kept=8 dropped=0.0050000000000000001\nerror[clifford:f0](0.00063093618799739989) D0 D3\nerror[clifford:f0](0.00063093618799739989) D0 D3 L0\nerror[clifford:f0](0.00063093618799739989) D1 D3\nerror[clifford:f0](0.00063093618799739989) D1 D3 L0\nerror[clifford:f0](0.00063093618799739989) D2 D3\nerror[clifford:f0](0.00063093618799739989) D2 D3 L0\nerror[clifford:f0](0.00063093618799739989) D3\nerror[clifford:f0](0.00063093618799739989) D3 L0\n",
+    "inf": "# clifford faults=1 cutoff=inf dropped_mass=0\n# clifford f0: p=0.01 v=4 offset=1 qW=-3.1886229959160309e-06 support=D0,D1,D2,D3,L0 loc=X_ERROR@0/site0 alt=X5 kept=16 dropped=0\nerror[clifford:f0](0.00063093618799739989) D0 D1 D2 D3\nerror[clifford:f0](0.00063093618799739989) D0 D1 D2 D3 L0\nerror[clifford:f0](0.00063093618799739989) D0 D1 D3\nerror[clifford:f0](0.00063093618799739989) D0 D1 D3 L0\nerror[clifford:f0](0.00063093618799739989) D0 D2 D3\nerror[clifford:f0](0.00063093618799739989) D0 D2 D3 L0\nerror[clifford:f0](0.00063093618799739989) D0 D3\nerror[clifford:f0](0.00063093618799739989) D0 D3 L0\nerror[clifford:f0](0.00063093618799739989) D1 D2 D3\nerror[clifford:f0](0.00063093618799739989) D1 D2 D3 L0\nerror[clifford:f0](0.00063093618799739989) D1 D3\nerror[clifford:f0](0.00063093618799739989) D1 D3 L0\nerror[clifford:f0](0.00063093618799739989) D2 D3\nerror[clifford:f0](0.00063093618799739989) D2 D3 L0\nerror[clifford:f0](0.00063093618799739989) D3\nerror[clifford:f0](0.00063093618799739989) D3 L0\n"
+   }
+  },
+  {
+   "name": "two_faults",
+   "circuit": "R 0 5\nX_ERROR(0.03) 0\nX_ERROR(0.004) 5\nRX 1 2 3\nT 1 2 3\nCX 0 1\nCX 0 2\nCX 5 2\nCX 5 3\nT_DAG 1 2 3\nMX 1 2 3\nDETECTOR rec[-3]\nDETECTOR rec[-2]\nDETECTOR rec[-1]\nM 0 5\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "detectors": 5,
+   "observables": 0,
+   "records": [
+    {
+     "p": 0.03,
+     "offset": [
+      3
+     ],
+     "gens": [
+      [
+       0
+      ],
+      [
+       1
+      ]
+     ],
+     "loc": "X_ERROR@0/site0",
+     "alt": "X6"
+    },
+    {
+     "p": 0.004,
+     "offset": [
+      4
+     ],
+     "gens": [
+      [
+       1
+      ],
+      [
+       2
+      ]
+     ],
+     "loc": "X_ERROR@1/site1",
+     "alt": "X7"
+    }
+   ],
+   "texts": {
+    "erasure": "# clifford faults=2 cutoff=2 dropped_mass=0 mode=erasure\n# clifford f0: p=0.029999999999999999 v=2 offset=1 support=D0,D1,D3 loc=X_ERROR@0/site0 alt=X6 kept=1 dropped=0\nerasure[clifford:f0](0.029999999999999999) D3 | D0 | D1\n# clifford f1: p=0.0040000000000000001 v=2 offset=1 support=D1,D2,D4 loc=X_ERROR@1/site1 alt=X7 kept=1 dropped=0\nerasure[clifford:f1](0.0040000000000000001) D4 | D1 | D2\n",
+    "0": "# clifford faults=2 cutoff=0 dropped_mass=0.034000000000000002\n# clifford f0: p=0.029999999999999999 v=2 offset=1 qW=-0.00011963790452920045 support=D0,D1,D3 loc=X_ERROR@0/site0 alt=X6 kept=0 dropped=0.029999999999999999\n# clifford f1: p=0.0040000000000000001 v=2 offset=1 qW=-2.0161168380440473e-06 support=D1,D2,D4 loc=X_ERROR@1/site1 alt=X7 kept=0 dropped=0.0040000000000000001\ndetector D0\ndetector D1\ndetector D2\ndetector D3\ndetector D4\n",
+    "1": "# clifford faults=2 cutoff=1 dropped_mass=0.025499999999999998\n# clifford f0: p=0.029999999999999999 v=2 offset=1 qW=-0.00011963790452920045 support=D0,D1,D3 loc=X_ERROR@0/site0 alt=X6 kept=1 dropped=0.022499999999999999\nerror[clifford:f0](0.0076749113940906919) D3\n# clifford f1: p=0.0040000000000000001 v=2 offset=1 qW=-2.0161168380440473e-06 support=D1,D2,D4 loc=X_ERROR@1/site1 alt=X7 kept=1 dropped=0.0030000000000000001\nerror[clifford:f1](0.0010030140774649455) D4\ndetector D0\ndetector D1\ndetector D2\n",
+    "2": "# clifford faults=2 cutoff=2 dropped_mass=0.0085000000000000006\n# clifford f0: p=0.029999999999999999 v=2 offset=1 qW=-0.00011963790452920045 support=D0,D1,D3 loc=X_ERROR@0/site0 alt=X6 kept=3 dropped=0.0074999999999999997\nerror[clifford:f0](0.0076749113940906919) D0 D3\nerror[clifford:f0](0.0076749113940906919) D1 D3\nerror[clifford:f0](0.0076749113940906919) D3\n# clifford f1: p=0.0040000000000000001 v=2 offset=1 qW=-2.0161168380440473e-06 support=D1,D2,D4 loc=X_ERROR@1/site1 alt=X7 kept=3 dropped=0.001\nerror[clifford:f1](0.0010030140774649455) D1 D4\nerror[clifford:f1](0.0010030140774649455) D2 D4\nerror[clifford:f1](0.0010030140774649455) D4\n",
+    "inf": "# clifford faults=2 cutoff=inf dropped_mass=0\n# clifford f0: p=0.029999999999999999 v=2 offset=1 qW=-0.00011963790452920045 support=D0,D1,D3 loc=X_ERROR@0/site0 alt=X6 kept=4 dropped=0\nerror[clifford:f0](0.0076749113940906919) D0 D1 D3\nerror[clifford:f0](0.0076749113940906919) D0 D3\nerror[clifford:f0](0.0076749113940906919) D1 D3\nerror[clifford:f0](0.0076749113940906919) D3\n# clifford f1: p=0.0040000000000000001 v=2 offset=1 qW=-2.0161168380440473e-06 support=D1,D2,D4 loc=X_ERROR@1/site1 alt=X7 kept=4 dropped=0\nerror[clifford:f1](0.0010030140774649455) D1 D2 D4\nerror[clifford:f1](0.0010030140774649455) D1 D4\nerror[clifford:f1](0.0010030140774649455) D2 D4\nerror[clifford:f1](0.0010030140774649455) D4\n"
+   }
+  }
+ ],
+ "circuits": [
+  {
+   "name": "depolarize_between_t",
+   "circuit": "RX 0 1\nT 0\nDEPOLARIZE1(0.03) 0\nT_DAG 0\nCX 0 1\nMX 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "texts": {
+    "2": "# clifford faults=1 cutoff=2 dropped_mass=0\nerror(0.01) D0\n# clifford f0: p=0.02 v=1 offset=0 support=D0 loc=DEPOLARIZE1@2/site0 alt=X2|Y2 kept=1 dropped=0\nerror[clifford:f0](0.01) D0\ndetector D1\n",
+    "inf": "# clifford faults=1 cutoff=inf dropped_mass=0\nerror(0.01) D0\n# clifford f0: p=0.02 v=1 offset=0 support=D0 loc=DEPOLARIZE1@2/site0 alt=X2|Y2 kept=1 dropped=0\nerror[clifford:f0](0.01) D0\ndetector D1\n",
+    "erasure": "# clifford faults=1 cutoff=2 dropped_mass=0 mode=erasure\nerror(0.01) D0\n# clifford f0: p=0.02 v=1 offset=0 support=D0 loc=DEPOLARIZE1@2/site0 alt=X2|Y2 kept=1 dropped=0\nerasure[clifford:f0](0.02) | D0\ndetector D1\n"
+   }
+  },
+  {
+   "name": "depolarize2_between_t",
+   "circuit": "RX 0 1\nT 0\nDEPOLARIZE2(0.03) 0 1\nT_DAG 0\nCX 0 1\nDEPOLARIZE1(0.01) 1\nMX 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "texts": {
+    "2": "# clifford faults=2 cutoff=2 dropped_mass=0\nerror(0.0040161292945102237) D0\nerror(0.0040161292945102237) D0 D1\nerror(0.01062924757058342) D1\n# clifford f0: p=0.0080000000000000002 v=1 offset=0 support=D0 loc=DEPOLARIZE2@3/site0 alt=X2|X2*X3|Y2|Y2*X3 kept=1 dropped=0\nerror[clifford:f0](0.0040000000000000001) D0\n# clifford f1: p=0.0080000000000000002 v=1 offset=1 qW=-1.6259898217336072e-05 support=D0,D1 loc=DEPOLARIZE2@3/site0 alt=X2*Y3|X2*Z3|Y2*Y3|Y2*Z3 kept=2 dropped=0\nerror[clifford:f1](0.0040161292945102237) D0 D1\nerror[clifford:f1](0.0040161292945102237) D1\n",
+    "inf": "# clifford faults=2 cutoff=inf dropped_mass=0\nerror(0.0040161292945102237) D0\nerror(0.0040161292945102237) D0 D1\nerror(0.01062924757058342) D1\n# clifford f0: p=0.0080000000000000002 v=1 offset=0 support=D0 loc=DEPOLARIZE2@3/site0 alt=X2|X2*X3|Y2|Y2*X3 kept=1 dropped=0\nerror[clifford:f0](0.0040000000000000001) D0\n# clifford f1: p=0.0080000000000000002 v=1 offset=1 qW=-1.6259898217336072e-05 support=D0,D1 loc=DEPOLARIZE2@3/site0 alt=X2*Y3|X2*Z3|Y2*Y3|Y2*Z3 kept=2 dropped=0\nerror[clifford:f1](0.0040161292945102237) D0 D1\nerror[clifford:f1](0.0040161292945102237) D1\n",
+    "erasure": "# clifford faults=2 cutoff=2 dropped_mass=0 mode=erasure\nerror(0.0040161292945102237) D0\nerror(0.0040161292945102237) D0 D1\nerror(0.01062924757058342) D1\n# clifford f0: p=0.0080000000000000002 v=1 offset=0 support=D0 loc=DEPOLARIZE2@3/site0 alt=X2|X2*X3|Y2|Y2*X3 kept=1 dropped=0\nerasure[clifford:f0](0.0080000000000000002) | D0\n# clifford f1: p=0.0080000000000000002 v=1 offset=1 support=D0,D1 loc=DEPOLARIZE2@3/site0 alt=X2*Y3|X2*Z3|Y2*Y3|Y2*Z3 kept=1 dropped=0\nerasure[clifford:f1](0.0080000000000000002) D1 | D0\n"
+   }
+  }
+ ]
+}

@@ -57,12 +57,12 @@ the parts of Stim's language that xtim inherits.
 
 | # | xtim | gating | before | now | sdim name | qudit definition and notes |
 |---|---|---|---|---|---|---|
-| 2.1 | `xtim.Circuit(text)`, `Circuit.from_file`, `to_file`, `text` | no | partial | | `Circuit`, `circuit_io.read_circuit`, `write_circuit` | Different text format (section 1.19) |
-| 2.2 | `append(name, targets, arg)`, `copy`, `+`, `*` | no | partial | | `Circuit.add_gate`, `add_gates` | `+` and `*` (repetition) missing |
+| 2.1 | `xtim.Circuit(text)`, `Circuit.from_file`, `to_file`, `text` | no | partial | has | `sdim.stim_io.from_stim(text)`, `read_stim(path)`, `to_stim(circuit)`; `Circuit`, `circuit_io.read_circuit`, `write_circuit` | Stim circuit text, with xtim's instructions, reads at q = 2 and in its qudit subset at odd q (rows 1.12 to 1.19). sdim's own `.chp` text keeps every gate at every q |
+| 2.2 | `append(name, targets, arg)`, `copy`, `+`, `*` | no | partial | has | `Circuit.add_gate`, `add_gates`, `copy`, `+`, `*` | `add_gate` takes one gate with its targets and parameters, `add_gates` many. `copy()` gives an independent circuit |
 | 2.3 | `without_noise()` | no | missing | has | `Circuit.without_noise()`, `sdim.magic.without_noise` | Removes every `N1` and `N2` gate and keeps the other instructions in order |
-| 2.4 | `num_qubits`, `num_measurements`, `num_detectors`, `num_observables`, `num_expectations`, `expectation_columns` | no | partial | | `Circuit.num_qudits` and the model sizes | |
-| 2.5 | `get_detector_coordinates`, `get_final_qubit_coordinates` | no | missing | | | Needs coordinates (1.18) |
-| 2.6 | `extract_frame(operator, minimal=True)` | yes | missing | | | The records whose parity fixes a Pauli's frame |
+| 2.4 | `num_qubits`, `num_measurements`, `num_detectors`, `num_observables`, `num_expectations`, `expectation_columns` | no | partial | has | `Circuit.num_qudits`; `StimInfo.num_measurements`, `num_detectors`, `num_observables`; `num_detectors`, `num_observables` of `MagicAnalysis`, `MagicDetectorErrorModel` and `DetectorErrorModel`; expectation columns of `sdim.magic.expectation_model` | The counts of a Stim circuit come with `from_stim(..., return_info=True)`. The model counts hold for every prime q |
+| 2.5 | `get_detector_coordinates`, `get_final_qubit_coordinates` | no | missing | has | `StimInfo.detector_coords`, `StimInfo.qubit_coords` | Coordinates with `SHIFT_COORDS` applied, as Stim flattens them, from `from_stim(..., return_info=True)`. `python -m sdim analyze_errors` writes them into the DEM text |
+| 2.6 | `extract_frame(operator, minimal=True)` | yes | missing | has | `sdim.magic.extract_frame(circuit, pauli, minimal=)` | The records and coefficients alpha (pairs (k, alpha) for `rec[-k]`) that fix the value of a Pauli at every prime q (section 22.8 of `MAGIC.md`). Differs from xtim on magic directions, which xtim gives an empty frame and sdim refuses as `RF_NO_FRAME`, and in which minimal frame it picks (docstring) |
 
 ## 3. Samplers
 
@@ -72,7 +72,7 @@ the parts of Stim's language that xtim inherits.
 | 3.2 | `Circuit.compile_detector_sampler(seed)`, `TwirlDetectorSampler.sample(shots, separate_observables, append_observables, bit_packed, threads)` | yes | partial | | `MagicSampler.sample` | Returns detectors and observables as residues mod q. Missing: bit packing (q = 2), `append_observables` layout, OS-entropy seed reported back |
 | 3.3 | `sample(..., postselect=mask_or_indices)` with counts `{attempts, passed, discarded, early}` | yes | partial | | `MagicSampler.sample(postselect=)` | Returns the discarded count only |
 | 3.4 | `threads=` with byte-identical output | yes | partial | | blocks of 256 shots, seeding of `CompiledDemSampler` | Output does not depend on threads or splits. No `threads=` argument on `MagicSampler.sample` |
-| 3.5 | `sample_barrier` (each shot keeps its exact output state), `buf.dets()`, `buf.decisions()` | yes | missing | | | Needs 1.8 and section 4 |
+| 3.5 | `sample_barrier` (each shot keeps its exact output state), `buf.dets()`, `buf.decisions()` | yes | missing | partial | `OutputFidelity.sample` | `compile_fidelity(circuit).sample(shots, seed)` stands in for it: an `OutputShots` with the detectors, the observables and the fired faults of each shot, which `evaluate` scores. No packed buffer and no `decisions()`. It draws faults in Python until `MagicSampler` returns them |
 | 3.6 | Noiseless prefix consistency contract (`NOISELESS_PREFIX_CONTRACT`) | no | missing | | | Stated for xtim's record engine and `DECISION`s |
 | 3.7 | `xtim.attempts.compile`, `sample_until_accept` (repeat an attempt circuit until accept, aborts by stage) | no | missing | has | `sdim.attempts.compile_attempts` (alias `compile`), `sample_until_accept`, `UntilAccept`, `AttemptRefusal` | A stage rejects when one of its detectors is non-zero mod q (a fired detector at q = 2). The proof of P(accept) > 0 counts harmless faults, a bound at least xtim's (MAGIC.md 25.2). xtim's round rule and constants, one stream per call, no thread dependence. A Clifford circuit runs through `sdim.dem` at q = 2. Unchecked random detectors are refused, where xtim accepts them |
 | 3.8 | `xtim.port` (`Consume`, `compile_segment`, `Segment`, `Result`) | no | missing | has | `sdim.port.Consume`, `compile_segment`, `Segment`, `Result` | Declared outputs only: detectors, observables, groups, model. The group key is the canonical bytes of the shot's fault totals (F, T), and each group has its exact coset law. xtim's plan contents and digests, layout-3 keys, `group_prefix` (P_rec), `group_outcomes`, `signs`, `born_dec`, `plan_structure`, `record_layout` and `output_wires` describe its engine's output state and have no sdim counterpart on this route (MAGIC.md 25.5). No `DECISION` columns yet (row 1.9) |
@@ -83,10 +83,10 @@ the parts of Stim's language that xtim inherits.
 
 | # | xtim | gating | before | now | sdim name | qudit definition and notes |
 |---|---|---|---|---|---|---|
-| 4.1 | `RecordFidelity(sampler).evaluate(buf, shot_index, correction, threads)` | yes | missing | | | Exact per-shot fidelity of the declared output register with its noiseless state |
-| 4.2 | `correction_from_observables(sampler, predictions, duals)` | yes | missing | | | Turns predicted observable flips into a Pauli correction on the output |
-| 4.3 | `output_candidates`, `output_is_deterministic`, `output_state` (`OutputState`: rotations, Pauli stabilizers, Clifford Paulis) | yes | missing | | | The noiseless output state on given qubits as `R \|S>` |
-| 4.4 | Refusals `RF_*` (`RF_OUTPUT_NOT_STRICT`, ...) with frame-closing hints | yes | missing | | | |
+| 4.1 | `RecordFidelity(sampler).evaluate(buf, shot_index, correction, threads)` | yes | missing | partial | `OutputFidelity.evaluate`, `RecordFidelity` | Exact per-shot fidelity at every prime q, `q**-rho` or 0 (Theorem 22.3 of `MAGIC.md`). It conditions on the faults, detectors and observables, xtim on every record: single shots differ, and the means under post-selection on detectors and observables are equal (Proposition 22.5). `threads` is accepted and the values do not depend on it |
+| 4.2 | `correction_from_observables(sampler, predictions, duals)` | yes | missing | has | `correction_from_observables(fidelity, predictions, duals)` | Residues mod q in place of xtim's bits |
+| 4.3 | `output_candidates`, `output_is_deterministic`, `output_state` (`OutputState`: rotations, Pauli stabilizers, Clifford Paulis) | yes | missing | has | same names | At every prime q (sections 22.2, 22.3 and 22.7 of `MAGIC.md`). At q = 2 the Pauli stabilizers and the state equal xtim's on its examples, and a rotation may trade a Clifford with `\|S>` |
+| 4.4 | Refusals `RF_*` (`RF_OUTPUT_NOT_STRICT`, ...) with frame-closing hints | yes | missing | has | `MagicCircuitError` with xtim's codes | `RF_NO_OUTPUT`, `RF_RECORD_ON_OUTPUT`, `RF_OUTPUT_NOT_STRICT`, `RF_OUTPUT_MEASURED`, `RF_OUTPUT_UNDECIDED`, `RF_OUTPUT_NOT_DETERMINISTIC`, `RF_CORRECTION_OFF_OUTPUT`, `RF_NO_FRAME` |
 
 ## 5. Detector error models
 
@@ -146,7 +146,7 @@ the parts of Stim's language that xtim inherits.
 | # | xtim | gating | before | now | sdim name | qudit definition and notes |
 |---|---|---|---|---|---|---|
 | 9.1 | `python -m xtim detect --in C.stim --shots N [--seed] [--out] [--out_format 01\|b8\|dets\|r8] [--obs_out]` | no | missing | has | `python -m sdim detect --in C [--stim] [--dimension Q] --shots N [--seed] [--out] [--out_format 01\|b8\|dets\|r8\|txt] [--obs_out]` | At q = 2 the 01, b8, dets and r8 files equal Stim's `write_shot_data_file` byte for byte. At q > 2 the residues are written as text |
-| 9.2 | `python -m xtim analyze_errors --in C.stim [--out] [--no-expectations] [--clifford-cutoff T\|inf] [--erasure]` | no | missing | | | |
+| 9.2 | `python -m xtim analyze_errors --in C.stim [--out] [--no-expectations] [--clifford-cutoff T\|inf] [--erasure]` | no | missing | has | `python -m sdim analyze_errors --in C [--dimension Q] [--out F] [--clifford-cutoff T\|inf] [--erasure] [--format dem\|xdem\|qxdem]` | Writes `sdim.magic.detector_error_model_text`: Stim's DEM text at q = 2 (equal to xtim's `analyze_errors` output up to rounding in the last digit, checked live), sdim's DEM syntax at q > 2. `--format xdem` writes xtim's extended file (q = 2), `--format qxdem` sdim's exact model at every q. sdim has no `--no-expectations`, since its DEM has no expectation columns. Exit codes as xtim's (row 9.3) |
 | 9.3 | Exit codes 0, 1, 2 (parse), 3 (reject), 4 (no DEM) | no | missing | has | `python -m sdim` exit codes | 0 success, 1 other error, 2 parse error, 3 circuit refused, 4 no detector error model, as xtim |
 
 ## 10. Known gaps from sdim's own documents
