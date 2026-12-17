@@ -404,8 +404,54 @@ def _magic_circuit(q: int, ops, num_qudits: int, detectors, observables=(), p: f
     return c
 
 
+def _ch_rounds(q: int, p: float = 0.02):
+    """
+    Three CH checks of qudit 0, prepared in T_Y |0> by `TPP Y0`, each from a fresh control in |+>
+    read with M_X, with noise before and after every CH, then `TPP_INV Y0` and M (section 16.4 of
+    `MAGIC.md`).
+    """
+    from sdim import Circuit
+    c = Circuit(4, q)
+    c.add_gate("TPP", "Y0")
+    for check in (1, 2, 3):
+        c.add_gate("H", check)
+        c.add_gate("N1", [0, check], prob=p)
+        c.add_gate("CH", check, 0)
+        c.add_gate("N1", 0, prob=p)
+        c.add_gate("M_X", check)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("TPP_INV", "Y0")
+    c.add_gate("M", 0)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return c
+
+
+def _tpp_spp(q: int, p: float = 0.02):
+    """
+    A TPP pair about a product with a general factor around an SPP pair, with noise inside both
+    pairs, on |+, 0, 0>, then H_INV on qudit 0 and M on every qudit (sections 16.5 and 16.6).
+    """
+    from sdim import Circuit
+    product = "X0*Z1*Y2" if q == 2 else "X0*Z1^2*Y2"
+    rotation = "X0*Z2" if q == 2 else "X0^2*Z0*X2"
+    c = Circuit(3, q)
+    c.add_gate("H", 0)
+    c.add_gate("TPP", product)
+    c.add_gate("N1", 1, prob=p)
+    c.add_gate("SPP", rotation)
+    c.add_gate("N1", 2, prob=p)
+    c.add_gate("SPP_INV", rotation)
+    c.add_gate("TPP_INV", product)
+    c.add_gate("H_INV", 0)
+    c.add_gate("M", [0, 1, 2])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[2]")
+    return c
+
+
 def magic_circuits(q: int) -> dict:
-    """Noisy circuits with T gates that `sdim.magic` accepts at an odd prime q, by name."""
+    """Noisy circuits with T gates that `sdim.magic` accepts at q = 2 and at an odd prime q, by name."""
     # The analysis example of docs/t-gates.md (once in the README): two qudits, T gates on qudit 0
     # before and after a CNOT.
     readme = [("H", 0), ("H", 1), ("T", 0), ("T_INV", 0), ("CNOT", 1, 0), ("T", 0), ("M_X", 1),
@@ -434,6 +480,8 @@ def magic_circuits(q: int) -> dict:
         "readme": _magic_circuit(q, readme, 2, [{0: 1}, {1: 1}]),
         "protocol": _magic_circuit(q, protocol, 4, [{0: 1}, {1: 1}], [{2: 1, 3: 1}]),
         "x_memory": _magic_circuit(q, memory, 5, memory_detectors),
+        "ch_rounds": _ch_rounds(q),
+        "tpp_spp": _tpp_spp(q),
     }
 
 
