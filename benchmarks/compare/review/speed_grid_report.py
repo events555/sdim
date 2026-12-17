@@ -77,9 +77,23 @@ def cells(jobs, meta):
     return out
 
 
+def sdim_cells(jobs):
+    """{(key, step, kind): sdim's median or status} of every sdim job (no xtim needed)."""
+    out = {}
+    for (key, job), row in jobs.items():
+        kind = "default" if job == "sdim" else ("packed" if job.startswith("sdim-packed-") else None)
+        if kind is None:
+            continue
+        for rec in row["records"]:
+            out[(key, rec["step"], kind)] = rec["median"] if rec["status"] == "ok" else rec["status"]
+    return out
+
+
 def label(spec):
     fam = spec["family"]
     name = "repetition" if fam == "repetition" else ("rotated" if spec["rotated"] else "unrotated")
+    if spec.get("d", 2) != 2:
+        name = f"{name} q={spec['d']}"
     return name, spec["L"], spec["noise"], spec["p"]
 
 
@@ -110,6 +124,8 @@ def main():
     ap.add_argument("--before", nargs="*", default=[])
     ap.add_argument("--after", nargs="*", default=[])
     ap.add_argument("--md")
+    ap.add_argument("--sdim-only", action="store_true",
+                    help="with --before and --after: sdim after / sdim before for every sdim cell")
     args = ap.parse_args()
     lines = []
     if args.runs:
@@ -133,8 +149,8 @@ def main():
                 rows = [(label(meta[k]), s, x, b) for (k, st, kd), (s, x, b) in table.items() if st == step and kd == kind]
                 if not rows:
                     continue
-                rows.sort(key=lambda r: (r[0][3], r[0][2], ["rotated", "unrotated", "repetition"].index(r[0][0]),
-                                         r[0][1]))
+                rows.sort(key=lambda r: (r[0][3], r[0][2], ["rotated", "unrotated", "repetition"].index(r[0][0].split()[0]),
+                                         r[0][0], r[0][1]))
                 lines.append(f"#### {step}, {kind}")
                 lines.append("")
                 lines.append("| p | noise | circuit | sdim | fastest xtim | build | sdim / xtim |")
@@ -144,7 +160,22 @@ def main():
                     lines.append(f"| {p} | {noise} | {fam} d={L} | {fmt_time(s, step)} | {fmt_time(x, step)} | "
                                  f"{b or '-'} | {ratio} |")
                 lines.append("")
-    if args.before and args.after:
+    if args.before and args.after and args.sdim_only:
+        bj, bm = load(args.before)
+        aj, am = load(args.after)
+        bs, as_ = sdim_cells(bj), sdim_cells(aj)
+        lines.append("| step | output | p | noise | circuit | before | after | after / before |")
+        lines.append("|---|---|---|---|---|---:|---:|---:|")
+        keys = sorted(set(bs) & set(as_), key=lambda k: (k[1], k[2], label(am[k[0]])[3], label(am[k[0]])[2],
+                                                          label(am[k[0]])[0], label(am[k[0]])[1]))
+        for k in keys:
+            fam, L, noise, p = label(am[k[0]])
+            b, a = bs[k], as_[k]
+            ratio = "-" if isinstance(a, str) or isinstance(b, str) else f"{a / b:.3g}"
+            lines.append(f"| {k[1]} | {k[2]} | {p} | {noise} | {fam} d={L} | {fmt_time(b, k[1])} | "
+                         f"{fmt_time(a, k[1])} | {ratio} |")
+        lines.append("")
+    elif args.before and args.after:
         bj, bm = load(args.before)
         aj, am = load(args.after)
         bt, at = cells(bj, bm), cells(aj, am)

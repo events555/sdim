@@ -11,7 +11,8 @@ under run.py's rules (harness.Settings defaults, one thread). The packed sdim sa
 batch that the first xtim build's growth rule chose for the same step, as supplement.py does.
 Each job's records are appended to OUT as one JSON line, so an interrupted run resumes where it
 stopped (jobs already in OUT are skipped). `--sizes` replaces the code distances of the sweep,
-for the larger circuits past the published grid.
+for the larger circuits past the published grid, and `--q` runs sdim alone at other prime
+dimensions (xtim and the bit-packed samplers serve q = 2 only).
 """
 
 from __future__ import annotations
@@ -35,15 +36,16 @@ STEPS = suite_xtim.SPEED_STEPS
 PACKED_STEPS = ("frame_sample", "dem_sample")
 
 
-def specs(ps, families, sizes):
-    for p in ps:
-        for noise in suite_xtim.NOISES:
-            for (family, rotated), default_sizes in suite_xtim.SPEED_L.items():
-                name = "repetition" if family == "repetition" else ("rotated" if rotated else "unrotated")
-                if families and name not in families:
-                    continue
-                for L in (sizes.get(name, default_sizes) if sizes else default_sizes):
-                    yield Spec(family, L, rotated=rotated, noise=noise, p=p)
+def specs(ps, families, sizes, qs=(2,)):
+    for q in qs:
+        for p in ps:
+            for noise in suite_xtim.NOISES:
+                for (family, rotated), default_sizes in suite_xtim.SPEED_L.items():
+                    name = "repetition" if family == "repetition" else ("rotated" if rotated else "unrotated")
+                    if families and name not in families:
+                        continue
+                    for L in (sizes.get(name, default_sizes) if sizes else default_sizes):
+                        yield Spec(family, L, d=q, rotated=rotated, noise=noise, p=p)
 
 
 def main():
@@ -57,6 +59,8 @@ def main():
     ap.add_argument("--no-packed", action="store_true")
     ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--label", default="", help="written into every line")
+    ap.add_argument("--q", type=int, nargs="+", default=[2],
+                    help="qudit dimensions; xtim and the packed samplers run at q = 2 only")
     args = ap.parse_args()
     builds = [tuple(x.split("=", 1)) for x in args.xtim]
     sizes = {}
@@ -94,16 +98,18 @@ def main():
                 return {r["step"]: r.get("shots") for r in row["records"] if r["status"] == "ok"}
         return {}
 
-    for spec in specs(args.p, args.families, sizes):
+    for spec in specs(args.p, args.families, sizes, args.q):
+        qubits = spec.d == 2
         order = []
-        if builds:
+        if builds and qubits:
             order.append(builds[0])
         order.append(("sdim", None))
-        if len(builds) > 1:
+        if len(builds) > 1 and qubits:
             order.append(builds[1])
-        if not args.no_packed:
+        if not args.no_packed and qubits:
             order.append(("sdim-packed", None))
-        order.extend(builds[2:])
+        if qubits:
+            order.extend(builds[2:])
         for name, python in order:
             if name == "sdim":
                 run(spec, "sdim", "sdim", args.steps, {}, {})
