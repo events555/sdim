@@ -17,7 +17,7 @@ The steps, each timed on fresh objects so that no cache of either tool is reused
 - `compile`: sdim's `sdim.magic.compile_sampler(circuit, dtype="auto")` on the parsed circuit, xtim's
   `xtim.compile_twirl_sampler(text, selfcheck=0)` (xtim's default `selfcheck=2000` also samples 2000
   shots to check the sampler; it is left out on both sides).
-- `sample_1e5`, `sample_1e6`: `sampler.sample(shots)`. sdim returns one byte per detector and
+- `sample_1e5`, `sample_1e6`: `sampler.sample(shots)` (`SKIPPED` lists the cases that leave out a step). sdim returns one byte per detector and
   observable (dtype "auto" is uint8 at q = 2), xtim bit-packed bytes.
 - `dem`: sdim's `str(sdim.magic.to_dem(circuit))`, xtim's
   `xtim.Circuit(text).detector_error_model_text(format="xdem")`: the exact extended model as text.
@@ -97,6 +97,11 @@ def tiled_text(text: str, copies: int, width: int) -> str:
     return "\n".join(_shift_line(line, i * width) for i in range(copies) for line in lines) + "\n"
 
 
+# Steps that a case leaves out, by case name: at 1000 copies a run of xtim's 10^6 shots alone takes
+# more than ten minutes, so both tools skip that step there.
+SKIPPED = {"cs_ccz x1000": ("sample_1e6",)}
+
+
 def cases(quick: bool) -> list:
     """(kind, name, Stim text) of every case."""
     out = []
@@ -125,7 +130,7 @@ def _timed(function):
     return value, time.perf_counter() - start
 
 
-def sdim_worker(text: str, nonce: int) -> dict:
+def sdim_worker(text: str, nonce: int, skip: tuple = ()) -> dict:
     from sdim import magic
     from sdim.stim_io import from_stim
     times = {}
@@ -135,6 +140,8 @@ def sdim_worker(text: str, nonce: int) -> dict:
         sampler, t = _timed(lambda: magic.compile_sampler(circuit, seed=nonce, dtype="auto"))
         times["compile"] = t
         for step, shots in SHOTS.items():
+            if step in skip:
+                continue
             if warm and shots > 1000:
                 sampler.sample(1000)
                 continue
@@ -146,7 +153,7 @@ def sdim_worker(text: str, nonce: int) -> dict:
     return {"times": times, "cold": cold}
 
 
-def xtim_worker(text: str, nonce: int) -> dict:
+def xtim_worker(text: str, nonce: int, skip: tuple = ()) -> dict:
     import xtim
     times = {}
     for warm in (True, False):
@@ -156,6 +163,8 @@ def xtim_worker(text: str, nonce: int) -> dict:
         sampler, t = _timed(lambda: xtim.compile_twirl_sampler(unique + "# compile\n", selfcheck=0))
         times["compile"] = t
         for step, shots in SHOTS.items():
+            if step in skip:
+                continue
             if warm and shots > 1000:
                 sampler.sample(1000, seed=nonce)
                 continue
@@ -166,10 +175,10 @@ def xtim_worker(text: str, nonce: int) -> dict:
     return {"times": times, "cold": cold}
 
 
-def worker_main(tool: str, path: str, nonce: int) -> None:
+def worker_main(tool: str, path: str, nonce: int, skip: tuple) -> None:
     text = pathlib.Path(path).read_text("utf-8")
     try:
-        result = (sdim_worker if tool == "sdim" else xtim_worker)(text, nonce)
+        result = (sdim_worker if tool == "sdim" else xtim_worker)(text, nonce, skip)
     except Exception as error:          # a refusal is a result: the table says which tool refused and why
         result = {"error": f"{type(error).__name__}: {str(error).splitlines()[0][:160]}"}
     sys.stdout.write(json.dumps(result))
@@ -178,7 +187,7 @@ def worker_main(tool: str, path: str, nonce: int) -> None:
 # ------------------------------------------------------------------ the parent
 
 
-def run(tool: str, path: str, nonce: int, core: int, timeout: float) -> dict:
+def run(tool: str, path: str, nonce: int, core: int, timeout: float, skip: tuple = ()) -> dict:
     python = sys.executable if tool == "sdim" else os.environ.get("SDIM_XTIM_PYTHON")
     if not python:
         raise SystemExit("set SDIM_XTIM_PYTHON to xtim's python")
@@ -186,7 +195,7 @@ def run(tool: str, path: str, nonce: int, core: int, timeout: float) -> dict:
     if tool == "xtim" and os.environ.get("SDIM_XTIM_PATH"):
         env["PYTHONPATH"] = os.environ["SDIM_XTIM_PATH"]
     command = ["taskset", "-c", str(core), python, str(pathlib.Path(__file__).resolve()), "--worker", tool,
-               "--case", path, "--nonce", str(nonce)]
+               "--case", path, "--nonce", str(nonce)] + (["--skip", *skip] if skip else [])
     try:
         done = subprocess.run(command, capture_output=True, text=True, env=env, timeout=timeout, check=False,
                               cwd=str(ROOT) if tool == "sdim" else None)
@@ -208,6 +217,8 @@ def main() -> None:
     parser.add_argument("--worker", choices=("sdim", "xtim"))
     parser.add_argument("--case")
     parser.add_argument("--nonce", type=int, default=0)
+    parser.add_argument("--skip", nargs="*", default=())
+    parser.add_argument("--only", nargs="*", default=None, help="run only the cases with these names")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--core", type=int, default=3)
     parser.add_argument("--timeout", type=float, default=900.0)
@@ -217,7 +228,7 @@ def main() -> None:
     parser.add_argument("--from-json", default=None, help="only rebuild the table from the raw timings of a run")
     args = parser.parse_args()
     if args.worker:
-        worker_main(args.worker, args.case, args.nonce)
+        worker_main(args.worker, args.case, args.nonce, tuple(args.skip))
         return
     repeats = 2 if args.quick else args.repeats
     if args.from_json:
@@ -230,12 +241,15 @@ def main() -> None:
     rows, raw = [], {}
     with tempfile.TemporaryDirectory() as folder:
         for index, (kind, name, text) in enumerate(cases(args.quick)):
+            if args.only is not None and name not in args.only:
+                continue
             path = os.path.join(folder, f"case{index}.stim")
             pathlib.Path(path).write_text(text, encoding="utf-8")
             results = {"sdim": [], "xtim": []}
             for repeat in range(repeats):
                 for tool in ("sdim", "xtim"):               # A B A B ...
-                    results[tool].append(run(tool, path, 1000 * index + repeat, args.core, args.timeout))
+                    results[tool].append(run(tool, path, 1000 * index + repeat, args.core, args.timeout,
+                                             SKIPPED.get(name, ())))
             raw[name] = results
             medians = _medians(results)
             rows.append((kind, name, medians))
@@ -253,7 +267,8 @@ def _medians(results: dict) -> dict:
         if not good:
             medians[tool] = results[tool][0].get("error", "failed")
             continue
-        medians[tool] = {step: statistics.median(r["times"][step] for r in good) for step in STEPS}
+        medians[tool] = {step: statistics.median(r["times"][step] for r in good) if step in good[0]["times"]
+                         else None for step in STEPS}
         medians[tool]["cold_compile"] = statistics.median(r["cold"]["compile"] for r in good)
     return medians
 
@@ -294,8 +309,11 @@ def write_table(rows: list, repeats: int, args) -> None:
                                  f"{theirs if step in ('parse', 'all') or not isinstance(b, str) else '-'} | - |")
                 continue
             for step in STEPS + ("cold_compile",):
-                ratio = a[step] / b[step] if b[step] > 0 else float("inf")
                 label = "compile (cold)" if step == "cold_compile" else step
+                if a[step] is None or b[step] is None:
+                    lines.append(f"| {name} | {label} | skipped | skipped | - |")
+                    continue
+                ratio = a[step] / b[step] if b[step] > 0 else float("inf")
                 lines.append(f"| {name} | {label} | {_fmt(a[step])} | {_fmt(b[step])} | {ratio:.2f} |")
         lines.append("")
     path = pathlib.Path(args.out)
