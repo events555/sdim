@@ -186,7 +186,7 @@ def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
         - q = 3: T^3 = Z and T^9 = I, and T X T^dag = xi X diag(1, w^-1, 1) = xi X (P Z)^-1.
           diag(1, w^-1, 1) = w^(k^2 + k) is Clifford.  Note the inverse of P Z here, where q >= 5
           has P Z itself.
-        - q = 2: T^2 = P, T^8 = I, and T X T^dag = exp(-i pi / 4) X P.
+        - q = 2: T^2 = P, T^8 = I, and T X T^dag = exp(i pi / 4) X P_INV.
         - T Z T^dag = Z.  So T maps every Pauli to a Clifford gate: T is in the third level of
           the Clifford hierarchy, and it is not Clifford.
 
@@ -229,6 +229,23 @@ def t_phase_exponent(k: int, d: int, inverse: bool = False) -> int:
         return (-exponent) % 9 if inverse else exponent
     exponent = k * k % d * k % d * pow(6, -1, d) % d
     return (-exponent) % d if inverse else exponent
+
+
+def signed_t_weight(w: int, d: int) -> int:
+    """
+    The weight w of a rotation T^w as its signed residue in (-m/2, m/2], m = t_phase_order(d): T is
+    +1, T_INV is -1.  sdim.magic stores the weight of every axis this way.
+
+    Args:
+        w (int): The weight, any integer.
+        d (int): The qudit dimension, a prime.
+
+    Returns:
+        int: The signed residue.
+    """
+    order = t_phase_order(d)
+    w %= order
+    return w - order if 2 * w > order else w
 
 
 def p_phase_order(d: int) -> int:

@@ -3,8 +3,16 @@
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
+
+# bump_version.sh is a bash script that reads the checkout with git. On Windows runners `bash` can be
+# WSL's launcher, which has no distribution installed, and the no-compiler container has no git.
+pytestmark = [
+    pytest.mark.skipif(sys.platform == "win32", reason="bash scripts for Linux and macOS hosts"),
+    pytest.mark.skipif(shutil.which("bash") is None or shutil.which("git") is None, reason="needs bash and git"),
+]
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(REPO, ".github", "scripts", "bump_version.sh")

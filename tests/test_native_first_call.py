@@ -950,7 +950,8 @@ def test_fresh_default_tableau_is_the_copy_of_the_default(q):
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
-@pytest.mark.parametrize("rate", [0.0, 5e-324, 1e-300, 1e-9, 0.37, 2.5, 1e6, 1e300, float("inf"), float("nan")])
+@pytest.mark.parametrize("rate", [0.0, 5e-324, 2.2250738585072014e-308, 1e-305, 1e-300, 1e-9, 0.37, 2.5, 1e6, 1e300,
+                                  float("inf"), float("nan")])
 @pytest.mark.parametrize("q", [2, 3])
 def test_native_packed_sizes_match_the_python_sizes(q, rate):
     from sdim import frame_packed
@@ -965,11 +966,6 @@ def test_native_packed_sizes_match_the_python_sizes(q, rate):
         stream = SimpleNamespace(plan=plan, block=block, memo={"_expected_events": rate})
         native = frame_packed.native_setup(stream, None, None, (0, 0))
         stream.memo = {"_expected_events": rate}
-        if 0 < rate < 1e-300 and frame_packed.packing_pays(stream):
-            assert native is None       # the Python set-up raises its OverflowError
-            with pytest.raises(OverflowError):
-                frame_packed.PackedFrameShots(stream, None)
-            continue
         if not frame_packed.packing_pays(stream):
             assert native is False
             continue

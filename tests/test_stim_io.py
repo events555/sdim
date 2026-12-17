@@ -63,6 +63,15 @@ def _equal_up_to_phase(a, b):
     return abs(abs(phase) - 1) < 1e-6 and np.allclose(a, phase * b, atol=1e-6)
 
 
+@pytest.mark.parametrize("text", ["SPP !Y1*Z0", "SPP X0*Y2", "SPP !X0", "SPP_DAG !Y1*Z0", "SPP_DAG Z2*X1"])
+def test_spp_read_from_stim_is_stims_gate(text):
+    from sdim.unitary import generate_pauli_rotation_matrix
+    op = [op for op in from_stim(text + "\nI 2").operations if "PP" in op.name][0]
+    ours = generate_pauli_rotation_matrix(2, op.params["pauli"], 3, op.name)
+    theirs = stim.Circuit(text + "\nI 2").to_tableau().to_unitary_matrix(endian="big")
+    assert _equal_up_to_phase(theirs, ours)
+
+
 @pytest.mark.parametrize("name", sorted(ONE_QUBIT))
 def test_one_qubit_table_is_stims_gate(name):
     target = stim.Tableau.from_named_gate(name).to_unitary_matrix(endian="little")
@@ -303,3 +312,23 @@ DETECTOR rec[-1]
     written = to_stim(circuit)
     assert "CX rec[-1] 3" in written and "CCZ 0 1 2" in written and "CS_DAG 1 2" in written
     assert to_stim(from_stim(written)) == written
+
+
+def test_pauli_product_rotations_are_read_as_sdim_gates():
+    text = "H 0 1\nTPP !Y1*Z0\nTPP_DAG X0\nSPP X0*Y2 !Z1\nSPP_DAG Y2\nMX 0 1\nM 2\nDETECTOR rec[-1]\n"
+    circuit = from_stim(text)
+    rotations = [(op.name, op.params["pauli"]) for op in circuit.operations if "PP" in op.name]
+    assert rotations == [("TPP", "!Y1*Z0"), ("TPP_INV", "X0"), ("SPP", "X0*Y2"), ("SPP", "!Z1"),
+                         ("SPP_INV", "Y2")]
+    written = to_stim(circuit)
+    for line in ("TPP !Y1*Z0", "TPP_DAG X0", "SPP X0*Y2", "SPP !Z1", "SPP_DAG Y2"):
+        assert line in written.splitlines()
+    assert to_stim(from_stim(written)) == written
+    with pytest.raises(ValueError, match="one qubit twice"):
+        from_stim("TPP X0*Z0\n")
+
+
+def test_refusals_name_the_pauli_product_gate():
+    from sdim.magic import MagicCircuitError, analyze
+    with pytest.raises(MagicCircuitError, match="^NONCOMMUTING_T_GATES: TPP at instruction 1"):
+        analyze(from_stim("H 0\nTPP X0\nTPP Z0\nMX 0\nDETECTOR rec[-1]\n"))
