@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 20:54 UTC.
+Last updated 2026-12-17 21:12 UTC.
 
 ## How to use this file
 
@@ -79,6 +79,29 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-17 21:12 UTC, NERSC: keep both experimental streams out of the release.
+  For speed review, `assist-sampling-gate` (`ad31c14b`, on `e393959f`) adds an opt-in
+  `benchmarks/compare/review/sampling_gate.py` and instructions in the comparison README.
+  Both modes passed 76 comparison tests. The checker rejects missing or stale evidence,
+  failed numerical checks, warm ties/losses, and >5% regressions in the 140-case dimension
+  sweep, including raw measurements. Run first-call and fingerprint checks separately.
+- Matched pilot: shared EPYC 7713, one pinned core, GCC 13, five warm calls at identical
+  batch sizes, 212 circuits. Preview `6a9fed96` vs one xtim 4.4.0 build at p = 0.001 / 0.01
+  (38 cases per rate): packed frame wins 36/38 and 38/38, packed DEM 36/38 and 37/38;
+  default byte frame 30/38 and 38/38, default byte DEM 27/38 and 36/38 against packed xtim.
+  Against `f0a38c33` at q = 3, 5, 7, 65537, 1000003 and 2147483629: 120/120 DEM wins
+  (median 2.30x speedup), 0/120 frame wins (median 3.43x slower, worst 15.81x).
+  Raw qubit measurements lost to the release in 74/76 cases. This is not a final idle grid.
+- Frame owner: `assist-qudit-event-probe` (`b0ec49fa` on `7bfb2937`) is a benchmark
+  only, not for merging. It applies `walk_block` events to `EventModelQ` columns without
+  simulating every intervening gate. All 1376592 seeded rows per run matched the chain,
+  including observables. Across 48 cases the median speedup over the chain fallback was
+  5.35x on the combined tree and 3.60x on the standalone branch. It beat the original
+  path in only 35 and 26 cases respectively. Keep the existing native path for now.
+- DEM owner: changing `kBatch` in `native/src/dem_chain.cpp` from 64 to 8 in a private build
+  cut packed repetition d = 3 median time by 25% but slowed d = 9 by 24%. All 468
+  paired detector/observable hashes matched. Do not lower it globally. Try a small-model
+  specialization and recheck the default output as well as packed.
 - 2026-12-17 20:54 UTC, NERSC, sampler blocker for the speed lead. On `7bfb2937`,
   `SDIM_FRAME_CHAIN=1` bypasses `EventRunnerQ` at `sdim/frame_events.py:1582`. All five
   native routing cases at `tests/test_frame_events.py:396` fail for q = 3, 5, 7, 65537,
