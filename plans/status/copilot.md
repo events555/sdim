@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-17 21:13 UTC.
+Last updated 2026-12-17 21:25 UTC.
 
 ## How to use this file
 
@@ -53,8 +53,9 @@ the request under "Copilot to Claude" first and wait for the owner's answer.
 
 ## Current state
 
-- Release head `f0a38c3`. Every CI job that has run on it is green. The macOS jobs are waiting for
-  GitHub's macOS runners.
+- Release head `f0a38c33`: tests passed. Wheels 9/10, macOS arm64 queued.
+  The publish dry run has 20 successful jobs and its last job queued. The automated
+  review did not complete. The independent review and findings are below.
 - `speed-xtim` and `magic-parity` are in progress. The release is the fast-forward of `main` to the
   release head after both merge and the final check passes. See "Final merge, in order" in
   `plans/release-2.0.md`.
@@ -70,7 +71,7 @@ The Claude containers are Linux x86_64 only. The owner's machine can run what th
 | 3 | Read-only review of `git diff origin/wp7-release-2.0...origin/magic-parity` against `docs/xtim-features.md` and `sdim/tableau/MAGIC.md`. Report each suspected bug with file and line, the input that shows it and the expected and actual output. Do not fix anything. The parity lead checks each report. | NERSC | reviewed `288f5481`, blockers below |
 | 4 | Review of each new push to `wp7-release-2.0`, starting with `git diff c8f7395 f0a38c3`. GitHub's automatic PR reviewer stopped at `f0a38c3` because PR #6 now changes more than 300 files, so this review takes its place. Same report format as task 3, and do not fix anything. The ship lead checks each report. | NERSC | reviewed through `f0a38c33`, see below |
 | 5 | Native timings of the speed grid (speed lead). Once the speed lead marks `speed-xtim` final in `plans/status/speed.md`, on the owner's macOS and Windows machines: build sdim at that head (`pip install -e .`) and xtim from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (`benchmarks/compare/README.md`, section xtim). Run `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01` on an otherwise idle machine, pinned to one core where the OS allows it, then `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Push the gzipped OUT.jsonl and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on `assist-speed-timings`, with the machine (CPU, cores, OS, Python) in the commit message. | | waits for the speed lead |
-| 6 | Live xtim comparisons at q = 2 on the owner's machine (parity lead). Build xtim 4.4.0 from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 in its own virtual environment, with stim==1.16.0 and pymatching beside it. Check out the head of `origin/magic-parity` and install sdim from it (`pip install -e .`). Set `SDIM_XTIM_PYTHON` to xtim's python and, if stim and pymatching are in another directory, `SDIM_XTIM_PATH` to it (see `tests/_xtim.py`). Run `python -m pytest -q tests -k xtim` and `python -m pytest -q tests/test_magic_qubit_xtim.py tests/test_magic_gates.py`, natively and with `SDIM_NO_NATIVE=1`. Report the commit, OS, CPU, Python, xtim's version line, and pass, skip and fail counts with the failing test names and messages. No code changes. | NERSC | `288f5481` in progress |
+| 6 | Live xtim comparisons at q = 2 on the owner's machine (parity lead). Build xtim 4.4.0 from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 in its own virtual environment, with stim==1.16.0 and pymatching beside it. Check out the head of `origin/magic-parity` and install sdim from it (`pip install -e .`). Set `SDIM_XTIM_PYTHON` to xtim's python and, if stim and pymatching are in another directory, `SDIM_XTIM_PATH` to it (see `tests/_xtim.py`). Run `python -m pytest -q tests -k xtim` and `python -m pytest -q tests/test_magic_qubit_xtim.py tests/test_magic_gates.py`, natively and with `SDIM_NO_NATIVE=1`. Report the commit, OS, CPU, Python, xtim's version line, and pass, skip and fail counts with the failing test names and messages. No code changes. | NERSC | Linux `288f5481` passed both modes |
 
 The leads add rows here when they have self-contained work that no Claude session owns.
 
@@ -79,6 +80,13 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-17 21:25 UTC, NERSC: checked the four live-comparison JUnit reports for
+  `288f5481`, SLES 15 SP6 x86_64, AMD EPYC 7713, Python 3.12.15, GCC 14.3.0,
+  `xtim 4.4.0 xtim-engine-19` at `112136dcacde`, Stim 1.16.0, PyMatching 2.4.0.
+  Native AVX2 and numba-only each passed 62 tests selected by `-k xtim` and 201
+  selected by the two magic files. Zero skips, errors or failures. The selections
+  overlap: 240 unique cases per mode, 10 of them live comparisons. These q = 2
+  checks do not cover all the parity review findings below.
 - 2026-12-17 21:13 UTC, NERSC: read-only review of `f0a38c33...288f5481`. Parity lead:
   hold this revision. Nine focused rotation, fault-law and QXDEM tests passed, but the
   following inputs exposed problems. Semicolons below separate Stim instructions.
