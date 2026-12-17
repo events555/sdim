@@ -1090,40 +1090,44 @@ class DecisionSampler:
                        term_a, ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val,
                        cols, ptr, tgt, val, self._n_cols, self._col_key, self._reference)
         if self._q3_fix and len(term_run):
-            self._correct_q3(obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef)
+            self._correct_q3(obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef, term_run, term_w, term_a)
         self._shot += shots
         return det, obs[:, :n_obs], obs[:, n_obs:n_obs + n_dec]
 
-    def _correct_q3(self, obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef) -> None:
+    def _correct_q3(self, obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef, term_run, term_w, term_a) -> None:
         """
         Adds the correction of section 24.3 to the decisions of each shot with a term, at q = 3.
 
-        The correction is the exact offset minus the offset of the formula (24.4), for the
-        shot's chain totals. It does not depend on F or on the coins, so it is computed once per
-        distinct set of chain totals.
+        The correction is the exact offset minus the offset of the formula (24.4). It reads the
+        totals T_g only through the terms (run, W, A) of the shot (equation (15.3)), not F or the
+        coins, so the terms are the key of a cache and the chain totals are rebuilt only for a
+        new key.
         """
         model = self._model
         mm = model.model
         d = 3
         n_rows = mm.num_rows
+        n_real = model.num_detectors + model.num_observables
+        cache = self._q3_cache
         has = np.flatnonzero(np.diff(term_ptr) > 0)
+        stacked = np.stack((term_run, term_w, term_a), axis=1)
         for s_ in has.tolist():
-            chain: dict = {}
-            for e in range(int(hyp_ptr[s_]), int(hyp_ptr[s_ + 1])):
-                r, a = int(hyp_row[e]), int(hyp_coef[e])
-                part = mm._chain_row(r) if r < n_rows else model.port_rows[r - n_rows][1]
-                _add_row(chain, part, a, d)
-            key = tuple(sorted(chain.items()))
-            delta = self._q3_cache.get(key)
+            a, b = int(term_ptr[s_]), int(term_ptr[s_ + 1])
+            key = stacked[a:b].tobytes()
+            delta = cache.get(key)
             if delta is None:
+                chain: dict = {}
+                for e in range(int(hyp_ptr[s_]), int(hyp_ptr[s_ + 1])):
+                    r, c = int(hyp_row[e]), int(hyp_coef[e])
+                    part = mm._chain_row(r) if r < n_rows else model.port_rows[r - n_rows][1]
+                    _add_row(chain, part, c, d)
                 plain = model._law_formula({}, chain)
                 exact = model._exact_at_q3(plain, {}, chain)
-                n_real = model.num_detectors + model.num_observables
                 delta = [(k - n_real, (exact.offset.get(k, 0) - plain.offset.get(k, 0)) % d)
                          for k in range(n_real, n_real + model.num_decisions)]
                 delta = [(k, v) for k, v in delta if v]
-                if len(self._q3_cache) < 1 << 16:
-                    self._q3_cache[key] = delta
+                if len(cache) < 1 << 16:
+                    cache[key] = delta
             for k, v in delta:
                 obs[s_, n_obs + k] = (int(obs[s_, n_obs + k]) + v) % d
 

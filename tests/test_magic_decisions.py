@@ -479,3 +479,20 @@ def test_qubit_decisions_against_the_statevector():
             _same_law(law, dm._law(F, chain), d, n)
             checked += 1
     assert checked > 20 and refused > 0
+
+
+def test_rotation_totals_in_the_q3_offset():
+    """The T_g term of the q = 3 solve (section 24.3): three T_INV gates on a GHZ-like state with phases and faults."""
+    d = 3
+    c = _circuit(d, 3, [("H", 0), ("CNOT", 0, 1), ("CNOT", 0, 2), ("X", 1), ("X", 1), ("N1", 0), ("N1", 1),
+                        ("N1", 2), ("T_INV", 0), ("T_INV", 1), ("T_INV", 2), ("N1", 2), ("M_X", 0), ("M_X", 1),
+                        ("M_X", 2)])
+    decisions = ["2*rec[0] + 2*rec[1] + 2*rec[2]", "2*rec[0] + rec[2]"]
+    dm = decision_model(c, decisions)
+    rows = _unit_rows(c, decisions)
+    places = _places(c)
+    for fs in _fault_sets(c, d, len(places), seed=4, pairs=40):
+        F, chain = _totals(rows, fs, d, dm.num_targets)
+        law = _statevector_law(c, d, dm.expressions, [sv.Fault(places[pi][0], places[pi][1], x, z)
+                                                     for pi, x, z in fs])
+        _same_law(law, dm._law(F, chain), d, dm.num_targets)
