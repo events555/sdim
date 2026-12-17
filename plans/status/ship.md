@@ -1,6 +1,6 @@
 # Ship lead status
 
-Last updated 2026-12-17 07:30 UTC. Release branch head: `de217c5`.
+Last updated 2026-12-17 13:32 UTC. Release branch head: `f0a38c3` (CI queued; nothing else is pushed until it finishes).
 
 ## What the ship lead owns
 
@@ -49,19 +49,33 @@ with plain messages, each reviewed by a session that did not write it:
 | `5fdc693` | ship-fix-deps `d70908e` | no live pin vulnerable (main's 43 alerts are pillow 12.3.0, the branch has 13.0.0); `.github/scripts/audit_pins.py` in the lint job |
 | `de217c5` | ship-fix-dem `190b409` | sdim.wide (MUL error, negative shots, lock, N1 and N2 above full mixing, pauli_probs once); shepherd (postselection entries, q in text, decoder cache payload sha256, README links) |
 
+## Since the batch merge
+
+| Commit | What |
+|---|---|
+| `d114c85` | Merge of ship-fix-native `255e188`: packed frame layout for event rates below about 7.3e-304; isa_supported requires every feature a kernel is compiled for; invalid SDIM_NATIVE_ISA raises on the q > 2 event path; exception-safe flat_generators; DetectorErrorModel.sample(-1) message. Reviewed twice by an independent agent. |
+| `c8f7395` | windows/install.sh stops without the native wheel; r5_final.py keeps cells without a result of the new build (threads 4958869464, 4958869557). CI on it failed for reasons from the merges, fixed below. |
+| `32f34f0` | CI fixes: -P in the flat_generators allocation test (installed-wheel jobs imported the checkout); test_bump_version.py skips on Windows and without bash or git; the qworker race test skips off Linux or without GNU timeout. |
+| `5f41a6a` | Merge of ship-fix-lead `054c02b` (review nits: WINEROOT in the Windows script tests, fast cells in r5_final). |
+| `f0a38c3` | test_merges_many_equal_lines at q = 5 used p = 1.0, above the p channel's full mixing value 0.8, so both builds raised and nothing merged (Copilot review 6387438041). Now 0.8, with asserts that both builds succeed and merge; the error case is its own test. |
+
+Local runs on `f0a38c3` before the push: sdim native 6429 passed, numba-only 5971 passed, without git on PATH 6423 passed; shepherd native 1286, numba-only 1188. No failures.
+
+Rule since the CI failure: no [skip ci] on branches that merge into the release branch, or run the pure and no-git modes locally before the merge.
+
 ## In progress
 
-| Who | Branch | What |
-|---|---|---|
-| session_012n4FDvkNUerALVE8R4Bq2x | `ship-fix-native` (`0291674` at 07:23) | reviewed must-fix `0f12c20` (packed frame layout overflows for rates below about 7.3e-304) plus follow-ups: AVX-512 guard with BMI1/BMI2/LZCNT/POPCNT, invalid SDIM_NATIVE_ISA raises on the q > 2 event path, exception-safe flat_generators, DEM sample(-1) message, review nits. Needs a review of the follow-ups, then merge. |
-| ship lead | local | speed comparison rounds 3 to 5 and the QuickQudits part of the win-count run (container restarts lost them twice) |
+| Who | What |
+|---|---|
+| ship lead | speed comparison rounds 3 to 5 (`/home/user/ab/resumable.sh`, resumable per suite) and the QuickQudits part of the win-count run; container restarts have stopped them three times |
+
+All review workers are finished: native, DEM/magic/wide, shepherd/workflows/packaging, dependencies.
 
 ## PR #6 review state
 
 - Copilot reviews: 6384097171 (27bff77), 6384405397 (32e5c9e), 6384589247 (8470ec8),
   6384673828 (548019f), 6384907866 (4d8b59f; gap tail bias and empty shards, fixed on ship-fix-lead).
-- Thread 4956420098 (aarch64 setup_rootfs.sh): fixed by `32e5c9e` and `f8b71fc`, resolved after CI on `4d8b59f` passed.
-- Thread 4956420146 (compare_dumps.sh): resolved.
+- All four threads are resolved: 4956420098, 4956420146, 4958869464, 4958869557.
 - The summary findings of reviews 6384589247 and 6384673828 have no threads. Fixed in `548019f` and `4d8b59f`.
 
 ## CI
