@@ -1,7 +1,7 @@
 {
 "suite":"quickqudits",
 "table_provenance":"2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.",
-"title":"sdim against QuickQudits at prime d",
+"title":"sdim against QuickQudits at prime q",
 "quick":false,
 "command":"/tmp/sdim-bench-wp76/b12m/bin/python benchmarks/compare/run.py --quiet-machine --timeout 600",
 "started":"2026-12-15T09:00:12",
