@@ -724,11 +724,19 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
     const int64_t nd = P.nd, no = P.no, W = P.width;
     if (o.packed) {
         const int64_t nbd = (nd + 7) >> 3, nbo = (no + 7) >> 3;
-        for (int64_t s = 0; s < n_rows; ++s) {
-            const uint8_t* row = reinterpret_cast<const uint8_t*>(buf + s * W);
-            copy_bytes(o.det + (row0 + s) * nbd, row, nbd);
-            copy_bytes(o.obs + (row0 + s) * nbo, row + 8 * P.dw, nbo);
-        }
+        // Narrow rows (1 to 8 bytes): one 8-byte store per row, whose bytes past the row fall in
+        // the block's next rows, which are written after it. The last rows, whose store would pass
+        // the block's end, are copied byte by byte.
+        auto narrow = [&](uint8_t* out, int64_t nb, int64_t word) {
+            int64_t s = 0;
+            if (nb >= 1 && nb <= 8)
+                for (const int64_t end = n_rows * nb - 8; s < n_rows && s * nb <= end; ++s)
+                    std::memcpy(out + s * nb, buf + s * W + word, 8);
+            for (; s < n_rows; ++s)
+                copy_bytes(out + s * nb, reinterpret_cast<const uint8_t*>(buf + s * W + word), nb);
+        };
+        narrow(o.det + row0 * nbd, nbd, 0);
+        narrow(o.obs + row0 * nbo, nbo, P.dw);
         return;
     }
     const int64_t isz = o.itemsize;
