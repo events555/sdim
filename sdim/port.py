@@ -260,10 +260,14 @@ class Segment(_Frozen):
 
     @property
     def analysis(self):
-        """The `MagicAnalysis` of a circuit with T gates, None without. Needs `Consume(model=True)`."""
+        """
+        The axes of the model: the `MagicAnalysis` of a `MagicModel`, the `MagicDetectorErrorModel` itself
+        for an exported model (it holds the axes, img and kappa), and None for a model without T gates.
+        Needs `Consume(model=True)`.
+        """
         if not self._consume.model:
             raise AttributeError("Segment has no 'analysis': declare Consume(model=True) to read it")
-        return self._model.analysis if self._backend == "magic" else None
+        return self._model._axes if self._backend == "magic" else None
 
     @property
     def _report_source(self):
@@ -319,8 +323,11 @@ class Segment(_Frozen):
     def _run_record(self, shots: int, seed) -> tuple:
         d = self._dimension
         n_det, n_t = self._n_det, self._n_det + self._n_obs
+        # The two streams are the children 0 and 1 of the seed, made without `spawn`, which would change
+        # the caller's SeedSequence and give the next call with it other children.
         ss = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
-        walk_seed, coin_seed = ss.spawn(2)
+        walk_seed, coin_seed = (np.random.SeedSequence(ss.entropy, spawn_key=(*ss.spawn_key, i), pool_size=ss.pool_size)
+                                for i in (0, 1))
         x = np.zeros((shots, n_t), dtype=np.int64)
         counters = {"shots": shots, "fired_faults": 0, "rotating_shots": 0, "terms": 0, "max_terms": 0,
                     "groups": 0, "coins": 0}
