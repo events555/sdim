@@ -102,15 +102,16 @@ def shear(qudit: int, k: int, d: int) -> list:
 
     P^k costs O(1) gates at every q: MUL(a)^-1 P MUL(a) = P^(a^2) Z^((a^2 - a) / 2), and
     k = A^2 - B^2 with A = (k + 1) / 2, B = (k - 1) / 2 at odd q.  The Pauli is left to the
-    phase fix of the caller.
+    phase fix of the caller.  At q = 2, where k = 1 = -1, it is P_INV, so that a Y factor of a
+    Pauli product becomes X by S_DAG with no phase, as in xtim's basis change (section 16.5).
     """
     k %= d
     if k == 0:
         return []
-    if k == 1:
-        return [("P", qudit, None, None)]
     if k == d - 1:
         return [("P_INV", qudit, None, None)]
+    if k == 1:
+        return [("P", qudit, None, None)]
     inv2 = (d + 1) // 2
     a, b = (k + 1) * inv2 % d, (k - 1) * inv2 % d
     ops = []
@@ -353,7 +354,16 @@ def spp_inv(qudits: tuple, params: dict, d: int) -> list:
 
 @decomposition("CH")
 def ch(qudits: tuple, params: dict, d: int) -> list:
-    """CH = T_Y CZ T_Y^-1 with T_Y the T gate about the Weyl operator Y = W(1, 1) on the target."""
+    """
+    CH = T_Y CZ T_Y^-1, with T_Y the T gate about the Weyl operator Y = W(1, 1) on the target, as the
+    list (16.4.2) of the note: S_Z(1)^dag, H, T^-1, H^dag on the target, CZ, then H, T, H^dag,
+    S_Z(1) on the target.  S_Z(1) = diag(w^(k^2 / 2)) is P Z^(1/2) at odd q (Z^(1/2) with MUL) and
+    P = S at q = 2, where the list is xtim's (W T W^dag) CZ (W T^dag W^dag) with W = S H.  It is
+    exact with no global phase, 9 ops at q = 2, 11 at q = 3 and 15 at q >= 5.
+    """
     control, target = qudits
-    y = ((target, 1, 1),)
-    return _rotation(y, False, -1, d) + [("CZ", control, target, None)] + _rotation(y, False, 1, d)
+    s_z1 = [("P", target, None, None)] + (pauli_power("Z", target, (d + 1) // 2, d) if d > 2 else [])
+    h = ("H", target, None, None)
+    h_inv = ("H" if d == 2 else "H_INV", target, None, None)
+    return (inverse(s_z1, d) + [h, ("T", target, signed_weight(-1, d)), h_inv, ("CZ", control, target, None),
+                                h, ("T", target, 1), h_inv] + s_z1)

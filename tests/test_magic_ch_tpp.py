@@ -375,6 +375,55 @@ def test_lowered_ops_have_the_rotations_of_the_note(d):
                 assert not rotations
 
 
+@pytest.mark.parametrize("d", SMALL + LARGE)
+def test_ch_ops_are_the_short_list_of_the_note(d):
+    """`sdim._magic_gates.ch` emits (16.4.2): 9 ops at q = 2, 11 at q = 3 and 15 at q >= 5."""
+    from sdim._magic_gates import decompose
+    t, c, h = 1, 4, (d + 1) // 2
+
+    def one(name, a=None):
+        return ("MUL", t, None, {"a": a}) if name == "MUL" else (name, t, None, None)
+
+    # S_Z(1) = P Z^(1/2): P alone at q = 2, P Z_INV at q = 3, P and MUL h, Z, MUL 2 at q >= 5.
+    z_half = [] if d == 2 else [one("Z_INV")] if d == 3 else [one("MUL", h), one("Z"), one("MUL", 2)]
+    z_half_inv = [] if d == 2 else [one("Z")] if d == 3 else [one("MUL", h), one("Z_INV"), one("MUL", 2)]
+    h_inv = one("H" if d == 2 else "H_INV")
+    want = (z_half_inv + [one("P_INV"), one("H"), ("T", t, -1), h_inv, ("CZ", c, t, None), one("H"), ("T", t, 1),
+                          h_inv, one("P")] + z_half)
+    assert decompose("CH", (c, t), {}, d) == want
+    assert len(want) == {2: 9, 3: 11}.get(d, 15)
+
+
+def test_tpp_at_q2_is_xtims_ladder():
+    """At q = 2 `TPP X0*Y1*Z2` is xtim's ladder gate for gate (H_INV is H and CNOT_INV is CNOT at q = 2)."""
+    from sdim._magic_gates import decompose
+    same = {"H_INV": "H", "CNOT_INV": "CNOT"}
+    names = {"P": "S", "P_INV": "S_DAG", "CNOT": "CX", "H": "H"}
+    for gate, middle in (("TPP", "T"), ("TPP_INV", "T_DAG"), ("SPP", "S"), ("SPP_INV", "S_DAG")):
+        ops = decompose(gate, (), {"pauli": "X0*Y1*Z2"}, 2)
+        text = []
+        for op in ops:
+            if op[0] == "T":
+                text.append(f"{'T' if op[2] == 1 else 'T_DAG'} {op[1]}")
+            else:
+                name = names[same.get(op[0], op[0])]
+                text.append(f"{name} {op[1]}" + ("" if op[2] is None else f" {op[2]}"))
+        ladder = ["H 0", "S_DAG 1", "H 1", "CX 1 0", "CX 2 0", f"{middle} 0", "CX 2 0", "CX 1 0", "H 1", "S 1", "H 0"]
+        assert text == ladder, gate
+
+
+def test_the_q2_shear_leaves_cs_and_ccz_unchanged():
+    """The op lists of CS, CS_INV and CCZ at q = 3, 5, 7, frozen before shear() took P_INV for k = 1 = -1 at q = 2."""
+    from sdim._magic_gates import decompose
+    with open(Path(__file__).parent / "testdata" / "magic_cs_ccz_ops.json") as handle:
+        frozen = json.load(handle)
+    assert len(frozen) == 9
+    for key, ops in frozen.items():
+        name, d = key.split()
+        qudits = {"CS": (0, 1), "CS_INV": (1, 0), "CCZ": (0, 1, 2)}[name]
+        assert [list(op) for op in decompose(name, qudits, {}, int(d))] == ops, key
+
+
 @pytest.mark.parametrize("d", SMALL)
 def test_tpp_and_spp_reduce_to_t_and_p_and_to_xtim_at_q2(d):
     """Properties 1 to 4 of 16.5 and the definition of 16.6."""
