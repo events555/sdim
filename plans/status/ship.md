@@ -1,6 +1,6 @@
 # Ship lead status
 
-Last updated 2026-12-17 03:58 UTC. Release branch head: `4d8b59f`.
+Last updated 2026-12-17 04:12 UTC. Release branch head: `4d8b59f` (merges held until its CI run finishes, then one batch).
 
 ## What the ship lead owns
 
@@ -37,21 +37,23 @@ Review results so far:
   is 2.0.0 everywhere.
 - Native: in progress.
 
-## In progress
+## Waiting for the batch merge (reviewed by a session that did not write them)
 
-| Who | Branch | What |
-|---|---|---|
-| session_012n4FDvkNUerALVE8R4Bq2x | `ship-fix-native` | native extension review: memory safety, overflow near q = 2**31, threads, SIMD, native against numba |
-| session_012n4FDvHn4j5LU8a9zV7HeP | `ship-fix-dem` | sdim.wide fixes pushed (MUL error, negative shots, lock, N1 limit, pauli_probs cache). Shepherd fixes in progress: postselection entries, q in text, decoder cache deletion, README links for PyPI. |
-| session_012n4FDvJNmzSupFtNZHmz1k | `ship-fix-shepherd-packaging` | a push to main decides by version change: hash rules when the version changed, file names when not. bump_version.sh --check accepts "## Unreleased". |
-| session_012n4FDvJNmzSupFtNZHmz1k | `ship-fix-deps` (queued) | dependency audit of every lock and requirements file (43 Dependabot alerts on main) |
-| ship lead | local | independent review of the ship lead's own commits above, by a separate agent |
-| ship lead | local | speed comparison and win counts (below) |
+| Branch | Head | What | Review |
+|---|---|---|---|
+| `ship-fix-lead` | `0d8b463` | review fixes of the lead's own script commits (race log, missing results.sh, deselected-only, compare_dumps non-directory, tar locale and literal names, empty layers.txt, CELLS_CPU); gap tail statistic without censored gaps (Copilot review 6384907866); per-file runners pass a file that holds no tests (tests/test_dem_sampler.py) | passed (independent agent), last commit is the reviewer's own suggested fix |
+| `ship-fix-shepherd-packaging` | `9f13898` | push to main decided by version change (hashes) or file names; "## Unreleased" accepted | passed (ship lead) |
+| `ship-fix-deps` | `d70908e` | no live pin vulnerable (main's 43 alerts are pillow 12.3.0, the branch has 13.0.0); .github/scripts/audit_pins.py in the lint job (needs network to PyPI and OSV) | passed (ship lead) |
+| `ship-fix-dem` | `76d9365` | sdim.wide m to q, N2 bound, lock; shepherd postselection, q in text, decoder cache (payload sha256), README links | first review found the cache must-fix, fixed; re-review in progress |
+| `ship-fix-native` | `0f12c20` + follow-ups | subnormal event rate in the packed frame layout (OverflowError); follow-ups: AVX-512 guard with BMI1/BMI2/LZCNT/POPCNT, invalid SDIM_NATIVE_ISA raises on the q > 2 event path, exception-safe flat_generators, DEM sample(-1) message | review of 0f12c20 in progress; follow-ups in progress |
+
+Merge order: ship-fix-lead, ship-fix-shepherd-packaging, ship-fix-deps, ship-fix-dem, ship-fix-native, each with `git merge --no-ff -m "<plain message>"`, then one push without [skip ci].
+Expect a conflict-free merge except tests/test_packaging.py (packaging and deps both add tests) and CHANGELOG.md.
 
 ## PR #6 review state
 
 - Copilot reviews: 6384097171 (27bff77), 6384405397 (32e5c9e), 6384589247 (8470ec8),
-  6384673828 (548019f). A review of 97dd014 was queued.
+  6384673828 (548019f), 6384907866 (4d8b59f; gap tail bias and empty shards, fixed on ship-fix-lead).
 - Thread 4956420098 (aarch64 setup_rootfs.sh): fixed by `32e5c9e` and `f8b71fc`, still open,
   outdated. Resolve once CI on a head that contains `f8b71fc` is green.
 - Thread 4956420146 (compare_dumps.sh): resolved.
