@@ -14,7 +14,7 @@ into a Pauli correction on the output.
 The names follow xtim's (`OUTPUT_QUBITS`, `RecordFidelity`, `output_state`, ...) where they fit, and
 every refusal is a `MagicCircuitError` whose code is xtim's name (`RF_NO_OUTPUT`,
 `RF_RECORD_ON_OUTPUT`, `RF_OUTPUT_NOT_STRICT`, `RF_OUTPUT_MEASURED`, `RF_OUTPUT_UNDECIDED`,
-`RF_OUTPUT_NOT_DETERMINISTIC`, `RF_CORRECTION_OFF_OUTPUT`).
+`RF_OUTPUT_NOT_DETERMINISTIC`, `RF_CORRECTION_OFF_OUTPUT`), or `RF_NO_FRAME` for `extract_frame`.
 
 How it works. Two backward sweeps of `sdim.magic` read the Paulis Z and X**-1 of every output qudit
 at the end of the circuit as extra targets, in two copies of the circuit with an `M` or an `M_X`
@@ -684,6 +684,7 @@ def _find_undo(rows: _Rows, axes: list) -> list:
         return out
 
     groups: dict = {}
+    raw: dict = {}
     for ax in axes:
         if not ax.kappa:
             continue
@@ -692,6 +693,9 @@ def _find_undo(rows: _Rows, axes: list) -> list:
             continue
         key = tuple(sorted(pk.items()))
         groups[key] = groups.get(key, 0) + ax.weight
+        raw.setdefault(key, [])
+        if ax.kappa not in raw[key]:
+            raw[key].append(ax.kappa)
     # Labels that commute with every axis of the circuit.
     comm_rows = []
     for g in range(rows.n_axes):
@@ -704,16 +708,25 @@ def _find_undo(rows: _Rows, axes: list) -> list:
         w %= modulus
         if clifford(w):
             continue
-        target = dict(key)
-        # Unknowns c_a: sum_a c_a projected zeta_a = target, sum_a c_a img_{g,a} = 0 for every axis g.
-        columns = []
-        for a in range(2 * rows.n_o):
-            col = {("z", k): v for k, v in projected_gens[a].items()}
-            for gi, gen in enumerate(comm_rows):
-                if gen.get(a):
-                    col[("c", gi)] = gen[a]
-            columns.append(col)
-        sol = _solve(columns, {("z", k): v for k, v in target.items()}, d)
+        # Unknowns c_a: sum_a c_a zeta_a = target, sum_a c_a img_{g,a} = 0 for every axis g. A label
+        # with the gauge row of an axis of the group is that axis on the state, so it comes first. Only
+        # when there is none, a label with the projected row is taken.
+        sol = None
+        for gens, targets in ((rows.gen_zeta, raw[key]), (projected_gens, [dict(key)])):
+            columns = []
+            for a in range(2 * rows.n_o):
+                col = {("z", k): v for k, v in gens[a].items()}
+                for gi, gen in enumerate(comm_rows):
+                    if gen.get(a):
+                        col[("c", gi)] = gen[a]
+                columns.append(col)
+            for target in targets:
+                sol = _solve(columns, {("z", k): v for k, v in target.items()}, d)
+                if sol is not None and any(sol.values()):
+                    break
+                sol = None
+            if sol is not None:
+                break
         if sol is None:
             continue
         c = [sol.get(a, 0) for a in range(2 * rows.n_o)]
@@ -1142,7 +1155,8 @@ class OutputFidelity:
     exact: it is q**-rho or 0 (Theorem 22.3), so a post-selected mean 1 - F is resolved far below
     1 / shots. xtim's `RecordFidelity` also conditions on the random parts of the measurement
     records. The two have the same mean under any post-selection on the detectors and observables
-    (section 22.6).
+    when the correction reads the detectors and observables only (Proposition 22.5). A correction
+    built from another record, such as a frame of `extract_frame`, changes the comparison.
 
     Attributes:
         dimension (int): q.
@@ -1644,11 +1658,20 @@ def extract_frame(circuit: Circuit, operator_, *, minimal: bool = True) -> list:
 
     Returns:
         list: Pairs (k, alpha) with rec[-k] the record (k = num_records - index) and alpha its
-            coefficient, in increasing record index. At q = 2 every alpha is 1, and the list of k
-            is xtim's `extract_frame`. An empty list means that P is deterministic.
+            coefficient, in increasing record index. At q = 2 every alpha is 1. An empty list
+            means that P is deterministic.
 
     Raises:
         MagicCircuitError: `RF_NO_FRAME` when no combination of records fixes P.
+
+    xtim's `extract_frame` differs in three ways (section 22.8 of `MAGIC.md`). It returns [] for
+    a Pauli whose expectation no record controls, a magic direction included (Z0, X0 and Y0 after
+    `H 0; T 0`), where sdim raises `RF_NO_FRAME` because no records fix the value. On
+    `H 0; T 0; CX 0 1; M 1` it returns [] for Z0, whose value is the record, where sdim returns
+    [(1, 1)]. Its `minimal=True` frame is the reduction of its own echelon basis of records and
+    its `minimal=False` frame is a declared `PAULI_EXPECTATION` frame, where sdim reduces toward
+    the earliest records or returns the first solution. Neither is a frame of fewest records in
+    general.
         ValueError: For a malformed Pauli product.
     """
     if not isinstance(circuit, Circuit):
@@ -1745,11 +1768,16 @@ def correction_from_observables(fidelity: OutputFidelity, predictions, duals) ->
 
 class RecordFidelity:
     """
-    xtim's name for the fidelity evaluator: `RecordFidelity(fidelity).evaluate(shots, shot_index, correction=)`.
+    xtim's name for the fidelity evaluator: `RecordFidelity(fidelity).evaluate(shots, shot_index,
+    correction=, threads=)`.
 
     It conditions on the faults, detectors and observables of each shot (Theorem 22.3 of
-    `MAGIC.md`). xtim conditions on every record; the two have the same mean under any
-    post-selection on the detectors and observables.
+    `MAGIC.md`), as `OutputFidelity.evaluate` does. xtim's `RecordFidelity` conditions on every
+    record, so the values of single shots differ where a record outside the detectors and
+    observables tells about the output. Their means over any post-selection on the detectors and
+    observables are equal (Proposition 22.5), provided the correction reads the detectors and
+    observables only: a correction built from another record (one that `extract_frame` names, for
+    example) gives a different quantity.
 
     Args:
         fidelity (OutputFidelity or Circuit): The evaluator, or a circuit to compile one from.
@@ -1758,7 +1786,22 @@ class RecordFidelity:
     def __init__(self, fidelity):
         self._fidelity = fidelity if isinstance(fidelity, OutputFidelity) else compile_fidelity(fidelity)
 
-    def evaluate(self, shots, shot_index=None, *, correction=None):
+    def evaluate(self, shots, shot_index=None, *, correction=None, keep_memo: bool = False, threads=1):
+        """
+        `OutputFidelity.evaluate`, with xtim's keyword arguments.
+
+        Args:
+            shots, shot_index, correction: As for `OutputFidelity.evaluate`.
+            keep_memo (bool): Accepted for xtim's signature. sdim keeps no memo between calls.
+            threads: An int >= 1 or "auto", as in xtim. The values do not depend on it, and the
+                evaluation runs on one thread.
+
+        Returns:
+            np.ndarray or float: F per shot, as `OutputFidelity.evaluate` returns it.
+        """
+        if not (threads == "auto" or (isinstance(threads, (int, np.integer)) and not isinstance(threads, bool)
+                                      and threads >= 1)):
+            raise ValueError(f"threads must be an int >= 1 or 'auto', not {threads!r}")
         return self._fidelity.evaluate(shots, shot_index, correction=correction)
 
 

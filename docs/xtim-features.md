@@ -62,7 +62,7 @@ the parts of Stim's language that xtim inherits.
 | 2.3 | `without_noise()` | no | missing | has | `Circuit.without_noise()`, `sdim.magic.without_noise` | Removes every `N1` and `N2` gate and keeps the other instructions in order |
 | 2.4 | `num_qubits`, `num_measurements`, `num_detectors`, `num_observables`, `num_expectations`, `expectation_columns` | no | partial | | `Circuit.num_qudits` and the model sizes | |
 | 2.5 | `get_detector_coordinates`, `get_final_qubit_coordinates` | no | missing | | | Needs coordinates (1.18) |
-| 2.6 | `extract_frame(operator, minimal=True)` | yes | missing | | | The records whose parity fixes a Pauli's frame |
+| 2.6 | `extract_frame(operator, minimal=True)` | yes | missing | has | `sdim.magic.extract_frame(circuit, pauli, minimal=)` | The records and coefficients alpha (pairs (k, alpha) for `rec[-k]`) that fix the value of a Pauli at every prime q (section 22.8 of `MAGIC.md`). Differs from xtim on magic directions, which xtim gives an empty frame and sdim refuses as `RF_NO_FRAME`, and in which minimal frame it picks (docstring) |
 
 ## 3. Samplers
 
@@ -72,7 +72,7 @@ the parts of Stim's language that xtim inherits.
 | 3.2 | `Circuit.compile_detector_sampler(seed)`, `TwirlDetectorSampler.sample(shots, separate_observables, append_observables, bit_packed, threads)` | yes | partial | | `MagicSampler.sample` | Returns detectors and observables as residues mod q. Missing: bit packing (q = 2), `append_observables` layout, OS-entropy seed reported back |
 | 3.3 | `sample(..., postselect=mask_or_indices)` with counts `{attempts, passed, discarded, early}` | yes | partial | | `MagicSampler.sample(postselect=)` | Returns the discarded count only |
 | 3.4 | `threads=` with byte-identical output | yes | partial | | blocks of 256 shots, seeding of `CompiledDemSampler` | Output does not depend on threads or splits. No `threads=` argument on `MagicSampler.sample` |
-| 3.5 | `sample_barrier` (each shot keeps its exact output state), `buf.dets()`, `buf.decisions()` | yes | missing | | | Needs 1.8 and section 4 |
+| 3.5 | `sample_barrier` (each shot keeps its exact output state), `buf.dets()`, `buf.decisions()` | yes | missing | partial | `OutputFidelity.sample` | `compile_fidelity(circuit).sample(shots, seed)` stands in for it: an `OutputShots` with the detectors, the observables and the fired faults of each shot, which `evaluate` scores. No packed buffer and no `decisions()`. It draws faults in Python until `MagicSampler` returns them |
 | 3.6 | Noiseless prefix consistency contract (`NOISELESS_PREFIX_CONTRACT`) | no | missing | | | Stated for xtim's record engine and `DECISION`s |
 | 3.7 | `xtim.attempts.compile`, `sample_until_accept` (repeat an attempt circuit until accept, aborts by stage) | no | missing | | | |
 | 3.8 | `xtim.port` (`Consume`, `compile_segment`, `Segment`, `Result`) | no | missing | | | A segment interface for one downstream project (adaptq) |
@@ -83,10 +83,10 @@ the parts of Stim's language that xtim inherits.
 
 | # | xtim | gating | before | now | sdim name | qudit definition and notes |
 |---|---|---|---|---|---|---|
-| 4.1 | `RecordFidelity(sampler).evaluate(buf, shot_index, correction, threads)` | yes | missing | | | Exact per-shot fidelity of the declared output register with its noiseless state |
-| 4.2 | `correction_from_observables(sampler, predictions, duals)` | yes | missing | | | Turns predicted observable flips into a Pauli correction on the output |
-| 4.3 | `output_candidates`, `output_is_deterministic`, `output_state` (`OutputState`: rotations, Pauli stabilizers, Clifford Paulis) | yes | missing | | | The noiseless output state on given qubits as `R \|S>` |
-| 4.4 | Refusals `RF_*` (`RF_OUTPUT_NOT_STRICT`, ...) with frame-closing hints | yes | missing | | | |
+| 4.1 | `RecordFidelity(sampler).evaluate(buf, shot_index, correction, threads)` | yes | missing | partial | `OutputFidelity.evaluate`, `RecordFidelity` | Exact per-shot fidelity at every prime q, `q**-rho` or 0 (Theorem 22.3 of `MAGIC.md`). It conditions on the faults, detectors and observables, xtim on every record: single shots differ, and the means under post-selection on detectors and observables are equal (Proposition 22.5). `threads` is accepted and the values do not depend on it |
+| 4.2 | `correction_from_observables(sampler, predictions, duals)` | yes | missing | has | `correction_from_observables(fidelity, predictions, duals)` | Residues mod q in place of xtim's bits |
+| 4.3 | `output_candidates`, `output_is_deterministic`, `output_state` (`OutputState`: rotations, Pauli stabilizers, Clifford Paulis) | yes | missing | has | same names | At every prime q (sections 22.2, 22.3 and 22.7 of `MAGIC.md`). At q = 2 the Pauli stabilizers and the state equal xtim's on its examples, and a rotation may trade a Clifford with `\|S>` |
+| 4.4 | Refusals `RF_*` (`RF_OUTPUT_NOT_STRICT`, ...) with frame-closing hints | yes | missing | has | `MagicCircuitError` with xtim's codes | `RF_NO_OUTPUT`, `RF_RECORD_ON_OUTPUT`, `RF_OUTPUT_NOT_STRICT`, `RF_OUTPUT_MEASURED`, `RF_OUTPUT_UNDECIDED`, `RF_OUTPUT_NOT_DETERMINISTIC`, `RF_CORRECTION_OFF_OUTPUT`, `RF_NO_FRAME` |
 
 ## 5. Detector error models
 

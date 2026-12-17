@@ -617,6 +617,60 @@ def test_correction_from_observables_and_the_xtim_names():
     assert np.allclose(fid.evaluate(shots, [1, 2]), f[[1, 2]])
 
 
+# ----------------------------------------------------------------------------------- regressions
+def _gates(d, n, gates):
+    c = Circuit(n, d)
+    for g in gates:
+        c.add_gate(*g)
+    return c
+
+
+def test_the_value_with_a_ninth_root_term_at_q_3():
+    # The cubic term of the value at q = 3 is a ninth root of unity whose sign matters (section 9).
+    c = _gates(3, 3, [("H", 1), ("X", 1), ("T_INV", 0), ("T", 2), ("CZ", 1, 2), ("T_INV", 1), ("M", 2),
+                      ("P_INV", 1), ("T_INV", 1), ("T_INV", 1)])
+    state = output_state(c, [0, 1])
+    assert state.pauli_stabilizers == (("X1*Z1^2", 2), ("Z0", 0))
+    truth, phi = _truth(c, [0, 1])
+    assert truth and abs(abs(np.vdot(_state_from(state, 3), phi)) - 1) < 1e-9
+
+
+def test_an_undo_label_reproduces_the_gauge_row_of_its_axis():
+    # T_INV T_INV about Z1 at q = 3. X0^2 has the same gauge row as the axis after the projection along
+    # N_C but not before it, and it does not undo the rotation. Z1 does.
+    c = _gates(3, 2, [("H", 0), ("H", 1), ("CNOT_INV", 0, 1), ("P_INV", 0), ("T_INV", 1), ("T_INV", 1),
+                      ("CZ", 1, 0)])
+    assert output_is_deterministic(c, [0, 1])
+    truth, phi = _truth(c, [0, 1])
+    assert truth and abs(abs(np.vdot(_state_from(output_state(c, [0, 1]), 3), phi)) - 1) < 1e-9
+
+
+def test_a_t_inv_state_at_q_2():
+    c = _gates(2, 1, [("H", 0), ("T_INV", 0)])
+    assert output_state(c, [0]) == OutputState((0,), (("Z0", -1),), (), (("X0", 0),))
+    c.add_gate("N1", 0, prob=0.1)
+    fid = compile_fidelity(c, output=[0], merge=False)
+    for (x, z), expected in {(1, 0): 0.5, (0, 1): 0.0, (1, 1): 0.5}.items():
+        rows, coefs = _rows_of(fid, 0, x, z)
+        hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows), np.array(coefs))
+        shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp)
+        assert fid.evaluate(shots, 0) == expected
+        assert fid.evaluate(shots, 0, correction=np.array([[[x], [z]]])) == 1.0
+    f = RecordFidelity(fid)
+    assert f.evaluate(shots, 0, threads="auto") == fid.evaluate(shots, 0)
+    with pytest.raises(ValueError, match="threads"):
+        f.evaluate(shots, 0, threads=0)
+
+
+def test_a_frame_that_reads_a_record_after_a_t_gate():
+    # Z0 equals the record on every branch (xtim's extract_frame gives [] here).
+    c = _gates(2, 2, [("H", 0), ("T", 0), ("CNOT", 0, 1), ("M", 1)])
+    assert extract_frame(c, "Z0") == [(1, 1)]
+    with pytest.raises(MagicCircuitError) as e:
+        extract_frame(c, "X0")
+    assert e.value.code == "RF_NO_FRAME"
+
+
 # --------------------------------------------------------------------------------- xtim at q = 2
 XTIM_DATA = Path(__file__).parent / "testdata" / "xtim" / "output_states.json"
 XTIM_EXAMPLES = ["cultivation_d3_faithful", "cultivation_d3_rate", "ch_cultivation"]
