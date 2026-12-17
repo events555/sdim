@@ -392,12 +392,16 @@ def test_poisoned_pool_gives_the_same_bytes(pool, q):
         assert _sample_all(q) == reference
 
 
+# Imports the sdim the tests import (an installed wheel or the checkout), then this file by path.
 _SUBPROCESS = """
-import hashlib, sys
+import hashlib, importlib.util, sys
 sys.path.insert(0, sys.argv[1])
-import tests.test_output_pool as t
+import sdim
 from sdim import _backend
-digest = hashlib.sha256(b"".join(t._sample_all())).hexdigest()
+spec = importlib.util.spec_from_file_location("output_pool_tests", sys.argv[2])
+tests = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tests)
+digest = hashlib.sha256(b"".join(tests._sample_all())).hexdigest()
 native = _backend._native()
 print(digest, None if native is None else native._output_pool_stats()["mode"])
 """
@@ -408,12 +412,13 @@ print(digest, None if native is None else native._output_pool_stats()["mode"])
                                        ({"SDIM_NO_NATIVE": "1"}, "None")])
 def test_environment_gives_the_same_bytes(pool, env, mode):
     import hashlib
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    import sdim
+    package_root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
     expected = hashlib.sha256(b"".join(_sample_all())).hexdigest()
     environ = {k: v for k, v in os.environ.items() if k not in ("SDIM_OUTPUT_POOL", "SDIM_NO_NATIVE")}
     environ.update(env)
-    run = subprocess.run([sys.executable, "-c", _SUBPROCESS, root], env=environ, capture_output=True, text=True,
-                         check=True)
+    run = subprocess.run([sys.executable, "-P", "-c", _SUBPROCESS, package_root, os.path.abspath(__file__)],
+                         env=environ, capture_output=True, text=True, check=True)
     digest, got = run.stdout.split()
     assert digest == expected and got == mode
 
