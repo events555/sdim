@@ -1,0 +1,177 @@
+"""
+IF-partitioned circuits and carried states of `sdim._magic_branches`: sections 24.7 and 24.8 of
+sdim/tableau/MAGIC.md.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from sdim import Circuit
+from sdim._magic_branches import BranchedCircuit, _compose, bare_state_of, carried_model, \
+    compile_partitioned_sampler, compile_sampler_from_carried_state, input_state_of
+from sdim._magic_decisions import decision_model
+
+from . import _statevector as sv
+
+SMALL = (3, 5, 7)
+LARGE = (65537, 1000003, 2147483629)
+
+
+def _seg(d, n, ops):
+    c = Circuit(n, d)
+    for op in ops:
+        if op[0] == "N1":
+            c.add_gate("N1", op[1], prob=op[2] if len(op) > 2 else 0.1)
+        elif op[0] in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+            c.add_gate(op[0], expr=op[1])
+        else:
+            c.add_gate(op[0], *op[1:])
+    return c
+
+
+def producer(d):
+    """T|+> on qudit 0 with noise, a coin on qudit 1, and a Bell pair on qudits 2, 3."""
+    return _seg(d, 4, [("H", 0), ("T", 0), ("N1", 0), ("H", 1), ("M", 1), ("H", 2), ("CNOT", 2, 3)])
+
+
+def consumer(d):
+    """Undoes the T gate on input 0, reads it in X, and checks the Bell pair on inputs 1, 2."""
+    return _seg(d, 4, [("T_INV", 0), ("N1", 0), ("M_X", 0), ("DETECTOR", "rec[-1]"), ("CNOT_INV", 1, 2), ("N1", 2),
+                       ("M", 2), ("DETECTOR", "rec[-1]"), ("H", 3), ("CZ", 3, 1), ("M_X", 3)])
+
+
+def _raw_rows(comp, ports, decisions):
+    from sdim._magic_decisions import _decision_expressions, _with_targets
+    from sdim.magic import _analyze
+    plain, exprs = _decision_expressions(comp, decisions)
+    copy = _with_targets(plain, exprs)
+    an, (noise, rp, rt, rv, _) = _analyze(copy, True, check=False, noise=True)
+    return an, noise, rp, rt, rv
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_carried_state_law_matches_the_statevector(d):
+    """Every frame on the port and every Pauli at every noise place, against the composite circuit."""
+    state = input_state_of(producer(d), [0, 2, 3])
+    model = carried_model(consumer(d), state, [0, 1, 2], decisions=["rec[-1]"])
+    comp, ports = _compose(state, consumer(d), [0, 1, 2])
+    where = {id(op): i for i, op in enumerate(comp.operations)}
+    port_places = [(where[id(op)], op.qudit_index) for op in ports]
+    noise_places = [(i, op.qudit_index) for i, op in enumerate(comp.operations)
+                    if op.name == "N1" and op.params.get("prob")]
+    an, noise, rp, rt, rv = _raw_rows(comp, ports, ["rec[-1]"])
+    probe_instr = noise.instruction[noise.probe_gate].tolist()
+    n_t = model.num_targets
+    rng = np.random.default_rng(d)
+    frames = [[0] * 6] + [[int(v) for v in rng.integers(d, size=6)] for _ in range(6 if d < 7 else 3)]
+    for frame in frames:
+        for place in [None] + noise_places[::2 if d == 7 else 1]:
+            for x, z in ([(0, 0)] if place is None else [(1, 0), (0, 1), (d - 1, 2)]):
+                F, chain = {}, {}
+                faults = []
+                if place is not None:
+                    faults.append(sv.Fault(place[0], place[1], x, z))
+                    for kind, coef in ((0, x), (1, z)):
+                        r = next(i for i, ins in enumerate(probe_instr)
+                                 if ins == place[0] and noise.probe_kind[i] == kind)
+                        for e in range(rp[r], rp[r + 1]):
+                            t, v = int(rt[e]), int(rv[e])
+                            if t < n_t:
+                                F[t] = (F.get(t, 0) + coef * v) % d
+                            else:
+                                chain[t - n_t] = (chain.get(t - n_t, 0) + coef * v) % d
+                for p, (pos, q) in enumerate(port_places):
+                    if frame[2 * p] or frame[2 * p + 1]:
+                        faults.append(sv.Fault(pos, q, frame[2 * p], frame[2 * p + 1]))
+                from sdim.magic import _add_row
+                for v, (f, ch) in zip(frame, model.port_rows):
+                    _add_row(F, f, v, d)
+                    _add_row(chain, ch, v, d)
+                law = model._law(F, chain)
+                truth = _joint(comp, d, faults, model.num_detectors, model.expressions)
+                ok, off, bas = sv.flat_on_coset(truth, d)
+                assert ok
+                n = n_t
+                mine = sv._row_reduce([[row.get(j, 0) for j in range(n)] for row in law.basis], d, n)
+                assert sorted(map(tuple, mine)) == sorted(bas)
+                point = [law.offset.get(j, 0) for j in range(n)]
+                diff = [(a - b) % d for a, b in zip(point, off)]
+                assert len(sv._row_reduce([list(b) for b in bas] + [diff], d, n)) == len(bas)
+
+
+def _joint(c, d, faults, n_det, exprs):
+    rl = sv.record_law(c, faults, with_noise=False)
+    ref = sv.reference_record(c)
+    dets, obs = sv.detectors(c)
+    fns = [eval("lambda rec: (" + e + ")", {}) for e in exprs]
+    out = np.zeros((d,) * (len(dets) + len(obs) + len(fns)))
+    for rec, p in rl.items():
+        shift = [(v - r) % d for v, r in zip(rec, ref)]
+        out[tuple([f(shift) for f in dets + obs] + [int(f(rec)) % d for f in fns])] += p
+    return out
+
+
+@pytest.mark.parametrize("d", (3,) + LARGE)
+def test_frames_in_the_sampler_follow_the_law(d):
+    """A frame that makes a detector a plain shift gives that shift in every shot."""
+    state = input_state_of(producer(d), [0, 2, 3])
+    model = carried_model(consumer(d), state, [0, 1, 2])
+    s = compile_sampler_from_carried_state(_seg(d, 4, [("T_INV", 0), ("M_X", 0), ("DETECTOR", "rec[-1]"),
+                                                       ("CNOT_INV", 1, 2), ("M", 2), ("DETECTOR", "rec[-1]")]),
+                                           state, [0, 1, 2], seed=3)
+    frame = np.zeros((50, 6), dtype=np.int64)
+    frame[:, 1] = 1            # Z on port 0: shifts the X readout of input 0
+    frame[::2, 4] = 2          # X^2 on port 2 (qudit 3 of the producer): shifts the parity check
+    det, _, _ = s.sample(50, input_frame=frame)
+    law0 = model.law(frame=frame[0].tolist())
+    assert law0.basis == [] or all(0 not in row for row in law0.basis)
+    assert (det[:, 0] == det[0, 0]).all() and det[0, 0] != 0
+    assert (det[::2, 1] != 0).all() and (det[1::2, 1] == 0).all()
+
+
+def test_bare_state_and_refusals():
+    d = 5
+    st = bare_state_of(producer(d))
+    assert st.output_qudits == [0, 2, 3]
+    with pytest.raises(ValueError):
+        input_state_of(producer(d), [1])            # qudit 1 is measured last
+    with pytest.raises(ValueError):
+        input_state_of(producer(d), [0, 0])
+
+
+def branched(d):
+    b = BranchedCircuit(2, d, 2)
+    b.add(_seg(d, 2, [("H", 0), ("T", 0), ("H", 1)]))
+    b.add_if(0, _seg(d, 2, [("Z", 0)]))
+    b.add_if(1, _seg(d, 2, [("M_X", 1), ("DETECTOR", "rec[-1]")]), value=2)
+    b.add(_seg(d, 2, [("T_INV", 0), ("N1", 0, 0.2), ("M_X", 0), ("DETECTOR", "rec[-1]")]))
+    return b
+
+
+@pytest.mark.parametrize("d", (3, 5))
+def test_partitioned_sampler(d):
+    b = branched(d)
+    assert b.driving_inputs == [0, 1] and b.num_detectors == 2
+    ps = compile_partitioned_sampler(b, seed=7)
+    inputs = np.array([[0, 0], [1, 2], [0, 2], [1, 0], [0, 0]] * 40)
+    det, obs, dec, live = ps.sample(inputs)
+    assert live[:, 1].all()
+    assert (live[:, 0] == (inputs[:, 1] == 2)).all()
+    assert (det[~live] == 0).all()
+    # Each pattern's law is the law of its resolved circuit.
+    for pattern in ([0, 0], [1, 2]):
+        model = ps.model_for_pattern(pattern)
+        assert model.law() == decision_model(b.resolve(pattern)).law()
+    # A call whose shots share one pattern gives the rows of that pattern's sampler.
+    one = compile_partitioned_sampler(b, seed=7).sample(np.array([[1, 2]] * 30))
+    alone = compile_partitioned_sampler(b, seed=7).sampler_for_pattern([1, 2]).sample(30)
+    assert np.array_equal(one[0], alone[0])
+
+
+@pytest.mark.parametrize("d", LARGE)
+def test_partitioned_law_at_large_q(d):
+    b = branched(d)
+    ps = compile_partitioned_sampler(b, seed=1)
+    for pattern in ([0, 0], [1, 2], [2, 2]):
+        assert ps.model_for_pattern(pattern).law() == decision_model(b.resolve(pattern)).law()

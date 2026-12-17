@@ -245,6 +245,7 @@ class DecisionModel:
         self.reference = reference
         self.expressions = list(expressions)
         self.classes = ["coin" if row else "deterministic" for row in coin_rows]
+        self.port_rows = []
 
     @property
     def num_targets(self) -> int:
@@ -256,7 +257,7 @@ class DecisionModel:
         n_real = self.num_detectors + self.num_observables
         return _target_name(j, self.num_detectors) if j < n_real else f"C{j - n_real}"
 
-    def law(self, faults=()) -> CosetLaw:
+    def law(self, faults=(), frame=None) -> CosetLaw:
         """
         The exact joint law of the detectors, observables and decisions when these faults fire.
 
@@ -269,11 +270,22 @@ class DecisionModel:
             faults: Pairs (mechanism, coefficients) of `self.model`, as `MagicModel.fault` takes
                 them. Empty for the noiseless law.
 
+            frame (optional): For a model with ports (a carried state, section 24.8), the Pauli
+                on the input port: one integer per port coordinate, X then Z on each port qudit.
+
         Returns:
             CosetLaw: Over all targets. Detector and observable entries are shifts, decision
                 entries raw values.
         """
         F, chain = self.model._totals_chain(faults)
+        if frame is not None:
+            frame = [operator.index(v) for v in frame]
+            if len(frame) != len(self.port_rows):
+                raise ValueError(f"the frame has {len(frame)} entries, but the model has {len(self.port_rows)} port "
+                                 "coordinates")
+            for v, (f, ch) in zip(frame, self.port_rows):
+                _add_row(F, f, v, self.dimension)
+                _add_row(chain, ch, v, self.dimension)
         return self._law(F, chain)
 
     def _law(self, F: dict, chain: dict) -> CosetLaw:
@@ -429,12 +441,13 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True) -> D
         return _decision_model(circuit, decisions, merge)
 
 
-def _decision_model(circuit: Circuit, decisions, merge: bool) -> DecisionModel:
+def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = ()) -> DecisionModel:
     if not isinstance(circuit, Circuit):
         raise TypeError(f"decision_model takes an sdim Circuit, not {type(circuit).__name__}")
     plain, exprs = _decision_expressions(circuit, decisions)
     copy = _with_targets(plain, exprs)
     an, faults = _analyze(copy, True, check=False, noise=True)
+    port_rows = _port_rows(copy, an, faults, ports)
     n_dec = len(exprs)
     n_all = an.num_targets
     n_real = n_all - n_dec
@@ -469,7 +482,42 @@ def _decision_model(circuit: Circuit, decisions, merge: bool) -> DecisionModel:
         ref = _reference_q3(an, n_real, coin)
     chain_coin = _to_chain_coordinates(coin, _restart_rows(an), d)
     model = _build_model(an, faults, merge)
-    return DecisionModel(model, n_det, n_real - n_det, n_dec, coin, chain_coin, ref, exprs)
+    dm = DecisionModel(model, n_det, n_real - n_det, n_dec, coin, chain_coin, ref, exprs)
+    dm.port_rows = port_rows
+    return dm
+
+
+def _port_rows(copy: Circuit, an, faults, ports) -> list:
+    """
+    The unit rows (f, chain row of tau) of the X and Z faults right after each port gate.
+
+    `ports` holds the instruction objects of the port gates (zero-probability `N1` gates of one
+    qudit each), in order. Each gives two rows, X then Z, as `_analyze` reads them.
+    """
+    if not ports:
+        return []
+    noise, row_ptr, row_tgt, row_val, _ = faults
+    n_all = an.num_targets
+    where = {id(op): i for i, op in enumerate(copy.operations)}
+    probe_instr = noise.instruction[noise.probe_gate].tolist()
+    kinds = noise.probe_kind.tolist()
+    found = {}
+    for r, (ins, kind) in enumerate(zip(probe_instr, kinds)):
+        found[(ins, kind)] = r
+    out = []
+    for op in ports:
+        ins = where[id(op)]
+        for kind in (0, 1):
+            r = found[(ins, kind)]
+            F, chain = {}, {}
+            for e in range(int(row_ptr[r]), int(row_ptr[r + 1])):
+                t, v = int(row_tgt[e]), int(row_val[e])
+                if t < n_all:
+                    F[t] = v
+                else:
+                    chain[t - n_all] = v
+            out.append((F, chain))
+    return out
 
 
 # ------------------------------------------------------------------------------------------- sampling
@@ -532,6 +580,34 @@ def _expand_fired(offsets, mech, coef_off, coefs, gen_ptr, table_of, tab_ptr, ta
                     n += 1
         ptr[s + 1] = n
     return ptr, rows[:n], vals[:n]
+
+
+@_kernel(nogil=True)
+def _merge_frames(hyp_ptr, hyp_row, hyp_coef, frame, base):
+    """The hypothesis lists of every shot with the rows base + i and coefficients frame[s, i] added."""
+    shots = hyp_ptr.shape[0] - 1
+    m = frame.shape[1]
+    count = hyp_row.shape[0]
+    for s in range(shots):
+        for i in range(m):
+            if frame[s, i] != 0:
+                count += 1
+    ptr = np.zeros(shots + 1, dtype=np.int64)
+    rows = np.empty(count, dtype=np.int64)
+    vals = np.empty(count, dtype=np.int64)
+    n = 0
+    for s in range(shots):
+        for e in range(hyp_ptr[s], hyp_ptr[s + 1]):
+            rows[n] = hyp_row[e]
+            vals[n] = hyp_coef[e]
+            n += 1
+        for i in range(m):
+            if frame[s, i] != 0:
+                rows[n] = base + i
+                vals[n] = frame[s, i]
+                n += 1
+        ptr[s + 1] = n
+    return ptr, rows, vals
 
 
 @_kernel(nogil=True)
@@ -643,9 +719,28 @@ class DecisionSampler:
         self._tab_coef = (np.concatenate([t.coefficients.reshape(-1) % self._dimension for t in tables])
                           if tables else np.zeros(0, dtype=np.int64)).astype(np.int64)
         self._tab_cols = np.array([t.num_coords for t in tables] or [0], dtype=np.int64)
-        self._rows = _chain_rows(mm)[:3]
         ch = _chains_of(an)
         self._chain = ch
+        row_ptr, row_tgt, row_val = _chain_rows(mm)[:3]
+        self._n_ports = len(model.port_rows)
+        if self._n_ports:
+            # The port rows after the rows of the fault table, chain entries on positions.
+            n_all_targets = an.num_targets
+            ptr, tgt, val = list(row_ptr.tolist()), list(row_tgt.tolist()), list(row_val.tolist())
+            dense = np.zeros((self._n_ports, n_all_targets), dtype=np.int64)
+            for i, (f, chain) in enumerate(model.port_rows):
+                for t, v in sorted(f.items()):
+                    tgt.append(t)
+                    val.append(v)
+                    dense[i, t] = v
+                for g, v in sorted(chain.items(), key=lambda kv: int(ch.position[kv[0]])):
+                    tgt.append(n_all_targets + int(ch.position[g]))
+                    val.append(v)
+                ptr.append(len(tgt))
+            row_ptr, row_tgt, row_val = (np.array(x, dtype=np.int64) for x in (ptr, tgt, val))
+            self._port_f = dense
+        self._port_base = mm.num_rows
+        self._rows = (row_ptr, row_tgt, row_val)
         cols = sorted({k for row in model._chain_coin_rows for k in row})
         ptr, tgt, val = [0], [], []
         for k in cols:
@@ -676,9 +771,17 @@ class DecisionSampler:
     def num_decisions(self) -> int:
         return self._model.num_decisions
 
-    def sample(self, shots: int):
+    def sample(self, shots: int, input_frame=None):
         """
         Draws the next `shots` shots.
+
+        Args:
+            shots (int): The number of shots.
+            input_frame (optional): For a sampler of a carried state (section 24.8 of
+                `MAGIC.md`), the Pauli on the input port of each shot, as integers of shape
+                (shots, 2 * ports): X then Z on each port qudit. A zero row is the shot without a
+                frame. It acts as a fault at the port, so the law of each shot is (24.4) with its
+                rows added.
 
         Returns:
             tuple[np.ndarray, np.ndarray, np.ndarray]: detectors (shots, num_detectors),
@@ -691,14 +794,34 @@ class DecisionSampler:
         d = self._dimension
         n_real, n_all = self._n_real, self._n_all
         out = np.zeros((shots, n_all), dtype=np.int64)
-        if self._has_mechanisms and shots:
-            det, obs, fired = self._walk.sample(shots, return_fired=True)
-            out[:, :det.shape[1]] = det
-            out[:, det.shape[1]:n_all] = obs[:, :n_all - det.shape[1]]
-            hyp_ptr, hyp_row, hyp_coef = _expand_fired(
-                np.asarray(fired.offsets, dtype=np.int64), np.asarray(fired.mechanism_index, dtype=np.int64),
-                np.asarray(fired.coefficient_offsets, dtype=np.int64), np.asarray(fired.coefficients, dtype=np.int64),
-                self._gen_ptr, self._table_of, self._tab_ptr, self._tab_coef, self._tab_cols)
+        frame = None
+        if input_frame is not None:
+            frame = np.asarray(input_frame)
+            if frame.ndim != 2 or frame.shape != (shots, self._n_ports) or not np.issubdtype(frame.dtype, np.integer):
+                raise ValueError(f"input_frame must be an integer array of shape ({shots}, {self._n_ports}), not "
+                                 f"{frame.shape} of {frame.dtype}")
+            frame = np.ascontiguousarray(frame % d, dtype=np.int64)
+            if not frame.any():
+                frame = None
+        if (self._has_mechanisms or frame is not None) and shots:
+            if self._has_mechanisms:
+                det, obs, fired = self._walk.sample(shots, return_fired=True)
+                out[:, :det.shape[1]] = det
+                out[:, det.shape[1]:n_all] = obs[:, :n_all - det.shape[1]]
+                hyp_ptr, hyp_row, hyp_coef = _expand_fired(
+                    np.asarray(fired.offsets, dtype=np.int64), np.asarray(fired.mechanism_index, dtype=np.int64),
+                    np.asarray(fired.coefficient_offsets, dtype=np.int64),
+                    np.asarray(fired.coefficients, dtype=np.int64), self._gen_ptr, self._table_of, self._tab_ptr,
+                    self._tab_coef, self._tab_cols)
+            else:
+                hyp_ptr = np.zeros(shots + 1, dtype=np.int64)
+                hyp_row = hyp_coef = np.zeros(0, dtype=np.int64)
+            if frame is not None:
+                for i in range(self._n_ports):
+                    col = frame[:, i:i + 1]
+                    if col.any():
+                        out = (out + col * self._port_f[i][None, :] % d) % d
+                hyp_ptr, hyp_row, hyp_coef = _merge_frames(hyp_ptr, hyp_row, hyp_coef, frame, self._port_base)
             row_ptr, row_tgt, row_val = self._rows
             ch = self._chain
             term_ptr, term_run, term_w, term_a = _hypothesis_terms(
