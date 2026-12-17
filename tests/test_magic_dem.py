@@ -329,7 +329,10 @@ def test_constructor_checks_the_arrays():
     assert build() == good
     for change, error, message in [
         (dict(dimension=4), ValueError, "UNSUPPORTED_DIMENSION"),
-        (dict(axis_sign=[1, 2]), ValueError, "axis_sign"),
+        # A weight is a signed residue that keeps the rotation non-Clifford (section 16 of MAGIC.md):
+        # 0 mod q and residues outside (-q/2, q/2] are refused, and other weights than +-1 are allowed.
+        (dict(axis_sign=[1, 0]), ValueError, "axis_sign"),
+        (dict(axis_sign=[1, 3]), ValueError, "axis_sign"),
         (dict(axis_phase=[3, 5]), ValueError, "axis_phase"),
         (dict(img_value=[1, 5]), ValueError, "residues"),
         (dict(img_target=[2, 0]), ValueError, "increasing order"),

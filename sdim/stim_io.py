@@ -706,7 +706,7 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         if name == "_FEEDBACK":
             _add_feedback(circuit, control, params["pauli"], params["record"])
         elif name == "CCZ":
-            circuit.add_gate("CCZ", control, target)
+            circuit.add_gate("CCZ", [control] + list(target))
         elif target is None and control is None:
             circuit.add_gate(name, **params)
         elif target is None:
@@ -764,7 +764,8 @@ def to_stim(circuit: Circuit) -> str:
 
     Each sdim gate becomes the Stim gate of the same operator: `P` is `S`, `M_X` is `MX`, `RESET` is
     `R`, `T_INV` is `T_DAG`, `CNOT_INV`, `CZ_INV`, `X_INV`, `Z_INV` and `H_INV` are their own inverses at
-    q = 2, and `MUL` (only the identity at q = 2) is left out. `N1` and `N2` become `X_ERROR`,
+    q = 2, and `MUL` (only the identity at q = 2) is left out. `CCZ`, `CS`, `CH`, `TPP`, `SPP` and their
+    inverses keep xtim's and Stim's names, and a record-controlled Pauli is `CX`, `CZ` or `CY rec[-k] q`. `N1` and `N2` become `X_ERROR`,
     `Z_ERROR`, `DEPOLARIZE1`, `DEPOLARIZE2`, `PAULI_CHANNEL_1` or `PAULI_CHANNEL_2` with the same law.
     Each detector and observable becomes `DETECTOR` or `OBSERVABLE_INCLUDE` over the records with an odd
     coefficient. Observables are written at the end of the text, which Stim reads the same way.
@@ -822,8 +823,14 @@ def to_stim(circuit: Circuit) -> str:
         elif name in _TWO_OUT:
             lines.append(f"{_TWO_OUT[name]} {q} {t}")
         elif name == "CCZ":
-            a, b = t if isinstance(t, (list, tuple)) else (t, None)
-            lines.append(f"CCZ {q} {a} {b}")
+            lines.append("CCZ " + " ".join(str(int(x) % n) for x in params["qudits"]))
+        elif name in ("TPP", "TPP_INV", "SPP", "SPP_INV"):
+            lines.append(f"{name.replace('_INV', '_DAG')} {params['pauli']}")
+        elif name == "FEEDBACK":
+            k = int(params["rec"])
+            rel = k if k < 0 else k - records
+            gate = {"X": "CX", "X_INV": "CX", "Z": "CZ", "Z_INV": "CZ", "Y": "CY"}[params["pauli"]]
+            lines.append(f"{gate} rec[{rel}] {q}")
         elif name == "N1":
             lines.append(_noise1(params, q))
         elif name == "N2":
@@ -838,11 +845,13 @@ def to_stim(circuit: Circuit) -> str:
 
 def _without_magic(circuit: Circuit) -> Circuit:
     """The circuit without its non-Clifford gates, for reading the detector expressions."""
-    from .gatedata import NON_CLIFFORD_GATE_IDS
+    from . import gatedata
     import copy
 
+    # Gates that only sdim.magic runs add no records, so leaving them out keeps every record index.
+    magic_only = getattr(gatedata, "_MAGIC_ONLY_GATE_IDS", gatedata.NON_CLIFFORD_GATE_IDS)
     out = copy.copy(circuit)
-    out.operations = [op for op in circuit.operations if op.gate_id not in NON_CLIFFORD_GATE_IDS]
+    out.operations = [op for op in circuit.operations if op.gate_id not in magic_only]
     return out
 
 
