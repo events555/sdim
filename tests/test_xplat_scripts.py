@@ -85,7 +85,7 @@ def _layer(path, members):
     return path
 
 
-def _aarch64_downloads(tmp_path, layers):
+def _aarch64_downloads(tmp_path, layers, final_newline=True):
     """A download directory as aarch64/setup_rootfs.sh reads it: layers.txt with a header line, the blobs, bin/."""
     dl = tmp_path / "xplat" / "dl" / "arm64"
     (dl / "blobs").mkdir(parents=True)
@@ -98,7 +98,7 @@ def _aarch64_downloads(tmp_path, layers):
         if blob is not None:
             shutil.copy(blob, dl / "blobs" / digest)
         lines.append(f"sha256:{digest} 0")
-    (dl / "layers.txt").write_text("\n".join(lines) + "\n")
+    (dl / "layers.txt").write_text("\n".join(lines) + ("\n" if final_newline else ""))
     return {"XPLAT": str(tmp_path / "xplat"), "ARM64_BASE": str(tmp_path / "base")}
 
 
@@ -121,10 +121,20 @@ def test_aarch64_rootfs_complete_only_after_every_layer(tmp_path):
     assert (root / "etc" / "a").read_text() == "1" and (root / "etc" / "b").read_text() == "3"
     assert not (root / "etc" / "gone").exists()
 
-    # A corrupt layer, and a layer whose blob is missing: no marker, and the next run starts over.
-    for name, layers in [("corrupt", [good, corrupt, second]), ("missing", [good, None])]:
+    # Without a newline after its last line, layers.txt still applies every layer.
+    shutil.rmtree(tmp_path / "base")
+    env = _aarch64_downloads(tmp_path / "unterminated", [good, second], final_newline=False)
+    env["ARM64_BASE"] = str(tmp_path / "base")
+    result = _run(script, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "etc" / "b").read_text() == "3"
+
+    # A corrupt layer, and a layer whose blob is missing (also as the unterminated last line): no
+    # marker, and the next run starts over.
+    for name, layers, final_newline in [("corrupt", [good, corrupt, second], True), ("missing", [good, None], True),
+                                        ("missing-last", [good, None], False)]:
         shutil.rmtree(tmp_path / "base")
-        env = _aarch64_downloads(tmp_path / name, layers)
+        env = _aarch64_downloads(tmp_path / name, layers, final_newline)
         env["ARM64_BASE"] = str(tmp_path / "base")
         result = _run(script, env=env)
         assert result.returncode != 0, result.stdout
