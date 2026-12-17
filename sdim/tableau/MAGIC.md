@@ -842,7 +842,29 @@ The Pauli part and the records of one channel are disjoint in the circuit and in
 
 At $q = 2$ the text is Stim's DEM with xtim's records. The Pauli lines of all mechanisms are merged by vector with $1 - \prod(1 - \pi)$, which is the XOR rule of Stim for the flip probabilities $\pi/2$. They are written as `error(\pi/2)` with %.17g and sorted by their targets, detectors before observables. Then come the records, each with its header line and its kept lines `error[clifford:f<id>](\pi/2)`, sorted the same way. Last, every detector and observable that no line touches is declared, as Stim does. On Clifford circuits this is Stim's own DEM line for line. The probabilities differ from Stim's in the last digits because ours are correctly rounded: Stim's value for `DEPOLARIZE2(0.001)` is off by a relative $3.5\cdot10^{-13}$ and ours by $10^{-17}$.
 
-#### 21.8 Cost
+#### 21.8 The reject list
+
+xtim's `detector_error_model_with_reject` pairs a line model with the faults it flags for post-selection: those whose action on a declared `PAULI_EXPECTATION` column is not a Pauli. A circuit without such columns has no flagged fault, and its model is the pattern-line model. `detector_error_model_with_reject` of `sdim.magic` gives the same by default. With `flag_unmodelled=True` it also flags the records that the line model does not hold, at the level of the observables:
+
+1. A record whose every line the cutoff dropped. The decoder never sees it.
+2. A lossy record: its coin space holds a vector that is zero on every detector. Given the syndrome, the observables are then uniform on a coset of that direction (Proposition 14.1 with $K^0 \ne 0$), so no Pauli correction read from the syndrome is right with certainty. In the reduced basis of 21.4 this is a basis vector whose pivot is an observable.
+
+A flagged fault carries the detectors its law can change, the detectors of the support of $c + W$, and its probability. `keep_mask` keeps the shots in which no flagged detector is non-zero. This is xtim's rule. It is sound for a fault whose every outcome changes a flagged detector. A lossy record can still produce a zero syndrome, so its post-selection is partial, and a lossy record whose law changes no detector at all is refused: neither post-selection nor a decoder removes it.
+
+#### 21.9 The canonical form
+
+xtim's canonical single-stage form (`docs/xdem.md` of [2], section 7) does not depend on $q$, and we use it as it is. Let $t_c$ be the point right after the instruction that measures the last record that a detector reads, with a non-zero coefficient, or the start of the circuit if no detector reads a record. The circuit is canonical when
+
+1. (C1') every observable reads, with a non-zero coefficient, at least one record measured after $t_c$. A record of the instruction that measures the last detector record is not after it.
+2. (C2') no noise with a non-zero probability acts between $t_c$ and the last non-Clifford gate after $t_c$. This includes noisy measurements. Noise after that gate is allowed.
+
+Then the detectors are complete at $t_c$, and the observables are read by a fixed map of the state at $t_c$ whose only noise is readout flips after the last non-Clifford gate. `canonical_report` takes an sdim circuit, whose operations are its instructions, or Stim text at $q = 2$, whose instructions are xtim's. A Stim instruction on several qubits is several sdim operations, so the two can differ only on records measured by one Stim instruction. On Stim text the verdicts and the reasons are xtim's.
+
+#### 21.10 Absorbed faults
+
+Section 5.3 leaves out of the model every unit fault whose row is a gauge shift, and a mechanism with no other row. More generally, an alternative of a channel whose combination of the rows of its gate is zero on every detector, observable and axis changes no law, alone or with other faults, because the law of a fault set depends on its totals $(F, T)$ only (section 4). We call it absorbed. For a gate of probability $\pi$ on $P$ unit faults whose rows, with the gauge shifts set to zero, have rank $k$ over $\mathbb{F}_q$, the absorbed alternatives are the $q^{P-k} - 1$ non-zero vectors of the kernel, each with probability $\pi/q^P$. A table gate absorbs the rows of its table whose coefficients combine the rows to zero. `absorbed_faults` reports their number $N$ and their total probability, xtim's `# xdem absorbed faults=N mass=p`. The count needs one rank per gate and enumerates nothing. To first order, the probability that no line of the model fires is the probability that no fault of the circuit fires times $e^{\mathrm{mass}}$, which is what the report is for.
+
+#### 21.11 Cost
 
 | Form | Lines per record | Cost in $q$ |
 |---|---|---|
@@ -854,7 +876,7 @@ At $q = 2$ the text is Stim's DEM with xtim's records. The Pauli lines of all me
 
 The pattern form and the erasure form both read every alternative of a rotating mechanism, $q^r - 1$ of them, and the pattern form enumerates $W$. They cannot be flat in $q$. Both forms count what they would read before they read it, in closed form, and refuse above a budget (`max_lines`, $10^6$ by default), with an error that names the count and points to the first-order generator lines of section 6.6, the one line form whose cost does not depend on $q$. A record costs its own law (section 6.2) and its lines. Every residue is below $q$ and every product is reduced at once, as everywhere in `sdim.magic`.
 
-#### 21.9 Tests
+#### 21.12 Tests
 
 | Formula | Test | Dimensions |
 |---|---|---|
@@ -868,6 +890,9 @@ The pattern form and the erasure form both read every alternative of a rotating 
 | Section 21.5 | `test_erasure_lines_are_the_records` | 3, 5, 7 |
 | Proposition 21.3 | `test_solve_channel_recovers_independent_lines` | 2, 3, 5 |
 | Section 21.7 against Stim, and the record text against xtim's | `test_stim_text_of_clifford_circuits_is_stims_dem`, `test_record_text_is_xtims_at_q2` | 2 |
+| Section 21.8 | `test_reject_list` | 3, 5 |
+| Section 21.9 against xtim, verdicts and reasons | `test_canonical_report_is_xtims`, `test_canonical_report_of_an_sdim_circuit_counts_its_operations` | 2, 3 |
+| Section 21.10 by hand, by the statevector, and in closed form | `test_absorbed_faults_by_hand`, `test_absorbed_alternatives_change_no_law`, `test_absorbed_faults_closed_form_at_large_q` | 3, 5, 7 and the three large primes |
 
 All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arrays over the span of the record, not by sampling.
 
