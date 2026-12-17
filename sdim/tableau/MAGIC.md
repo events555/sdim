@@ -799,6 +799,8 @@ Proof. $(16.4.1)$ with $T_Y = VTV^{\dagger}$ reads $VTV^{\dagger}\,\mathrm{CZ}\,
 
 The decomposition uses the gates `T` and `T_INV` of weight $\pm1$ and the Clifford gates of section 5.1, so the analysis of `sdim.magic` and the statevector oracle run it as written. Its cost is 9 gates at $q = 2$, 11 at $q = 3$ and 15 at $q \ge 5$, for every $q$.
 
+The function `ch` of `sdim._magic_gates` lowers $T_Y^{\dagger}$ and $T_Y$ each by the rule of 16.5 for the product $Y_t$ (a shear, `H` and a power of `X` that fixes the phase) and puts the CZ between them. This is the same unitary with the basis changes around the CZ written out. Both lists put rotation 1 and rotation 2 on $t$, with the weights $-1$ and $+1$ and the axes below, so the model, the laws and the refusals do not depend on the list.
+
 ##### The axes of CH
 
 The two T gates of (16.4.2) act on $t$. We call the `T_INV` rotation 1 ($\sigma = -1$) and the `T` rotation 2 ($\sigma = +1$). Their axes, read right after the CH (section 2: the $Z_t$ of each gate pushed through the Clifford gates of the CH that follow it), are
@@ -827,15 +829,28 @@ In a longer circuit $\tau_g = [v_g, p]$ with both labels pushed to the end, and 
 
 $$\mathrm{CH}\,W(p)\,\mathrm{CH}^{\dagger} = \Phi\;W(p')\;(Z_cY_t)^{E_1\tau_1/2}\,S_{Z_cY_t}(E_1)\;Y_t^{\,E_2\tau_2/2}\,S_{Y_t}(E_2), \qquad E_1 = -\lambda\tau_1,\ E_2 = \lambda\tau_2,$$
 
-with $p'$ the label of $\mathrm{CZ}\,W(p)\,\mathrm{CZ}^{\dagger}$ and $\Phi$ a scalar. This is the general Clifford error that xtim reports for faults across a CH. It is a Pauli exactly when $\tau_1 = \tau_2 = 0$, that is when $x_c = 0$ and $x_t = z_t$: the faults $Z_c^{z}Y_t^{k}$, which commute with both rotations. Nothing about this error is new in the model of section 5. The fault has the rows $f$ and $\tau$ of any fault of the lowered circuit, with the two entries (16.4.4) on the axes of the CH, and the law of section 6 reads it through $(F, T)$ like any other fault.
+with $p'$ the label of $\mathrm{CZ}\,W(p)\,\mathrm{CZ}^{\dagger}$ and $\Phi$ a scalar. This is the general Clifford error that xtim reports for faults across a CH. It is a Pauli exactly when $\tau_1 = \tau_2 = 0$, that is when $x_c = 0$ and $x_t = z_t$: the faults $Z_c^{z}Y_t^{k}$, which commute with both rotations. Nothing about this error is new in the model of section 5. The fault has the rows $f$ and $\tau$ of any fault of the lowered circuit, with the two entries (16.4.4) on the axes of the CH, and the law of section 6 reads it through $(F, T)$ like any other fault. At $q = 2$ the rule (19.3) to (19.5) of section 19 gives instead
 
-**Proposition 16.4.5.** Let a circuit contain `CH`, `TPP`, `TPP_INV`, `SPP` and `SPP_INV` gates besides the gates of section 1.4, and let its lowered circuit replace each of them by its decomposition (16.4.2), (16.5.2) or (16.6.2), with every noise gate kept at its place between instructions. If the lowered circuit is in the accepted class (its T gates have pairwise commuting axes and every detector and observable is deterministic), then for every finite set of Pauli faults the law of the detectors and observables of the circuit is the law of section 6 for the lowered circuit. At $q = 2$ the same holds with the qubit law of `sdim.magic` at $q = 2$ in place of section 6.
+$$\mathrm{CH}\,W(p)\,\mathrm{CH}^{\dagger} \propto W(p')\;S_{Z_cY_t}(\tau_1)\;S_{Y_t}(-\tau_2), \qquad S_Q(e) = \sum_j i^{\,ej}\,\Pi^Q_j,$$
+
+with the shifts (16.4.4) taken mod 2.
+
+**Proposition 16.4.5.** Let a circuit contain `CH`, `TPP`, `TPP_INV`, `SPP` and `SPP_INV` gates besides the gates of section 1.4, and let its lowered circuit replace each of them by its decomposition (16.4.2), (16.5.2) or (16.6.2), with every noise gate kept at its place between instructions. If the lowered circuit is in the accepted class (its T gates have pairwise commuting axes and every detector and observable is deterministic), then for every finite set of Pauli faults the law of the detectors and observables of the circuit is the law of section 6 for the lowered circuit. At $q = 2$ the same holds with the law of Theorem 19.1 in place of section 6.
 
 Proof. Every place between two instructions of the circuit is a place between two instructions of the lowered circuit, and every block of lowered gates between two such places is the same unitary as the instruction it replaces, exactly at odd $q$ and up to a global phase at $q = 2$ (a negated Pauli product, 16.5). So for every set of faults the noisy circuit and the noisy lowered circuit apply the same operators up to a global phase, and their laws are equal. The lowered circuit has faults only at places that the theorem of section 8 allows (it allows faults at every place), so the theorem gives its law. $\square$
 
 The lowered circuit is only a way to read the circuit. The model, the sampler and the corrector see the rows of the lowered circuit, and no fault is ever placed inside a block. The commutation test of event 2 of section 5.1 runs on the lowered gates. The two rotations of one CH always commute with each other, so the test refuses a CH exactly when one of its axes fails to commute with the axis of another rotation. The refusal names the CH, its instruction and the rotation (rotation 1 is the `T_INV` about $Z_cY_t$, rotation 2 the `T` about $Y_t$, as read after the CH), as xtim's `OUTSIDE_T_DEPTH_1` names `T_DAG (CH, rotation 1/2)` and `T (CH, rotation 2/2)`. A `T` on $t$ right before a CH is refused this way: its axis $Z_t$ does not commute with $Y_t$. A state prepared as $T_Y\lvert 0\rangle = VT\,H\lvert 0\rangle$, the qudit form of the aligned prep of xtim's `ch_cultivation` example, has the axis $Y_t$ and is accepted.
 
 Rounds of CH checks. Take a target $t$ prepared in $T_Y\lvert 0\rangle$ and checked $R$ times by a CH from a fresh control $c_r$ in $\lvert +\rangle$, which is then measured with `M_X`, as in `ch_cultivation`. The prep `T` and rotation 1 of the first CH have the same axis $Y_t$ and opposite signs, and so do rotation 2 of the CH of round $r$ and rotation 1 of the CH of round $r + 1$. These pairs are runs with net sign 0 (section 15.2). Consecutive axes of the chain of $t$ differ by $Z_{c_r}$, which the backward sweep drops at the preparation of $c_r$. So the chain rows of section 15 stay short and the cost of the model is linear in $R$, as for the verification circuit. Noise on $t$ between the rounds is a fault between the gates of a run, which section 15.3 treats exactly, with no merging of gates.
+
+##### A closed form
+
+The one-round check is the following circuit: the target $t$ in $T_Y\lvert 0\rangle$, the control $c$ in $\lvert +\rangle = H\lvert 0\rangle$, $\mathrm{CH}(c, t)$, `M_X` on $c$ (detector 0), then $T_Y^{\dagger}$ and `M` on $t$ (detector 1). Let the fault $X_c^{x_c}Z_c^{z_c}X_t^{x_t}Z_t^{z_t}$ act right before the CH. Then at every prime $q$ the two detectors, relative to their noiseless values 0, are
+
+- uniform on $\{(z_c + k,\ k) : k \in \mathbb{Z}_q\}$ if $x_t \ne z_t$,
+- the plain shift $(z_c + x_t,\ x_t)$ if $x_t = z_t$.
+
+Proof. $U$ has the eigenvectors $\lvert e_k\rangle = T_Y\lvert k\rangle$, with $U\lvert e_k\rangle = T_YZ\lvert k\rangle = \omega^k\lvert e_k\rangle$, so the target starts in $\lvert e_0\rangle$. $X_c^{x_c}$ multiplies $\lvert +\rangle$ by a scalar, and $Z_c^{z_c}\lvert +\rangle = q^{-1/2}\sum_j\omega^{z_cj}\lvert j\rangle$. Write $W\lvert e_0\rangle = \sum_k\alpha_k\lvert e_k\rangle$ for the part $W$ of the fault on $t$. By Proposition 16.4.1 the CH gives $q^{-1/2}\sum_k\alpha_k\sum_j\omega^{(z_c + k)j}\lvert j\rangle\lvert e_k\rangle$. The state $\sum_j\omega^{sj}\lvert j\rangle$ is the eigenvector of $X^{-1}$ with the eigenvalue $\omega^s$, so `M_X` reads $z_c + k$, and $T_Y^{\dagger}\lvert e_k\rangle = \lvert k\rangle$, so `M` reads $k$. This happens with the probability $\lvert\alpha_k\rvert^2 = \lvert\langle k\rvert T_Y^{\dagger}WT_Y\lvert 0\rangle\rvert^2$. Let $a = [\,Y, W\,] = x_t - z_t$. If $a = 0$, $W$ is a scalar times $Y^{x_t}$, it commutes with $T_Y$, and $Y^{x_t}\lvert 0\rangle$ is a scalar times $\lvert x_t\rangle$. If $a \ne 0$, (3.3) gives $T_Y^{\dagger}WT_Y = W\sum_jr(j)\,\Pi^Y_j$ with $r(j) = t(j)/t(j + a)$. With $\Pi^Y_j = q^{-1}\sum_m\omega^{-jm}Y^m$ and $Y^m\lvert 0\rangle$ a scalar times $\lvert m\rangle$, the amplitude of $\lvert m\rangle$ in $\sum_jr(j)\Pi^Y_j\lvert 0\rangle$ has the modulus $q^{-1}\lvert\sum_jr(j)\,\omega^{-jm}\rvert$. At odd $q$, $r(j)$ is a scalar times $\omega$ to a quadratic polynomial in $j$ with the quadratic coefficient $-\lambda a/2 \ne 0$, so this is a quadratic Gauss sum of modulus $q^{1/2}$. At $q = 2$, $r$ takes the values $e^{-i\pi/4}$ and $e^{i\pi/4}$, and $\lvert e^{-i\pi/4} \pm e^{i\pi/4}\rvert = 2^{1/2}$. So every $\lvert m\rangle$ has the probability $1/q$, and $W$ permutes the basis states up to scalars, so $\lvert\alpha_k\rvert^2 = 1/q$ for every $k$. $\square$
 
 #### 16.5 The T gate about a Pauli product: TPP and TPP_INV
 
@@ -896,6 +911,12 @@ The `T` of (16.5.2) has, at the place of the TPP, the axis $A^{\dagger}Z_\nu A =
 2. It is the gate $T_Q$ of section 2. By (2.1) every T gate of a circuit acts as the T gate about its axis, so a TPP is a T gate whose axis at its place is $Q$, and a TPP of a single $Z$ is a T gate.
 3. It reduces to xtim's and Tsim/Clifft's `TPP` at $q = 2$, with `!` and `TPP_DAG` as they define them, and `TPP Q` twice is Stim's `SPP Q` there.
 
+##### A closed form
+
+Take two qudits in $\lvert 00\rangle$, `TPP Q`, a fault $W(x, z)$ on qudit 0, `TPP_INV Q` and `M` on both qudits, with $Q = \widehat W(\alpha, \beta)_0\,\widehat W(\gamma, \delta)_1$ and $\alpha \ne 0$. Let $a = \beta x - \alpha z$, the shift $[u, p]$. At every prime $q$ the two outcomes, relative to their noiseless values 0, are uniform on $(x, 0) + \mathbb{F}_q\,(\alpha, \gamma)$ if $a \ne 0$, and the plain shift $(x, 0)$ if $a = 0$.
+
+Proof. By (3.3), $T_Q^{\dagger}W\,T_Q = W\sum_jr(j)\,\Pi^Q_j$ with $r(j) = t(j)/t(j + a)$. With $\Pi^Q_j = q^{-1}\sum_m\omega^{-jm}Q^m$ and $Q^m\lvert 00\rangle$ a scalar times $\lvert m\alpha, m\gamma\rangle$, the state before $W$ is $\sum_mc_m\lvert m\alpha, m\gamma\rangle$ with $\lvert c_m\rvert = q^{-1}\lvert\sum_jr(j)\,\omega^{-jm}\rvert$. For $a = 0$, $r$ is constant and only $m = 0$ remains. For $a \ne 0$ every $\lvert c_m\rvert$ is $q^{-1/2}$, as in the closed form of 16.4, and $m \mapsto (m\alpha, m\gamma)$ is one to one since $\alpha \ne 0$. $W(x, z)$ then adds $x$ to the outcome of qudit 0. $\square$
+
 #### 16.6 The P gate about a Pauli product: SPP and SPP_INV
 
 ##### Definition
@@ -915,6 +936,30 @@ $$\texttt{SPP}\ Q = A^{\dagger}\,P_\nu\,A \ \ (s = 1), \qquad \texttt{SPP}\ Q = 
 Proof. As for 16.5.1, with $\sum_j p(j)\Pi^{Z}_j = P$ and, at $q = 2$, $\Pi^Q_1 + i\,\Pi^Q_0 = i\,(\Pi^Q_0 - i\,\Pi^Q_1)$. $\square$
 
 SPP is Clifford, so it has no axis. In `sdim.magic` its lowered gates are part of the Clifford skeleton $C$, and the backward sweep of section 5.1 runs through them. A Pauli fault that crosses an SPP stays a Pauli. By (4.2) with $e = 1$, $S_Q(1)\,W(p)\,S_Q(1)^{\dagger} = \omega^{a^2/2}\,W(p)\,Q^{a}$ with $a = [u, p]$, and $Q^{-1/2}$ commutes with $W(p)$ up to a scalar. The definition is natural for the reasons of 16.5, with $p$ in place of $t$.
+
+##### Tests of 16.4 to 16.6
+
+The tests are in `tests/test_magic_ch_tpp.py`, with the decompositions of `sdim._magic_gates` also checked in `tests/test_magic_gates.py`. Laws are compared exactly, as probabilities or as supports of flat laws, not by sampling, except where the table says so.
+
+| Formula | Test | Dimensions |
+|---|---|---|
+| (16.4.1), (16.4.2) with no global phase, both forms of (16.4.3), xtim's form at $q = 2$ | `test_ch_is_the_short_gate_list_and_both_rotation_forms` | 2, 3, 5, 7 |
+| Proposition 16.4.1, $\mathrm{CH}\,X_c\,\mathrm{CH}^{\dagger} = X_cU_t$ | `test_u_of_ch_is_a_clifford_of_order_q_in_closed_form` | 2, 3, 5, 7 |
+| The controlled Fourier gate is not in the third level | `test_controlled_fourier_is_not_in_the_third_level` (`tests/test_magic_gates.py`) | 3, 5 |
+| The error of a fault that crosses a CH, at odd $q$ and at $q = 2$, and when it is a Pauli | `test_fault_crossing_a_ch_leaves_the_clifford_of_the_note`, `test_fault_crossing_a_ch_at_q2` | 2, 3, 5, 7 |
+| The lowered ops equal the gates, CH has two T ops on its target with the weights $-1$ and $+1$, a TPP one on the first factor's qudit, an SPP none | `test_lowered_ops_have_the_rotations_of_the_note` | 2, 3, 5, 7 |
+| The properties of 16.5 and the definition of 16.6, with xtim's and Stim's conventions at $q = 2$ | `test_tpp_and_spp_reduce_to_t_and_p_and_to_xtim_at_q2` | 2, 3, 5, 7 |
+| (16.4.4) and $\tau = [u, p]$ for a TPP, read from the model | `test_shifts_of_the_two_rotations_of_a_ch`, `test_shift_of_a_tpp_is_the_symplectic_product` | 2, 3, 5, 7 and the three large primes |
+| Proposition 16.4.5: the model's law of a noisy circuit, summed over every combination of the Paulis of its noise gates, equals the statevector's law of that circuit | `test_laws_over_every_fault_set_match_the_statevector` | 2, 3, 5, 7 |
+| Three CH checks with noise before and after each CH: every single fault and random sets of 2 and 3 | `test_ch_rounds_with_noise_between_have_the_statevector_law` | 2, 3, 5, 7 |
+| Rounds of CH checks are linear in the rounds | `test_ch_rounds_are_linear_in_rounds` | 2, 3, 2147483629 |
+| The closed forms of 16.4 and 16.5 | `test_hadamard_test_single_faults_in_closed_form`, `test_tpp_sandwich_single_faults_in_closed_form` | 2, 3, 5, 7 and the three large primes |
+| Refusals that name a CH or a TPP, and the aligned circuits that are accepted | `test_a_t_before_a_ch_on_its_target_is_refused_naming_the_ch`, `test_a_tpp_that_does_not_commute_with_a_t_is_refused_naming_the_tpp`, `test_aligned_preps_and_ch_rounds_are_accepted` | 2, 3, 5 and large primes |
+| xtim's exact laws against the statevector and against `sdim.magic` on the same circuits | `test_xtim_laws_match_the_statevector_at_q2`, `test_xtim_laws_match_sdim_magic_at_q2` | 2 |
+| xtim's samples against the exact law, and sdim's samples against xtim's (chi-square at $10^{-6}$) | `test_xtim_samples_follow_the_exact_law_at_q2`, `test_sdim_samples_match_xtim_samples_at_q2` | 2 |
+| The same with xtim run live, when `SDIM_XTIM_PYTHON` names its python | `test_xtim_live` | 2 |
+
+The xtim data are in `tests/testdata/xtim/ch_tpp.json`, made by `make_ch_tpp.py` in the same directory with xtim 4.4.0: three rounds of H cultivation (the protocol of xtim's example `ch_cultivation`) at two noise strengths, two CH on one target with noise between them, `TPP` and `TPP_DAG` with negated factors, and TPP pairs around SPP pairs, one of them negated. xtim's law of a circuit is the sum over every set of xdem lines of its probability times `XdemSampler.law` of that set.
 
 ### References
 
