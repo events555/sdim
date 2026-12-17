@@ -8627,6 +8627,49 @@ def _hypothesis_terms(hyp_ptr, hyp_row, hyp_coef, row_ptr, row_tgt, row_val, n_r
     return term_ptr, out_run[:n_out].copy(), out_w[:n_out].copy(), out_a[:n_out].copy()
 
 
+@_kernel(nogil=True)
+def _hypothesis_flip_terms(term_ptr, term_run, term_w, term_a, kap_ptr, kap_col):
+    """
+    The terms of `_hypothesis_terms` at q = 2, with the solve of `_odd_term_flips` as extra terms.
+
+    The odd terms of shot s (W odd) go to `_odd_term_flips`, and each term it returns gets one more
+    term (run, 2, 1) at the end of the shot's terms: a rotation S_Q(2) = Q, which flips img and has
+    no coin (Theorem 19.1 of `sdim/tableau/MAGIC.md`). So the law, the correction and the sampler
+    read the same offset.
+
+    Returns:
+        tuple: (term_ptr, term_run, term_w, term_a) of the extended terms.
+    """
+    shots = term_ptr.shape[0] - 1
+    n = term_ptr[shots]
+    out_ptr = np.zeros(shots + 1, dtype=np.int64)
+    out_run = np.empty(2 * n + 1, dtype=np.int64)
+    out_w = np.empty(2 * n + 1, dtype=np.int64)
+    out_a = np.empty(2 * n + 1, dtype=np.int64)
+    odd = np.empty(n + 1, dtype=np.int64)
+    k = 0
+    for shot in range(shots):
+        n_odd = 0
+        for i in range(term_ptr[shot], term_ptr[shot + 1]):
+            out_run[k] = term_run[i]
+            out_w[k] = term_w[i]
+            out_a[k] = term_a[i]
+            k += 1
+            if term_w[i] & 1:
+                odd[n_odd] = term_run[i]
+                n_odd += 1
+        if n_odd >= 2:
+            flips = _odd_term_flips(odd, n_odd, kap_ptr, kap_col)
+            for i in range(n_odd):
+                if flips[i]:
+                    out_run[k] = odd[i]
+                    out_w[k] = 2
+                    out_a[k] = 1
+                    k += 1
+        out_ptr[shot + 1] = k
+    return out_ptr, out_run[:k].copy(), out_w[:k].copy(), out_a[:k].copy()
+
+
 @njit(inline="always")
 def _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty):
     """

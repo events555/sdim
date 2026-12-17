@@ -2510,6 +2510,9 @@ def _batched_support_parts(mechanism_rows: list, d: int, axes) -> list:
     A mechanism whose chain rows are all empty rotates nothing: its vectors are A_i = f_i and zero
     vectors B, and it needs no terms.
     """
+    if d == 2:
+        # The 2**r faults of each mechanism over F_2 (section 19.9 of the note).
+        return _magic_qubit.batched_support_parts(mechanism_rows, axes)
     rotating = [any(chain for _, chain in rows) for rows in mechanism_rows]
     increments = [_support_increments(rows, axes) if rot else [] for rows, rot in zip(mechanism_rows, rotating)]
     flat = [inc for incs in increments for inc in incs]
@@ -4624,6 +4627,9 @@ class ExactCorrector:
         outside = np.zeros(shots, dtype=np.bool_)
         n_real = self._axes[0]
         terms = _hypothesis_terms(ptr, row, coef % d, *self._rows, n_real, d, *self._chain)
+        if d == 2:
+            # The solve of Theorem 19.1 of the note, as extra terms that flip img.
+            terms = _magic_qubit.flip_terms(*terms, self._model._axes)
         _correct_batch(ptr, row, coef % d, syn_ptr, syn_det, syn_val, p0, use_p0, *self._rows, *terms,
                        *self._axes, out, rank, outside)
         return ExactCorrection(out, rank > 0, outside, rank)
@@ -4848,12 +4854,23 @@ def _correct_batch(hyp_ptr, hyp_row, hyp_coef, syn_ptr, syn_det, syn_val, p0, us
         nent = 0
         for i in range(term_ptr[shot], term_ptr[shot + 1]):
             a = term_run[i]
-            tg = term_a[i]
-            ea = (((lam * term_w[i]) % d) * tg) % d
-            acc = (tg * inv2) % d + run_phase[a]
-            if acc >= d:
-                acc -= d
-            c = (ea * acc) % d
+            if d == 2:
+                # S_Q(eta), eta = -W mod 4: a flip of img for eta = 2, and for an odd term the
+                # coin rows kappa' and the offset (h + b) img, eta = 1 + 2 h (Theorem 19.1).
+                eta = (4 - term_w[i]) & 3
+                if eta == 2:
+                    ea = 0
+                    c = 1
+                else:
+                    ea = 1
+                    c = (eta >> 1) ^ (run_phase[a] & 1)
+            else:
+                tg = term_a[i]
+                ea = (((lam * term_w[i]) % d) * tg) % d
+                acc = (tg * inv2) % d + run_phase[a]
+                if acc >= d:
+                    acc -= d
+                c = (ea * acc) % d
             if c != 0:
                 for e in range(img_ptr[a], img_ptr[a + 1]):
                     nx = _add_entry(x, x_seen, x_list, nx, img_tgt[e], (c * img_val[e]) % d, d, stamp)

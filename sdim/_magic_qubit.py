@@ -577,24 +577,26 @@ def determinism(n_real, weight, b, cprime, img_ptr, img_tgt, zeta_ptr, zeta_col,
 
 
 # ------------------------------------------------------------------------------ the law (section 19.5)
-def law_chain(axes, F: dict, increments: dict):
+def _offset_and_coins(axes, F, terms) -> tuple:
     """
-    `sdim.magic._law_chain` at q = 2: Theorem 19.1 of `MAGIC.md` on the terms of the chain form.
+    The offset and the coin rows of Theorem 19.1 of `MAGIC.md` from the terms (run, W, A) of a fault set.
 
-    A term (run, W) rotates by S_Q(eta), eta = -W mod 4 (section 19.8). The offset is F, plus img
-    for every term with eta = 2, plus (h + b) img for every odd term with eta = 1 + 2 h, plus img
-    for the odd terms that `sdim.dem._odd_term_flips` returns, the function the sampler calls.
-    The coin rows, one per gauge column k of the rows kappa' of the odd terms, are the sums of
-    their img. The result is canonical, so it does not depend on the gauge coordinates.
+    A term rotates by S_Q(eta), eta = -W mod 4 (section 19.8). The offset is F, plus img for every
+    term with eta = 2, plus (h + b) img for every odd term with eta = 1 + 2 h, plus img for the odd
+    terms that `sdim.dem._odd_term_flips` returns, the function the sampler calls. The coin rows,
+    one per gauge column k of the rows kappa' of the odd terms, are the sums of their img.
+
+    Returns:
+        tuple: (offset, coins): a set of targets, and a dict {gauge column: set of targets}.
     """
     from .dem import _odd_term_flips
-    from .magic import CosetLaw, _chains_of, _row_reduce, _run_table, _terms
+    from .magic import _chains_of, _run_table
 
     runs = _run_table(axes)
-    offset = {j for j, v in F.items() if v % 2}
+    offset = set(F)
     coins: dict = {}
     odd = []
-    for r, w, _ in _terms(axes, [increments])[0]:
+    for r, w, _ in terms:
         phase, img, kap = runs[r]
         eta = (-w) % 4
         if eta == 2:
@@ -612,14 +614,102 @@ def law_chain(axes, F: dict, increments: dict):
         for r, flip in zip(odd, flips.tolist()):
             if flip:
                 offset ^= runs[r][1].keys()
+    return offset, coins
+
+
+def law_chain(axes, F: dict, increments: dict):
+    """
+    `sdim.magic._law_chain` at q = 2: Theorem 19.1 of `MAGIC.md` on the terms of the chain form.
+
+    The offset and the coin rows are those of `_offset_and_coins`. The result is canonical, so it
+    does not depend on the gauge coordinates.
+    """
+    from .magic import CosetLaw, _row_reduce, _terms
+
+    offset, coins = _offset_and_coins(axes, {j for j, v in F.items() if v % 2}, _terms(axes, [increments])[0])
     basis = _row_reduce([{j: 1 for j in row} for row in coins.values() if row], 2)
     off = {j: 1 for j in offset}
     for row in basis:
-        pivot = min(row)
-        if pivot in off:
+        if min(row) in off:
             for j in row:
                 if j in off:
                     del off[j]
                 else:
                     off[j] = 1
     return CosetLaw(dict(sorted(off.items())), [dict(sorted(row.items())) for row in basis])
+
+
+# ------------------------------------------------------------------------------ first-order lines (section 19.9)
+def batched_support_parts(mechanism_rows: list, axes) -> list:
+    """
+    `sdim.magic._batched_support_parts` at q = 2 (section 19.9 of `MAGIC.md`): (A, others) per mechanism.
+
+    A mechanism with r rows has the 2**r - 1 faults c != 0 over F_2. The span of their outcomes is
+    that of the offsets offset(c) and the coin rows of their laws. A[i] is offset(e_i), the offset
+    of row i alone, an empty dict when it is 0. `others` holds the coefficients D_M of the expansion
+    offset(c) = sum_i c_i A_i + sum_(|M| >= 2) (prod_(i in M) c_i) D_M, D_M = sum over the subsets S
+    of M of offset(S), then the coin rows of every fault. The span of A and `others` is the span of
+    all outcomes, and the A coordinates of an outcome read the coefficients c as in section 14.4.
+    The terms of every fault of every mechanism come from one call of the terms kernel. A mechanism
+    whose chain rows are all empty rotates nothing: A_i = f_i and `others` is empty.
+    """
+    from .magic import _terms
+
+    out = [None] * len(mechanism_rows)
+    flat, owner = [], []
+    for m, rows in enumerate(mechanism_rows):
+        if not any(chain for _, chain in rows):
+            out[m] = ([{j: 1 for j, v in f.items() if v % 2} for f, _ in rows], [])
+            continue
+        r = len(rows)
+        for c in range(1, 1 << r):
+            F, inc = set(), {}
+            for i in range(r):
+                if c >> i & 1:
+                    f, chain = rows[i]
+                    F ^= {j for j, v in f.items() if v % 2}
+                    for g, v in chain.items():
+                        if v % 2:
+                            inc[g] = inc.get(g, 0) ^ 1
+            flat.append((F, {g: 1 for g, v in inc.items() if v}))
+            owner.append((m, c))
+    if flat:
+        terms = _terms(axes, [inc for _, inc in flat])
+        offsets: dict = {}
+        coins_of: dict = {}
+        for (F, _), (m, c), t in zip(flat, owner, terms):
+            offset, coins = _offset_and_coins(axes, F, t)
+            offsets.setdefault(m, {})[c] = offset
+            coins_of.setdefault(m, []).extend(row for row in coins.values() if row)
+        for m, by_c in offsets.items():
+            r = len(mechanism_rows[m])
+            a_rows = [{j: 1 for j in by_c[1 << i]} for i in range(r)]
+            others = []
+            for M in range(1, 1 << r):
+                if bin(M).count("1") < 2:
+                    continue
+                D: set = set()
+                S = M
+                while S:
+                    D ^= by_c[S]
+                    S = (S - 1) & M
+                if D:
+                    others.append({j: 1 for j in D})
+            others.extend({j: 1 for j in row} for row in coins_of.get(m, []))
+            out[m] = (a_rows, others)
+    return out
+
+
+def flip_terms(term_ptr, term_run, term_w, term_a, axes) -> tuple:
+    """
+    The terms of a batch of hypotheses at q = 2 with the solve of Theorem 19.1 as extra terms.
+
+    `sdim.dem._hypothesis_flip_terms` appends, per shot, a term (run, 2, 1) for each odd term whose
+    img the offset holds once more, so that a kernel that reads terms needs no solve: a term with
+    W = 2 rotates by S_Q(2) = Q, which flips img and draws no coin.
+    """
+    from .dem import _hypothesis_flip_terms
+    from .magic import _chains_of
+
+    ch = _chains_of(axes)
+    return _hypothesis_flip_terms(term_ptr, term_run, term_w, term_a, ch.kap_ptr, ch.kap_col)
