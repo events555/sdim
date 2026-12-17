@@ -263,7 +263,7 @@ def test_budget_on_candidate_lines_names_the_count():
     rng = np.random.default_rng(5)
     rec = random_record(rng, d, 8, 4, False, 0.01)
     split = ml._Split(d, 8, 0, [], [], [rec])
-    with pytest.raises(ValueError, match=f"needs {(d ** 4 - 1) // (d - 1)} candidate lines"):
+    with pytest.raises(ValueError, match=f"needs {(d ** 4 - 1) // (d - 1)} lines"):
         ml._build(split, cutoff=None, erasure=False, max_lines=100, approximate=False)
     assert ml._build(split, cutoff=None, erasure=True, max_lines=100, approximate=False).num_clifford_faults == 1
 

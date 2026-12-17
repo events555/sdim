@@ -257,17 +257,41 @@ def alternatives(model, m: int) -> list:
                 out.append(_Alternative(tuple(c), p_each, name))
         return out
     qudits, coord_of_row = layout
-    singles = sorted(((x, z) for x in range(d) for z in range(d)), key=lambda xz: _pauli_order_key(*xz))
-    seen = set()
     out = []
-    for paulis in itertools.product(singles, repeat=len(qudits)):
-        coords = tuple(v for xz in paulis for v in xz)
-        c = tuple(coords[coord_of_row[i]] for i in range(r))
-        if not any(c) or c in seen:
+    for c in itertools.product(range(d), repeat=r):
+        if not any(c):
             continue
-        seen.add(c)
-        out.append(_Alternative(c, p_each, _pauli_name(coords, qudits, d)))
-    return out
+        coords = _first_pauli(c, coord_of_row, len(qudits))
+        key = tuple(_pauli_order_key(coords[2 * k], coords[2 * k + 1]) for k in range(len(qudits)))
+        out.append((key, _Alternative(tuple(c), p_each, _pauli_name(coords, qudits, d))))
+    out.sort(key=lambda item: item[0])
+    return [alt for _, alt in out]
+
+
+def _first_pauli(c: tuple, coord_of_row: list, n_qudits: int) -> tuple:
+    """
+    The first Pauli, in the order of `_pauli_order_key` with qudit 0 first, whose coefficients on the rows are c.
+
+    The coordinates of the rows are fixed by c and the others (rows left out as gauge shifts) are
+    free. The order compares the qudits one after the other, so each qudit takes its own first
+    Pauli: I when nothing is fixed, (x, 0) when only x is fixed (I when x = 0), and (1, z) when only
+    z is fixed (I when z = 0), since the Paulis with x != 0 come before those with x = 0.
+    """
+    fixed = [None] * (2 * n_qudits)
+    for value, k in zip(c, coord_of_row):
+        fixed[k] = value
+    coords = []
+    for k in range(n_qudits):
+        x, z = fixed[2 * k], fixed[2 * k + 1]
+        if x is None and z is None:
+            coords += [0, 0]
+        elif z is None:
+            coords += [x, 0]
+        elif x is None:
+            coords += [1 if z else 0, z]
+        else:
+            coords += [x, z]
+    return tuple(coords)
 
 
 def _rotating(model) -> list:
@@ -388,8 +412,9 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
     if total > max_alternatives:
         raise ValueError(f"the line forms of this model read {total} channel alternatives of its rotating mechanisms, "
                          f"above the budget {max_alternatives}. A mechanism of rank r has q**r - 1 alternatives "
-                         f"(q = {d}), so this count grows with q. The first-order generator lines "
-                         "(to_generator_lines(approximate=True)) do not depend on q: use them, or raise the budget")
+                         f"(q = {d}), so this count grows with q. The forms whose size does not depend on q are the "
+                         "first-order generator lines (to_generator_lines(approximate=True)) and the exact model "
+                         "itself (MagicDetectorErrorModel and its qxdem text). Use one of them, or raise the budget")
     pauli, pauli_tables, records = [], [], []
     for m in range(model.num_mechanisms):
         source = model.source(m)
@@ -569,27 +594,36 @@ def _record_patterns(record: CliffordRecord, num_detectors: int, d: int, cutoff)
     h_rows = [b for b in record.basis if min(b) >= num_detectors]
     rg, kh = len(g_rows), len(h_rows)
     top = rg if cutoff is None else min(rg, cutoff)
-    kept, dropped = [], 0
+    kept = []
     offset = record.offset
-    for s in range(top + 1):
-        for support in itertools.combinations(range(rg), s):
-            for a_vals in itertools.product(range(1, d), repeat=s):
-                for b_vals in itertools.product(range(d), repeat=kh):
-                    if not offset:
-                        coeffs = list(a_vals) + list(b_vals)
-                        lead = next((x for x in coeffs if x), 0)
-                        if lead != 1:
-                            continue  # not the projective representative, or zero
-                    vec = dict(offset)
-                    for i, a in zip(support, a_vals):
-                        _add(vec, g_rows[i], a, d)
-                    for row, b in zip(h_rows, b_vals):
-                        _add(vec, row, b, d)
-                    weight = sum(1 for t in vec if t < num_detectors)
-                    if cutoff is not None and weight > cutoff:
-                        dropped += 1
-                        continue
-                    kept.append(_normalized(vec, d))
+    units = range(1, d)
+
+    def coefficients():
+        # Every candidate once: all of them with an offset, the representatives with a leading 1
+        # (in the order g_1, ..., h_1, ...) without one, so that the work is the candidate count.
+        for size in range(top + 1):
+            for support in itertools.combinations(range(rg), size):
+                if offset:
+                    for a in itertools.product(units, repeat=size):
+                        for b in itertools.product(range(d), repeat=kh):
+                            yield support, a, b
+                elif size:
+                    for rest in itertools.product(units, repeat=size - 1):
+                        for b in itertools.product(range(d), repeat=kh):
+                            yield support, (1,) + rest, b
+                else:
+                    for b in _projective_points(kh, d):
+                        yield support, (), b
+
+    for support, a_vals, b_vals in coefficients():
+        vec = dict(offset)
+        for i, a in zip(support, a_vals):
+            _add(vec, g_rows[i], a, d)
+        for row, b in zip(h_rows, b_vals):
+            _add(vec, row, b, d)
+        if cutoff is not None and sum(1 for t in vec if t < num_detectors) > cutoff:
+            continue
+        kept.append(_normalized(vec, d))
     kept.sort(key=lambda v: (tuple(v), tuple(v.values())))
     total = (d ** record.v if offset else (d ** record.v - 1) // (d - 1))
     return kept, total - len(kept)
@@ -865,24 +899,70 @@ def _spread_records(split: _Split) -> _Split:
                   records, split.detector_labels, split.observable_labels)
 
 
+def _pauli_line_bound(split: _Split, max_lines: int) -> tuple:
+    """
+    An upper bound on the Pauli lines, in closed form: (total, largest, its source).
+
+    A Pauli mechanism whose shifts span a space of dimension k has at most (q**k - 1) / (q - 1)
+    lines. The dimension is bounded by the number of generators (or of distinct shifts) first.
+    Only when that bound is over the budget are the dimensions found by elimination, and nothing
+    is expanded either way.
+    """
+    d = split.dimension
+
+    def vectors(mech, shifts):
+        if shifts is not None:
+            return [dict(v) for v in shifts]
+        return [g for g in mech.generators if g]
+
+    def tally(exact: bool) -> tuple:
+        total, largest, where = 0, 0, ""
+        for mech, shifts in zip(split.pauli, split.pauli_tables):
+            k = len(vectors(mech, shifts))
+            if exact and k > 1:
+                k = len(_rref(vectors(mech, shifts), d))
+            n = (d ** k - 1) // (d - 1)
+            total += n
+            if n > largest:
+                largest, where = n, mech.source
+        return total, largest, where
+
+    found = tally(False)
+    return found if found[0] <= max_lines else tally(True)
+
+
+def _refuse_budget(form: str, total: int, max_lines: int, d: int, detail: str):
+    raise ValueError(f"the {form} needs {total} lines, above max_lines = {max_lines} (q = {d}). {detail} These "
+                     "counts grow with q. The forms whose size does not depend on q are the first-order generator "
+                     "lines (to_generator_lines(approximate=True)) and the exact model itself (MagicDetectorErrorModel "
+                     "and its qxdem text). Use one of them, or a larger max_lines")
+
+
 def _build(split: _Split, *, cutoff, erasure: bool, max_lines: int, approximate: bool) -> LineForm:
     d = split.dimension
     nd = split.num_detectors
-    *pauli_lines, used_first_order = _pauli_lines(split, approximate)
     record_lines = []
+    pauli_total, pauli_largest, pauli_where = _pauli_line_bound(split, max_lines)
     if not erasure:
         split = _spread_records(split)
         counts = [_pattern_candidates(rec, nd, d, cutoff) for rec in split.records]
-        total = sum(counts) + len(pauli_lines[0])
-        if total > max_lines:
+    else:
+        counts = [1] * len(split.records)
+    total = sum(counts) + pauli_total
+    if total > max_lines:
+        detail = (f"The Pauli mechanisms have up to {pauli_total} lines, at most (q**k - 1) / (q - 1) for a span of "
+                  f"dimension k, the largest up to {pauli_largest} ({pauli_where or 'unnamed'}).")
+        if counts and not erasure:
             worst = max(range(len(counts)), key=counts.__getitem__)
             rec = split.records[worst]
-            raise ValueError(f"the pattern-line form needs {total} candidate lines, above max_lines = {max_lines}. "
-                             f"A record of dimension v has (q**v - 1) / (q - 1) lines, or q**v with an offset "
-                             f"(q = {d}); the largest, f{rec.index} ({rec.source}, v = {rec.v}), has {counts[worst]}. "
-                             "The first-order generator lines (to_generator_lines(approximate=True)) and the "
-                             "erasure form (erasure=True) do not enumerate W: use one of them, a finite "
-                             "clifford_cutoff, or a larger max_lines")
+            detail += (f" The records have {sum(counts)} candidate lines: (q**v - 1) / (q - 1) for a record of "
+                       f"dimension v, or q**v with an offset, the largest f{rec.index} ({rec.source}, v = {rec.v}) "
+                       f"with {counts[worst]}. A finite clifford_cutoff lowers that count.")
+        elif counts:
+            detail += f" The records add {len(counts)} erasure lines."
+        _refuse_budget("erasure form" if erasure else "pattern-line form", total, max_lines, d, detail)
+    *pauli_lines, used_first_order = _pauli_lines(split, approximate)
+    if not erasure:
         for rec in split.records:
             lines, n_dropped = _record_patterns(rec, nd, d, cutoff)
             if rec.has_offset:
