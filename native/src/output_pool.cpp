@@ -2,6 +2,7 @@
 #include "output_pool.hpp"
 
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/string.h>
 
 #include <atomic>
 #include <cctype>
@@ -95,6 +96,11 @@ size_t class_bytes(size_t bytes) {
 // ---------------------------------------------------------------------------------------------
 // The pool.
 
+// What SDIM_OUTPUT_POOL asks for.  kOn: the pool.  kOff: numpy.empty and numpy.zeros, as without
+// the pool.  kFresh: every buffer of at least kMinBytes is mapped fresh and unmapped when its
+// array dies, so that its pages are new on every call (for measuring what the pool saves).
+enum Mode : int { kOff = 0, kOn = 1, kFresh = 2 };
+
 struct Entry {
     size_t bytes;    // its size class
     void* ptr;
@@ -105,7 +111,7 @@ struct State {
     // Created anew in a forked child (see after_fork), where a thread of the parent may have
     // held it: the old one is left as it is.
     std::mutex* mu = new std::mutex;
-    int enabled = -1;            // -1 until read from SDIM_OUTPUT_POOL
+    int mode = -1;               // a Mode, -1 until read from SDIM_OUTPUT_POOL
     size_t cap = kCapBytes;
     size_t retained = 0;         // bytes of `entries`
     uint64_t clock = 0;
@@ -121,19 +127,30 @@ State& state() {
     return *s;
 }
 
-bool read_enabled() {
+const char* mode_name(int mode) { return mode == kOff ? "off" : mode == kFresh ? "fresh" : "on"; }
+
+// SDIM_OUTPUT_POOL: 0, false, no or off for kOff, fresh for kFresh, anything else (or unset) kOn.
+int read_mode() {
     const char* value = std::getenv("SDIM_OUTPUT_POOL");
-    if (value == nullptr) return true;
+    if (value == nullptr) return kOn;
     std::string v;
     for (const char* c = value; *c; ++c)
-        if (*c != ' ' && *c != '\t' && *c != '\n' && *c != '\r') v += static_cast<char>(std::tolower(*c));
-    return !(v == "0" || v == "false" || v == "no" || v == "off");
+        if (*c != ' ' && *c != '\t' && *c != '\n' && *c != '\r')
+            v += static_cast<char>(std::tolower(static_cast<unsigned char>(*c)));
+    if (v == "0" || v == "false" || v == "no" || v == "off") return kOff;
+    return v == "fresh" ? kFresh : kOn;
 }
 
 // Call with the lock held.
-bool enabled_locked(State& s) {
-    if (s.enabled < 0) s.enabled = read_enabled() ? 1 : 0;
-    return s.enabled == 1;
+int mode_locked(State& s) {
+    if (s.mode < 0) s.mode = read_mode();
+    return s.mode;
+}
+
+int current_mode() {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(*s.mu);
+    return mode_locked(s);
 }
 
 // A buffer of at least `bytes` bytes, whose size class goes to *cls: the pool's buffer of that
@@ -146,7 +163,7 @@ void* take(size_t bytes, size_t& cls, bool& reused) {
     void* p = nullptr;
     {
         std::lock_guard<std::mutex> lock(*s.mu);
-        if (enabled_locked(s)) {
+        if (mode_locked(s) == kOn) {
             for (size_t i = 0; i < s.entries.size(); ++i) {
                 if (s.entries[i].bytes != cls) continue;
                 p = s.entries[i].ptr;
@@ -187,14 +204,14 @@ void evict_locked(State& s, size_t limit, std::vector<Entry>& victims) {
 
 // Takes back the buffer `p` of size class `cls`: the pool keeps it, in place of the buffer of the
 // same class it may hold, and releases the oldest others until it holds at most the cap; a buffer
-// larger than the cap, or any buffer while the pool is off, goes back to the system.
+// larger than the cap, or any buffer while the pool is not on, goes back to the system.
 void give(void* p, size_t cls) {
     State& s = state();
     SDIM_POISON(p, cls);
     std::vector<Entry> victims;
     {
         std::lock_guard<std::mutex> lock(*s.mu);
-        if (!enabled_locked(s) || cls > s.cap) {
+        if (mode_locked(s) != kOn || cls > s.cap) {
             ++s.dropped;
             victims.push_back(Entry{cls, p, 0});
         } else {
@@ -531,8 +548,11 @@ PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed
         bytes *= n;
     }
     if (!numeric) return numpy_alloc(np, dtype, nd, dims, zeroed);
-    if (bytes < kMinBytes) {
-        // What numpy.empty does, through the C API: NumPy allocates the buffer.
+    // Below kMinBytes, and with the pool off, NumPy allocates the buffer as numpy.empty and
+    // numpy.zeros do (numpy.zeros itself for a large array, whose calloc may give lazily zeroed pages).
+    const int mode = bytes < kMinBytes ? kOff : current_mode();
+    if (mode == kOff) {
+        if (zeroed && bytes >= kMinBytes) return numpy_alloc(np, dtype, nd, dims, true);
         Py_INCREF(dtype);   // stolen
         PyObject* array = np.new_from_descr(np.array_type, dtype, nd, dims, nullptr, nullptr, 0, nullptr);
         if (array != nullptr && zeroed && bytes != 0) std::memset(Api::data_of(array), 0, bytes);
@@ -593,7 +613,7 @@ void bind_output_pool_impl(nb::module_& m) {
         State& s = state();
         nb::dict out;
         std::lock_guard<std::mutex> lock(*s.mu);
-        out["enabled"] = enabled_locked(s);
+        out["mode"] = mode_name(mode_locked(s));
         out["cap"] = s.cap;
         out["retained_bytes"] = s.retained;
         out["retained_buffers"] = s.entries.size();
@@ -605,27 +625,33 @@ void bind_output_pool_impl(nb::module_& m) {
         out["dropped"] = s.dropped;
         out["min_bytes"] = kMinBytes;
         return out;
-    }, "The output pool's state and counters, for tests: enabled, cap, retained bytes and buffers, ...");
+    }, "The output pool's state and counters, for tests: mode, cap, retained bytes and buffers, ...");
 
     m.def("_output_pool_class", [](size_t bytes) { return class_bytes(bytes); }, "bytes"_a,
           "The size class of a buffer of `bytes` bytes, for tests.");
 
-    m.def("_output_pool_configure", [](nb::handle enabled, nb::handle cap) {
+    m.def("_output_pool_configure", [](nb::handle mode, nb::handle cap) {
         State& s = state();
         nb::tuple before;
         size_t limit = 0;
+        int chosen = -1;
+        if (!mode.is_none()) {
+            const std::string name = nb::cast<std::string>(mode);
+            chosen = name == "on" ? kOn : name == "off" ? kOff : name == "fresh" ? kFresh : -1;
+            if (chosen < 0) throw nb::value_error("mode must be \"on\", \"off\" or \"fresh\"");
+        }
         {
             std::lock_guard<std::mutex> lock(*s.mu);
-            before = nb::make_tuple(enabled_locked(s), s.cap);
-            if (!enabled.is_none()) s.enabled = nb::cast<bool>(enabled) ? 1 : 0;
+            before = nb::make_tuple(mode_name(mode_locked(s)), s.cap);
+            if (chosen >= 0) s.mode = chosen;
             if (!cap.is_none()) s.cap = nb::cast<size_t>(cap);
-            limit = s.enabled == 1 ? s.cap : 0;
+            limit = s.mode == kOn ? s.cap : 0;
         }
         trim(limit);
         return before;
-    }, "enabled"_a = nb::none(), "cap"_a = nb::none(),
-       "For tests: switches the output pool on or off and sets its cap in bytes (None keeps either), releasing "
-       "what no longer fits; returns the (enabled, cap) before.");
+    }, "mode"_a = nb::none(), "cap"_a = nb::none(),
+       "For tests: sets the mode (\"on\", \"off\" or \"fresh\", as SDIM_OUTPUT_POOL picks) and the cap in bytes "
+       "(None keeps either), releasing what no longer fits; returns the (mode, cap) before.");
 
     m.def("_output_pool_poison", [](int byte) {
         if (byte < -1 || byte > 255) throw nb::value_error("byte must be in -1 .. 255");

@@ -4,8 +4,9 @@ output_zeros and output_empty_warm.
 
 A pooled array's buffer goes back to the pool only when the last array, view and buffer export on
 it are gone, the pool keeps one buffer per size class under its cap, and pooled arrays pickle, save
-and copy as other arrays.  The samplers give the same bytes with the pool on, off and poisoned
-(every recycled buffer filled with a byte pattern), and without the extension.  The pool is thread
+and copy as other arrays.  SDIM_OUTPUT_POOL=0 gives NumPy's arrays and =fresh new pages on every
+call.  The samplers give the same bytes with the pool on, off, fresh and poisoned (every recycled
+buffer filled with a byte pattern), and without the extension.  The pool is thread
 safe and empty in a forked child.  Without the extension the tests skip, unless
 SDIM_REQUIRE_NATIVE=1, where they fail.
 """
@@ -41,13 +42,13 @@ def pool():
     """The native module with the pool on, empty, at its default cap; restored afterwards."""
     native = _native()
     gc.collect()
-    enabled, cap = native._output_pool_configure(enabled=False)
-    native._output_pool_configure(enabled=True, cap=512 << 20)
+    mode, cap = native._output_pool_configure(mode="off")
+    native._output_pool_configure(mode="on", cap=512 << 20)
     yield native
     gc.collect()
     native._output_pool_poison(-1)
-    native._output_pool_configure(enabled=False)
-    native._output_pool_configure(enabled=enabled, cap=cap)
+    native._output_pool_configure(mode="off")
+    native._output_pool_configure(mode=mode, cap=cap)
 
 
 def _address(array) -> int:
@@ -237,8 +238,8 @@ def test_without_native_is_numpy(pool):
     assert a.flags.owndata and z.flags.owndata and w.flags.owndata and not warm and not z.any()
 
 
-def test_off_maps_fresh_pages_every_call(pool):
-    pool._output_pool_configure(enabled=False)
+def test_fresh_maps_new_pages_every_call(pool):
+    pool._output_pool_configure(mode="fresh")
     before = pool._output_pool_stats()
     for _ in range(5):
         a, warm = _backend.output_empty_warm((1 << 14, 64), np.uint8)
@@ -248,8 +249,29 @@ def test_off_maps_fresh_pages_every_call(pool):
         assert not z.any()
         del a, z
     after = pool._output_pool_stats()
-    assert not after["enabled"] and after["retained_bytes"] == 0 and after["hits"] == before["hits"]
+    assert after["mode"] == "fresh" and after["retained_bytes"] == 0 and after["hits"] == before["hits"]
     assert after["misses"] - before["misses"] == 10
+
+
+def test_off_gives_numpy_arrays(pool):
+    kept = _backend.output_empty((1 << 14, 64), np.uint8)
+    pool._output_pool_configure(mode="off")
+    before = pool._output_pool_stats()
+    for _ in range(3):
+        a, warm = _backend.output_empty_warm((1 << 14, 64), np.uint8)
+        z = _backend.output_zeros((1 << 14, 64), np.int64)
+        e = _backend.output_empty((3, 1 << 14), np.int32)
+        for array in (a, z, e):
+            assert array.flags.owndata and array.base is None and array.flags.c_contiguous
+        assert not warm and not z.any() and e.shape == (3, 1 << 14) and e.dtype == np.int32
+        a.resize((10, 10))
+        del a, z, e
+    del kept   # made with the pool on: its buffer goes back to the system, not to the pool
+    after = pool._output_pool_stats()
+    assert after["mode"] == "off" and after["retained_bytes"] == 0
+    assert after["hits"] == before["hits"] and after["misses"] == before["misses"]
+    with pytest.raises(ValueError):
+        pool._output_pool_configure(mode="sometimes")
 
 
 def test_threads_never_share_a_live_buffer(pool):
@@ -353,8 +375,9 @@ def test_poisoned_pool_gives_the_same_bytes(pool, q):
         assert _sample_all(q) == reference
     pool._output_pool_poison(-1)
     assert pool._output_pool_stats()["hits"] > 0
-    pool._output_pool_configure(enabled=False)
-    assert _sample_all(q) == reference
+    for mode in ("fresh", "off"):
+        pool._output_pool_configure(mode=mode)
+        assert _sample_all(q) == reference
     with _backend._without_native():
         assert _sample_all(q) == reference
 
@@ -366,13 +389,14 @@ import tests.test_output_pool as t
 from sdim import _backend
 digest = hashlib.sha256(b"".join(t._sample_all())).hexdigest()
 native = _backend._native()
-print(digest, None if native is None else native._output_pool_stats()["enabled"])
+print(digest, None if native is None else native._output_pool_stats()["mode"])
 """
 
 
-@pytest.mark.parametrize("env", [{"SDIM_OUTPUT_POOL": "0"}, {"SDIM_OUTPUT_POOL": " Off "},
-                                 {"SDIM_OUTPUT_POOL": "1"}, {"SDIM_NO_NATIVE": "1"}])
-def test_environment_gives_the_same_bytes(pool, env):
+@pytest.mark.parametrize("env, mode", [({"SDIM_OUTPUT_POOL": "0"}, "off"), ({"SDIM_OUTPUT_POOL": " Off "}, "off"),
+                                       ({"SDIM_OUTPUT_POOL": "fresh"}, "fresh"), ({"SDIM_OUTPUT_POOL": "1"}, "on"),
+                                       ({"SDIM_NO_NATIVE": "1"}, "None")])
+def test_environment_gives_the_same_bytes(pool, env, mode):
     import hashlib
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     expected = hashlib.sha256(b"".join(_sample_all())).hexdigest()
@@ -380,12 +404,8 @@ def test_environment_gives_the_same_bytes(pool, env):
     environ.update(env)
     run = subprocess.run([sys.executable, "-c", _SUBPROCESS, root], env=environ, capture_output=True, text=True,
                          check=True)
-    digest, enabled = run.stdout.split()
-    assert digest == expected
-    if "SDIM_NO_NATIVE" in env:
-        assert enabled == "None"
-    else:
-        assert enabled == str(env["SDIM_OUTPUT_POOL"] == "1")
+    digest, got = run.stdout.split()
+    assert digest == expected and got == mode
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no os.fork here")
@@ -402,7 +422,7 @@ def test_forked_child_starts_with_an_empty_pool(pool):
         status = 1
         try:
             stats = pool._output_pool_stats()
-            ok = stats["retained_bytes"] == 0 and stats["retained_buffers"] == 0 and stats["enabled"]
+            ok = stats["retained_bytes"] == 0 and stats["retained_buffers"] == 0 and stats["mode"] == "on"
             ok = ok and bool((kept == 9).all()) and _sample_all() == reference
             del kept
             ok = ok and pool._output_pool_stats()["retained_buffers"] >= 1

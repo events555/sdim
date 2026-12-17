@@ -282,10 +282,10 @@ def output_empty(shape, dtype) -> np.ndarray:
     With the C++ extension in use, an array of 64 KiB or more takes its buffer from the output
     pool of sdim._native (native/src/output_pool.hpp), whose pages are usually in place already,
     so writing it costs a fraction of fresh pages. Its base is the capsule that gives the buffer
-    back when the last array and view on it die, so it does not own its data. With
-    SDIM_OUTPUT_POOL=0 such an array is mapped fresh and unmapped when it dies. Smaller arrays,
-    and every array without the extension or inside `_without_native` or `_without_pool`, come
-    from np.empty.
+    back when the last array and view on it die, so it does not own its data. Smaller arrays,
+    every array with SDIM_OUTPUT_POOL=0, and every array without the extension or inside
+    `_without_native` or `_without_pool`, come from np.empty. With SDIM_OUTPUT_POOL=fresh an
+    array of 64 KiB or more is mapped fresh and unmapped when it dies, for measuring fresh pages.
 
     Returns:
         np.ndarray: A C-contiguous, aligned, writeable array of the shape and dtype.
