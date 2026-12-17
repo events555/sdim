@@ -1291,7 +1291,7 @@ All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arr
 
 ### 23. xtim's xdem files at q = 2
 
-xtim writes its extended detector error model as an xdem file (`docs/xdem.md` of [2], sections 1 and 2), and its `XdemSampler` samples, decodes and scores from the file alone. This section maps the file to sdim's model at $q = 2$ (section 19) and its operator form (section 5.4), and back, and proves that the two have the same law. `sdim._magic_xdem` implements it. At odd $q$ sdim writes its own text (`MagicDetectorErrorModel`, qxdem), which holds the same objects with residues mod $q$.
+xtim writes its extended detector error model as an xdem file (`docs/xdem.md` of [2], sections 1 and 2), and its `XdemSampler` samples, decodes and scores from the file alone. This section maps the file to sdim's model at $q = 2$ (section 19) and its operator form (section 5.4), and back, and proves that the two have the same law. `sdim._magic_xdem` implements it: `read_xdem` and `XdemModel.from_file` read a file, and `detector_error_model_text(circuit, format="xdem")` writes one. At odd $q$ sdim writes its own text (`MagicDetectorErrorModel`, qxdem), which holds the same objects with residues mod $q$.
 
 #### 23.1 The file
 
@@ -1320,7 +1320,7 @@ with $\tau_{<j}$ the sum over the lines before $i_j$ (`docs/xdem.md`, section 3)
 
 #### 23.2 From sdim's model to a file
 
-Let a circuit at $q = 2$ be accepted by section 19, with axes $g = 1, \dots, N$ in circuit order and weights $w_g \in \mathbb{Z}_8$. The writer builds the file as follows.
+The writer is `detector_error_model_text(circuit, format="xdem")`, or `xdem_from_circuit(circuit)` for the model and its provenance. It reads the operator model of section 5.4 (`magic.operator_model`), so it runs on a branch that has that model, and its tests skip without it. Let a circuit at $q = 2$ be accepted by section 19, with axes $g = 1, \dots, N$ in circuit order and weights $w_g \in \mathbb{Z}_8$. The writer builds the file as follows.
 
 1. Readout qubits: the detectors, then the observables.
 2. Axes: one per gate $g$, $Q_{g-1}$, in circuit order. Its `img` is $\mathrm{img}_g$. Its `gauge` and `hidden` entries are the rows $\kappa'_g$ and $\varsigma_g$ of the operator model of section 5.4 at $q = 2$: the $t$-th pivot axis owns gauge qubit $g_t$, a non-pivot axis lists the pivots its row depends on, and the hidden qubits are a basis of the relations among the axes whose products are stabilizers but not $\pm 1$. Its sign is $\hat b_g = b'_g$, 0 on the pivots and the sign of the stabilizer $Q_g\prod_\pi Q_\pi^{\kappa'_{g\pi}}$ on the others, the sign function (19.8).
@@ -1344,7 +1344,7 @@ This is xtim's rule (its `LineAccumulator::merge`).
 
 (b) In time order, (23.3) is (19.5). Fix an axis $a$ of gate $g$. A fault before gate $g$ has $E_a = w_g\tau_a$ and a fault after it has $E_a = 0$. In time order the faults with $E_a \ne 0$ come first, so $\tau_{<j}(a)$ counts faults before gate $g$ only, where the strict and the later shifts agree. The non-zero terms of (23.3) alternate in sign and sum to $w_g(T_g \bmod 2)$, which is $-\eta_g$ of (19.5). The law does not change when every $\eta$ changes sign: in the proof of Theorem 19.1 it enters through $i^{-\sum_{A_J}\eta_g}$ on the $J$ of the annihilator of the coins, where this number is real and so equal to $i^{\sum_{A_J}\eta_g}$. This is the remark of section 19.5 on xtim's sign.
 
-(c) Merging keeps the law. Joining a fault to an open line moves it, in the file, before the lines that were created after that line. Moving line $j$ before line $i$ changes (23.3) only on the axes of $S$ of (23.5): there one of the two exponents changes sign, so $\eta_a$ changes by 2, which adds $\mathrm{img}_a$ to the offset of (19.12) and changes nothing else. The total change is $\sum_{a\in S}\mathrm{img}_a$, which is 0 when the swap is invisible. A line is closed before any visible swap could be needed, so every move made by a join is through invisible swaps. Two faults that fire together on one line cancel. Their product on the line is the identity, and the XOR rule is the law of two independent faults on one line.
+(c) Merging keeps the law, for lines that rotate only the axes they shift. The lines of this writer do: by (23.4) $E_g \ne 0$ needs $\tau_g$ odd, and for a fault before gate $g$ the strict shift agrees with $\tau_g$ (part (b)). Joining a fault to an open line moves it, in the file, before the lines that were created after that line. Moving line $j$ before line $i$ changes (23.3) only on the axes of $S$ of (23.5): there one of the two exponents changes sign, so $\eta_a$ changes by 2, which adds $\mathrm{img}_a$ to the offset of (19.12) and changes nothing else. The total change is $\sum_{a\in S}\mathrm{img}_a$, which is 0 when the swap is invisible. A line is closed before any visible swap could be needed, so every move made by a join is through invisible swaps. Two faults that fire together on one line cancel. Their product on the line is the identity, and the XOR rule is the law of two independent faults on one line.
 
 Together, the composite of the fired lines in file order has the totals $(F, T)$ of their faults and the same law. $\square$
 
@@ -1370,18 +1370,18 @@ The proof uses only the exponents written in the file, so a folded exponent 2 is
 
 #### 23.4 Provenance
 
-With `provenance=True` the writer appends xtim's comments
+With `provenance=True` the writer (`detector_error_model_text(circuit, format="xdem", provenance=True)`) appends xtim's comments
 
 ```
 # provenance line <i>: <loc> | <loc> | ...
 # provenance none: <loc> | ...
 ```
 
-that name, per line, the channel alternatives whose own line key it carries, and the alternatives that no single line carries (the absorbed ones, and those whose effect is a product of several lines). A location is `<gate> <qubits> <pauli> @<instruction>#<step> p=<p>`, with the sdim instruction index in place of xtim's source line. Readers skip comments, so the law does not change. `read_provenance(text)` parses the block into `{line id: [location], None: [location]}`.
+that name, per line, the channel alternatives whose own line key it carries, and the alternatives that no single line carries (the absorbed ones, and those whose effect is a product of several lines). A location is `<gate> <qubits> <pauli> @<instruction>#<step> p=<p>`, with the sdim instruction index in place of xtim's source line, step 0, and sdim's name of the alternative (`X0`, `X0Z1`) in place of xtim's Pauli word. Readers skip comments, so the law does not change. `read_provenance(text)` parses the block into `{line id: [location], None: [location]}` with xtim's keys: `kind`, `instruction`, `qubits`, `pauli`, `record`, `source_line`, `step` and `p`. On xtim's own files it gives xtim's dicts (`test_read_provenance_is_xtims`).
 
 #### 23.5 Loading a file and sampling it
 
-`read_xdem(text)` reads an xdem file or a plain Stim DEM, given as text or as a `stim.DetectorErrorModel`, and refuses sdim's own model text with the name of `MagicDetectorErrorModel.from_text`. `XdemModel.from_file(path, sampler_only=False)` reads a file from disk, as xtim's `XdemSampler.from_file` does. With `sampler_only=True` the loader reads an `xdem 1` file in one pass, line by line. It keeps the probabilities and targets of the lines as flat arrays, and objects only for the lines with a field `x`, `rot` or `late`. Nothing is dropped, unlike xtim's `sampler_only`, which drops its scorer's tables. Every method gives the bytes of the full load, and `lines` is a read-only sequence whose items equal those of the full load. A plain Stim DEM is read in full, and `sampler_only` is then False, as in xtim.
+`read_xdem(text)` reads an xdem file or a plain Stim DEM, given as text or as a `stim.DetectorErrorModel`, and refuses sdim's own model text with the name of `MagicDetectorErrorModel.from_text`. It follows xtim's reader (`Reader` in `cpp/src/xdem_file.cpp`) rule for rule and refuses with xtim's texts. It refuses non-canonical spellings (fields out of order, unsorted or repeated axes and qubits, a tab, a double space or a trailing space in a line with fields, an integer with a leading zero), and it takes Stim's `detector`, `logical_observable`, `shift_detectors` and `repeat` lines after the header (`docs/xdem.md`, section 2). It makes xtim's two checks of the whole file. The first is $\operatorname{rank}[\mathrm{img} \mid \kappa] = \operatorname{rank}\kappa$: every relation among the gauge rows of the axes must cancel their readout images, which step 1 of the proof of Theorem 19.1 needs, and without which the law of (19.11) and (19.12) is not the law of the file's operators. The second is that every field `x` is an operator: some $\chi$ solves $(\kappa \mid \varsigma)\cdot\chi = \tau$, so $\tau$ is even on every relation among the rows $(\kappa_a \mid \varsigma_a)$. Both name the axes of the relation they find. The tests hold xtim's verdict on 41 texts, 36 refusals and 5 files with the lines of section 2 (`test_reader_is_xtims`). A file that xtim wrote is written back byte for byte by `to_text`. Any other file is written back in xtim's spelling. `XdemModel.from_file(path, sampler_only=False)` reads a file from disk, as xtim's `XdemSampler.from_file` does. With `sampler_only=True` the loader reads an `xdem 1` file in one pass, line by line. It keeps the probabilities and targets of the lines as flat arrays, and objects only for the lines with a field `x`, `rot` or `late`. Nothing is dropped, unlike xtim's `sampler_only`, which drops its scorer's tables. Every method gives the bytes of the full load, and `lines` is a read-only sequence whose items equal those of the full load. A plain Stim DEM is read in full, and `sampler_only` is then False, as in xtim.
 
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 
@@ -1395,18 +1395,18 @@ A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their
 
 *Proof.* Fix a line with count $k$ and a $k$-subset $A$ of the shots. Given that the draw of step 2 has no repeat, it is uniform over the ordered $k$-tuples of distinct shots, so its set is $A$ with probability $1/\binom{N}{k}$. Given a repeat, step 3 gives $A$ with the same probability. So the set of the line's shots is a uniform $k$-subset, and with $k \sim \mathrm{Binomial}(N, p)$ this is $N$ independent trials of probability $p$. Each line's count, draws and redraw use only its own random values, so the lines are independent. $\square$
 
-We timed both loaders and samplers against xtim 4.4.0 on one core of the test machine, while the test suite ran on two other cores. The file `surf` is Stim's DEM of a rotated surface code memory at distance 11 with 100 rounds and $p = 10^{-3}$ under an `xdem 1` header, 260,772 lines and 12,000 detectors, none of them rotating. The file `cultivation_d5` is xtim's example, with 3,243 lines, 72 axes and 2,736 lines with a field `x`, `rot` or `late`. Memory is the peak resident size after the load, with 29 MB for Python with numpy and 34 MB for Python with xtim.
+We timed both loaders and samplers against xtim 4.4.0 on one core of an otherwise idle 4-core test machine. The file `surf` is Stim's DEM of a rotated surface code memory at distance 11 with 100 rounds and $p = 10^{-3}$ under an `xdem 1` header, 260,772 lines and 12,000 detectors, none of them rotating. The file `cultivation_d5` is xtim's example, with 3,243 lines, 72 axes and 2,736 lines with a field `x`, `rot` or `late`. Memory is the peak resident size after the load, with 29 MB for Python with numpy and 34 MB for Python with xtim.
 
 | File | | sdim | xtim |
 |---|---|---|---|
-| `surf` | load, full | 1.1 s, 274 MB | 0.06 s, 95 MB |
-| `surf` | load, `sampler_only` | 0.6 to 0.9 s, 42 MB | 0.07 s, 61 MB |
-| `surf` | 10,000 shots | 0.3 s | 0.03 s |
-| `cultivation_d5` | load | 0.05 s | below 0.01 s |
-| `cultivation_d5` | 100,000 shots | 1.5 s | 0.02 s |
-| `cultivation_d5` | `law` of 5 random lines | 135 µs | 14 µs |
+| `surf` | load, full | 1.8 s, 244 MB | 0.07 s, 95 MB |
+| `surf` | load, `sampler_only` | 1.1 s, 42 MB | 0.07 s, 61 MB |
+| `surf` | 10,000 shots | 0.4 s | 0.03 s |
+| `cultivation_d5` | load | 0.07 s | below 0.01 s |
+| `cultivation_d5` | 100,000 shots | 1.8 to 2.0 s | 0.02 s |
+| `cultivation_d5` | `law` of 5 random lines | 137 µs | 13 µs |
 
-sdim's sampler runs in Python. It is 10 times slower than xtim on plain lines and about 70 times slower on rotating ones, where it spends its time in the laws of the distinct sets of fired lines. One law is 10 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
+sdim's reader and sampler run in Python. The reader is 15 to 25 times slower than xtim's. The sampler is about 13 times slower than xtim on plain lines and about 90 times slower on rotating ones, where it spends its time in the laws of the distinct sets of fired lines. One law is 10 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
 
 ### References
 

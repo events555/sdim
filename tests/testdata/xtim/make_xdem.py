@@ -7,13 +7,14 @@ Run it with xtim's python (xtim 4.4.0, commit 112136dcacde6f0d49e66dfce5e0a5c27a
     PYTHONPATH=/root/xtim-extra /root/venv-xtim/bin/python tests/testdata/xtim/make_xdem.py /path/to/xtim
 
 The circuits are xtim's 17 examples/xdem/*.stim (xtim is MIT licensed, copyright its authors; see
-THIRD_PARTY_NOTICES.md). For each, xdem/<name>.stim is the circuit, xdem/<name>.xdem the file xtim writes
+NOTICE.md next to this script). For each, xdem/<name>.stim is the circuit, xdem/<name>.xdem the file xtim writes
 for it, and xdem_laws.json holds, per file, xtim's `XdemSampler.law` of single lines and of random sets of
 2 to 6 lines (repeats allowed) with a random post-selection mask. Offsets and coins are bitsets over the
 detectors then the observables, written as hex integers (bit j is readout column j).
 
 xdem_reader.json holds xtim's verdict on the texts of READER_CASES: its refusal text, or for a text it
 reads, its numbers of detectors, observables and lines, and the law of each line and of all lines.
+xdem_provenance.json holds xtim's files of three examples with provenance=True and its read_provenance of each.
 """
 import json
 import random
@@ -23,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import xtim
+from xtim.xdem import read_provenance
 
 H = "xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc"
 G = "xdem 1 detectors 2 observables 1 gauge 2 hidden 1 tc"
@@ -124,7 +126,16 @@ def main(xtim_root):
                       "all": _law(s.law(list(range(s.num_lines))), n)})
     (Path(__file__).parent / "xdem_reader.json").write_text(json.dumps({"xtim": xtim.__version__, "cases": cases},
                                                                        indent=1) + "\n")
-    print("wrote", len(names), "files and", len(cases), "reader cases")
+    prov = {}
+    for name in ["ex422_obs", "toy2obs", "rm15rep"]:
+        circuit = (Path(xtim_root) / "examples" / "xdem" / f"{name}.stim").read_text()
+        text = xtim.Circuit(circuit).detector_error_model_text(format="xdem", provenance=True)
+        got = read_provenance(text)
+        prov[name] = {"text": text, "provenance": [[k, [dict(loc, qubits=list(loc["qubits"])) for loc in v]]
+                                                    for k, v in got.items()]}
+    (Path(__file__).parent / "xdem_provenance.json").write_text(json.dumps({"xtim": xtim.__version__,
+                                                                            "files": prov}) + "\n")
+    print("wrote", len(names), "files,", len(cases), "reader cases and", len(prov), "provenance texts")
 
 
 if __name__ == "__main__":

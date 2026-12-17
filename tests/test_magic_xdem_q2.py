@@ -1,10 +1,11 @@
 """
 Tests of xtim's xdem files at q = 2 (section 23 of `sdim/tableau/MAGIC.md`, `sdim._magic_xdem`).
 
-The files and xtim's laws of sets of their lines are stored under `tests/testdata/xtim/` with the script
-that wrote them (`make_xdem.py`). sdim reads each file, writes it back byte for byte, and computes the law
-of every stored set of lines from the file alone, by Theorem 19.1 of the note, exactly as xtim's
-`XdemSampler.law` does. With SDIM_XTIM_PYTHON set, the same runs live against xtim.
+The files of xtim's 17 example circuits, xtim's laws of sets of their lines and its verdicts on bad files are
+stored under `tests/testdata/xtim/` with the script that wrote them (`make_xdem.py`). sdim reads each file,
+writes it back byte for byte, and computes the law of every stored set of lines from the file alone, by
+Theorem 19.1 of the note, exactly as xtim's `XdemSampler.law` does. With SDIM_XTIM_PYTHON set, the same
+runs live against xtim.
 """
 from __future__ import annotations
 
@@ -164,6 +165,20 @@ def test_tagged_dem_texts_read_as_stims_lines():
             checked += 1
             tagged += "error[clifford" in text
     assert checked >= 12 and tagged >= 6
+
+
+def test_read_provenance_is_xtims():
+    """On xtim's files with provenance=True, read_provenance gives xtim's dicts, and the files read as without it."""
+    path = TESTDATA / "xdem_provenance.json"
+    files = json.loads(path.read_text())["files"] if path.exists() else {}
+    assert files
+    for name, case in files.items():
+        want = {k: [dict(loc, qubits=tuple(loc["qubits"])) for loc in v] for k, v in case["provenance"]}
+        assert mx.read_provenance(case["text"]) == want, name
+        plain = (TESTDATA / "xdem" / f"{name}.xdem").read_text()
+        assert list(mx.read_xdem(case["text"]).lines) == list(mx.read_xdem(plain).lines)
+    with pytest.raises(ValueError, match="bad provenance location"):
+        mx.read_provenance("# provenance line 0: nonsense\n")
 
 
 def test_plain_dem_coordinates_are_stims():

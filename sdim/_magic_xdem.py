@@ -346,11 +346,15 @@ class XdemModel:
 
     def law(self, lines, *, postselect=None) -> XdemLaw:
         """
-        The exact law of the detectors and observables when exactly `lines` fire (any order; repeats cancel).
+        The exact law of the detectors and observables when exactly `lines` fire.
 
-        It is uniform on `offset + span(coins)`, relative to the noiseless values. With `postselect`
-        (a bool mask over the detectors or detector indices), the acceptance and the observables
-        given acceptance, as xtim's `XdemSampler.law` returns them.
+        A hypothesis is a set of lines, as in xtim: the order does not matter, and a line listed twice
+        is a line that did not fire. This is a convention of the hypothesis, not the operator of the
+        line applied twice: for `error(0.1) rot +Q0` the square of the operator rotates by pi/2, and
+        `law([0, 0])` is the law of no fault. The law is uniform on `offset + span(coins)`, relative
+        to the noiseless values. With `postselect` (a bool mask over the detectors, or distinct
+        detector indices), the acceptance and the observables given acceptance, as xtim's
+        `XdemSampler.law` returns them.
         """
         n = self.num_detectors + self.num_observables
         offset, coins = self._law_bits(lines)
@@ -634,7 +638,15 @@ class XdemModel:
 
     # -------------------------------------------------------------- text
     def to_text(self) -> str:
-        """The file in xtim's canonical spelling: what `read_xdem` reads back to an equal model."""
+        """
+        The file in xtim's canonical spelling, which `read_xdem` reads back to an equal model.
+
+        A file that xtim wrote comes back byte for byte, apart from its comments (`# provenance`
+        among them), which the reader skips. Any other file comes back in xtim's spelling: each
+        probability with 17 significant digits (`%.17g`, so `error(0.3)` becomes
+        `error(0.29999999999999999)`), a plain DEM with its repeat blocks unrolled, its tags, `^`
+        separators and cancelling targets dropped, and its detector coordinates as Stim prints them.
+        """
         nd = self.num_detectors
         name = lambda t: f"D{t}" if t < nd else f"L{t - nd}"  # noqa: E731
         out = []
@@ -1421,33 +1433,48 @@ def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
     return reader.finish()
 
 
+_PROVENANCE = re.compile(r"^# provenance (?:line (\d+)|none): (.*)$")
+_LOCATION = re.compile(r"^(\S+)(?: (\S*))? (\S+) @(\d+)#(\d+) p=(\S+)$")
+
+
 def read_provenance(text: str) -> dict:
     """
-    xtim's `read_provenance`: the `# provenance` comments of a file as {line id: [location], None: [location]}.
+    The provenance comments of a file (`provenance=True`) in the form of xtim's `read_provenance`.
 
-    Each location is a dict with the keys of xtim's text: `gate`, `targets`, `pauli`, `where` and `p`.
+    Returns {line id: [location], None: [location]}, where None holds the channel alternatives that
+    no single line carries, and {} for a text without provenance comments. A location is a dict with
+    xtim's keys: `kind` ("noise", or "readout" for a measurement flip), `instruction` (the gate's
+    name), `qubits` (a tuple of ints, empty for a measurement flip), `pauli` (the alternative, "flip"
+    for a measurement flip), `record` (the record of a measurement flip, else None), `source_line`,
+    `step` and `p`. In a file that sdim writes, `source_line` is the index of the noise instruction
+    in sdim's circuit and `step` is 0, and `pauli` names the alternative by sdim's spelling (`X0`,
+    `X0Z1`): xtim writes the circuit's text line and the Pauli word of the instruction's qubits.
+
+    Raises:
+        ValueError: For a provenance comment whose location is not in the format.
     """
     out: dict = {}
-    for line in text.splitlines():
-        s = line.strip()
-        mm = re.match(r"^#\s*provenance (line (\d+)|none):\s*(.*)$", s)
+    for raw in text.splitlines():
+        mm = _PROVENANCE.match(raw)
         if not mm:
             continue
-        key = int(mm.group(2)) if mm.group(2) is not None else None
-        locs = []
-        for part in mm.group(3).split("|"):
-            part = part.strip()
-            if not part:
-                continue
-            pm = re.match(r"^(\S+) (\S+) (\S+) @(\S+) p=(\S+)$", part)
-            if pm:
-                locs.append({"gate": pm.group(1), "targets": pm.group(2), "pauli": pm.group(3),
-                             "where": pm.group(4), "p": float(pm.group(5))})
+        locations = out.setdefault(int(mm.group(1)) if mm.group(1) is not None else None, [])
+        for part in mm.group(2).split(" | "):
+            loc = _LOCATION.match(part)
+            if loc is None:
+                raise XdemError(f"bad provenance location {part!r}: expected '<instruction> <qubits> <pauli> "
+                                "@<line>#<step> p=<p>'")
+            name, qubits, pauli = loc.group(1), loc.group(2) or "", loc.group(3)
+            if name == "M" and pauli == "flip" and qubits.startswith("rec"):
+                entry = {"kind": "readout", "instruction": "M", "qubits": (), "pauli": "flip",
+                         "record": int(qubits[3:])}
             else:
-                locs.append({"text": part})
-        out.setdefault(key, []).extend(locs)
+                entry = {"kind": "noise", "instruction": name,
+                         "qubits": tuple(int(q) for q in qubits.split(",")) if qubits else (), "pauli": pauli,
+                         "record": None}
+            entry.update(source_line=int(loc.group(4)), step=int(loc.group(5)), p=float(loc.group(6)))
+            locations.append(entry)
     return out
-
 
 
 # ------------------------------------------------------------------------------ writing
