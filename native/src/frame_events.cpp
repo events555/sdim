@@ -1625,6 +1625,525 @@ private:
     std::vector<std::unique_ptr<Scratch>> pool_;
 };
 
+// --------------------------------------------------------------------------
+// The q = 2 sampler on the chain stream of sdim.frame_chain
+//
+// Block by block, the groups of noise mechanisms whose events reach a column walk their
+// positions with their own generators (four skip lanes and aux, keyed by the stream's seed, the
+// block and the group), as sdim.frame_chain.walk_group does, and every event XORs the columns of
+// its mechanism's outcome into the row of its shot.  A group that reaches no column is not walked:
+// its draws are its own, so leaving them out changes no other group's.  The fills are another
+// generator's, which this sampler never needs.
+
+constexpr uint64_t kChainGolden = 0x9E3779B97F4A7C15ull;
+
+SDIM_FE_INLINE uint64_t chain_mix(uint64_t z) {
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+SDIM_FE_INLINE Rng chain_generator(const uint64_t* words, uint64_t i) {
+    const uint64_t step = i * kChainGolden;
+    Rng r{chain_mix(words[0] + step), chain_mix(words[1] + step), chain_mix(words[2] + step),
+          chain_mix(words[3] + step)};
+    if (!(r.s0 | r.s1 | r.s2 | r.s3)) r.s0 = 1;
+    return r;
+}
+
+// A byte window of an outcome's columns: mask XORs into the 8 bytes from `off` of the shot's
+// detector row (obs = 0) or observable row (obs = 1).
+struct CWin {
+    uint64_t mask;
+    uint32_t off;
+    uint32_t obs;
+};
+
+struct CGroup {
+    int64_t m0 = 0, n = 0;  // its mechanisms
+    int64_t slot0 = 0;      // the outcome slots of its mechanism j: slot0 + j * nout + v - 1
+    int mode = 0, typ = 0, coords = 0, kind = 0, r = 0, nout = 0;
+    int64_t index = 0;      // its place among all groups: generators 5 index + 1 .. 5 index + 5
+    double lk = 0.0, inv = 0.0;
+    int64_t toff = 0, tsize = 0, coff = 0;
+    uint64_t rej = 0;       // 2048 mod nout
+};
+
+struct ChainScratch {
+    std::vector<uint64_t> det, obs;
+};
+
+class ChainRunner {
+public:
+    using I64 = EventRunner::I64;
+    using I64M = EventRunner::I64M;
+    using I32 = EventRunner::I32;
+    using F64 = EventRunner::F64;
+    using U8 = EventRunner::U8;
+    static constexpr int kSubgroup = 0, kTable = 1, kDistribution = 2;
+
+    ChainRunner(I64 g_start, I64 g_gate, I64 g_mode, I64 g_typ, I64 g_coords, I64 g_kind, F64 g_lq, I64 g_toff,
+                I64 g_tsize, I64 g_coff, F64 table_cdf, I64M table_exponents, F64 cdf_data, int64_t cdf_len,
+                I64 comp_off, I32 comp_cols, U8 consts, int64_t n_det, int64_t n_obs, int64_t block, F64 ln_c,
+                F64 inv_c, F64 ln_c_lo, F64 inv_k_hi, F64 inv_k_lo, double ln2, double ln2_lo,
+                const std::string& isa)
+        : n_det_(n_det), n_obs_(n_obs), block_(block), cdf_len_(cdf_len) {
+        const size_t ng = g_mode.shape(0);
+        if (g_start.shape(0) != ng + 1 || g_typ.shape(0) != ng || g_coords.shape(0) != ng || g_kind.shape(0) != ng ||
+            g_lq.shape(0) != ng || g_toff.shape(0) != ng || g_tsize.shape(0) != ng || g_coff.shape(0) != ng ||
+            ln_c.shape(0) != 256 || inv_c.shape(0) != 256 || ln_c_lo.shape(0) != 256 || inv_k_hi.shape(0) != 12 ||
+            inv_k_lo.shape(0) != 12 || table_exponents.shape(1) != 4 || comp_off.shape(0) < 1 ||
+            (comp_off.shape(0) - 1) % 4 || consts.shape(0) != static_cast<size_t>(n_det + n_obs) || block < 1 ||
+            n_det < 0 || n_obs < 0) {
+            throw nb::value_error("ChainRunner: inconsistent arguments");
+        }
+        std::memcpy(T_.ln_c, ln_c.data(), sizeof(T_.ln_c));
+        std::memcpy(T_.inv_c, inv_c.data(), sizeof(T_.inv_c));
+        std::memcpy(T_.ln_c_lo, ln_c_lo.data(), sizeof(T_.ln_c_lo));
+        std::memcpy(T_.inv_k_hi, inv_k_hi.data(), sizeof(T_.inv_k_hi));
+        std::memcpy(T_.inv_k_lo, inv_k_lo.data(), sizeof(T_.inv_k_lo));
+        T_.ln2 = ln2;
+        T_.ln2_lo = ln2_lo;
+        Isa chosen;
+        if (!isa_from_name(isa, chosen) || !isa_supported(chosen)) {
+            throw nb::value_error("ChainRunner: unsupported instruction set");
+        }
+        isa_ = chosen;
+        nbd_ = (n_det + 7) >> 3;
+        nbo_ = (n_obs + 7) >> 3;
+        if (nbd_ >= (int64_t{1} << 31) || nbo_ >= (int64_t{1} << 31)) throw nb::value_error("ChainRunner: too many columns");
+        templ_det_.assign(static_cast<size_t>(nbd_ + 8), 0);
+        templ_obs_.assign(static_cast<size_t>(nbo_ + 8), 0);
+        for (int64_t c = 0; c < n_det + n_obs; ++c) {
+            if (consts.data()[c] & 1) {
+                if (c < n_det) {
+                    templ_det_[c >> 3] ^= static_cast<uint8_t>(1u << (c & 7));
+                } else {
+                    templ_obs_[(c - n_det) >> 3] ^= static_cast<uint8_t>(1u << ((c - n_det) & 7));
+                }
+                templ_any_ = true;
+            }
+        }
+        const int64_t num_gates = static_cast<int64_t>((comp_off.shape(0) - 1) / 4);
+        const int64_t n_list = static_cast<int64_t>(comp_cols.shape(0));
+        const int64_t* off = comp_off.data();
+        for (int64_t i = 0; i < 4 * num_gates; ++i) {
+            if (off[i] < 0 || off[i] > off[i + 1] || off[i + 1] > n_list) {
+                throw nb::value_error("ChainRunner: the columns are out of range");
+            }
+        }
+        const int64_t n_mech = static_cast<int64_t>(g_gate.shape(0));
+        if (g_start.data()[0] != 0 || g_start.data()[ng] != n_mech) throw nb::value_error("ChainRunner: inconsistent groups");
+        table_cdf_.assign(table_cdf.data(), table_cdf.data() + table_cdf.shape(0));
+        table_exp_.assign(table_exponents.data(), table_exponents.data() + 4 * table_exponents.shape(0));
+        cdf_data_.assign(cdf_data.data(), cdf_data.data() + cdf_data.shape(0));
+        slot_off_.push_back(0);
+        for (size_t gi = 0; gi < ng; ++gi) {
+            CGroup G;
+            G.index = static_cast<int64_t>(gi);
+            G.m0 = g_start.data()[gi];
+            G.n = g_start.data()[gi + 1] - G.m0;
+            G.mode = static_cast<int>(g_mode.data()[gi]);
+            G.typ = static_cast<int>(g_typ.data()[gi]);
+            G.coords = static_cast<int>(g_coords.data()[gi]);
+            G.kind = static_cast<int>(g_kind.data()[gi]);
+            G.lk = g_lq.data()[gi];
+            G.inv = 1.0 / G.lk;
+            G.toff = g_toff.data()[gi];
+            G.tsize = g_tsize.data()[gi];
+            G.coff = g_coff.data()[gi];
+            if (G.n < 0 || G.coords < 1 || G.coords > 15 || (G.mode != kAlways && G.mode != kGeometric && G.mode != kPerShot) ||
+                G.typ < 0 || G.typ > 2) {
+                throw nb::value_error("ChainRunner: inconsistent groups");
+            }
+            if (G.typ == kTable && (G.toff < 0 || G.tsize < 1 || G.toff > static_cast<int64_t>(table_cdf.shape(0)) - G.tsize ||
+                                    G.toff > static_cast<int64_t>(table_exponents.shape(0)) - G.tsize)) {
+                throw nb::value_error("ChainRunner: a table is out of range");
+            }
+            if (G.typ == kDistribution && (G.mode != kPerShot || cdf_len != 16 || G.coff < 0 ||
+                                           G.coff > static_cast<int64_t>(cdf_data.shape(0)) - cdf_len)) {
+                throw nb::value_error("ChainRunner: a distribution is out of range");
+            }
+            if ((G.mode == kPerShot) != (G.typ == kDistribution)) throw nb::value_error("ChainRunner: inconsistent groups");
+            G.r = std::popcount(static_cast<unsigned>(G.coords));
+            G.nout = (1 << G.r) - 1;
+            G.rej = 2048 % static_cast<uint64_t>(G.nout);
+            G.slot0 = static_cast<int64_t>(slot_off_.size()) - 1;
+            // The coordinates of T in order, for the bits of an outcome.
+            int place[4], nplace = 0;
+            for (int j = 0; j < 4; ++j) {
+                if ((G.coords >> j) & 1) place[nplace++] = j;
+            }
+            bool visible = false;
+            for (int64_t j = 0; j < G.n; ++j) {
+                const int64_t k = g_gate.data()[G.m0 + j];
+                if (k < 0 || k >= num_gates) throw nb::value_error("ChainRunner: a mechanism's gate is out of range");
+                for (int v = 1; v <= G.nout; ++v) {
+                    // The columns an odd number of the outcome's components reach.
+                    std::map<int64_t, int> parity;
+                    for (int b = 0; b < nplace; ++b) {
+                        if (!((v >> b) & 1)) continue;
+                        const int comp = place[b];
+                        for (int64_t t = off[4 * k + comp]; t < off[4 * k + comp + 1]; ++t) {
+                            const int64_t c = comp_cols.data()[t];
+                            if (c < 0 || c >= n_det + n_obs) throw nb::value_error("ChainRunner: a column is out of range");
+                            parity[c] ^= 1;
+                        }
+                    }
+                    // Windows of 64 bits from the byte of each first column not yet covered.
+                    int64_t open = -1, region = -1;
+                    for (const auto& [c, odd] : parity) {
+                        if (!odd) continue;
+                        const int64_t reg = c < n_det ? 0 : 1;
+                        const int64_t i = c < n_det ? c : c - n_det;
+                        if (open < 0 || reg != region || i >= 8 * open + 64) {
+                            open = i >> 3;
+                            region = reg;
+                            wins_.push_back(CWin{0, static_cast<uint32_t>(open), static_cast<uint32_t>(reg)});
+                        }
+                        wins_.back().mask ^= uint64_t{1} << (i - 8 * open);
+                    }
+                    if (wins_.size() >= (size_t{1} << 32)) throw nb::value_error("ChainRunner: too many columns");
+                    slot_off_.push_back(static_cast<uint32_t>(wins_.size()));
+                    visible = visible || slot_off_.back() != slot_off_[slot_off_.size() - 2];
+                }
+            }
+            if (visible) groups_.push_back(G);
+        }
+    }
+
+    // Draws the shots first .. last - 1 of `shots` from the stream of `seed` into rows
+    // 0 .. last - first - 1 of det_out and obs_out (first a multiple of the block).
+    void run(int64_t first, int64_t last, int64_t shots, uint64_t seed, nb::ndarray<> det_out, nb::ndarray<> obs_out,
+             bool packed, bool warm) {
+        if (first < 0 || last < first || last > shots || first % block_) {
+            throw nb::value_error("ChainRunner.run: inconsistent arguments");
+        }
+        Out det = out_of(det_out, n_det_, packed, last - first);
+        Out obs = out_of(obs_out, n_obs_, packed, last - first);
+        if (last == first) return;
+        const int64_t det_bytes = (last - first) * (packed ? nbd_ : n_det_ * det.itemsize);
+        const bool nt = warm && det_bytes >= kStreamBytes && (isa_ == Isa::avx512 || isa_ == Isa::avx2);
+        std::unique_ptr<ChainScratch> sc = take();
+        {
+            nb::gil_scoped_release release;
+            uint8_t* drows = reinterpret_cast<uint8_t*>(sc->det.data());
+            uint8_t* orows = reinterpret_cast<uint8_t*>(sc->obs.data());
+            for (int64_t col0 = first; col0 < last; col0 += block_) {
+                const int64_t width = std::min(block_, shots - col0);
+                const uint64_t c = static_cast<uint64_t>(col0 / block_);
+                uint64_t words[4];
+                const uint64_t base = seed + 4 * c * kChainGolden;
+                for (int j = 0; j < 4; ++j) words[j] = chain_mix(base + static_cast<uint64_t>(j + 1) * kChainGolden);
+                const int shift = width == block_ && (block_ & (block_ - 1)) == 0 ? std::countr_zero(static_cast<uint64_t>(block_)) : -1;
+                for (const CGroup& G : groups_) {
+                    Rng lanes[4];
+                    for (int i = 0; i < 4; ++i) lanes[i] = chain_generator(words, static_cast<uint64_t>(5 * G.index + i + 1));
+                    Rng aux = chain_generator(words, static_cast<uint64_t>(5 * G.index + 5));
+                    if (G.mode == kGeometric) {
+                        if (shift >= 0) {
+                            walk_geometric<true>(G, lanes, aux, width, shift, drows, orows);
+                        } else {
+                            walk_geometric<false>(G, lanes, aux, width, 0, drows, orows);
+                        }
+                    } else {
+                        walk_every(G, aux, width, drows, orows);
+                    }
+                }
+                emit(drows, orows, width, col0 - first, det, obs, packed, nt);
+            }
+#if SDIM_FE_X86
+            if (nt) _mm_sfence();
+#endif
+        }
+        give(std::move(sc));
+    }
+
+    int64_t visible_groups() const { return static_cast<int64_t>(groups_.size()); }
+
+private:
+    SDIM_FE_INLINE void toggle(int64_t slot, int64_t s, uint8_t* drows, uint8_t* orows) const {
+        const uint32_t a = slot_off_[slot], b = slot_off_[slot + 1];
+        uint8_t* rd = drows + s * nbd_;
+        uint8_t* ro = orows + s * nbo_;
+        for (uint32_t w = a; w < b; ++w) {
+            const CWin& W = wins_[w];
+            xor64((W.obs ? ro : rd) + W.off, W.mask);
+        }
+    }
+
+    // The outcome of a table row at q = 2: bit j of (x1, z1, x2, z2), drawing what the row draws.
+    SDIM_FE_INLINE int table_outcome(const CGroup& G, Rng& aux) const {
+        const double u = aux.unit();
+        int64_t lo = G.toff, hi = G.toff + G.tsize - 1;
+        while (lo < hi) {
+            const int64_t mid = (lo + hi) >> 1;
+            if (table_cdf_[mid] > u) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        const int64_t* e = table_exp_.data() + 4 * lo;
+        if (G.kind == kPauliClass) {
+            // 1 + below(1): 1, with no draw.
+            return (e[0] != 0) | ((e[1] != 0) << 1) | ((e[2] != 0) << 2) | ((e[3] != 0) << 3);
+        }
+        return static_cast<int>((e[0] & 1) | ((e[1] & 1) << 1) | ((e[2] & 1) << 2) | ((e[3] & 1) << 3));
+    }
+
+    template <bool Shift>
+    void walk_geometric(const CGroup& G, Rng* lanes, Rng& aux, int64_t width, int shift, uint8_t* drows,
+                        uint8_t* orows) const {
+        const int64_t npos = G.n * width;
+        const double inv = G.inv;
+        const double ainv = inv < 0 ? -inv : inv;
+        const int64_t nout = G.nout;
+        const uint64_t rej = G.rej;
+        const bool subgroup = G.typ == kSubgroup;
+        int64_t x = -1;
+        alignas(64) uint64_t raw[64];
+        alignas(64) double ln[64];
+        int batch = 16;
+        while (true) {
+            Rng l0 = lanes[0], l1 = lanes[1], l2 = lanes[2], l3 = lanes[3];
+            for (int i = 0; i < batch; i += 4) {
+                raw[i] = l0.next();
+                raw[i + 1] = l1.next();
+                raw[i + 2] = l2.next();
+                raw[i + 3] = l3.next();
+            }
+            lanes[0] = l0;
+            lanes[1] = l1;
+            lanes[2] = l2;
+            lanes[3] = l3;
+            ln_batch(raw, ln, batch);
+            for (int i = 0; i < batch; ++i) {
+                const int64_t room = npos - 1 - x;
+                const double xx = ln[i] * inv;
+                const double delta = (xx + ainv) * kMargin;
+                if (xx - delta >= static_cast<double>(room)) return;
+                int64_t gi = static_cast<int64_t>(xx);
+                const double f = static_cast<double>(gi);
+                if (SDIM_FE_UNLIKELY(!(xx - f > delta && (f + 1.0) - xx > delta))) {
+                    const double gap = skip_exact(T_, skip_n(raw[i]), G.lk);
+                    if (gap >= static_cast<double>(room)) return;
+                    gi = static_cast<int64_t>(gap);
+                } else if (gi >= room) {
+                    return;
+                }
+                x += 1 + gi;
+                int64_t j, s;
+                if (Shift) {
+                    j = x >> shift;
+                    s = x & (width - 1);
+                } else {
+                    j = x / width;
+                    s = x - j * width;
+                }
+                int64_t v;
+                if (subgroup) {
+                    if (nout == 1) {
+                        v = 1;
+                    } else {
+                        const uint64_t m = (raw[i] & 2047) * static_cast<uint64_t>(nout);
+                        v = (m & 2047) >= rej ? static_cast<int64_t>(m >> 11) + 1 : aux.below(static_cast<uint64_t>(nout)) + 1;
+                    }
+                } else {
+                    v = table_outcome(G, aux);
+                }
+                toggle(G.slot0 + j * nout + v - 1, s, drows, orows);
+            }
+            batch = 64;
+        }
+    }
+
+    void walk_every(const CGroup& G, Rng& aux, int64_t width, uint8_t* drows, uint8_t* orows) const {
+        const int64_t npos = G.n * width;
+        const int64_t nout = G.nout;
+        if (G.typ == kDistribution) {
+            const double* cdf = cdf_data_.data() + G.coff;
+            const double first = cdf[0];
+            for (int64_t x = 0; x < npos; ++x) {
+                const double u = aux.unit();
+                if (u < first) continue;
+                int64_t lo = 1, hi = cdf_len_ - 1;
+                while (lo < hi) {
+                    const int64_t mid = (lo + hi) / 2;
+                    if (cdf[mid] > u) {
+                        hi = mid;
+                    } else {
+                        lo = mid + 1;
+                    }
+                }
+                // idx = ((x1 2 + z1) 2 + x2) 2 + z2.
+                const int64_t v = ((lo >> 3) & 1) | (((lo >> 2) & 1) << 1) | (((lo >> 1) & 1) << 2) | ((lo & 1) << 3);
+                const int64_t j = x / width;
+                toggle(G.slot0 + j * nout + v - 1, x - j * width, drows, orows);
+            }
+            return;
+        }
+        for (int64_t x = 0; x < npos; ++x) {
+            int64_t v;
+            if (G.typ == kSubgroup) {
+                v = nout == 1 ? 1 : aux.below(static_cast<uint64_t>(nout)) + 1;
+            } else {
+                v = table_outcome(G, aux);
+            }
+            const int64_t j = x / width;
+            toggle(G.slot0 + j * nout + v - 1, x - j * width, drows, orows);
+        }
+    }
+
+    void ln_batch(const uint64_t* raw, double* ln, int n) const {
+#if SDIM_FE_X86
+        if (isa_ == Isa::avx2 || isa_ == Isa::avx512) {
+            ln_batch_avx2(T_, raw, ln, n);
+            return;
+        }
+#endif
+        ln_batch_scalar(T_, raw, ln, n);
+    }
+
+    Out out_of(nb::ndarray<>& a, int64_t cols, bool packed, int64_t rows) {
+        if (a.ndim() != 2 || a.device_type() != nb::device::cpu::value) {
+            throw nb::value_error("ChainRunner.run: the outputs must be 2-D arrays in memory");
+        }
+        auto dt = a.dtype();
+        bool integer = dt.code == static_cast<uint8_t>(nb::dlpack::dtype_code::Int) ||
+                       dt.code == static_cast<uint8_t>(nb::dlpack::dtype_code::UInt) ||
+                       dt.code == static_cast<uint8_t>(nb::dlpack::dtype_code::Bool);
+        Out o;
+        o.itemsize = dt.bits / 8;
+        if (!integer || dt.lanes != 1 || (o.itemsize != 1 && o.itemsize != 2 && o.itemsize != 4 && o.itemsize != 8) ||
+            (packed && o.itemsize != 1)) {
+            throw nb::value_error("ChainRunner.run: the outputs must be integer arrays (uint8 when bit-packed)");
+        }
+        int64_t want = packed ? (cols + 7) >> 3 : cols;
+        if (static_cast<int64_t>(a.shape(0)) < rows || static_cast<int64_t>(a.shape(1)) != want) {
+            throw nb::value_error("ChainRunner.run: an output has the wrong shape");
+        }
+        o.data = static_cast<char*>(a.data());
+        o.rows = rows;
+        o.cols = cols;
+        o.s0 = a.stride(0) * o.itemsize;
+        o.s1 = a.stride(1) * o.itemsize;
+        return o;
+    }
+
+    void emit_part(const uint8_t* bits, const Out& o, int64_t r, bool packed, int64_t at, bool nt = false) const {
+        const int64_t n = o.cols;
+        if (n == 0) return;
+        char* dst = o.data + r * o.s0 + at;
+        if (packed) {
+            const int64_t nbytes = (n + 7) >> 3;
+            if (o.s1 == 1) {
+                std::memcpy(dst, bits, static_cast<size_t>(nbytes));
+            } else {
+                for (int64_t b = 0; b < nbytes; ++b) dst[b * o.s1] = static_cast<char>(bits[b]);
+            }
+            return;
+        }
+        switch (o.itemsize) {
+            case 1:
+                if (o.s1 == 1) {
+#if SDIM_FE_X86
+                    if (isa_ == Isa::avx512 && has_avx512bw()) {
+                        spread_u8_avx512(bits, reinterpret_cast<uint8_t*>(dst), n, nt);
+                        return;
+                    }
+                    if (isa_ == Isa::avx2 || isa_ == Isa::avx512) {
+                        spread_u8_avx2(bits, reinterpret_cast<uint8_t*>(dst), n, nt);
+                        return;
+                    }
+#endif
+                    spread_u8_scalar(bits, reinterpret_cast<uint8_t*>(dst), n);
+                } else {
+                    spread_generic<uint8_t>(bits, dst, n, o.s1);
+                }
+                return;
+            case 2: spread_generic<uint16_t>(bits, dst, n, o.s1); return;
+            case 4: spread_generic<uint32_t>(bits, dst, n, o.s1); return;
+            default: spread_generic<uint64_t>(bits, dst, n, o.s1); return;
+        }
+    }
+
+    // As EventRunner::emit.
+    void emit(uint8_t* det_rows, uint8_t* obs_rows, int64_t width, int64_t r0, const Out& det, const Out& obs,
+              bool packed, bool nt) const {
+        if (templ_any_) {
+            for (int64_t r = 0; r < width; ++r) {
+                for (int64_t b = 0; b < nbd_; ++b) det_rows[r * nbd_ + b] ^= templ_det_[b];
+                for (int64_t b = 0; b < nbo_; ++b) obs_rows[r * nbo_ + b] ^= templ_obs_[b];
+            }
+        }
+        if (nbd_) {
+            const bool flat = det.s1 == (packed ? 1 : det.itemsize) &&
+                              det.s0 == (packed ? nbd_ : n_det_ * det.itemsize) && (packed || det.itemsize == 1);
+            if (flat && packed) {
+                uint8_t* dst = reinterpret_cast<uint8_t*>(det.data + r0 * det.s0);
+#if SDIM_FE_X86
+                if (nt && isa_ == Isa::avx512) {
+                    copy_nt_avx512(dst, det_rows, width * nbd_);
+                } else if (nt && isa_ == Isa::avx2) {
+                    copy_nt_avx2(dst, det_rows, width * nbd_);
+                } else
+#endif
+                {
+                    std::memcpy(dst, det_rows, static_cast<size_t>(width * nbd_));
+                }
+            } else if (flat && n_det_ == 8 * nbd_) {
+                Out all = det;
+                all.cols = width * n_det_;
+                emit_part(det_rows, all, 0, false, r0 * det.s0, nt);
+            } else {
+                for (int64_t r = 0; r < width; ++r) emit_part(det_rows + r * nbd_, det, r0 + r, packed, 0, nt);
+            }
+            std::memset(det_rows, 0, static_cast<size_t>(width * nbd_));
+        }
+        if (nbo_) {
+            for (int64_t r = 0; r < width; ++r) emit_part(obs_rows + r * nbo_, obs, r0 + r, packed, 0);
+            std::memset(obs_rows, 0, static_cast<size_t>(width * nbo_));
+        }
+    }
+
+    std::unique_ptr<ChainScratch> take() {
+        {
+            std::lock_guard<std::mutex> lock(pool_mutex_);
+            if (!pool_.empty()) {
+                auto s = std::move(pool_.back());
+                pool_.pop_back();
+                return s;
+            }
+        }
+        auto s = std::make_unique<ChainScratch>();
+        // A block's rows and a word past them, for the windows' 8-byte XORs (zero between blocks).
+        s->det.assign(static_cast<size_t>((block_ * nbd_ + 7) / 8 + 2), 0);
+        s->obs.assign(static_cast<size_t>((block_ * nbo_ + 7) / 8 + 2), 0);
+        return s;
+    }
+
+    void give(std::unique_ptr<ChainScratch> s) {
+        std::lock_guard<std::mutex> lock(pool_mutex_);
+        if (pool_.size() < 2) pool_.push_back(std::move(s));
+    }
+
+    static constexpr int64_t kStreamBytes = int64_t{1} << 22;
+    LogTables T_{};
+    int64_t n_det_, n_obs_, block_, cdf_len_;
+    int64_t nbd_ = 0, nbo_ = 0;
+    Isa isa_ = Isa::scalar;
+    std::vector<CGroup> groups_;
+    std::vector<uint32_t> slot_off_;
+    std::vector<CWin> wins_;
+    std::vector<double> cdf_data_, table_cdf_;
+    std::vector<int64_t> table_exp_;
+    std::vector<uint8_t> templ_det_, templ_obs_;
+    bool templ_any_ = false;
+    std::mutex pool_mutex_;
+    std::vector<std::unique_ptr<ChainScratch>> pool_;
+};
+
 
 // Jump polynomials and the backwards analysis are also needed before the first
 // native EventRunner call. Keep the recurrence of frame_events._poly_powers.
@@ -1866,6 +2385,27 @@ void bind_frame_events(nb::module_& m) {
              "advancing rng and next_hit in place, as sdim.frame_events._event_run does.  `warm` says "
              "the outputs' pages are faulted in already (large ones are then written with streaming "
              "stores; the values are the same).");
+    nb::class_<ChainRunner>(m, "ChainRunner",
+                            "The q = 2 detector sampler on the chain stream of sdim.frame_chain.")
+        .def(nb::init<ChainRunner::I64, ChainRunner::I64, ChainRunner::I64, ChainRunner::I64, ChainRunner::I64,
+                      ChainRunner::I64, ChainRunner::F64, ChainRunner::I64, ChainRunner::I64, ChainRunner::I64,
+                      ChainRunner::F64, ChainRunner::I64M, ChainRunner::F64, int64_t, ChainRunner::I64,
+                      ChainRunner::I32, ChainRunner::U8, int64_t, int64_t, int64_t, ChainRunner::F64,
+                      ChainRunner::F64, ChainRunner::F64, ChainRunner::F64, ChainRunner::F64, double, double,
+                      const std::string&>(),
+             "start"_a.noconvert(), "gate"_a.noconvert(), "mode"_a.noconvert(), "typ"_a.noconvert(),
+             "coords"_a.noconvert(), "kind"_a.noconvert(), "lq"_a.noconvert(), "toff"_a.noconvert(),
+             "tsize"_a.noconvert(), "coff"_a.noconvert(), "table_cdf"_a.noconvert(),
+             "table_exponents"_a.noconvert(), "cdf_data"_a.noconvert(), "cdf_len"_a, "comp_off"_a.noconvert(),
+             "comp_cols"_a.noconvert(), "consts"_a.noconvert(), "n_det"_a, "n_obs"_a, "block"_a,
+             "ln_c"_a.noconvert(), "inv_c"_a.noconvert(), "ln_c_lo"_a.noconvert(), "inv_k_hi"_a.noconvert(),
+             "inv_k_lo"_a.noconvert(), "ln2"_a, "ln2_lo"_a, "isa"_a)
+        .def_prop_ro("visible_groups", &ChainRunner::visible_groups,
+                     "The groups whose events reach a column, which the runner walks")
+        .def("run", &ChainRunner::run, "first"_a, "last"_a, "shots"_a, "seed"_a, "det_out"_a.noconvert(),
+             "obs_out"_a.noconvert(), "packed"_a, "warm"_a = false,
+             "Draws the shots first .. last - 1 of the chain stream of `seed` into rows 0 .. last - first - 1 "
+             "of det_out and obs_out.");
     bind_frame_events_q(m);
     bind_frame_packed(m);
 }

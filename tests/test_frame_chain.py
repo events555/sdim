@@ -357,3 +357,31 @@ def test_split_refused_without_a_product():
     assert frame_chain.split_one_qudit(2, [(1, 0, 0, 0), (0, 1, 0, 0)], [0.1, 0.05]) is None
     # Nor is a channel on the second qudit.
     assert frame_chain.split_one_qudit(2, [(0, 0, 1, 0)], [0.1]) is None
+
+
+def _detectors(circuit, seed, route, shots, packed, monkeypatch):
+    import sdim.program as program_module
+    from sdim import _backend, frame_events
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(program_module, "_EVENT_FRAME", route != "frame")
+    monkeypatch.setattr(program_module, "_PACKED_FRAME", False)
+    with monkeypatch.context() as m:
+        if route == "numba":
+            m.setattr(_backend, "_native_module", False)
+        random.seed(seed)
+        np.random.seed(seed)
+        return Program(circuit).sample_detectors(shots, dtype="auto", bit_packed=packed)
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("shots", [1, 70, 300, 5000])
+@pytest.mark.parametrize("packed", [False, True])
+def test_event_samplers_match_the_frame_kernel(seed, shots, packed, chain, monkeypatch):
+    from tests.test_frame_events import _memory
+    circuit = _memory(4, 5, 0.05, seed=seed)
+    expected = _detectors(circuit, seed, "frame", shots, packed, monkeypatch)
+    for route in ("native", "numba"):
+        got = _detectors(circuit, seed, route, shots, packed, monkeypatch)
+        for a, b in zip(expected, got):
+            assert a.dtype == b.dtype and a.shape == b.shape
+            np.testing.assert_array_equal(a, b)
