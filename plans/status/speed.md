@@ -1,6 +1,6 @@
 # Speed lead status
 
-Last updated 2026-12-17 18:20 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
+Last updated 2026-12-17 19:00 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
 
 ## Goal
 
@@ -87,6 +87,15 @@ measure_sample 28; worst ratio 0.45). Data in `benchmarks/compare/results/speed/
 - 789c69a: baselines for larger circuits (rotated d=21..25, repetition d=121, 161) and q > 2.
 - d8ad376: release head f0a38c3 merged.
 - `speed_grid_report.py --first` counts first calls (commit after fe4b532).
+
+- 852ee8b, 63f77e8, ad7b7f0: the frame worker's event runner speedups (same stream), cherry-picked
+  (its merge commit c42b7e5 stays out). Both suites passed (native 6431, numba-only 5971),
+  fingerprints 994 equal in 5 modes, independent review found nothing blocking.
+- Intermediate grid at ad7b7f0 (`benchmarks/compare/results/speed/mid1-ad7b7f0.jsonl.gz`), warm wins
+  p = 0.001 / 0.01: build 38 / 38, dem 38 / 38 (baseline 19 / 19), frame_compile 34 / 35,
+  frame_sample default 4 / 27, packed 36 / 35 (baseline 22 / 25), dem_compile 24 / 32,
+  dem_sample default 2 / 0, packed 10 / 0. First calls: build 11 / 10, dem 22 / 23, frame_compile
+  30 / 32, frame_sample 0 / 24, dem_compile 17 / 28, dem_sample 27 / 36.
 
 ## In progress
 
