@@ -49,17 +49,20 @@ class MergeReport(NamedTuple):
         folded (tuple): One entry per run of gates that became a Clifford gate: the instruction
             indices of its gates, in circuit order.
         commutes (bool): Whether the axes commute after the pass.
-        blocked (tuple | None): The first pair of gates whose merge a fault site blocked, as
+        blocked (tuple | None): The first pair of gates of the last round whose merge a fault site blocked, as
             (instruction of the earlier gate, instruction of the later gate, instruction of the
             noise gate, names of the two gates), or None.
         commutes_without_faults (bool | None): When the axes do not commute and a fault site
             blocked a merge, whether the pass would make them commute with no fault sites. None
             otherwise.
+        blocked_links (tuple): When the axes do not commute, every pair of gates of the last round
+            whose merge a fault site blocked, in the form of `blocked`, ordered by the later gate.
     """
     folded: tuple
     commutes: bool
     blocked: tuple | None
     commutes_without_faults: bool | None
+    blocked_links: tuple = ()
 
 
 class Merged(NamedTuple):
@@ -84,42 +87,46 @@ def weight_modulus(d: int) -> int:
     return 9 if d == 3 else 8 if d == 2 else d
 
 
-def fold(d: int, weights, phases):
+def fold(d: int, weights, phases, powers=None):
     """
     The Clifford gate of a run of gates about one axis, or None when the run is not Clifford.
 
-    Gate m of the run is T^(w_m) about omega^(c_m) Q, where Q is the axis of the first gate
-    (c_0 = 0). On the qudit of the first gate, right after it, Q is Z, and the run is the diagonal
-    gate D(k) = prod_m t(k + c_m)^(w_m) (section 17.2 of the note).
+    Gate m of the run is T^(w_m) about omega^(c_m) Q^(a_m), where Q is the axis of the first gate
+    (a_0 = 1, c_0 = 0). On the qudit of the first gate, right after it, Q is Z, and the run is the
+    diagonal gate D(k) = prod_m t(a_m k + c_m)^(w_m) (section 17.2 of the note).
 
     Args:
         d (int): The prime dimension.
         weights (list): The weights w_m, as integers.
         phases (list): The phases c_m in Z_q. At q = 2 the phase is the sign bit of the axis.
+        powers (list): The powers a_m in Z_q, all 1 if None. At q = 2 they are all 1.
 
     Returns:
         tuple | None: (a, b) with D = P^a Z^b up to a global phase, a and b in Z_q (in Z_4 and
             Z_2 at q = 2, where P is S), or None when the cubic part of D does not vanish.
     """
+    if powers is None:
+        powers = [1] * len(weights)
     if d == 2:
         e = sum(w * (1 - 2 * (c % 2)) for w, c in zip(weights, phases)) % 8
         if e % 2:
             return None
         return (e // 2) % 4, 0
     if d == 3:
-        total = sum(weights) % 9
+        # (a k + c)^3 = a^3 k^3 + 3 a^2 c k^2 + 3 a c^2 k + c^3 in the integers, with a in {1, 2}.
+        total = sum(w * a ** 3 for w, a in zip(weights, powers)) % 9
         if total % 3:
             return None
         s = total // 3
-        linear = sum(w * c for w, c in zip(weights, phases)) % 3
-        square = sum(w * c * c for w, c in zip(weights, phases)) % 3
-        a = (2 * linear) % 3
-        return a, (s + square + 2 * a) % 3
-    if sum(weights) % d:
+        linear = sum(w * a * a * c for w, a, c in zip(weights, powers, phases)) % 3
+        square = sum(w * a * c * c for w, a, c in zip(weights, powers, phases)) % 3
+        p = (2 * linear) % 3
+        return p, (s + square + 2 * p) % 3
+    if sum(w * pow(a, 3, d) % d for w, a in zip(weights, powers)) % d:
         return None
-    a = sum(w * c % d for w, c in zip(weights, phases)) % d
-    square = sum(w * (c * c % d) % d for w, c in zip(weights, phases)) % d
-    return a, (square + a) * ((d + 1) // 2) % d
+    p = sum(w * (a * a % d) % d * c % d for w, a, c in zip(weights, powers, phases)) % d
+    square = sum(w * a % d * (c * c % d) % d for w, a, c in zip(weights, powers, phases)) % d
+    return p, (square + p) * ((d + 1) // 2) % d
 
 
 def _clifford_ops(d: int, a: int, b: int) -> list:
@@ -131,16 +138,36 @@ def _clifford_ops(d: int, a: int, b: int) -> list:
     return [(_DIAG, a, b)]
 
 
-def _noise_sites(circuit, noise, d: int, n_qudits: int):
+class _Sites(NamedTuple):
     """
-    The unit faults of the noise gates that can fire: per probe, its noise gate (an index into
-    `noise`), its qudit and its kind (0: X, 1: Z). A gate's probes are the unit faults its channel
-    uses, so a fault of the gate fails to commute with an axis exactly when one of its probes does,
-    for every channel but a table, where the test is conservative.
+    The unit faults of the noise gates that can fire, and how they combine into faults.
+
+    `gate`, `qudit` and `kind` give, per probe, its noise gate (an index into `noise`), its qudit
+    and its kind (0: X, 1: Z). A probe with `direct` set belongs to a gate whose faults fail to
+    commute with an axis exactly when one of its unit faults does. The other probes belong to the
+    entries of `combos`, one per such gate: (its probe indices, the coefficients of its faults over
+    them, one row per fault that fires).
     """
+    gate: np.ndarray
+    qudit: np.ndarray
+    kind: np.ndarray
+    direct: np.ndarray
+    combos: list
+
+
+def _noise_sites(circuit, noise, d: int, n_qudits: int) -> _Sites:
+    """
+    The faults of the noise gates, read with the parser of `sdim.dem` (section 17.5 of the note).
+
+    A channel whose faults include a multiple of each of its unit faults (`d`, `f` and `p` of N1, the
+    depolarizing N2, and the channels of class keys at odd q) is tested on its unit faults. A table
+    of Paulis (`pauli_probs`, `prob_dist`) is tested on each of its Paulis with a non-zero
+    probability. At q = 2 a channel of class keys applies one Pauli per class, the sum of its unit
+    faults, and that Pauli is tested.
+    """
+    empty = np.zeros(0, dtype=np.int64)
     if not noise:
-        empty = np.zeros(0, dtype=np.int64)
-        return empty, empty, empty
+        return _Sites(empty, empty, empty, np.zeros(0, dtype=bool), [])
     from .magic import _read_noise
 
     class _View:
@@ -149,15 +176,40 @@ def _noise_sites(circuit, noise, d: int, n_qudits: int):
     view = _View()
     view.noise, view.dimension, view.num_qudits = noise, d, n_qudits
     parsed = _read_noise(circuit, view)
-    row = parsed.probe_gate
-    fires = np.asarray(parsed.pi, dtype=float)[row] > 0
-    gate = np.asarray(parsed.gate_rows, dtype=np.int64)[row]
-    return gate[fires], np.asarray(parsed.probe_qudit)[fires], np.asarray(parsed.probe_kind)[fires]
+    codes = np.asarray(parsed.codes, dtype=np.int64)
+    start = np.asarray(parsed.probe_start, dtype=np.int64)
+    pi = np.asarray(parsed.pi, dtype=float)
+    gate_rows = np.asarray(parsed.gate_rows, dtype=np.int64)
+    gate, qudit, kind, direct, combos = [], [], [], [], []
+    for row in range(len(codes)):
+        if not pi[row] > 0:
+            continue
+        probes = range(int(start[row]), int(start[row + 1]))
+        code = int(codes[row])
+        alternatives = None
+        if code in (4, 5):
+            table = parsed.tables[row]
+            fires = np.asarray(table.probabilities, dtype=float) > 0
+            alternatives = np.asarray(table.coefficients, dtype=np.int64)[fires] % d
+            alternatives = alternatives[alternatives.any(axis=1)]
+        elif code >= 6 and d == 2:
+            alternatives = np.ones((1, len(probes)), dtype=np.int64)
+        first = len(gate)
+        for k in probes:
+            gate.append(int(gate_rows[row]))
+            qudit.append(int(parsed.probe_qudit[k]))
+            kind.append(int(parsed.probe_kind[k]))
+            direct.append(alternatives is None)
+        if alternatives is not None and len(alternatives):
+            combos.append((np.arange(first, len(gate), dtype=np.int64), alternatives))
+    return _Sites(np.array(gate, dtype=np.int64), np.array(qudit, dtype=np.int64), np.array(kind, dtype=np.int64),
+                  np.array(direct, dtype=bool), combos)
 
 
 class _Round(NamedTuple):
     axis_op: np.ndarray
     group: np.ndarray
+    lead: np.ndarray
     phase: np.ndarray
     last_anti: np.ndarray
     last_noise_op: np.ndarray
@@ -165,9 +217,9 @@ class _Round(NamedTuple):
     any_anti: bool
 
 
-def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, site_gate, site_qudit, site_kind):
+def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: _Sites):
     """One backward sweep with the axes as targets, read as in the module docstring."""
-    from .dem import _line_groups
+    from .dem import _line_groups, _scale_lines
     from .magic import _magic_kernel
 
     is_t = (gid == _T) | (gid == _T_INV)
@@ -199,8 +251,8 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, site_ga
         (meas, qa[meas], np.where(gid[meas] == _M, 1, 0).astype(np.int64)),
         (slots, n_qudits + qb[slots] // 2, qb[slots] % 2),
     ]
-    site_op = noise_before[site_gate] - 1 if len(site_gate) else np.zeros(0, dtype=np.int64)
-    parts.append((site_op, site_qudit, site_kind))
+    site_op = noise_before[sites.gate] - 1 if len(sites.gate) else np.zeros(0, dtype=np.int64)
+    parts.append((site_op, sites.qudit, sites.kind))
     probe_op = np.concatenate([p[0] for p in parts]).astype(np.int64)
     probe_qudit = np.concatenate([p[1] for p in parts]).astype(np.int64)
     probe_kind = np.concatenate([p[2] for p in parts]).astype(np.int64)
@@ -228,58 +280,87 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, site_ga
     row_tgt = tgt[lo:hi][order]
     row_ptr = np.zeros(n_axes + 1, dtype=np.int64)
     np.cumsum(np.bincount(row_tgt, minlength=n_axes), out=row_ptr[1:])
-    group = _line_groups(row_ptr, probe_of[lo:hi][order], val[lo:hi][order])
+    # Labels equal up to a scalar a give axes Q and Q^a up to a phase. Rows scaled to a leading 1
+    # are equal exactly then, and the leading entries give a.
+    row_val = val[lo:hi][order]
+    lead = row_val[row_ptr[:-1]] if n_axes else np.zeros(0, dtype=np.int64)
+    scaled, _ = _scale_lines(row_ptr, row_val, d)
+    group = _line_groups(row_ptr, probe_of[lo:hi][order], scaled)
 
     # The latest fault site, as an op position, at which a fault fails to commute with each axis.
     last_noise_op = np.full(n_axes, -1, dtype=np.int64)
     last_noise_gate = np.full(n_axes, -1, dtype=np.int64)
-    sites = slice(int(ptr[bounds[7]]), int(ptr[bounds[8]]))
-    if sites.stop > sites.start:
-        k = probe_of[sites] - bounds[7]
-        op_of = site_op[k]
-        np.maximum.at(last_noise_op, tgt[sites], op_of)
-        hit = op_of == last_noise_op[tgt[sites]]
-        last_noise_gate[tgt[sites][hit]] = site_gate[k[hit]]
-    return _Round(axis_op, group, phase, last_anti, last_noise_op, last_noise_gate, bool(anti.stop > anti.start))
+    span = slice(int(ptr[bounds[7]]), int(ptr[bounds[8]]))
+    k_all = probe_of[span.start:span.stop] - bounds[7]
+    t_all = tgt[span.start:span.stop]
+    v_all = val[span.start:span.stop]
+    # A fault that fails to commute with axis t: a direct unit fault with an entry at t, or a fault
+    # of a table whose combination of the entries at t is not zero mod q.
+    hits_t, hits_k = [t_all[sites.direct[k_all]]], [k_all[sites.direct[k_all]]]
+    for probes, alternatives in sites.combos:
+        mine = np.isin(k_all, probes)
+        if not mine.any():
+            continue
+        local = np.searchsorted(probes, k_all[mine])
+        for t in np.unique(t_all[mine]).tolist():
+            at = t_all[mine] == t
+            vector = np.zeros(len(probes), dtype=np.int64)
+            vector[local[at]] = v_all[mine][at]
+            if ((alternatives * vector).sum(axis=1) % d).any():
+                hits_t.append(np.array([t], dtype=np.int64))
+                hits_k.append(probes[:1])
+    hit_t, hit_k = np.concatenate(hits_t), np.concatenate(hits_k)
+    if len(hit_t):
+        op_of = site_op[hit_k]
+        np.maximum.at(last_noise_op, hit_t, op_of)
+        latest = op_of == last_noise_op[hit_t]
+        last_noise_gate[hit_t[latest]] = sites.gate[hit_k[latest]]
+    return _Round(axis_op, group, lead, phase, last_anti, last_noise_op, last_noise_gate,
+                  bool(anti.stop > anti.start))
 
 
 def _run_phases(rnd: _Round, runs: list, d: int) -> list:
     """
-    The phases c_i of the gates of each run relative to its first gate (section 17.2 of the note).
+    The powers a_i and phases c_i of the gates of each run relative to its first gate, with
+    Q_(g_i) = omega^(c_i) Q_(g_1)^(a_i) (section 17.2 of the note), as one list of pairs per run.
 
-    For odd q they are differences of the Weyl phases that the sweep gives at the start of the
-    circuit, since conjugation changes the Weyl phase of equal labels by equal amounts (section
-    1.3). At q = 2 the qubit sweep gives target t as i^phase X^x Z^z on the prepared qubits, with
-    the phase mod 4 (section 19 of the note). Two axes with the same label mod 2 are Hermitian, so
-    their phases differ by 0 or 2, and c_i is half the difference: Q_(g_i) = (-1)^(c_i) Q_(g_1).
+    For odd q, a_i is the ratio of the leading entries of the rows, and with Weyl phases p at the
+    start of the circuit, Q_(g_i) = omega^(p_i) W(a_i v) = omega^(p_i - a_i p_1) Q_(g_1)^(a_i), since
+    conjugation changes the Weyl phase of a label by an amount that depends only on the label
+    (section 1.3). At q = 2, a_i = 1, and the qubit sweep gives target t as i^phase X^x Z^z on the
+    prepared qubits, with the phase mod 4 (section 19 of the note). Two axes with the same label mod
+    2 are Hermitian, so their phases differ by 0 or 2, and c_i is half the difference.
     """
-    if d != 2:
-        return [[int(rnd.phase[g] - rnd.phase[run[0]]) % d for g in run] for run in runs]
     out = []
     for run in runs:
+        if d != 2:
+            inverse = pow(int(rnd.lead[run[0]]), -1, d)
+            powers = [int(rnd.lead[g]) * inverse % d for g in run]
+            p1 = int(rnd.phase[run[0]])
+            out.append([(a, (int(rnd.phase[g]) - a * p1) % d) for g, a in zip(run, powers)])
+            continue
         diffs = [(int(rnd.phase[g]) - int(rnd.phase[run[0]])) % 4 for g in run]
         if any(t % 2 for t in diffs):
             raise RuntimeError("two axes with one label mod 2 differ by a phase that is not a sign")
-        out.append([t // 2 for t in diffs])
+        out.append([(1, t // 2) for t in diffs])
     return out
 
 
 def _runs(rnd: _Round, block: bool):
     """
-    The runs of gates about one axis, each a list of axis indices, and the first link that a fault
-    site blocked, as (earlier axis, later axis, noise gate) or None.
+    The runs of gates about one axis, each a list of axis indices, and every link that a fault site
+    blocked, as (earlier axis, later axis, noise gate), ordered by the later axis.
     """
     members: dict = {}
     for g, k in enumerate(rnd.group.tolist()):
         members.setdefault(k, []).append(g)
-    runs, blocked = [], None
+    runs, blocked = [], []
     for gates in members.values():
         run = [gates[0]]
         for i, j in zip(gates, gates[1:]):
             linked = rnd.last_anti[j] < i
             if linked and block and rnd.last_noise_op[j] >= rnd.axis_op[i]:
-                if blocked is None or j < blocked[1]:
-                    blocked = (i, j, int(rnd.last_noise_gate[j]))
+                blocked.append((i, j, int(rnd.last_noise_gate[j])))
                 linked = False
             if linked:
                 run.append(j)
@@ -289,7 +370,7 @@ def _runs(rnd: _Round, block: bool):
                 run = [j]
         if len(run) > 1:
             runs.append(run)
-    return runs, blocked
+    return runs, sorted(blocked, key=lambda link: link[1])
 
 
 def _t_parents(gid, qa) -> list:
@@ -312,24 +393,22 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
     t_qudit, t_sign, t_instr, t_source = (list(x) for x in t_lists)
     noise = list(noise)
     modulus = weight_modulus(d)
-    folded, first_blocked = [], None
-    site_gate, site_qudit, site_kind = sites
+    folded, blocked_links = [], []
     while True:
         before = np.array([b for _, b, _ in noise], dtype=np.int64)
-        rnd = _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, before, site_gate, site_qudit, site_kind)
+        rnd = _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, before, sites)
         if not rnd.any_anti:
             commutes = True
             break
         runs, blocked = _runs(rnd, block)
-        if blocked is not None and first_blocked is None:
-            first_blocked = (int(t_instr[blocked[0]]), int(t_instr[blocked[1]]),
-                             int(noise[blocked[2]][0]) if blocked[2] >= 0 else -1,
-                             (t_source[blocked[0]], t_source[blocked[1]]))
+        # The links blocked in the last round are the ones between the gates that are left.
+        blocked_links = [(int(t_instr[i]), int(t_instr[j]), int(noise[k][0]) if k >= 0 else -1,
+                          (t_source[i], t_source[j])) for i, j, k in blocked]
         replace: dict = {}
         remove = set()
-        for run, phases in zip(runs, _run_phases(rnd, runs, d)):
+        for run, relative in zip(runs, _run_phases(rnd, runs, d)):
             weights = [int(t_sign[g]) % modulus for g in run]
-            clifford = fold(d, weights, phases)
+            clifford = fold(d, weights, [c for _, c in relative], [a for a, _ in relative])
             if clifford is None:
                 continue
             replace[int(rnd.axis_op[run[0]])] = _clifford_ops(d, *clifford)
@@ -362,7 +441,7 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
         cols = list(zip(*new)) if new else [()] * 6
         gid, qa, qb, mul_a, mul_inv, instruction = (np.array(c, dtype=np.int64) for c in cols)
     ops = (gid, qa, qb, mul_a, mul_inv, instruction)
-    return ops, (t_qudit, t_sign, t_instr, t_source), noise, tuple(folded), commutes, first_blocked
+    return ops, (t_qudit, t_sign, t_instr, t_source), noise, tuple(folded), commutes, tuple(blocked_links)
 
 
 def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, noise, d: int,
@@ -387,10 +466,10 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
     ops = tuple(np.ascontiguousarray(a, dtype=np.int64) for a in (gid, qa, qb, mul_a, mul_inv, instruction))
     sites = _noise_sites(circuit, noise, d, n_qudits)
     lists = (t_qudit, t_sign, t_instr, t_source)
-    new_ops, t_lists, new_noise, folded, commutes, blocked = _merge_once(ops, lists, noise, sites, d, n_qudits,
-                                                                         block=True)
+    new_ops, t_lists, new_noise, folded, commutes, links = _merge_once(ops, lists, noise, sites, d, n_qudits,
+                                                                       block=True)
     without = None
-    if not commutes and blocked is not None:
+    if not commutes and links:
         without = _merge_once(ops, lists, noise, sites, d, n_qudits, block=False)[4]
-    report = MergeReport(folded, commutes, blocked, without)
+    report = MergeReport(folded, commutes, links[0] if links else None, without, links if not commutes else ())
     return Merged(*new_ops, *t_lists, _t_parents(new_ops[0], new_ops[1]), new_noise, report)

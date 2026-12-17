@@ -1763,8 +1763,15 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
 def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int, n_axes: int, e: int):
     """Raises the refusal of a circuit whose axes do not commute after merging (section 17 of the note)."""
     report = sweep.merge_report
+    g = int(np.searchsorted(ptr[:n_axes + 1], e, side="right")) - 1
+    h = int(tgt[e]) - n_real
     if report is not None and report.blocked is not None and report.commutes_without_faults:
-        first, second, gate, names = report.blocked
+        # Name a blocked pair that holds one of the two gates that do not commute, if there is one:
+        # its merge is one that the pass without faults made.
+        clash = {(int(sweep.axis_instruction[a]), sweep.axis_source[a]) for a in (g, h)}
+        links = report.blocked_links or (report.blocked,)
+        chosen = next((link for link in links if {(link[0], link[3][0]), (link[1], link[3][1])} & clash), links[0])
+        first, second, gate, names = chosen
         raise MagicCircuitError(
             "FAULT_BETWEEN_MERGED_GATES",
             f"{names[0]} at instruction {first} and {names[1]} at instruction {second} have the same axis and would "
@@ -1773,8 +1780,6 @@ def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int,
             "that is not uniform on a coset, so the gates are not merged. xtim refuses the same circuit "
             "(NONCOMMUTING_MAGIC).",
             gates=(first, second), noise_gates=(gate,))
-    g = int(np.searchsorted(ptr[:n_axes + 1], e, side="right")) - 1
-    h = int(tgt[e]) - n_real
     names = [sweep.axis_source[a] for a in (g, h)]
     where = [(int(sweep.axis_instruction[a]), int(sweep.axis_qudit[a])) for a in (g, h)]
     merged = report is not None and len(report.folded) > 0
