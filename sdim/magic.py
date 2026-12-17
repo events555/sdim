@@ -217,6 +217,8 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate,
                   _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _scale_lines,
                   _segments)
+from .dem import _fired_rows, _join_fired, _no_fired
+from ._sampling import _bit_packed_rows
 from .program import Program
 
 __all__ = ["CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis", "MagicAnalysis", "MagicCircuitError",
@@ -3706,6 +3708,10 @@ class _SamplerArrays(NamedTuple):
     row_ptr: np.ndarray
     row_tgt: np.ndarray
     row_val: np.ndarray
+    # The mechanism of every block of the walk (binned blocks first, then the always-on ones) and
+    # the rows of the fault table that are generators, for the fired lists of `MagicSampler`.
+    order: np.ndarray = None
+    gens: np.ndarray = None
 
 
 def _pack_tables(model: MagicModel, d: int) -> tuple:
@@ -3854,7 +3860,7 @@ def _sampler_arrays(model) -> _SamplerArrays:
     ent_tgt, ent_val = row_tgt[ents], row_val[ents]
     tables = model.table_index if len(model.tables) else None
     pack_dtype = np.int32 if n_real + n_pos <= np.iinfo(np.int32).max else np.int64
-    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, _ = _sample_plan(
+    pack, info, always_off, bin_ptr, bin_pmax, bin_log_keep, cost, order = _sample_plan(
         np.asarray(model.probability, dtype=np.float64), n_gens, sizes, ent_tgt, ent_val, d, True, pack_dtype, tables)
     tab = _pack_tables(model, d) if len(model.tables) else _NO_TABLES
 
@@ -3872,7 +3878,7 @@ def _sampler_arrays(model) -> _SamplerArrays:
     thresh = np.uint64((1 << 32) % d)
     walk = (pack, d, thresh, nprime) + tuple(tab)
     return _SamplerArrays(cost, (bin_ptr, bin_pmax, bin_log_keep, info, info.view(np.float64), always_off), walk,
-                          axes, row_ptr, row_tgt, row_val)
+                          axes, row_ptr, row_tgt, row_val, np.asarray(order, dtype=np.int64), gens)
 
 
 class MagicSampler:
@@ -3966,6 +3972,11 @@ class MagicSampler:
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
         self._rest = None
+        # (block, fired lists of the whole block) for the block of `_rest`, when a call with return_fired drew it.
+        self._rest_fired = None
+        self._model = model
+        self._fired_layout = None
+        self._counters = {"shots": 0, "fired_shots": 0, "postselected": 0, "discarded": 0}
         self._lock = threading.Lock()
 
     def __reduce_ex__(self, protocol):
@@ -3992,7 +4003,8 @@ class MagicSampler:
         """The qudit dimension q."""
         return self._dimension
 
-    def sample(self, shots: int, *, postselect=None):
+    def sample(self, shots: int, *, postselect=None, return_fired: bool = False, counts: bool = False,
+               threads=None, bit_packed: bool = False):
         """
         Draws the next `shots` samples of the stream.
 
@@ -4006,6 +4018,23 @@ class MagicSampler:
         at the first non-zero one, so it costs at most the masked detectors per shot, whatever
         q is. The kept rows move up in place and the arrays then shrink to them.
 
+        With `return_fired` the call also returns, for each shot, the mechanisms that fired and
+        what each drew, as a `sdim.dem.FiredMechanisms`. A subgroup mechanism lists one
+        coefficient per row of the fault table (`MagicModel.rows`), 0 for a row that changes no
+        outcome (the sampler draws nothing for it), and a table mechanism the row of its table.
+        The rows are those of the call without `return_fired`: the walk is the same, and the
+        lists cost one index per fired mechanism and one number per row.
+
+        `counts` returns, as the last item, the dict {"attempts", "passed", "discarded",
+        "early"} of xtim's `XdemSampler.sample`: `early` counts the discarded shots whose masked
+        detectors no value of the gauge coins could have set to 0 (the faults alone decide the
+        rejection). sdim draws every shot in full, so the rows do not depend on it. Without
+        `postselect`, every shot passes.
+
+        `threads` sets the number of threads that draw the blocks (None: numba's thread count).
+        The rows do not depend on it. `bit_packed` (q = 2 only) returns the rows packed 8
+        values per byte, bit t % 8 of byte t // 8, as stim's `bit_packed=True`.
+
         Args:
             shots (int): Number of samples, a Python or NumPy integer. With `postselect`, the
                 number of attempted shots.
@@ -4014,54 +4043,195 @@ class MagicSampler:
                 detector indices. An integer array is always read as indices, so a mask of 0s and
                 1s must be a bool array. Defaults to None, which keeps every shot and returns no
                 discard count.
+            return_fired (bool): Return the fired mechanisms as well. Defaults to False.
+            counts (bool): Return the counts dict as the last item, in place of the number of
+                discarded shots. Defaults to False.
+            threads (int, optional): Number of threads. Defaults to None.
+            bit_packed (bool): Pack the rows, at q = 2. Defaults to False.
 
         Returns:
-            tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
-                observable values with shape (shots, num_observables), as residues mod q of the
-                sampler's dtype. With `postselect`, the kept shots only, and a third item: the
-                number of discarded shots, an int.
+            tuple: Detector values with shape (shots, num_detectors) and observable values with
+                shape (shots, num_observables), as residues mod q of the sampler's dtype (uint8
+                bytes when bit_packed). With `return_fired`, a third item, the
+                `FiredMechanisms` of the shots. With `postselect`, the kept shots only, and a
+                last item: the number of discarded shots, an int, or the counts dict with
+                `counts`. Without `postselect`, `counts` appends the dict.
 
         Raises:
-            TypeError: If shots is not an integer.
-            ValueError: If shots is negative, or `postselect` is not one-dimensional, is neither
-                bool nor integer, is a bool mask whose length is not num_detectors, or holds an
-                index outside 0 .. num_detectors - 1 or an index twice.
+            TypeError: If shots or threads is not an integer.
+            ValueError: If shots is negative, threads is below 1, bit_packed is set at q > 2,
+                or `postselect` is not one-dimensional, is neither bool nor integer, is a bool
+                mask whose length is not num_detectors, or holds an index outside
+                0 .. num_detectors - 1 or an index twice.
         """
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
-        if postselect is not None:
-            mask = _postselect_indices(postselect, self._num_detectors)
-            return _postselected(self.sample(shots), mask)
+        if not (return_fired or counts or threads is not None or bit_packed):
+            if postselect is not None:
+                mask = _postselect_indices(postselect, self._num_detectors)
+                return _postselected(self.sample(shots), mask)
+            return self._draw(shots, False, None)
+        from ._magic_sample import check_threads
+        threads = check_threads(threads)
+        if bit_packed and self._dimension != 2:
+            raise ValueError(f"bit_packed rows hold one bit per value, so they need q = 2, not q = {self._dimension}")
+        mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
+        early_needed = counts and mask is not None and len(mask) > 0
+        result = self._draw(shots, return_fired or early_needed, threads)
+        tally = None
+        if counts:
+            if mask is None or len(mask) == 0 or shots == 0:
+                tally = {"attempts": shots, "passed": shots, "discarded": 0, "early": 0}
+            else:
+                rejected = np.flatnonzero((np.asarray(result[0])[:, mask] != 0).any(axis=1))
+                tally = {"attempts": shots, "passed": shots - len(rejected), "discarded": len(rejected),
+                         "early": self._early(result[2], rejected, mask)}
+            if not return_fired and len(result) == 3:
+                result = result[:2]
+        if mask is not None:
+            result = _postselected(result, mask)
+            if tally is not None:
+                result = result[:-1] + (tally,)
+        elif tally is not None:
+            result = result + (tally,)
+        with self._lock:
+            self._counters["shots"] += shots
+            if return_fired:
+                self._counters["fired_shots"] += shots
+            if mask is not None:
+                self._counters["postselected"] += shots
+                self._counters["discarded"] += shots - len(result[0])
+        if bit_packed:
+            result = (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
+        return result
+
+    def counters(self) -> dict:
+        """
+        Counts of the calls of this sampler, as xtim's `XdemSampler.counters()`.
+
+        Returns:
+            dict: "shots" (shots drawn by `sample` with an option other than the default
+                return value; the default call is not counted, so that it costs nothing more),
+                "fired_shots" (shots drawn with fired lists), "postselected" (attempted shots of
+                calls with a mask) and "discarded" (shots those calls discarded).
+        """
+        with self._lock:
+            return dict(self._counters)
+
+    def _fired_arrays(self) -> tuple:
+        """(info_mech, always_mech, num_draws) of the walk and the layout of the coefficients per row, built once."""
+        if self._fired_layout is None:
+            a = self._arrays
+            model = self._model
+            n_mech = model.num_mechanisms
+            n_live = len(a.bins[3])
+            order = a.order
+            info_mech = np.ascontiguousarray(order[:n_live], dtype=np.int64)
+            always_mech = np.ascontiguousarray(order[n_live:], dtype=np.int64)
+            gptr = np.asarray(model.generator_ptr, dtype=np.int64)
+            rows_per = np.diff(gptr)
+            is_table = np.asarray(model.table_index, dtype=np.int64) >= 0
+            mech_of_gen = np.repeat(np.arange(n_mech, dtype=np.int64), rows_per)[a.gens]
+            n_gens = np.bincount(mech_of_gen, minlength=n_mech).astype(np.int64)
+            num_draws = np.where(is_table, 1, n_gens).astype(np.int64)
+            num_out = np.where(is_table, 1, rows_per).astype(np.int64)
+            slot_ptr = np.zeros(n_mech + 1, dtype=np.int64)
+            np.cumsum(num_draws, out=slot_ptr[1:])
+            slot = np.zeros(int(slot_ptr[-1]), dtype=np.int64)
+            sub = ~is_table[mech_of_gen]
+            # A generator's slot is its row within its mechanism; a table mechanism has one slot, 0.
+            slot[slot_ptr[mech_of_gen[sub]] + (np.arange(len(a.gens))
+                                                - np.searchsorted(mech_of_gen, mech_of_gen))[sub]] = (
+                a.gens[sub] - gptr[mech_of_gen[sub]])
+            self._fired_layout = ((info_mech, always_mech, num_draws), (num_out, slot_ptr, slot))
+        return self._fired_layout
+
+    def _early(self, fired, rejected, mask) -> int:
+        """How many of the rejected shots no value of the gauge coins could have kept (xtim's `early`)."""
+        from ._magic_sample import fired_rows
+        model = self._model
+        d = self._dimension
+        mask_set = set(mask.tolist())
+        early = 0
+        for s in rejected.tolist():
+            rows = fired_rows(model, fired, s)
+            F, chain = model._totals_chain([(m, c) for m, c in rows])
+            law = _law_chain(model._axes, F, chain)
+            # The masked detectors can all be 0 exactly when the offset on the mask lies in the span
+            # of the coin vectors restricted to the mask.
+            target = {j: y for j, y in law.offset.items() if j in mask_set}
+            if target:
+                on_mask = _row_reduce([{j: y for j, y in row.items() if j in mask_set} for row in law.basis], d)
+                for row in on_mask:
+                    p = min(row)
+                    if p in target:
+                        _add_row(target, row, -target[p], d)
+            if target:
+                early += 1
+        return early
+
+    def _draw(self, shots: int, fired: bool, threads):
+        """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms)."""
+        from ._magic_sample import draw, fired_lists
         det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
         obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
         if not self._has_mechanisms or shots == 0:
+            if fired:
+                return det, obs, _no_fired(shots)
             return det, obs
+        if fired:
+            walk_arrays, layout = self._fired_arrays()
+        a = self._arrays
+
+        def blocks(first, rows_det, rows_obs):
+            if fired:
+                block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
+                return block, fired_lists(raw, walk_arrays[2], layout)
+            if threads is None:
+                return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes), None
+            return draw(a, self._stream, first, rows_det, rows_obs, threads), None
+
+        parts = []
         with self._lock:
-            block, rest = self._next_block, self._rest
+            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
             done = 0
             if rest is not None:
                 rest_det, rest_obs, used = rest
                 done = min(shots, _SAMPLE_CHUNK - used)
                 det[:done] = rest_det[used:used + done]
                 obs[:done] = rest_obs[used:used + done]
+                if fired:
+                    if rest_fired is None or rest_fired[0] != block - 1:
+                        again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+                        again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                        rest_fired = (block - 1, blocks(block - 1, again_det, again_obs)[1])
+                    parts.append(_fired_rows(rest_fired[1], used, used + done))
                 rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            a = self._arrays
-            walk = (a.cost, a.bins + a.walk)
             if whole:
-                block = _draw_blocks(walk, self._stream, block, det[done:done + whole], obs[done:done + whole],
-                                     a.axes)
+                block, lists = blocks(block, det[done:done + whole], obs[done:done + whole])
+                if fired:
+                    parts.append(lists)
                 done += whole
             if done < shots:
                 rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                block = _draw_blocks(walk, self._stream, block, rest_det, rest_obs, a.axes)
+                block, lists = blocks(block, rest_det, rest_obs)
                 det[done:] = rest_det[:shots - done]
                 obs[done:] = rest_obs[:shots - done]
+                if fired:
+                    rest_fired = (block - 1, lists)
+                    parts.append(_fired_rows(lists, 0, shots - done))
                 rest = (rest_det, rest_obs, shots - done)
             # The stream moves on only here, so a call that raised above left it as it was.
             self._next_block, self._rest = block, rest
+            if rest is None:
+                self._rest_fired = None
+            elif fired:
+                self._rest_fired = rest_fired
+        if fired:
+            return det, obs, _join_fired(parts)
         return det, obs
 
     def _fault_rows(self, faults) -> tuple:

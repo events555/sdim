@@ -8388,11 +8388,13 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
     files of the variants apart, and the whole walk is in this module, whose
     changes are what invalidates those files.
 
-    The magic walk has neither fired lists nor sparse rows, so `axes` with
-    `record` or `sparse` raises ValueError, and `bit_rows` goes with no other flag.
+    The magic walk has no sparse rows, so `axes` with `sparse` raises ValueError, and `bit_rows`
+    goes with no other flag. `axes` with `record` is `_sample_chunks_magic_fired`, the walk of
+    `sdim.magic.MagicSampler` that also lists the mechanisms that fire: it draws the stream of
+    `_sample_chunks_magic` and writes the same rows.
     """
-    if axes and (record or sparse):
-        raise ValueError(f"{name}: the walk with axes has no fired lists or sparse rows")
+    if axes and sparse:
+        raise ValueError(f"{name}: the walk with axes has no sparse rows")
     if bit_rows and (record or sparse or axes):
         raise ValueError(f"{name}: the bit-packed walk has no other variant")
 
@@ -8509,6 +8511,9 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
         - `_sample_chunks_bits`: (nd,), the number of detectors. q is 2, and
           det and obs are uint8 rows in the format of stim's bit_packed=True:
           target t is bit t % 8 of byte t // 8, and adding 1 flips it.
+        - `_sample_chunks_magic_fired`: the arguments of `_sample_chunks_magic`
+          followed by (info_mech, always_mech), as `_sample_chunks_fired` takes them.
+          It returns what `_sample_chunks_fired` returns.
         - `_sample_chunks_magic`: (n_real, inv2, lam, ch_end, run_of,
           run_start, run_end, sign_prefix, net_runs, run_live, run_phase,
           img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols), the
@@ -8550,10 +8555,14 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
         else:
             nd = det.shape[1]
             if record:
-                info_mech, always_mech = extra
+                if axes:
+                    info_mech = extra[18]
+                    always_mech = extra[19]
+                else:
+                    info_mech, always_mech = extra
         if axes:
             (n_real, inv2, lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase,
-             img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols) = extra
+             img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols) = extra[:18]
         n_bins = bin_pmax.shape[0]
         n_always = always_off.shape[0]
         d_u = np.uint64(d)
@@ -8831,6 +8840,7 @@ _sample_chunks_fired = _walk_kernel("_sample_chunks_fired", record=True)
 _sample_chunks_sparse = _walk_kernel("_sample_chunks_sparse", sparse=True)
 _sample_chunks_sparse_fired = _walk_kernel("_sample_chunks_sparse_fired", record=True, sparse=True)
 _sample_chunks_magic = _walk_kernel("_sample_chunks_magic", axes=True)
+_sample_chunks_magic_fired = _walk_kernel("_sample_chunks_magic_fired", record=True, axes=True)
 _sample_chunks_bits = _walk_kernel("_sample_chunks_bits", bit_rows=True)
 
 
