@@ -175,7 +175,8 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
         if (super_block != super_block_of(capped_fit(fit_hi))) return nb::str("rate");
     } else {
         if (!bounded && rate > 0) {
-            // An infinite quotient (a subnormal rate) leaves shots_fit as it is, as in _make_layout.
+            // An infinite quotient (a rate below event_cap / (2 * DBL_MAX), about 7.3e-304 for sdim's cap of
+            // 2**18) leaves shots_fit as it is, as in _make_layout.
             shots_fit = capped_fit(static_cast<double>(event_cap) / (2 * rate));
         }
         super_block = super_block_of(shots_fit);

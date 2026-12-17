@@ -1134,7 +1134,8 @@ class PackedFrameShots:
         shots_fit = max(_SUPER_BLOCK_BYTES * 8 // max(bits, 1), 1)
         rate = expected_events_per_shot(stream)
         if rate > 0:
-            # Compared before int(): a subnormal rate makes the quotient infinite.
+            # Compared before int(): a rate below _EVENT_CAP / (2 * DBL_MAX), about 7.3e-304, makes the
+            # quotient infinite.
             fit = _EVENT_CAP / (2 * rate)
             if fit < shots_fit:
                 shots_fit = int(fit)
