@@ -172,9 +172,24 @@ def _blocks(ops, reverse=False):
             yield op.name, op.params, (op.qudit_index,), (op.target_index,)
 
 
-def _record_incidence(ops, q, minus_one):
+def _record_incidence(ops, n, q, minus_one):
     records, annotations = [], [[], []]
+    # The bounds of sdim.dem for N1 'f' and 'p' (rank 1) and 'd' (rank 2), which are 1.0 in
+    # floating point beyond 64 bits.
+    full = {k: 1.0 - 1 / q ** k if q.bit_length() <= 64 else 1.0 for k in (1, 2)}
+    ir_index = 0
     for name, params, controls, _ in _blocks(ops):
+        first, ir_index = ir_index, ir_index + (0 if name == "I" else len(controls))
+        if name == "N1" and "pauli_probs" not in params:
+            # Checked in circuit order and named as sdim.dem names the first bad gate.
+            channel = params.get("noise_channel", params.get("channel", "d"))
+            p = float(params.get("prob", 0.0))
+            bound = full[2 if channel == "d" else 1]
+            if channel in ("d", "f", "p") and p / bound > 1.0 + 1e-12 and controls:
+                q0 = controls[0]
+                q0 = q0 + n if -n <= q0 < 0 else q0
+                raise ValueError(f"N1[{channel}]@{first}:q{q0}: prob={p} is above the fully mixing value {bound}. "
+                                 "The compact DEM can only represent noise up to full mixing.")
         if name in ("M", "M_X"):
             records.extend({} for _ in controls)
         elif name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
@@ -209,7 +224,7 @@ def _backward_ops(ops, q):
 
 def _compile(ops, n, q):
     minus_one = q - 1
-    records, nd, no = _record_incidence(ops, q, minus_one)
+    records, nd, no = _record_incidence(ops, n, q, minus_one)
 
     def combine(a, b, scale):
         # A noise location retains its maps. Never change a retained map in place.

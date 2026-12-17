@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, wide
-from sdim.dem import compile_unit_responses
+from sdim.dem import DetectorErrorModel, compile_unit_responses
 from tests.test_dem_backward import mul_circuit
 
 
@@ -262,3 +262,45 @@ def test_sampler_cannot_be_copied_or_pickled():
     for clone in (copy.copy, copy.deepcopy, pickle.dumps):
         with pytest.raises(TypeError, match="cannot be copied or pickled"):
             clone(sampler)
+
+
+@pytest.mark.parametrize("channel,prob", [("f", 0.9), ("p", 0.7), ("d", 0.95)])
+def test_n1_above_full_mixing_is_refused_with_the_dem_message(channel, prob):
+    c = Circuit(3, 3)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("TICK")
+    c.add_gate("I", 1)
+    c.add_gate("X", [1, 2])
+    c.add_gate("N1", [-2, 2], noise_channel=channel, prob=prob)
+    c.add_gate("M", 1)
+    with pytest.raises(ValueError) as expected:
+        DetectorErrorModel.from_circuit(c)
+    with pytest.raises(ValueError) as error:
+        wide.compile_sampler(c, dimension=3)
+    assert str(error.value) == str(expected.value)
+    assert str(error.value).startswith(f"N1[{channel}]@5:q1: prob={prob} is above the fully mixing value")
+    assert len(c.operations) == 8
+    with pytest.raises(ValueError) as listed:
+        wide.compile_sampler(c, dimension=3)
+    assert str(listed.value) == str(expected.value)
+
+
+def test_full_mixing_bound_follows_the_target_dimension():
+    c = Circuit(1, 3)
+    c.add_gate("N1", 0, noise_channel="d", prob=0.99)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    with pytest.raises(ValueError, match=r"^N1\[d\]@0:q0: prob=0.99 is above the fully mixing value 0.979"):
+        wide.compile_sampler(c, dimension=7)
+    for q in (11, 2**64, 2**127 - 1):
+        wide.compile_sampler(c, dimension=q)
+    c = Circuit(1, 3)
+    c.add_gate("N1", 0, noise_channel="f", prob=1.0)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    # As in sdim.dem, a probability within a relative 1e-12 of the bound is read as full mixing.
+    with pytest.raises(ValueError, match=r"prob=1.0 is above the fully mixing value 0.9999999990686774\. "):
+        wide.compile_sampler(c, dimension=2**30)
+    for q in (2**45, 2**60):
+        wide.compile_sampler(c, dimension=q)

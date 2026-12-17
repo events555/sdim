@@ -72,7 +72,7 @@ det, obs = sampler.sample(256)  # Object arrays of Python integers
 first = next(sampler.iter_sparse(1))  # Next shot: two dicts, missing entries are zero
 ```
 
-The template dimension validates the original gates, not the new arithmetic. Use explicit inverses and signed expressions. For example, `2*rec[-1]` means twice the record, not its negative at the new q. `MUL` must be invertible there. Use `prob` or `pauli_probs` for noise. Listed exponents must fit both dimensions. `prob_dist`, T gates, nonlinear expressions, mixed absolute and relative references in one expression, and checks that fail the noiseless determinism test are refused. Use signed sums of integer multiples of records.
+The template dimension validates the original gates, not the new arithmetic. Use explicit inverses and signed expressions. For example, `2*rec[-1]` means twice the record, not its negative at the new q. `MUL` must be invertible there. Use `prob` or `pauli_probs` for noise. As in `sdim.dem`, an N1 `prob` above the fully mixing value at the new q (`1 - 1/q` for 'f' and 'p', `1 - 1/q**2` for 'd') is refused. Listed exponents must fit both dimensions. `prob_dist`, T gates, nonlinear expressions, mixed absolute and relative references in one expression, and checks that fail the noiseless determinism test are refused. Use signed sums of integer multiples of records.
 
 One backward pass propagates sparse responses modulo q. An `N2` site retains four unit responses, not a table of q⁴ errors. Depolarizing noise draws four uniform exponents by rejection and retries only the all-zero tuple. A `pauli_probs` channel chooses one listed alternative per hit, with independent nonzero exponents for its stars.
 
