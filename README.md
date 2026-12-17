@@ -5,9 +5,9 @@
 sdim is a stabilizer circuit simulator for **qudits** (multi-level quantum systems). For a statevector approach, see [Cirq](https://quantumai.google/cirq/build/qudits).
 
 The following are relevant details for the project:
-- Simulates Clifford circuits, and samples noisy Clifford+T circuits exactly at odd prime dimensions (see [Non-Clifford circuits](#non-clifford-circuits)).
+- Simulates Clifford circuits, and samples noisy Clifford+T circuits exactly at odd prime dimensions (see [Non-Clifford circuits](https://github.com/events555/sdim/blob/main/README.md#non-clifford-circuits)).
 - The circuit simulator works from q = 2 to 2**31 - 1. Prime dimensions use an extended tableau; composite dimensions use a [Weyl tableau](https://github.com/events555/sdim/blob/main/sdim/tableau/COMPOSITE.md). For larger q, [sdim.wide](https://github.com/events555/sdim/blob/main/docs/dem.md#arbitrary-precision-detector-shifts) samples Clifford detector shifts with Python integers.
-- Builds detector error models of noisy circuits at prime dimensions and samples them (see [Detector error models](#detector-error-models)).
+- Builds detector error models of noisy circuits at prime dimensions and samples them (see [Detector error models](https://github.com/events555/sdim/blob/main/README.md#detector-error-models)).
 - Does not currently support `.stim` circuit notation, only a variant based on Scott Aaronson's original `.chp`
 - Runs on Python 3.11 to 3.14, tested with the newest releases of its dependencies and with the oldest ones it supports.
 
