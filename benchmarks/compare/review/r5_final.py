@@ -18,7 +18,9 @@ for c in sorted({k[:3] for k in D if k[3] == "sdim"}):
            f"{c[0]} | {c[1].replace('-d2-dep','').replace('-p0.001','')} | {c[2] or '-'} | missing",
            f"{b[0]:.4g}" if b else "-", f"{t[0]/b[0]:.3f}" if t and b else "-"]
     for tool in ("stim", "xtim", "qq"):
-        fl = c[2] if tool == "stim" else c[2].replace("P", "")
-        x = m(alias.get(c[0], c[0]), c[1], fl, tool, "comp") or (m(alias.get(c[0], c[0]), c[1], c[2], tool, "comp"))
+        # F (sdim's fast option) has no competitor counterpart, and only stim has packed (P) cells.
+        own = c[2].replace("F", "")
+        fl = own if tool == "stim" else own.replace("P", "")
+        x = m(alias.get(c[0], c[0]), c[1], fl, tool, "comp") or (m(alias.get(c[0], c[0]), c[1], own, tool, "comp"))
         out.append(f"{t[0]/x[0]:.3f} [{x[0]:.3g}]" if t and x else f"- [{x[0]:.3g}]" if x else "-")
     print(" | ".join(out))

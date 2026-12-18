@@ -319,7 +319,7 @@ def test_huge_exponents_reduce_by_fermat():
     import sdim
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)), env.get("PYTHONPATH", "")])
-    proc = subprocess.run([sys.executable, "-c", _HUGE_EXPONENT_SCRIPT], env=env, capture_output=True, text=True,
+    proc = subprocess.run([sys.executable, "-P", "-c", _HUGE_EXPONENT_SCRIPT], env=env, capture_output=True, text=True,
                           timeout=120)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.splitlines() == ["[[{0: 1}]]", "detector D0 is not linear in its records"]

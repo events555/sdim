@@ -95,3 +95,22 @@ def test_r5_final_reports_a_cell_without_a_t31_result(tmp_path):
     lines = result.stdout.splitlines()
     assert any(line.startswith("frame_sample | rotated-L3 | - | missing | 2 | - | - [0.5]") for line in lines), lines
     assert any(line.startswith("dem_sample | rotated-L3 | - | 1 | 2 | 0.500") for line in lines), lines
+
+
+def test_r5_final_matches_fast_cells_with_the_competitors(tmp_path):
+    """r5_final.py: sdim's fast option (flag F) has no competitor counterpart, so a fast cell is compared
+    with the competitors' cell of the same step and key."""
+    import json
+    rows = [
+        {"tool": "sdim", "venv": "t31", "step": "dem_sample", "key": "k", "fast": True, "result": {"median": 1.0}},
+        {"tool": "sdim", "venv": "t31", "step": "dem_sample", "key": "k", "result": {"median": 3.0}},
+        {"tool": "stim", "step": "dem_sample", "key": "k", "result": {"median": 2.0}},
+        {"tool": "xtim", "step": "dem_sample", "key": "k", "result": {"median": 2.0}},
+    ]
+    path = tmp_path / "cells.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    result = subprocess.run([sys.executable, str(REVIEW / "r5_final.py"), str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert any(line.startswith("dem_sample | k | F | 1 | - | - | 0.500 [2] | 0.500 [2] | -") for line in lines), lines
+    assert any(line.startswith("dem_sample | k | - | 3 | - | - | 1.500 [2] | 1.500 [2] | -") for line in lines), lines
