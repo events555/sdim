@@ -86,6 +86,7 @@ import sys
 import numpy as np
 
 from . import _backend
+from ._blocks import BLOCK, BLOCK_SHIFT, SMALL_BLOCKS, block_rows, block_shift, block_start, blocks_for, whole_rows
 from ._geometric import _MARGIN, _ln_fast, _skip, _skip_exact
 from ._lazy_jit import _kernel
 from .dem_fast import _copy_residues, _copy_rows, _spread_bits
@@ -98,8 +99,6 @@ TABLE = 3
 ONE = 4
 MANY = 5
 
-# The blocks of a stream (sdim._blocks).
-from ._blocks import BLOCK, BLOCK_SHIFT, SMALL_BLOCKS, block_rows, block_shift, block_start, blocks_for, whole_rows
 # A thinning threshold that keeps every candidate (and draws nothing).
 FULL = 1 << 53
 # A model with at most this many distinct (kind, r, p) gets exact chains only.
