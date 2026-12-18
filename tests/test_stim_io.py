@@ -372,7 +372,35 @@ def test_qubits_named_only_by_zero_noise_are_kept():
     assert circuit.num_qudits == 3 and info.ancilla == 2
 
 
+def test_optional_stim_arguments():
+    text = "I_ERROR(0.1,0.2) 0\nII_ERROR(0.3) 0 1\nMZ(0.5) 0\nMPP(0.1) X0*X1"
+    _, info = from_stim(text, return_info=True)
+    assert info.num_measurements == stim.Circuit(text).num_measurements == 2
+
+
+def test_empty_stim_arguments_are_zero_not_absent():
+    text = "QUBIT_COORDS(,1,) 0\nX_ERROR() 0\nM() 0\nDETECTOR() rec[-1]"
+    _, info = from_stim(text, return_info=True)
+    reference = stim.Circuit(text)
+    assert list(info.qubit_coords[0]) == reference[0].gate_args_copy()
+    assert list(info.detector_coords[0]) == reference[-1].gate_args_copy()
+
+
 @pytest.mark.parametrize("text, words", [
+    ("REPEAT 0 {\nM 0\n}", "line 1: REPEAT"),
+    ("REPEAT 2 {\nREPEAT 00 {\nM 0\n}\n}", "line 2: REPEAT"),
+    ("H(0.5) 0", "line 1: H takes no arguments"),
+    ("H() 0", "line 1: H takes no arguments"),
+    ("M 0\nCNOT(0) rec[-1] 1", "line 2: CX takes no arguments"),
+    ("RZ(0.1) 0", "line 1: R takes no arguments"),
+    ("SPP_DAG(0.1) X0", "line 1: SPP_INV takes no arguments"),
+    ("T_DAG(1) 0", "line 1: T_INV takes no arguments"),
+    ("CS(1) 0 1", "line 1: CS takes no arguments"),
+    ("CCZ(1) 0 1 2", "line 1: CCZ takes no arguments"),
+    ("CH(1) 0 1", "line 1: CH takes no arguments"),
+    ("TPP(1) Z0", "line 1: TPP takes no arguments"),
+    ("OUTPUT_QUBITS(1) r 0", "line 1: OUTPUT_QUBITS takes no arguments"),
+    ("TICK(1)", "line 1: TICK takes no arguments"),
     ("REPEAT 2 {\nH 0\n", "not closed"),
     ("H 0\n}\n", "unmatched"),
     ("X_ERROR 0\nM 0\n", "one probability"),
