@@ -522,8 +522,9 @@ def magic_fingerprints(q: int, out: dict) -> None:
 #
 # The features that landed after the first keys have their own function, parity_feature_fingerprints:
 # Pauli feedback, merging and its refusals, output fidelity, decisions, the decoder in the loop, xdem
-# files and the command line. Hooks for what lands next (add keys there once each is on the release
-# branch): decisions in OutputShots, xdem threads, the q = 2 phase of the optimal frame.
+# files and the command line, then the decisions of output shots, the threads of the xdem sampler and
+# the phase of the optimal corrected readout (at q = 2 and odd q). Add the keys of what lands next
+# there once it is on the release branch.
 
 PARITY_QS = (2, 3, 5, 2147483629)
 PARITY_ROWS = 2000
@@ -821,6 +822,35 @@ def _checked_t_state(q: int):
     return c
 
 
+def _checked_t_state_with_decisions(q: int):
+    """The checked T state with a DECISION on the check and one on a fair coin read from a third qudit."""
+    from sdim import Circuit
+    c = _checked_t_state(q)
+    grown = Circuit(3, q)
+    grown.operations = list(c.operations)
+    grown.add_gate("DECISION", index=0, rec=-1)
+    grown.add_gate("H", 2)
+    grown.add_gate("N1", 2, prob=0.02)
+    grown.add_gate("M", 2)
+    grown.add_gate("DECISION", index=1, rec=-1)
+    return grown
+
+
+def _canonical(value) -> str:
+    """Nested dicts, lists and integers as text with every dict sorted by key."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{k!r}: {_canonical(v)}" for k, v in sorted(value.items())) + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_canonical(v) for v in value) + "]"
+    if isinstance(value, (bool, np.bool_)):
+        return repr(bool(value))
+    if isinstance(value, (int, np.integer)):
+        return repr(int(value))
+    if value is None or isinstance(value, str):
+        return repr(value)
+    raise TypeError(f"not exact: {type(value).__name__}")
+
+
 def _power_of_q(value: float, q: int) -> tuple:
     """A value 0 or q**-k as the exact pair (numerator, denominator), (0, 1) or (1, q**k)."""
     if value == 0.0:
@@ -889,6 +919,14 @@ def parity_feature_fingerprints(q: int, out: dict) -> None:
             return shots.detectors, shots.observables, outputs, values
         put("fidelity/checked_t_state", fidelity)
 
+        def fidelity_with_decisions():
+            fid = magic.compile_fidelity(_checked_t_state_with_decisions(q))
+            shots = fid.sample(2000, seed=1)
+            values = repr([_power_of_q(float(v), q) for v in fid.evaluate(shots)])
+            outputs = shots.outputs if shots.outputs is not None else np.zeros((0, 0), dtype=np.int64)
+            return shots.detectors, shots.observables, outputs, shots.decisions, values
+        put("fidelity/checked_t_state_decisions", fidelity_with_decisions)
+
     # (d) Decisions.
     if q != 2:
         for name, (circuit, decisions) in _decision_cases(q).items():
@@ -909,6 +947,16 @@ def parity_feature_fingerprints(q: int, out: dict) -> None:
             return (det, obs, *scores, counters)
         put("corrections/protocol_genie", loop_keys)
 
+        def optimal_export():
+            loop = magic.compile_loop(magic_circuits(q)["protocol"], seed=SEED)
+            _, _, status = loop.sample(2000)
+            out_parts = []
+            for rule in ("r2b", "optimal"):
+                corr = loop.correction(status, hypothesis=status.faults, correction=rule)
+                out_parts += [corr.predictions, corr.lossy, corr.outside, corr.applied, _canonical(corr.details)]
+            return tuple(out_parts)
+        put("corrections/protocol_export", optimal_export)
+
     # (f) xdem files and (g) the command line, at q = 2.
     if q == 2:
         import contextlib
@@ -927,6 +975,11 @@ def parity_feature_fingerprints(q: int, out: dict) -> None:
                          np.asarray(read.law(lines).coins, dtype=np.uint8)) for lines in sets[:20]]
                 return (written, *[part for pair in laws for part in pair])
             put(f"xdem/{name}", xdem_keys)
+
+            def xdem_threads(text=text):
+                read = magic.read_xdem(magic.xdem_from_circuit(from_stim(text))[0].to_text())
+                return tuple(read.sample(2000, seed=7, threads=1)) + tuple(read.sample(2000, seed=7, threads=3))
+            put(f"xdem/{name}/sample_threads", xdem_threads)
 
             def analyze_errors(text=text):
                 with tempfile.TemporaryDirectory() as directory:
