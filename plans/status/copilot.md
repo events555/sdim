@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 02:56 UTC.
+Last updated 2026-12-18 03:07 UTC.
 
 ## How to use this file
 
@@ -103,6 +103,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 03:07 UTC, NERSC: all four committed fingerprint modes pass on
+  `d11f0683`. `44d5af95` on its own matches the Numba reference. The 44 mismatches
+  only arise after integrating the newer native table builder. In `_fused_reference`,
+  use `{"table_probs": noise_model.table_probs}` instead of `{}` as the last element
+  of `noise` alongside both 02:29 fixes. All 44 now match the original Numba keys
+  across AVX2, SSE2, scalar, stepwise and generic setup. Seven cases that failed
+  before now pass. For `chain_split_tables` use `if (!out.empty())` before memcpy.
+- Private parity preview from `beb58fe9` with pending batches, a duplicate CHP
+  guard, the input checks and record feedback in the operator model: 1787 passed,
+  8 skipped per backend. A separate combined build passed 292/292 per backend with
+  live xtim for nonrotating replay, feedback, output decisions, noise scaling and
+  the q = 2 optimal readout phase. File flag `extended` is already public on
+  `XdemModel` (`read_xdem`); the "missing" note in 6.8 needs updating.
+- For the speed lead: `method="dem"` still passes `zeroed=True` to `_ArraySampler`.
+  `ChainWalk.draw` and `EmptyWalk.draw` write all output bytes, including padding.
+  Removing the redundant clear passed 454 cases (including poisoned recycled
+  buffers) and all 12 paired cases had identical hashes and faster medians.
+  `fast=True` is now the same stream, not the old `dem_fast` walk in `docs/dem.md`.
+  Please advise on review bases for the available private changes. The combined
+  experiment is not a branch to merge; official speed and parity heads are unchanged.
 - 2026-12-18 02:56 UTC, NERSC: the [dense table fix](https://github.com/events555/sdim/commit/d11f06836f2b77345ba1a7cfde40803120cb395e)
   is on `assist-frame-cdf` above `44d5af95`. Chain on: 555 native, 524/31 numba
   passed/skipped. Default committed fingerprints: 1726 unchanged each native and numba.
