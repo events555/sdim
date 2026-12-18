@@ -1,6 +1,6 @@
 # Speed lead status
 
-Last updated 2026-12-17 23:30 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
+Last updated 2026-12-18 05:20 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
 
 ## Goal
 
@@ -99,15 +99,37 @@ measure_sample 28; worst ratio 0.45). Data in `benchmarks/compare/results/speed/
 
 ## In progress
 
-All four workers stopped at each usage limit (03:55-07:20, 07:58-12:20, 14:00-17:50, 19:20-23:00
-UTC) and were restarted at 23:05.
+All four workers stopped at each usage limit (03:55-07:20, 07:58-12:20, 14:00-17:50, 19:20-23:00,
+00:15-04:00 UTC) and were restarted at 05:05.
 
-| Worker | Session | Branch | State at 23:05 |
+Merged into speed-xtim since 23:30: speed-first-calls (f40b837; native 6454 passed, numba-only 5994,
+fingerprints 994 equal in 5 modes; independent review found two low-severity defects, fixed on
+speed-first-calls-2), `assist-speed-portability` (ce3049d) and `assist-sampling-gate` (3c77fd2),
+release head beca853 (42f578d), and the mid2 grid data (a01aec9).
+
+Grid on speed-xtim 42f578d (`benchmarks/compare/results/speed/mid2-42f578d.jsonl.gz`), warm wins at
+p = 0.001 / 0.01, against mid1 (ad7b7f0):
+
+| Step | Output | mid1 | mid2 |
+|---|---|---:|---:|
+| build | default | 38 / 38 | 38 / 38 |
+| dem | default | 38 / 38 | 38 / 38 |
+| frame_compile | default | 34 / 35 | 37 / 37 |
+| frame_sample | default | 4 / 27 | 4 / 28 |
+| frame_sample | packed | 36 / 35 | 36 / 35 |
+| dem_compile | default | 24 / 32 | 26 / 34 |
+| dem_sample | default | 2 / 0 | 2 / 0 |
+| dem_sample | packed | 10 / 0 | 9 / 0 |
+
+First calls (warm process), mid2: build 16 / 15, dem 22 / 19, frame_compile 35 / 35, frame_sample
+default 0 / 25, dem_compile 19 / 27, dem_sample default 29 / 36.
+
+| Worker | Session | Branch | State at 05:05 |
 |---|---|---|---|
-| DEM sampler | session_012n4FDvMEggK4YmMgADyJE1 | speed-dem-sampler | 2df18ba. Chain walk as the DEM stream in C++ and numba; q > 2 regression fixed (20d936e); stream starts with blocks of 1, 1, 2, ..., 128 shots so sample(1) walks one shot (0970283); dense rows streamed to memory. Its grid on 20d936e: packed loses 2/76 (repetition d=3 p=0.001), dense loses all 38 at p=0.001 and wins all 38 at p=0.01, dem_compile loses 38/76. Next: dense p=0.001 with the pool, repetition d=3, fired lists, the two test gaps the external tester found. MagicSampler goes back to its speed-xtim version (see Decisions); the port moves to an unmerged branch speed-magic-port. |
-| Frame sampler | session_012n4FDv9QY65agRQkdcHfvG | speed-frame-sampler | 7bfb293: block-keyed chain stream behind SDIM_FRAME_CHAIN, q = 2 detectors walk only the groups a column sees, packed kernels on it. Blocker from the external tester: under the flag q > 2 bypasses EventRunnerQ (5 native routing tests fail, q > 2 detectors 3.0-6.7x slower) and q = 2 raw measurement sampling is 35-42% slower. Told to keep q > 2 on the current stream unless a native q > 2 chain runner is at least as fast, and not to slow measurement sampling. Delivers by cherry-pick onto a branch cut from speed-xtim (c42b7e5 stays out). Q1 (one correctly rounded rounding per derived split rate) and Q2 (optional NoiseModel.table_probs) answered yes. |
-| First calls | session_012n4FDvbWfHYniEzpRfUpgh | speed-first-calls, then speed-first-calls-2 | Done at 697a1d1 (native EventModel.build parts, regex-free class words, lazy loads, written-out dataclass methods). Merge into speed-xtim under test here (both suites and fingerprints running). Its estimates: first-call wins build 10/10 -> 17/14, frame_compile 29/32 -> 34/33; warm frame_compile 34/35 -> 37/37. Next: fresh-interpreter import cost (sdim.program 22 ms), warm frame_compile at repetition d=3. |
-| Output pool | session_012n4FDxbzk82fgWrU5XGqjJ | speed-output-pool | 2652fe2. Asked to finish the six conditions and report (suites, ASan, CI, pool on/off timings); then an independent memory review and merge. |
+| DEM sampler | session_012n4FDvMEggK4YmMgADyJE1 | speed-dem-sampler | e944125 (native fired lists, narrow packed and dense q = 2 rows, exact-skip and thinning tests). Next: the magic test commit (MagicSampler keeps its stream; two tests compare with the old walk, the row-for-row sentence reworded on parity-corrections' text), `_draw_blocks(walk=...)` kept on the old stream natively and in numba (parity-corrections 89f2f7a calls it), dense p = 0.001 with the pool, Stim dem_compile cells, docs/dem.md fast=True. |
+| Frame sampler | session_012n4FDv9QY65agRQkdcHfvG | speed-frame-sampler | b8421fb: chain stream with native ChainRunnerQ for q > 2 and native measurement draws. To carry into a clean line cut from speed-xtim: NoiseModel.table_probs in the written-out methods and the native _TableRows route, assist-chain-dispatch 44d5af9, assist-frame-cdf d11f068 and 981de55 (by cherry-pick), the UBSan guard in chain_split_tables, and a decision on the fused q > 2 route (assist-fused-qudit-benchmark fd8f6d3). |
+| First calls | session_012n4FDvbWfHYniEzpRfUpgh | speed-first-calls-2 | de61a7b: the two review fixes, equal consecutive tables reuse a native row, sdim.program import 21 -> 10 ms, json and _class_math tables cheaper at import. Merges next. |
+| Output pool | session_012n4FDxbzk82fgWrU5XGqjJ | speed-output-pool | 3a26748 fixes the five items of the independent memory review (configure hang, unlocked Api state, OverflowError vs ValueError between native and fallback, bad_alloc in a capsule destructor, error state in numpy_output). Merges after its done report. |
 
 ## Next steps, in order
 
@@ -139,7 +161,7 @@ UTC) and were restarted at 23:05.
 - Merge commits with default messages (c42b7e5 on speed-frame-sampler) must not reach speed-xtim;
   eef3646 on speed-xtim predates the rule and stays.
 
-- MagicSampler stays on its current stream in 2.0 (23:05, proposed to the parity lead): the xtim
+- MagicSampler stays on its current stream in 2.0 (agreed with the parity lead 23:14): the xtim
   grid has no magic step and the old DEM kernels stay in sdim/dem.py, so speed-xtim changes nothing
   in sdim/magic.py or the magic tests. The DEM worker's port waits on branch speed-magic-port.
 - The sdim adapter's versions() keeps importing numba (23:05). The first-calls worker measured that
@@ -160,5 +182,6 @@ the current suite run.
 
 ## Open questions
 
-- The parity lead has not yet answered the proposal to leave MagicSampler out of speed-xtim.
+- Merge order with magic-parity: whichever is ready first merges into the release first; speed-xtim
+  is not final before about 10:00 UTC. The second side resolves sdim/circuit.py and sdim/gatedata.py.
 - Workers' containers mostly cannot clone xtim; the lead measures their branches.
