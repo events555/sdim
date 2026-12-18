@@ -241,6 +241,9 @@ def _line_params(tokens: list, filename, line: str, cache: dict):
             raise ValueError("Extra parameter doesn't have the correct format.")
         if params_dict is None:
             params_dict = dict()
+        if key in params_dict:
+            # A second value would silently replace the first (SPP pauli=X0 pauli=Z1 read as SPP Z1).
+            raise ValueError(f"{filename}: gate line {line.strip()!r}: the parameter {key} is given twice")
         try:
             params_dict[key] = _parse_param(key, value, quoted, cache)
         except ValueError as error:
