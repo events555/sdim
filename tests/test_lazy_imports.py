@@ -101,10 +101,13 @@ def test_building_a_circuit_leaves_numpy_unimported_and_reads_numpy_values_loade
         "    except ValueError as error:",
         "        print(str(error).split('. ')[0])",
     ]))
-    assert lines == ["False", "True", "num_qudits must be an integer, not np.True_",
-                     "dimension must be an integer, not np.float64(3.0)",
-                     "N1 pauli_probs: Pauli key (np.True_, 0) holds np.True_",
-                     "N1 pauli_probs: Pauli key (np.int64(1), np.False_) holds np.False_"]
+    # The messages hold the values' reprs, which differ between NumPy 1 (True) and 2 (np.True_).
+    import numpy as np
+    true, false = np.True_, np.False_
+    assert lines == ["False", "True", f"num_qudits must be an integer, not {true!r}",
+                     f"dimension must be an integer, not {np.float64(3.0)!r}",
+                     f"N1 pauli_probs: Pauli key {(true, 0)!r} holds {true!r}",
+                     f"N1 pauli_probs: Pauli key {(np.int64(1), false)!r} holds {false!r}"]
 
 
 def test_each_entry_that_loads_numpy_after_a_circuit_build_loads_sdim_tls_after_it():
