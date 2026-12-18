@@ -247,6 +247,28 @@ def test_loader_conveniences(tmp_path):
         mx.read_xdem(b"error(0.1) D0")
 
 
+def test_rows_do_not_depend_on_the_threads(tmp_path):
+    """
+    The same seed gives the same rows with 1, 2 or 4 threads and with None, on a file with
+    rotating lines and on a plain one, and `threads` is checked as xtim checks it. `extended`
+    is xtim's: True for a file with the xdem header, with or without axes.
+    """
+    for name in ("cultivation_d3_faithful", "cultivation_d3_rate"):
+        model = mx.XdemModel.from_file(TESTDATA / "xdem" / f"{name}.xdem", sampler_only=True, threads=2)
+        want = model.sample(3000, seed=17)
+        for threads in (1, 2, 4):
+            got = model.sample(3000, seed=17, threads=threads)
+            assert all(np.array_equal(a, b) for a, b in zip(got, want)), (name, threads)
+        assert model.extended == (name == "cultivation_d3_faithful")
+    assert not all(np.array_equal(a, b) for a, b in zip(model.sample(3000, seed=18), want))
+    with pytest.raises(ValueError, match="threads must be at least 1"):
+        model.sample(10, threads=0)
+    with pytest.raises(TypeError, match="threads must be None or a positive integer"):
+        mx.XdemModel.from_file(TESTDATA / "xdem" / "tdag_cycle.xdem", threads=1.5)
+    assert mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 1\nerror(0.1) D0\n").extended
+    assert not mx.read_xdem("error(0.1) D0\n").extended
+
+
 def test_plain_lines_sample_the_exact_law():
     """The vectorized XOR of the plain lines against the exact law, with overlapping targets and p = 1."""
     model = mx.read_xdem("error(0.3) D0 D1\nerror(0.2) D1 D2 L0\nerror(0.4) D0 L0\nerror(1) D2\nerror(0) D0\n")

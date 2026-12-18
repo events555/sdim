@@ -177,7 +177,7 @@ class XdemModel:
     detector_coords: dict = field(default_factory=dict)
 
     @classmethod
-    def from_file(cls, path, *, sampler_only: bool = False) -> "XdemModel":
+    def from_file(cls, path, *, sampler_only: bool = False, threads=None) -> "XdemModel":
         """
         Reads an xdem file, or a plain Stim DEM, from disk (UTF-8): xtim's `XdemSampler.from_file`.
 
@@ -192,6 +192,8 @@ class XdemModel:
         Args:
             path (str or os.PathLike): The file.
             sampler_only (bool): Keep the plain lines as arrays.
+            threads (int, optional): xtim's argument, None or a positive integer. The reader runs on
+                the calling thread, so no byte of the model depends on it.
 
         Returns:
             XdemModel: The model of the file.
@@ -200,10 +202,11 @@ class XdemModel:
             ValueError: As `read_xdem` raises, with the same text. For a file of sdim's own model
                 text (`MagicDetectorErrorModel.write_to_file`), naming
                 `MagicDetectorErrorModel.read_from_file`.
-            TypeError: If `sampler_only` is not a bool.
+            TypeError: If `sampler_only` is not a bool, or `threads` is not None or an integer.
         """
         if not isinstance(sampler_only, bool):
             raise TypeError(f"sampler_only must be a bool, got {type(sampler_only).__name__}")
+        _check_threads(threads)
         if sampler_only:
             with open(path, encoding="utf-8") as fh:
                 for no, raw in enumerate(fh, start=1):
@@ -551,20 +554,28 @@ class XdemModel:
         return DetectorErrorModel(2, self.num_detectors, self.num_observables, mechanisms)
 
     # -------------------------------------------------------------- sampling
-    def sample(self, shots: int, *, seed=None, postselect=None):
+    def sample(self, shots: int, *, seed=None, postselect=None, threads=None):
         """
         Exact samples of the detectors and observables of the file, relative to their noiseless values.
 
-        Each line fires with its probability, independently. A shot whose fired lines are all plain
-        (no `x`, `rot` or `late`) is the XOR of their targets. Any other shot draws from the law of its
-        fired lines (`law`): its offset plus a uniform element of its coin space. The laws are cached
-        per set of fired lines.
+        Each line fires with its probability, independently (section 23.5 of `MAGIC.md`). A shot
+        whose fired lines are all plain (no `x`, `rot` or `late`) is the XOR of their targets. Any
+        other shot draws from the law of its fired lines (`law`): its offset plus a uniform element
+        of its coin space. The laws are kept per set of fired lines.
+
+        Seeding and threads: the fired lines of all shots are drawn from the first child of the
+        seed's `SeedSequence`, and the coins of shots 256 b to 256 b + 255 from a generator that
+        depends on the seed and b alone. The blocks of 256 shots run on `threads` threads, so the
+        rows do not depend on the number of threads. The laws are computed in Python, which holds
+        the interpreter lock, so threads shorten only the parts that numpy runs.
 
         Args:
             shots (int): Number of shots. With `postselect`, the attempted shots.
-            seed: Seed of numpy's default generator.
-            postselect: A bool mask over the detectors, or detector indices. The shots in which a
-                masked detector is 1 are discarded.
+            seed: An int, None or a `numpy.random.SeedSequence`.
+            postselect: A bool mask over the detectors, or distinct detector indices. The shots in
+                which a masked detector is 1 are discarded.
+            threads (int, optional): The threads that draw the blocks: None or 1 for the calling
+                thread only.
 
         Returns:
             tuple: (dets, obs), uint8 arrays of shape (shots, D) and (shots, O). With `postselect`,
@@ -573,7 +584,10 @@ class XdemModel:
         shots = int(shots)
         if shots < 0:
             raise ValueError(f"shots must be non-negative, not {shots}")
-        rng = np.random.default_rng(seed)
+        threads = _check_threads(threads)
+        mask = _mask_of(postselect, self.num_detectors)
+        root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+        rng = np.random.default_rng(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
         nd, n = self.num_detectors, self.num_detectors + self.num_observables
         out = np.zeros((shots, n), dtype=np.uint8)
         p, extended, ptr, idx = self._arrays()
@@ -592,37 +606,56 @@ class XdemModel:
                 cols = idx[starts + np.arange(total)]
                 np.add.at(out.reshape(-1), rows * n + cols, 1)
                 out &= 1
-            # the other shots: group them by their set of fired lines, and draw each group from its law
+            # the other shots, in blocks of 256: each shot's set of fired lines, in shot order
             ss, sl = fs[~plain], fl[~plain]
             order = np.lexsort((sl, ss))
             ss, sl = ss[order], sl[order]
-            groups: dict = {}
+            blocks: dict = {}
             if len(ss):
                 cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
                 sl_list = sl.tolist()
                 for a, b, shot in zip(cuts[:-1].tolist(), cuts[1:].tolist(), ss[cuts[:-1]].tolist()):
-                    groups.setdefault(tuple(sl_list[a:b]), []).append(shot)
-            laws = [self._law_bits(key) for key in groups]
-            pool = rng.integers(0, 2, size=sum(len(m) * len(law[1]) for m, law in zip(groups.values(), laws)),
-                                dtype=np.uint8).tolist()
-            values, rows = [], []
-            pos = 0
-            for members, (offset, coins) in zip(groups.values(), laws):
-                for shot in members:
+                    blocks.setdefault(shot >> 8, []).append((shot, tuple(sl_list[a:b])))
+            cache: dict = {}
+
+            def draw(block: int) -> tuple:
+                """The rows and values of the shots of one block, with the block's own coins."""
+                members = blocks[block]
+                laws = []
+                for _, key in members:
+                    law = cache.get(key)
+                    if law is None:
+                        law = cache[key] = self._law_bits(key)
+                    laws.append(law)
+                coin_rng = np.random.default_rng(
+                    np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
+                pool = coin_rng.integers(0, 2, size=sum(len(c) for _, c in laws), dtype=np.uint8).tolist()
+                values, pos = [], 0
+                for offset, coins in laws:
                     v = offset
                     for c in coins:
                         if pool[pos]:
                             v ^= c
                         pos += 1
                     values.append(v)
-                    rows.append(shot)
+                return [shot for shot, _ in members], values
+
+            keys = sorted(blocks)
+            if threads is None or threads == 1 or len(keys) < 2:
+                done = [draw(k) for k in keys]
+            else:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(max_workers=threads) as pool_ex:
+                    done = list(pool_ex.map(draw, keys))
+            rows = [r for block_rows, _ in done for r in block_rows]
+            values = [v for _, block_values in done for v in block_values]
             if rows and n:
                 nbytes = (n + 7) // 8
                 buf = np.frombuffer(b"".join(v.to_bytes(nbytes, "little") for v in values), dtype=np.uint8)
                 out[np.asarray(rows, dtype=np.int64)] = np.unpackbits(
                     buf.reshape(len(values), nbytes), axis=1, count=n, bitorder="little")
         dets, obs = out[:, :nd], out[:, nd:]
-        mask = _mask_of(postselect, nd)
         if mask is None:
             return dets, obs
         keep = ~(dets[:, mask] != 0).any(axis=1)
@@ -704,6 +737,21 @@ class XdemModel:
                     out.append(f"detector D{j}")
             out += [f"logical_observable L{k}" for k in range(self.num_observables) if nd + k not in touched]
         return "\n".join(out) + "\n"
+
+
+def _check_threads(threads):
+    """A `threads` argument: None or a positive integer."""
+    if threads is None:
+        return None
+    import operator
+
+    try:
+        threads = operator.index(threads)
+    except TypeError:
+        raise TypeError(f"threads must be None or a positive integer, not {type(threads).__name__}") from None
+    if threads < 1:
+        raise ValueError(f"threads must be at least 1, not {threads}")
+    return threads
 
 
 def _fired(rng, shots: int, p: np.ndarray) -> tuple:
