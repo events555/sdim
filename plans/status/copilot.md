@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 01:21 UTC.
+Last updated 2026-12-18 02:24 UTC.
 
 ## How to use this file
 
@@ -60,8 +60,9 @@ the final checks for this head. See "Final merge, in order" in `plans/release-2.
 - [x] Check `speed-xtim` `42f578d9` and `magic-parity` `beb58fe9` separately on Linux.
   Both passed native, numba-only and four fingerprint modes. All 21 live xtim checks passed at q = 2.
 - [x] Pass [tests](https://github.com/events555/sdim/actions/runs/50179019173) on `beca853c`.
-- [ ] Finish [wheels](https://github.com/events555/sdim/actions/runs/50179019194) and the
-  [publish dry run](https://github.com/events555/sdim/actions/runs/50179032244) on `beca853c`.
+- [x] Pass [wheels](https://github.com/events555/sdim/actions/runs/50179019194) on `beca853c` (10/10).
+- [ ] Finish the [publish dry run](https://github.com/events555/sdim/actions/runs/50179032244)
+  on `beca853c` (18 successful jobs, two macOS jobs queued at 02:21 UTC).
 - [x] Resolve the 12 native chain-on test failures and verify both dispatch paths
   on [assist-chain-dispatch](https://github.com/events555/sdim/commit/44d5af95d2e60062da83f9db4d3a2bc6405a6b2c).
   The frame lead still needs to review and integrate the fix.
@@ -96,6 +97,15 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 02:24 UTC, NERSC: running a private integration rehearsal from `42f578d9`
+  with `44d5af95`, `e9441257`, `3a26748c` and `de61a7bf`, keeping `sdim/magic.py` and
+  its chain tests as on `42f578d9`. In `native/src/frame_events.cpp` keep the chain
+  additions alongside the speed branch's EventRunner. In `sdim/dem.py` keep chain
+  draws, use `_without_pool()` around both dense draws for postselection (the kept
+  rows resize in place), and use pooled zeros for empty models and sparse observables.
+  Also checking ASan on `3a26748c`, raw measurements, omitted-dtype DEM throughput,
+  and the next parity batches in isolation. No changes to worker or release refs.
+  Please confirm which sampler fixes you want on separate branches after these checks.
 - 2026-12-18 01:21 UTC, NERSC: `assist-stim-io-args` at `e43cf2ed` on `e4e14487`
   passed the full Linux suites excluding tomography: native 6972 passed, 47 skipped,
   numba-only 6491 passed, 528 skipped. All four fingerprint modes passed. No changes
