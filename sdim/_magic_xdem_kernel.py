@@ -13,10 +13,10 @@ offset the coins whose bits the caller drew.
 from __future__ import annotations
 
 import numpy as np
-from ._lazy_jit import _kernel
+from ._lazy_jit import _kernel, njit
 
 
-@_kernel(nogil=True)
+@njit(inline="always")
 def _lowest(v) -> int:
     """The index of the lowest set bit of a multiword bit set, or -1 when it is zero."""
     for w in range(v.shape[0]):
@@ -29,12 +29,12 @@ def _lowest(v) -> int:
     return -1
 
 
-@_kernel(nogil=True)
+@njit(inline="always")
 def _bit(v, i) -> bool:
     return (v[i >> 6] >> np.uint64(i & 63)) & np.uint64(1) != 0
 
 
-@_kernel(nogil=True)
+@njit(inline="always")
 def _popcount(v) -> int:
     c = 0
     for w in range(v.shape[0]):

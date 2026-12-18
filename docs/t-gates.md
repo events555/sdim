@@ -442,7 +442,7 @@ print(xdem.law([1, 3]).coins.tolist())   # []
 xdets, xobs = xdem.sample(1000, seed=1)
 ```
 
-`from_file(path, sampler_only=True)` keeps the lines as flat arrays and objects only for the lines with `x`, `rot` or `late`. Every method gives the same bytes as the full load. On a file of 260,772 lines the peak memory after the load drops from 244 MB to 42 MB. `to_model()` gives sdim's model at q = 2 with the same law for every set of lines, and `to_dem()` gives the lines of a file without rotations as a `DetectorErrorModel`. sdim writes the file of a circuit with `detector_error_model_text(circuit, format="xdem")`, and with `provenance=True` it adds xtim's provenance comments, which `read_provenance(text)` reads. The reader and the sampler run in Python. On xtim's `cultivation_d5` file the sampler takes about 1.9 s for 100,000 shots where xtim takes 0.02 s.
+`from_file(path, sampler_only=True)` keeps the lines as flat arrays and objects only for the lines with `x`, `rot` or `late`. Every method gives the same bytes as the full load. On a file of 260,772 lines the peak memory after the load drops from 244 MB to 42 MB. `to_model()` gives sdim's model at q = 2 with the same law for every set of lines, and `to_dem()` gives the lines of a file without rotations as a `DetectorErrorModel`. sdim writes the file of a circuit with `detector_error_model_text(circuit, format="xdem")`, and with `provenance=True` it adds xtim's provenance comments, which `read_provenance(text)` reads. The reader runs in Python, and the sampler computes the laws of its shots in a numba kernel. On xtim's `cultivation_d5` file the sampler takes 0.76 s for 100,000 shots on one thread and 0.31 s on 4, where xtim takes 0.02 s.
 
 ## Exact correction after decoding
 

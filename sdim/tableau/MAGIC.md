@@ -1873,18 +1873,19 @@ A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their
 
 *Proof.* Fix a line with count $k$ and a $k$-subset $A$ of the shots. Given that the draw of step 2 has no repeat, it is uniform over the ordered $k$-tuples of distinct shots, so its set is $A$ with probability $1/\binom{N}{k}$. Given a repeat, step 3 gives $A$ with the same probability. So the set of the line's shots is a uniform $k$-subset, and with $k \sim \mathrm{Binomial}(N, p)$ this is $N$ independent trials of probability $p$. Each line's count, draws and redraw use only its own random values, so the lines are independent. $\square$
 
-We timed both loaders and samplers against xtim 4.4.0 on one core of an otherwise idle 4-core test machine. The file `surf` is Stim's DEM of a rotated surface code memory at distance 11 with 100 rounds and $p = 10^{-3}$ under an `xdem 1` header, 260,772 lines and 12,000 detectors, none of them rotating. The file `cultivation_d5` is xtim's example, with 3,243 lines, 72 axes and 2,736 lines with a field `x`, `rot` or `late`. Memory is the peak resident size after the load, with 29 MB for Python with numpy and 34 MB for Python with xtim.
+We timed both loaders and samplers against xtim 4.4.0 on one core of an otherwise idle 4-core test machine, and the row with 4 threads on all four cores. The file `surf` is Stim's DEM of a rotated surface code memory at distance 11 with 100 rounds and $p = 10^{-3}$ under an `xdem 1` header, 260,772 lines and 12,000 detectors, none of them rotating. The file `cultivation_d5` is xtim's example, with 3,243 lines, 72 axes and 2,736 lines with a field `x`, `rot` or `late`. Memory is the peak resident size after the load, with 29 MB for Python with numpy and 34 MB for Python with xtim.
 
 | File | | sdim | xtim |
 |---|---|---|---|
-| `surf` | load, full | 1.8 s, 244 MB | 0.07 s, 95 MB |
+| `surf` | load, full | 1.8 to 2.1 s, 244 MB | 0.07 s, 95 MB |
 | `surf` | load, `sampler_only` | 1.1 s, 42 MB | 0.07 s, 61 MB |
-| `surf` | 10,000 shots | 0.4 s | 0.03 s |
-| `cultivation_d5` | load | 0.07 s | below 0.01 s |
-| `cultivation_d5` | 100,000 shots | 1.8 to 2.0 s | 0.02 s |
-| `cultivation_d5` | `law` of 5 random lines | 137 µs | 13 µs |
+| `surf` | 10,000 shots, one thread | 0.35 s | 0.03 s |
+| `cultivation_d5` | load | 0.07 to 0.17 s | below 0.01 s |
+| `cultivation_d5` | 100,000 shots, one thread | 0.76 s | 0.02 s |
+| `cultivation_d5` | 100,000 shots, 4 threads | 0.31 s | |
+| `cultivation_d5` | `law` of 5 random lines | 137 to 161 µs | 13 µs |
 
-sdim's reader and sampler run in Python. The reader is 15 to 25 times slower than xtim's. The sampler is about 13 times slower than xtim on plain lines and about 90 times slower on rotating ones, where it spends its time in the laws of the distinct sets of fired lines. One law is 10 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
+sdim's reader runs in Python and is 15 to 30 times slower than xtim's. The sampler runs the laws of its shots in the numba kernel and the rest in numpy. On one thread it is about 12 times slower than xtim on plain lines and about 38 times slower on rotating ones, and on 4 threads about 15 times slower on rotating ones. `law` computes one law in Python, 10 to 12 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
 
 ### 25. Sampling until accept, and the segment port
 
