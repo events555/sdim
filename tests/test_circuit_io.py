@@ -629,3 +629,15 @@ def test_a_pauli_product_given_as_a_keyword_is_kept(tmp_path, gate):
         path.write_text(f"d 2\n#\n{text}")
         with pytest.raises(ValueError, match=words):
             read_circuit(str(path))
+
+
+@pytest.mark.parametrize("gate", ["TPP", "TPP_INV", "SPP", "SPP_INV"])
+def test_a_parameter_given_twice_is_refused(tmp_path, gate):
+    path = tmp_path / "twice.chp"
+    path.write_text(f"d 2\n#\n{gate} pauli=X0 pauli=Z1\n")
+    with pytest.raises(ValueError, match="given twice"):
+        read_circuit(str(path))
+    path.write_text("d 3\n#\nN1 0 prob=0.1 prob=0.2\n")
+    with pytest.raises(ValueError, match="given twice"):
+        read_circuit(str(path))
+

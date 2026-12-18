@@ -241,6 +241,9 @@ def _line_params(tokens: list, filename, line: str, cache: dict):
             raise ValueError("Extra parameter doesn't have the correct format.")
         if params_dict is None:
             params_dict = dict()
+        if key in params_dict:
+            # A second value would silently replace the first (SPP pauli=X0 pauli=Z1 read as SPP Z1).
+            raise ValueError(f"{filename}: gate line {line.strip()!r}: the parameter {key} is given twice")
         try:
             params_dict[key] = _parse_param(key, value, quoted, cache)
         except ValueError as error:
@@ -341,18 +344,7 @@ def read_circuit(filename):
         if len(gate_qubits) > 2 and not (gate_name == "CCZ" and len(gate_qubits) % 3 == 0
                                          and all(type(q) is int for q in gate_qubits)):
             raise ValueError(f"Unexpected number of arguments for gate {gate_name}")
-        params_dict = None
-        for key, value, quoted in tokens[1:]:
-            if value is None:
-                continue
-            if not key:
-                raise ValueError("Extra parameter doesn't have the correct format.")
-            if params_dict is None:
-                params_dict = dict()
-            try:
-                params_dict[key] = _parse_param(key, value, quoted, prob_dist_cache)
-            except ValueError as error:
-                raise ValueError(f"{filename}: gate line {line.strip()!r}: {error}") from error
+        params_dict = _line_params(tokens, filename, line, prob_dist_cache)
         gates.append((gate_name, gate_qubits, params_dict, line.strip()))
 
     # Negative indices count back from the end, so they leave a declared count as it is; without one, -k needs k qudits.
