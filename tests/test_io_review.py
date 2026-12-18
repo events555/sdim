@@ -59,3 +59,35 @@ def test_cli_reports_a_misplaced_record_in_a_chp_file_as_a_parse_error(tmp_path,
     code, err = _run(capsys, ["analyze_errors", "--in", str(path)])
     assert code == 2
     assert "rec[-1]" in err
+
+
+# --- a Pauli controlled by a record that does not exist -----------------------------------------
+
+def _feedback_before_any_record(q):
+    from sdim import Circuit
+
+    circuit = Circuit(1, q)
+    circuit.add_gate("CNOT", "rec[-1]", 0)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    return circuit
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_feedback_on_a_missing_record_is_a_value_error(q):
+    # A DETECTOR on a missing record raises ValueError ("no measurement comes before it"). The same
+    # mistake in a FEEDBACK raises IndexError from sdim._magic_feedback, which no caller expects.
+    import sdim.magic as magic
+
+    with pytest.raises(ValueError, match="rec"):
+        magic.to_dem(_feedback_before_any_record(q))
+
+
+def test_cli_reports_feedback_on_a_missing_record_without_a_traceback(tmp_path, capsys):
+    # The .chp line 'CNOT rec[-1] 0' before any measurement reads fine, then the IndexError escapes
+    # main(): a traceback and exit code 1.
+    path = tmp_path / "c.chp"
+    path.write_text("#\nd 3\nCNOT rec[-1] 0\nM 0\nDETECTOR expr=\"rec[-1]\"\n")
+    code, err = _run(capsys, ["analyze_errors", "--in", str(path)])
+    assert code in (2, 3)
+    assert "rec[-1]" in err
