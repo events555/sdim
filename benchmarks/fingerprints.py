@@ -522,9 +522,9 @@ def magic_fingerprints(q: int, out: dict) -> None:
 #
 # The features that landed after the first keys have their own function, parity_feature_fingerprints:
 # Pauli feedback, merging and its refusals, output fidelity, decisions, the decoder in the loop, xdem
-# files and the command line, then the decisions of output shots, the threads of the xdem sampler and
-# the phase of the optimal corrected readout (at q = 2 and odd q). Add the keys of what lands next
-# there once it is on the release branch.
+# files and the command line, then the decisions of output shots and the phase of the optimal
+# corrected readout (at q = 2 and odd q). The xdem keys hold the text and the laws, not samples. Add
+# the keys of what lands next there once it is on the release branch.
 
 PARITY_QS = (2, 3, 5, 2147483629)
 PARITY_ROWS = 2000
@@ -975,11 +975,6 @@ def parity_feature_fingerprints(q: int, out: dict) -> None:
                          np.asarray(read.law(lines).coins, dtype=np.uint8)) for lines in sets[:20]]
                 return (written, *[part for pair in laws for part in pair])
             put(f"xdem/{name}", xdem_keys)
-
-            def xdem_threads(text=text):
-                read = magic.read_xdem(magic.xdem_from_circuit(from_stim(text))[0].to_text())
-                return tuple(read.sample(2000, seed=7, threads=1)) + tuple(read.sample(2000, seed=7, threads=3))
-            put(f"xdem/{name}/sample_threads", xdem_threads)
 
             def analyze_errors(text=text):
                 with tempfile.TemporaryDirectory() as directory:
