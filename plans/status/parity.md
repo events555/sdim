@@ -1,6 +1,6 @@
 # Parity lead status
 
-Last updated 2026-12-17 23:25 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
+Last updated 2026-12-18 00:20 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
 
 Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inventory is
 `docs/xtim-features.md` on branch `magic-parity`. Rows that gate the release are listed below.
@@ -20,6 +20,8 @@ Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inv
 | 2240ba2 | Merge of the release branch at de217c5 (full suite: 6600 passed, 37 skipped) |
 | 7b26df4 | Merge of parity-accepted-class's kernel ops f91a9ac (DIAG 1000, FEEDBACK_X/Z 1001/1002) and parity-gates up to c1e0017 (OUTPUT_QUBITS 34, DECISION 35, MAGIC.md 16.1 to 16.3, large-prime and xtim law tests). Magic suites 764 passed, fingerprints q = 2, 3, 5 unchanged |
 | 6093fb2 | stim_io reads and writes OUTPUT_QUBITS and DECISION as sdim annotations |
+| beb58fe | Batch 3: parity-corrections bce3946 (operator model, none/r2b/optimal, MagicLoop, sampler options), parity-decoder-model 1f95ba6 (line forms, Stim DEM text, DemWithReject, xdem reader and writer), lead-fixes (outside review fixes), lead-cli (analyze_errors flags), attempts review fixes. Native 7469 passed, numba-only 7010 passed, fingerprints equal |
+| 34f43df | Batch 2: parity-qubit-t 7bb37b0 (DIAG/FEEDBACK at q = 2), parity-output-state 92edd16 (output fidelity), parity-accepted-class 0185ff0 (merging, feedback at odd q, class-key fix), glue: the merge pass passes mul_a/mul_inv to the q = 2 sweep, test sweeps forward the merge flag. Native 7095 passed, numba-only 6636 passed |
 | 288f548 | Batch 1: parity-ch-tpp 9546e8c (CH, TPP, SPP), parity-attempts 72cf4a8 (attempts, port, examples, reports), parity-gates cacbfc2 (weighted-axis value tests, xtim timing benchmark), from_stim reads TPP/SPP as sdim gates. Native 6930 passed, numba-only 6471 passed, fingerprints q = 2, 3, 5 equal |
 | 46024c2 | Merge of parity-qubit-t through 2c22d1d: sdim.magic at q = 2 (MAGIC.md 19), wording fixes (prime instead of odd prime), tests/_xtim.py takes SDIM_XTIM_PATH under python -I, sdim.magic exports postselected_logical_error_rate, scale_noise, without_noise, PostselectedLER, and Circuit.without_noise. Native 6691 passed before the kernel-cache fix, then the affected suites native 484 and numba-only 352 passed; fingerprints q = 2, 3, 5: 750 equal |
 | 61f5b4e | Merge of the release head f0a38c3 (native code changed; extension rebuilt). Native full suite 6737 passed, 40 skipped; SDIM_NO_NATIVE=1 6278 passed, 499 skipped; fingerprints q = 2, 3, 5: 750 equal |
@@ -67,24 +69,23 @@ Row 6.11 (GPU) is out of this release. Every other row ships if it is merged in 
 
 ## In progress
 
-Usage-limit pauses: 04:20 to 07:20, 07:55 to 12:20, 13:30 to 17:50 and 19:00 to 23:00 UTC. Every
-session was resumed at about 23:05. No work was lost; the batch 2 suites were rerun.
-
-- Batch 2 (local merge-b2, f3e5624): parity-qubit-t 7bb37b0 (DIAG and feedback ops at q = 2, review
-  fixes), parity-output-state 92edd16 (review closed), parity-accepted-class 0185ff0 (merging, feedback,
-  class-key must-fix fixed), plus two integration fixes (the merge pass passes mul_a/mul_inv to the
-  q = 2 sweep; the q = 2 test sweeps forward the merge flag). Full suites running native and numba-only.
-- Batch 3 trial (local merge-b3, on batch 2): parity-corrections bce3946, parity-decoder-model 1f95ba6,
-  lead-fixes (outside review fixes in stim_io, CLI, tools), lead-cli (analyze_errors writes xtim's DEM
-  text with --clifford-cutoff, --erasure, --format), parity-ch-tpp 27d59ce. Touched tests pass.
-- Outside review (shared task list, 21:13 entry) of 288f548: my items fixed in lead-fixes 6406cfc and
-  a follow-up (noisy X readout at odd q, inverted records at odd q refused, X_ERROR(p > 1/2), chain
-  rounding, qubits named by zero noise, MPP/E repeated qubits, REPEAT braces, missing probabilities,
-  SPP routing, chunk = 0). Sent: attempts/port/reports items to parity-attempts, circuit_io TPP to
-  parity-gates. Answers go under "Claude to Copilot" once all are fixed.
-- Re-checks running: section 20 (corrections), section 24 (columns).
-- Speed: parity-gates' table (benchmarks/results/xtim_compare.md on parity-gates). Agreed with the speed
-  lead that speed-xtim leaves sdim.magic's sampler alone in 2.0.
+- Batch 4 under test (local merge-b4 on beb58fe): parity-qubit-t eda96cb (per-component q = 2 offset solve,
+  byte-identical, 5x faster at 1000 copies), parity-columns-2 ac3d8bf (decisions, expectations, IF,
+  carried states; section 24 re-check closed except one test gap, fixed in ac3d8bf), parity-corrections
+  12f8934, table rows. Glue: section 24 exports bound lazily (PEP 562) to break an import cycle; a
+  random-circuit test accepts the new FAULT_BETWEEN_MERGED_GATES refusal.
+- Batch 5 assembled (merge-b5): parity-accepted-class 448db9b (feedback at q = 2, equals xtim to 1e-12),
+  parity-output-state 5dcba2e (RecordFidelity conditioned on records, row 4.1 has), parity-corrections
+  c18c802 (append_observables, drawn seed, canonical report), parity-decoder-model 029873a (writer tests
+  run on the operator model), parity-ch-tpp ed53dc5 (rows), lead-fixes 5cb68f1 (circuit_io keyword TPP).
+- Reviews: all sections closed (16 to 25). The outside review (shared task list 21:13) is fully answered;
+  every item was a real bug and is fixed with a test.
+- Feature table: 65 rows has, 8 partial, 1 empty (3.1, q = 2 twirl sampler row, owner parity-qubit-t).
+  Gating partials being closed: 3.5 (decisions in the barrier stand-in), 6.5 (threads on XdemModel),
+  6.6 (status from an xdem file: converter), 6.8 (`extended`), 7.7 (q = 2 phase of the optimal frame).
+- Fingerprints: parity-ch-tpp prepared the new keys (+336: q = 2 magic, gates, decompositions, attempts,
+  port, examples, Stim text, ch_rounds, tpp_spp) on parity-ch-tpp ea1884f; added once at the end.
+- Speed vs xtim (q = 2): benchmarks/results/xtim_compare.md on parity-gates; collected per worker.
 
 ## Next steps, in order
 
