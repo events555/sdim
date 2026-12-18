@@ -4900,9 +4900,10 @@ class Program:
                     flat = self._lazy_one_shot(False)
                     if flat is not None:
                         return flat
+                    # What _simulate does for one shot after the check above, without checking again.
                     options = SimulationOptions(shots, show_measurement, record_tableau, force_tableau,
                                                 verbose, show_gate, exact, raw_detector_output)
-                    return self._simulate(options, building_error_mechanism)
+                    return self._simulate_tableau(options)
             options = SimulationOptions(shots, show_measurement, record_tableau, force_tableau,
                                         verbose, show_gate, exact, raw_detector_output)
         elif options is None:
@@ -6323,20 +6324,25 @@ class Program:
         left behind, without the options and the general loop.  Call with the program's and its
         circuits' locks held, after _check_simulation.
 
-        Returns None where the shot does not run that way.  Then nothing has changed but
-        measurement_results, made empty as _run_tableau makes it first, and the caller runs
-        _simulate_tableau, which does the same steps again.
+        Returns None where the shot does not run that way, or no runner was kept for the circuits
+        (see TableauRunner.kept_runner), and at once without sdim._native.  Then nothing has changed
+        but measurement_results, made empty as _run_tableau makes it first, and the caller runs
+        _simulate_tableau, which does the same steps again and compiles as before.
         """
         if (type(self) is not Program or self._pending_reference is not None
                 or Program.measurement_results is not _PROGRAM_RESULTS
                 or Program.stabilizer_tableau is not _PROGRAM_TABLEAU):
             return None
+        if _backend._native() is None:
+            return None
         num_qudits = self._tableau_size()[0]
         results = self._measurement_results = [[] for _ in range(num_qudits)]
         initial = self._shot_initial()
         noise_on = self._tableau_noise_enabled
-        runner = _sdim_module("tableau.tableau_runner").TableauRunner.compile(
-            self.circuits, initial, self._qudit_positions, noise_on, 1)
+        # Only a runner an earlier call compiled and kept: where none is kept, or the shot does not
+        # run lazily, the general path compiles once, as before.
+        found, runner = _sdim_module("tableau.tableau_runner").TableauRunner.kept_runner(
+            self.circuits, initial, noise_on, 1)
         if runner is None:
             return None
         lazy, bits = runner.lazy_shot_draws(initial, noise_on)

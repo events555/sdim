@@ -506,6 +506,49 @@ class TableauRunner:
                 and tableau._fast_params() is not None and tableau._writeable())
 
     @classmethod
+    def kept_runner(cls, circuits, tableau, noise_on=False, shots=1):
+        """
+        What `compile` returns when an earlier call kept a runner for these circuits (one circuit
+        whose operations are still in its store), without compiling: (True, the runner or None as
+        compile returns it), else (False, None).
+        """
+        return cls._kept(circuits, tableau, noise_on, shots, max(int(shots), 1))
+
+    @classmethod
+    def _kept(cls, circuits, tableau, noise_on, shots, shot_work):
+        """
+        The runner an earlier `compile` kept for this store, n and d (see its cache_key), found
+        before the calls of compile whose results it already depends on: a tableau of that n and
+        d passed `supports`, and the store's arrays and the tables are checked to be the same
+        objects.  The checks whose answers can change between calls run as in compile.  Returns
+        (True, compile's result) on a kept runner, else (False, None).
+        """
+        if (type(circuits) is not list or len(circuits) != 1 or not JIT_ENABLED
+                or (type(tableau) is not ExtendedTableau and type(tableau) is not PendingIdentity)):
+            return False, None
+        n, d = tableau.num_qudits, tableau.dimension
+        store = getattr(circuits[0], "__dict__", {}).get("operations")
+        if type(n) is not int or type(d) is not int or type(store) is not _OperationStore or _backend._native() is None:
+            return False, None
+        arrays = store.block_arrays()   # first: an append since drops what _derived kept
+        kept = None if arrays is None else store._derived.get(("tableau_runner", cls, n, d))
+        if kept is None or kept[0] is not arrays or not arrays[4]:
+            return False, None
+        per_shot = arrays[4]
+        work = per_shot * shot_work
+        if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
+            return True, None
+        if work < _MIN_WORK or per_shot < _MIN_PER_SHOT:
+            if int(shots) != 1 or not _NATIVE_RUN or stock_getrandbits(measurement_outcome) is None:
+                return True, None
+        if not all(map(operator.is_, kept[1], (*_runner_tables(), _QUDIT_INDEX))):
+            return False, None
+        runner = kept[2]
+        if work < _MIN_WORK_NOISY and noise_on and runner._has_noise:
+            return True, None
+        return True, runner
+
+    @classmethod
     def compile(cls, circuits, tableau, qudit_positions, noise_on=False, shots=1):
         """
         Compiles the operations of a list of circuits for shots that start from `tableau`.
@@ -535,30 +578,9 @@ class TableauRunner:
         # As at daa2041, convert shots first: a NaN or infinite count raises ValueError or
         # OverflowError whatever the tableau and the circuits are.
         shot_work = max(int(shots), 1)
-        # The runner an earlier call kept for this store, n and d (see cache_key below), found before
-        # the calls below whose results it already depends on: a tableau of that n and d passed
-        # `supports`, and the store's arrays and the tables are checked to be the same objects.
-        # The checks whose answers can change between calls run as below.
-        if (type(circuits) is list and len(circuits) == 1 and JIT_ENABLED
-                and (type(tableau) is ExtendedTableau or type(tableau) is PendingIdentity)):
-            n, d = tableau.num_qudits, tableau.dimension
-            store = getattr(circuits[0], "__dict__", {}).get("operations")
-            if type(n) is int and type(d) is int and type(store) is _OperationStore and _backend._native() is not None:
-                arrays = store.block_arrays()   # first: an append since drops what _derived kept
-                kept = None if arrays is None else store._derived.get(("tableau_runner", cls, n, d))
-                if kept is not None and kept[0] is arrays and arrays[4]:
-                    per_shot = arrays[4]
-                    work = per_shot * shot_work
-                    if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
-                        return None
-                    if work < _MIN_WORK or per_shot < _MIN_PER_SHOT:
-                        if int(shots) != 1 or not _NATIVE_RUN or stock_getrandbits(measurement_outcome) is None:
-                            return None
-                    if all(map(operator.is_, kept[1], (*_runner_tables(), _QUDIT_INDEX))):
-                        runner = kept[2]
-                        if work < _MIN_WORK_NOISY and noise_on and runner._has_noise:
-                            return None
-                        return runner
+        found, runner = cls._kept(circuits, tableau, noise_on, shots, shot_work)
+        if found:
+            return runner
         if not cls.supports(tableau):
             return None
         d = tableau.dimension
