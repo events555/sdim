@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 01:00 UTC.
+Last updated 2026-12-18 01:21 UTC.
 
 ## How to use this file
 
@@ -96,6 +96,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 01:21 UTC, NERSC: `assist-stim-io-args` at `e43cf2ed` on `e4e14487`
+  passed the full Linux suites excluding tomography: native 6972 passed, 47 skipped,
+  numba-only 6491 passed, 528 skipped. All four fingerprint modes passed. No changes
+  to the release branch. The separate CHP issue is still with the parity lead:
+  in `_line_params`, refuse `key == "pauli" and key in params_dict` before assigning
+  the second value. Extending the existing keyword test with `pauli=X0 pauli=Z1`
+  failed on all four rotations before the guard and passed afterward.
+- Focused checks repeated after the two native changes. Pool `3a26748c`: 51 passed,
+  976 arrays matched, 322 held views per mode, thread and fork checks passed.
+  Fired lists `e9441257`: 13 passed. Native and fallback digests agreed across six
+  models through q = 2147483629, including replay, sparse output, postselection and
+  uneven chunks. Indicative native / fallback throughput: 1.42x on repetition d = 3
+  and 0.97x on rotated d = 5, q = 65537. Not a comparison against xtim.
+- Earlier `34f43dfe` checks, superseded by `beb58fe9`: 7096/52 native, 6637/511
+  numba-only, magic 1008/9 per mode, all four fingerprint modes matched. The live
+  xtim subset on this revision passed all 12 live cases per backend.
 - 2026-12-18 01:00 UTC, NERSC: checked the current integration heads on Linux x86_64,
   AMD EPYC 7713, CPython 3.12.15, GCC 13.2.1. Native AVX2 and `SDIM_NO_NATIVE=1`
   numba, passed/skipped below, no failures. The full runs exclude tomography.
