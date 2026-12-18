@@ -376,9 +376,9 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
         const char* data = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
         if (!data) throw nb::python_error();
         std::string_view text(data, static_cast<size_t>(size));
-        if (!text.starts_with("error(") || !text.ends_with('\n') || text[6] < '0' || text[6] > '9')
+        if (size <= 6 || !text.starts_with("error(") || text[6] < '0' || text[6] > '9')
             return nb::none();
-        const char* end = data + size - 1;
+        const char* end = data + size - text.ends_with('\n');
         char* stop;
         // Python's float conversion, including its rounding of long decimals.
         double p = PyOS_string_to_double(data + 6, &stop, nullptr);

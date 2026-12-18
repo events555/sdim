@@ -2237,6 +2237,8 @@ For `sampler_only=True`, the optional native reader handles batches of plain `er
 immediately after an `xdem 1` header. It accepts strictly increasing target columns only.
 At the first unsupported batch, the Python reader resumes at that batch's first line. It
 handles shifts, repeated targets, axes, comments and diagnostics with the original line numbers.
+The full reader also uses the native parser when every instruction after the header is a
+plain error of this form. It still builds a separate mutable `XdemLine` for every error.
 
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 

@@ -1040,6 +1040,21 @@ class _Reader:
         if items and _split(items[0][1])[0] == "xdem":
             self.start(*items[0])
             first = 1
+            if not self.compact and len(items) > 1 and items[1][1].startswith("error("):
+                from ._backend import _native
+
+                parse = getattr(_native(), "plain_xdem", None)
+                if parse is not None:
+                    bodies = tuple(b for _, b in itertools.islice(items, 1, None))
+                    buffers = parse(bodies, self.nd, self.no, 0)
+                    if buffers is not None:
+                        p, ptr, idx = (memoryview(buf).cast(fmt) for buf, fmt in zip(buffers, "dqq"))
+                        start = 0
+                        for prob, stop in zip(p, ptr):
+                            self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
+                            start = stop
+                        self.n_lines = len(self.lines)
+                        return self.finish()
         # blocks: `repeat N {` opens (a line of its own, as Stim writes it), a line `}` closes
         n = len(items)
         count = [-1] * n

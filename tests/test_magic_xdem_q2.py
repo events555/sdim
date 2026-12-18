@@ -593,3 +593,13 @@ def test_sampler_only_plain_batches(tmp_path):
     path.write_text(prefix + "error(0.25) D01\n")
     with pytest.raises(mx.XdemError, match="line 40002: non-canonical integer '01'"):
         mx.XdemModel.from_file(path, sampler_only=True)
+
+
+def test_full_plain_file_preserves_distinct_lines_and_final_target():
+    text = ("xdem 1 detectors 3 observables 1 gauge 0 hidden 0 tc 2\n"
+            "error(1e-20) D0 D2 L0\nerror(1e-20) D0 D2 L0")
+    model = mx.read_xdem(text)
+    assert not model.sampler_only
+    model.lines[0].p = 0.5
+    assert model.lines[1] == mx.XdemLine(1e-20, frozenset({0, 2, 3}))
+    assert model.to_text().endswith(" D0 D2 L0\n")
