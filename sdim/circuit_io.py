@@ -360,7 +360,10 @@ def read_circuit(filename):
     num_qudits = max([declared_qudits, 1] + [q + 1 if q >= 0 else 0 if declared_qudits else -q
                                              for _, qubits, _, _ in gates for q in qubits if type(q) is int]
                      + [qudit + 1 for _, qubits, _, line in gates for q in qubits if type(q) is _PauliText
-                        for qudit in _pauli_qudits(q)])
+                        for qudit in _pauli_qudits(q)]
+                     + [qudit + 1 for name, _, params, _ in gates
+                        if name in _PAULI_PRODUCT_NAMES and params and isinstance(params.get("pauli"), str)
+                        for qudit in _pauli_qudits(params["pauli"])])
     circuit = Circuit(num_qudits, dimension)
 
     # Append the gates to the circuit.  The gates whose pauli_probs have the same text share one
@@ -370,8 +373,15 @@ def read_circuit(filename):
     for gate_name, gate_qubits, params_dict, line in gates:
         try:
             if gate_name in _PAULI_PRODUCT_NAMES:
+                params = dict(params_dict or {})
+                if gate_qubits and "pauli" in params:
+                    raise ValueError("give the Pauli product once, as a target (TPP X0*Z1) or as pauli=")
+                if not gate_qubits:
+                    if "pauli" not in params:
+                        raise ValueError(f"{gate_name} needs a Pauli product, such as {gate_name} X0*Z1")
+                    circuit.add_gate(gate_name, **params)
                 for product in gate_qubits:
-                    circuit.add_gate(gate_name, pauli=str(product), **(params_dict or {}))
+                    circuit.add_gate(gate_name, pauli=str(product), **params)
             elif gate_name == "CCZ" and len(gate_qubits) > 2:
                 circuit.add_gate(gate_name, gate_qubits, **(params_dict or {}))
             elif params_dict is not None:
