@@ -24,7 +24,7 @@ from .dem import _segments
 
 @_kernel(nogil=True)
 def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
-                  probe_dedupe, n_qudits, n_targets):
+                  probe_dedupe, n_qudits, n_targets, stop_probes=0, stop_target=0):
     """
     One backward sweep over a qubit Clifford+T circuit, on labels lifted to Z_4 (section 19.2 of `MAGIC.md`).
 
@@ -60,7 +60,7 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     A probe reads its map just before the sweep goes back over op probe_op, as in `_magic_kernel`,
     and its response is the set of targets with an odd value (the values mod 2). With
     probe_dedupe set, a probe whose response equals the response of an earlier such probe is not
-    stored, and rep names that probe.
+    stored, and rep names that probe. The probes k < stop_probes are checks, as in `_magic_kernel`.
 
     Returns:
         tuple: (ptr, tgt, val, phase, rep) as `_magic_kernel` returns them, with val all 1 and
@@ -97,6 +97,7 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     scratch = np.empty(1024, dtype=np.int64)
     act = np.empty((2, 3), dtype=np.int64)
     v = 0
+    stopped = False
     op = n_ops - 1
     while True:
         while v < n_probes and probe_op[visit[v]] >= op:
@@ -170,7 +171,13 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
             res_len[pr] = n
             w += n
             v += 1
-        if op < 0:
+            if pr < stop_probes:
+                for i in range(w - n, w):
+                    if out_t[i] >= stop_target:
+                        stopped = True
+                if stopped:
+                    break
+        if op < 0 or stopped:
             break
         g = gid[op]
         n_act = 0
@@ -384,7 +391,8 @@ def _record_phase(rtgt, rcoef, a, b, pool_t, pool_v, ms, mn, phase, sign):
             j += 1
 
 
-def run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chains: bool = False):
+def run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chains: bool = False, stop_probes: int = 0,
+              stop_target: int = 0):
     """`sdim.magic._Sweep.run` at q = 2: the same probes, read by `_qubit_kernel`."""
     if probe_dedupe is None:
         probe_dedupe = np.zeros(len(probe_op), dtype=np.int64)
@@ -396,7 +404,8 @@ def run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chain
                          rcoef, visit, probe_op,
                          np.ascontiguousarray(probe_qudit, dtype=np.int64),
                          np.ascontiguousarray(probe_kind, dtype=np.int64),
-                         np.ascontiguousarray(probe_dedupe, dtype=np.int64), sweep.num_qudits, n_targets)
+                         np.ascontiguousarray(probe_dedupe, dtype=np.int64), sweep.num_qudits, n_targets,
+                         stop_probes, stop_target)
 
 
 # ------------------------------------------------------------------------------ signs (section 19.4)
