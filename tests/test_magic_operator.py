@@ -24,6 +24,7 @@ from sdim._magic_operator import check_operator_model
 
 from . import _magic_circuits as circuits
 from . import _magic_reference as reference
+from . import test_magic_feedback as feedback
 from .test_magic_model import LARGE, SMALL, noisy
 
 
@@ -287,3 +288,54 @@ def test_the_reversed_sweep_inverts_the_clifford_of_a_merged_run(d):
     assert early > 0
     assert (a.num_gauge, a.num_hidden, a.late_axes, a.r2b_available[0]) == (
         b.num_gauge, b.num_hidden, b.late_axes, b.r2b_available[0])
+
+
+def teleport_by_mx(d, noise=True):
+    """`teleport` of `test_magic_feedback` with M_X of qudit 0 in place of H and M, so that a feedback reads an M_X record."""
+    p = feedback.Pair(d, 3, 2)
+    p.gate("H", 0)
+    p.gate("T", 0)
+    p.gate("H", 1)
+    p.gate("CNOT", 1, 2)
+    if noise:
+        p.noisy([0, 1, 2])
+    p.gate("CNOT_INV", 0, 1)
+    if noise:
+        p.noisy([0, 1])
+    p.measure("M_X", 0, copy=True)
+    p.measure("M", 1, copy=True)
+    p.feedback("X", 1, 2, power=d - 1)
+    if noise:
+        p.noisy([2])
+    p.feedback("Z", 0, 2, power=1)
+    if noise:
+        p.noisy([2])
+    p.gate("T_INV", 2)
+    p.measure("M_X", 2)
+    p.detector("rec[2]")
+    return p
+
+
+_OPERATOR_FIELDS = ("strict_ptr", "strict_axis", "strict_value", "pivots", "kappa_ptr", "kappa_column", "kappa_value",
+                    "phase", "hidden_pivots", "hidden_ptr", "hidden_column", "hidden_value", "chi_ptr", "chi_column",
+                    "chi_value", "late_axis", "late_mechanism")
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE)
+@pytest.mark.parametrize("build", [feedback.active_reset, feedback.teleport, teleport_by_mx])
+def test_operator_model_with_feedback_is_that_of_the_coherent_circuit(d, build):
+    """
+    Section 18 in the operator model: with Paulis controlled by records, the strict tau, the pivots,
+    kappa', b', the hidden qudits and chi equal those of the coherent version (18.1), whose records
+    are qudits and whose feedback is CNOT and CZ gates. In the teleportations the X part of the first
+    T gate's axis reaches the measured qudit and the feedback moves it to qudit 2. In the active reset
+    the first T gate's axis is Z on the record qudit, which gives a hidden qudit.
+    """
+    p = build(d)
+    a = magic.operator_model(p.circuit, merge=False)
+    b = magic.operator_model(p.coherent, merge=False)
+    check_operator_model(a)
+    for field in _OPERATOR_FIELDS:
+        assert np.array_equal(getattr(a, field), getattr(b, field)), field
+    assert len(a.strict_axis) > 0
+    assert (a.num_hidden == 1) if build is feedback.active_reset else (a.num_gauge == 1)

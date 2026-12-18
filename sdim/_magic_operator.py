@@ -17,7 +17,10 @@ The shifts of the earlier gates come from the backward sweep of `sdim.magic` run
 reversed circuit with every Clifford gate inverted. In that circuit a T gate comes after the
 faults that follow it in the real circuit, and the sweep reads, for a fault at time t, the
 symplectic product of the fault with the axis pushed forward from its gate to t, which is
-[v_g, p]. Nothing in this module is on the path of the sampler.
+[v_g, p]. A record that a Pauli controlled by records reads (section 18 of the note) is a qudit
+f_r of the normal form there: its measurement is the inverse of the CNOT that writes it, and each
+such Pauli is the inverse of its coherent CNOT or CZ from f_r. Nothing in this module is on the
+path of the sampler.
 """
 
 from __future__ import annotations
@@ -47,6 +50,9 @@ _DIAG = 1000
 _FEEDBACK_OPS = (1001, 1002)
 
 
+_H, _H_INV, _CNOT, _CNOT_INV, _CZ, _CZ_INV, _M, _M_X = 5, 6, 9, 10, 11, 12, 14, 15
+
+
 def _reversed_sweep(sweep):
     """
     The op list of a prepared circuit reversed, with every gate inverted, for `_forward_responses`.
@@ -55,6 +61,21 @@ def _reversed_sweep(sweep):
     read by its own axis only, so the target of axis g is Z of its qudit at the gate, pushed
     forward through the later Clifford gates as the sweep goes back over the reversed circuit.
 
+    The Paulis controlled by records (section 18 of `MAGIC.md`) are the coherent gates (18.1) of
+    the normal form, on one more qudit f_r per record that they read (slot s of the sweep is qudit
+    n_qudits + s). In the kernel's rules `FEEDBACK_X` of power c is CNOT(f_r, q)^c and `FEEDBACK_Z`
+    is CZ(f_r, q)^c, and the measurement of the record is CNOT(nu, f_r) for M and
+    H CNOT(nu, f_r) H^dag on nu for M_X, which give the M and M_X rules of event 1 of section 5.1.
+    The reversed list holds their inverses. So an axis with an X part on nu at the measurement
+    carries it to f_r, and each later feedback from f_r moves it onto its qudit, where a later
+    fault sees it. The phase S_Z(xz) of a Y feedback acts on f_r alone, which no fault touches,
+    and is left out.
+
+    Returns:
+        tuple: (gid, qa, qb, mul_a, mul_inv, rec_of_op, probe_at, n_qudits): the reversed op list,
+            probe_at[p + 1] the op of the reversed list at which a probe right after op p of the
+            sweep reads (p = -1: at the start), and the number of qudits with the record qudits.
+
     Raises:
         ValueError: If the circuit has a gate this module does not invert.
     """
@@ -62,14 +83,17 @@ def _reversed_sweep(sweep):
     if found is not None:
         return found
     gid = np.asarray(sweep.gid, dtype=np.int64)
+    qa = np.asarray(sweep.qa, dtype=np.int64)
+    qb = np.asarray(sweep.qb, dtype=np.int64)
     n_ops = len(gid)
+    d = sweep.dimension
+    n_qudits = int(sweep.num_qudits)
     is_axis = np.zeros(n_ops, dtype=bool)
     is_axis[sweep.axis_op] = True
+    feedback = np.isin(gid, _FEEDBACK_OPS) & ~is_axis
+    n_slots = int(qb[feedback].max()) + 1 if feedback.any() else 0
     inverse = np.zeros(n_ops, dtype=np.int64)
-    for g in np.unique(gid[~is_axis]).tolist():
-        if g in _FEEDBACK_OPS:
-            raise ValueError("the operator model of sdim.magic does not handle Paulis controlled by records yet: "
-                             "a fault that flips a record also moves the Pauli that the record controls")
+    for g in np.unique(gid[~is_axis & ~feedback]).tolist():
         if g not in _INVERSE_GATE:
             raise ValueError(f"the operator model of sdim.magic does not handle the gate with id {g} yet")
         inverse[gid == g] = _INVERSE_GATE[g]
@@ -78,15 +102,53 @@ def _reversed_sweep(sweep):
     rec_of_op[sweep.axis_op] = np.arange(len(sweep.axis_op), dtype=np.int64)
     # MUL a is undone by MUL a^-1 (the kernel reads a and a^-1 from mul_a and mul_inv), and P^a Z^b by
     # P^-a Z^-b, since the two commute.
-    d = sweep.dimension
     a_rev = np.asarray(sweep.mul_inv, dtype=np.int64).copy()
     b_rev = np.asarray(sweep.mul_a, dtype=np.int64).copy()
     diag = gid == _DIAG
     a_rev[diag] = (-np.asarray(sweep.mul_a, dtype=np.int64)[diag]) % d
     b_rev[diag] = (-np.asarray(sweep.mul_inv, dtype=np.int64)[diag]) % d
-    found = (np.ascontiguousarray(inverse[::-1]), np.ascontiguousarray(sweep.qa[::-1]),
-             np.ascontiguousarray(sweep.qb[::-1]), np.ascontiguousarray(a_rev[::-1]),
-             np.ascontiguousarray(b_rev[::-1]), np.ascontiguousarray(rec_of_op[::-1]))
+    # Each op of the sweep becomes a block of ops of the reversed circuit, in its time order: one op,
+    # or the inverse of the gate of the normal form for a measured record and a feedback.
+    blocks = {}
+    for op in np.flatnonzero(feedback).tolist():
+        f = n_qudits + int(qb[op])
+        c = int(sweep.mul_a[op]) % d
+        if c not in (1, d - 1):
+            raise ValueError(f"the operator model of sdim.magic does not handle a feedback of power {c}")
+        if gid[op] == _FEEDBACK_OPS[0]:
+            g = _CNOT_INV if c == 1 else _CNOT
+        else:
+            g = _CZ_INV if c == 1 else _CZ
+        blocks[op] = [(g, f, int(qa[op]))]
+    if n_slots:
+        for op in np.flatnonzero(((gid == _M) | (gid == _M_X)) & (qb >= 0) & ~is_axis).tolist():
+            nu, f = int(qa[op]), n_qudits + int(qb[op])
+            if gid[op] == _M:
+                blocks[op] = [(_CNOT_INV, nu, f)]
+            else:
+                blocks[op] = [(_H_INV, nu, -1), (_CNOT_INV, nu, f), (_H, nu, -1)]
+    length = np.ones(n_ops, dtype=np.int64)
+    for op, block in blocks.items():
+        length[op] = len(block)
+    # The block of op p starts after the blocks of the ops after it.
+    after = np.zeros(n_ops + 1, dtype=np.int64)
+    after[:-1] = np.cumsum(length[::-1])[::-1]
+    total = int(after[0])
+    start = after[1:]
+    out = [np.zeros(total, dtype=np.int64) for _ in range(6)]
+    plain = np.ones(n_ops, dtype=bool)
+    plain[list(blocks)] = False
+    at = start[plain]
+    for arr, col in zip(out, (inverse, qa, qb, a_rev, b_rev, rec_of_op)):
+        arr[at] = col[plain]
+    for op, block in blocks.items():
+        for k, (g, a, b) in enumerate(block):
+            i = int(start[op]) + k
+            out[0][i], out[1][i], out[2][i], out[5][i] = g, a, b, -1
+    # A probe right after op p reads once the blocks of ops 0..p are done, just before the sweep goes
+    # back over the last op of the block of op p + 1.
+    probe_at = after - 1
+    found = tuple(np.ascontiguousarray(a) for a in out) + (probe_at, n_qudits + n_slots)
     sweep.__dict__["_reversed"] = found
     return found
 
@@ -107,10 +169,9 @@ def _forward_responses(sweep, probe_op, probe_qudit, probe_kind) -> tuple:
             in [1, q).
     """
     from .magic import _magic_kernel
-    gid, qa, qb, mul_a, mul_inv, rec_of_op = _reversed_sweep(sweep)
-    n_ops = len(gid)
+    gid, qa, qb, mul_a, mul_inv, rec_of_op, probe_at, n_qudits = _reversed_sweep(sweep)
     n_axes = len(sweep.axis_op)
-    probe_op = n_ops - 2 - np.asarray(probe_op, dtype=np.int64)
+    probe_op = probe_at[np.asarray(probe_op, dtype=np.int64) + 1]
     visit = np.argsort(-probe_op, kind="stable")
     rptr = np.arange(n_axes + 1, dtype=np.int64)
     rtgt = np.arange(n_axes, dtype=np.int64)
@@ -118,7 +179,7 @@ def _forward_responses(sweep, probe_op, probe_qudit, probe_kind) -> tuple:
     ptr, tgt, val, _, _ = _magic_kernel(
         gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, np.ascontiguousarray(probe_op),
         np.ascontiguousarray(probe_qudit, dtype=np.int64), np.ascontiguousarray(probe_kind, dtype=np.int64),
-        np.zeros(len(probe_op), dtype=np.int64), sweep.dimension, sweep.num_qudits, n_axes)
+        np.zeros(len(probe_op), dtype=np.int64), sweep.dimension, n_qudits, n_axes)
     return ptr, tgt, val
 
 
@@ -608,18 +669,30 @@ def _prep_responses(sweep, analysis) -> list:
 
     These are the coefficients of a product of axes on the destabilizers of the fresh qudits of
     the normal form (section 1.4 of `MAGIC.md`): a product of axes that is a stabilizer of the
-    noiseless state up to a phase is the identity exactly when they all vanish. A record's fresh
-    qudit never gets a Z component from an axis, so records do not enter.
+    noiseless state up to a phase is the identity exactly when they all vanish. The fresh qudit
+    f_r of a record gets a Z component from an axis only through a Pauli controlled by the record
+    (section 18), and the sweep holds that component in the map of the record's slot until the
+    measurement. So for each record that some feedback reads, a probe reads the slot right after
+    its M or M_X op, where f_r is prepared in |0>.
 
     Returns:
         list: One dict {event: value} per axis.
     """
     from .magic import _RESET
     n_qudits = sweep.num_qudits
-    resets = np.flatnonzero(sweep.gid == _RESET)
-    probe_op = np.concatenate((np.full(n_qudits, -1, dtype=np.int64), resets))
-    probe_qudit = np.concatenate((np.arange(n_qudits, dtype=np.int64), sweep.qa[resets]))
-    probe_kind = np.zeros(len(probe_op), dtype=np.int64)
+    gid = np.asarray(sweep.gid)
+    qb = np.asarray(sweep.qb, dtype=np.int64)
+    resets = np.flatnonzero(gid == _RESET)
+    is_axis = np.zeros(len(gid), dtype=bool)
+    is_axis[sweep.axis_op] = True
+    if np.isin(gid, _FEEDBACK_OPS).any():
+        records = np.flatnonzero(((gid == _M) | (gid == _M_X)) & (qb >= 0) & ~is_axis)
+    else:
+        records = np.zeros(0, dtype=np.int64)
+    slots = qb[records]
+    probe_op = np.concatenate((np.full(n_qudits, -1, dtype=np.int64), resets, records))
+    probe_qudit = np.concatenate((np.arange(n_qudits, dtype=np.int64), sweep.qa[resets], n_qudits + slots // 2))
+    probe_kind = np.concatenate((np.zeros(n_qudits + len(resets), dtype=np.int64), slots % 2))
     ptr, tgt, val, _, _ = sweep.run(probe_op, probe_qudit, probe_kind, chains=False)
     n_real = analysis.num_targets
     rows = [dict() for _ in range(analysis.num_axes)]
