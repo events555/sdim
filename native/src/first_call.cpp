@@ -248,11 +248,28 @@ struct IrKeys {
 // noise gate, params other than an exact dict, a probability other than an exact float or int, an
 // invalid noise channel or MUL scalar, or a dimension outside int64, and when params changes while it
 // is read (probability_mode is Python code).  It raises nothing of its own,
-// so the Python build then raises its errors in its order.
+// so the Python build then raises its errors in its order.  With `tables_unread` (a caller that
+// reads neither the noise columns nor the noise rows, and has checked the noise params itself:
+// sdim.dem's dem_compile_store), a pauli_probs noise gate gives its row with kind -1 and mode 0.
+// With a `table_row` callback (sdim.program._TableRows), a pauli_probs noise gate gives the row
+// that table_row(table, 1 for N1 or 2 for N2) returns as (kind, mode, log_q, table offset, table
+// size); a result of another form (None where the Python build would raise) gives None.
+
+// One int64 of a table_row result; false for anything but an int in range.
+bool exact_int64(PyObject* value, int64_t& out) {
+    if (!PyLong_CheckExact(value)) return false;
+    int overflow = 0;
+    const long long x = PyLong_AsLongLongAndOverflow(value, &overflow);
+    if (x == -1 && PyErr_Occurred()) throw nb::python_error();
+    if (overflow) return false;
+    out = static_cast<int64_t>(x);
+    return true;
+}
 }  // namespace
 
 bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* params, I64Span qudits, I64Span targets,
-                   int64_t num_qudits, nb::handle dimension, nb::handle probability_mode, StoreIr& out) {
+                   int64_t num_qudits, nb::handle dimension, nb::handle probability_mode, StoreIr& out,
+                   bool tables_unread, nb::handle table_row) {
     static IrKeys* keys = new IrKeys();
     const size_t blocks = ends.n;
     const size_t count = blocks ? static_cast<size_t>(ends.p[blocks - 1]) : 0;
@@ -274,6 +291,10 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
     std::vector<int64_t>& detector_seen = out.detector_seen;
     std::vector<double>& noise_log_q = out.noise_log_q;
     ir.clear(); noise_kind.clear(); noise_mode.clear(); detector_at.clear(); detector_seen.clear(); noise_log_q.clear();
+    std::vector<int64_t>& noise_table_offset = out.noise_table_offset;
+    std::vector<int64_t>& noise_table_size = out.noise_table_size;
+    noise_table_offset.clear(); noise_table_size.clear();
+    const bool read_tables = table_row.is_valid() && !table_row.is_none() && !tables_unread;
     ir.reserve(4 * count);
     // (mode, log_q) per probability, by bits, as the build's probability_modes does by value.
     std::vector<std::pair<uint64_t, std::pair<int64_t, double>>> modes;
@@ -315,14 +336,31 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
         if (PyList_GET_SIZE(params) != static_cast<Py_ssize_t>(blocks)) return false;
         PyObject* block_params = PyList_GET_ITEM(params, b);
         nb::object hold_params = nb::borrow(block_params);
-        int64_t scalar = -1, row_kind = 0, row_mode = 0;
+        int64_t scalar = -1, row_kind = 0, row_mode = 0, row_offset = -1, row_size = 0;
         double row_log_q = 0.0;
         if (g == 17 || g == 18 || g == 22) {
             if (!PyDict_CheckExact(block_params)) return false;
         }
-        if (g == 17 || g == 18) {
-            PyObject* table = dict_get(block_params, keys->pauli_probs.ptr());
-            if (table != nullptr && table != Py_None) return false;
+        PyObject* table = (g == 17 || g == 18) ? dict_get(block_params, keys->pauli_probs.ptr()) : nullptr;
+        if (table != nullptr && table != Py_None) {
+            if (tables_unread) {
+                row_kind = -1;
+            } else if (read_tables) {
+                // table_row is Python code: hold the table while it runs, then read params again.
+                nb::object hold_table = nb::borrow(table);
+                nb::object row = table_row(hold_table, nb::int_(g == 17 ? 1 : 2));
+                PyObject* r = row.ptr();
+                if (!PyTuple_CheckExact(r) || PyTuple_GET_SIZE(r) != 5) return false;
+                PyObject* log_q = PyTuple_GET_ITEM(r, 2);
+                if (!exact_int64(PyTuple_GET_ITEM(r, 0), row_kind) || !exact_int64(PyTuple_GET_ITEM(r, 1), row_mode) ||
+                    !PyFloat_CheckExact(log_q) || !exact_int64(PyTuple_GET_ITEM(r, 3), row_offset) ||
+                    !exact_int64(PyTuple_GET_ITEM(r, 4), row_size))
+                    return false;
+                row_log_q = PyFloat_AS_DOUBLE(log_q);
+            } else {
+                return false;
+            }
+        } else if (g == 17 || g == 18) {
             double probability = 0.0;
             if (g == 17) {
                 PyObject* channel = dict_get(block_params, keys->noise_channel.ptr());
@@ -361,6 +399,10 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
                 noise_kind.push_back(row_kind);
                 noise_mode.push_back(row_mode);
                 noise_log_q.push_back(row_log_q);
+                if (read_tables) {
+                    noise_table_offset.push_back(row_offset);
+                    noise_table_size.push_back(row_size);
+                }
             } else if (g == 14 || g == 15) {
                 ++measured;
             }
@@ -387,13 +429,18 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
 
 nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds, nb::list params,
                     ConstInt64Vector qudits, ConstInt64Vector targets, int64_t num_qudits, nb::handle dimension,
-                    nb::handle probability_mode) {
+                    nb::handle probability_mode, nb::handle table_row) {
     StoreIr out;
     if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), num_qudits,
-                       dimension, probability_mode, out))
+                       dimension, probability_mode, out, false, table_row))
         return nb::none();
     const size_t rows = out.ir.size() / 4;
     nb::object ir_array = numpy_array<int64_t>(std::move(out.ir), rows, 4);
+    if (table_row.is_valid() && !table_row.is_none())
+        return nb::make_tuple(ir_array, ints(std::move(out.noise_kind)), ints(std::move(out.noise_mode)),
+                              doubles(std::move(out.noise_log_q)), ints(std::move(out.detector_at)),
+                              ints(std::move(out.detector_seen)), nb::int_(out.measured),
+                              ints(std::move(out.noise_table_offset)), ints(std::move(out.noise_table_size)));
     return nb::make_tuple(ir_array, ints(std::move(out.noise_kind)), ints(std::move(out.noise_mode)),
                           doubles(std::move(out.noise_log_q)), ints(std::move(out.detector_at)),
                           ints(std::move(out.detector_seen)), nb::int_(out.measured));
@@ -652,7 +699,8 @@ void bind_first_call(nb::module_& m) {
           "one_table"_a.noconvert(), "two_table"_a.noconvert(), "annotation_table"_a.noconvert(),
           "pauli_table"_a.noconvert(), "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip_code"_a);
     m.def("store_ir", &store_ir, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "kinds"_a.noconvert(), "params"_a,
-          "qudits"_a.noconvert(), "targets"_a.noconvert(), "num_qudits"_a, "dimension"_a, "probability_mode"_a);
+          "qudits"_a.noconvert(), "targets"_a.noconvert(), "num_qudits"_a, "dimension"_a, "probability_mode"_a,
+          "table_row"_a = nb::none());
     m.def("packed_layout", &packed_layout, "op"_a, "zf"_a, "z_live0"_a, "pa"_a, "z_a"_a);
     m.def("store_fields", &store_fields, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "kinds"_a.noconvert(),
           "qudits"_a.noconvert(), "targets"_a.noconvert());

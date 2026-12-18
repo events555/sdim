@@ -475,3 +475,88 @@ def test_native_kernels_give_the_same_bytes_on_every_isa(q, chain, monkeypatch):
     for isa, out in results.items():
         for a, b in zip(first, out):
             np.testing.assert_array_equal(a, b, err_msg=isa)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_the_native_and_python_builds_split_the_same_tables(q, chain):
+    from sdim import _backend
+    circuit = _biased(q, 0.03)
+    arrays = []
+    for native in (True, False):
+        random.seed(1)
+        np.random.seed(1)
+        if native:
+            stream = _stream(Program(circuit), 100)
+        else:
+            with _backend._without_native():
+                stream = _stream(Program(circuit), 100)
+        arrays.append(frame_chain.groups_of(stream).arrays)
+    for a, b in zip(*arrays):
+        np.testing.assert_array_equal(a, b)
+    # Split: subgroup mechanisms only.
+    assert (arrays[0][3] == frame_chain.SUBGROUP).all()
+
+
+def test_equal_noise_draws_the_same_however_it_is_held(chain):
+    # Two equal prob_dist lists (and pauli_probs dicts) held apart or shared: the groups go by
+    # content, so the stream is the same.
+    weights = [0.0] * 16
+    weights[0], weights[5], weights[10] = 0.9, 0.06, 0.04
+    table = {"X": 0.01, "Z": 0.02, "XZ": 0.005}
+
+    def circuit(shared):
+        c = Circuit(3, 2)
+        for i in range(3):
+            c.add_gate("N2", 0, 1, prob_dist=weights if shared else list(weights))
+            c.add_gate("N1", 2, pauli_probs=table if shared else dict(table))
+            c.add_gate("CNOT", 0, 2)
+            c.add_gate("M", [0, 2])
+            c.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+        return c
+
+    from sdim import _backend
+    results = []
+    for shared in (True, False):
+        for native in (True, False):
+            random.seed(4)
+            np.random.seed(4)
+            if native:
+                results.append(Program(circuit(shared)).sample_detectors(3000))
+            else:
+                with _backend._without_native():
+                    results.append(Program(circuit(shared)).sample_detectors(3000))
+    for other in results[1:]:
+        for a, b in zip(results[0], other):
+            np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
+def test_native_runners_refuse_inconsistent_groups(chain):
+    from sdim import _backend
+    from sdim import _geometric as geo
+    from sdim.dem_fast import _INV_C, _LN2, _LN_C
+    module = _backend._native()
+    i64 = lambda *v: np.array(v, dtype=np.int64)  # noqa: E731
+    f64 = lambda *v: np.array(v, dtype=np.float64)  # noqa: E731
+    tables = (np.zeros(0), np.zeros((0, 4), dtype=np.int64), np.zeros(0), 0)
+    logs = (np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+            np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2), float(geo._LN2_LO),
+            _backend.native_isa())
+    comp_off = i64(0, 1, 1, 1, 1)
+    good = (i64(0, 1), i64(0), i64(2), i64(0), i64(1), i64(0), f64(-0.01), i64(-1), i64(0), i64(-1))
+    module.ChainRunner(*good, *tables, comp_off, np.zeros(1, dtype=np.int32), np.zeros(1, dtype=np.uint8), 1, 0, 64,
+                       *logs)
+    bad = [
+        (i64(0, 1), i64(1), *good[2:]),                       # a mechanism's gate past the gates
+        (i64(0, 2), *good[1:]),                               # start past the mechanisms
+        (*good[:4], i64(0), *good[5:]),                       # no coordinates
+        (*good[:2], i64(3), *good[3:]),                       # mode 3 without a distribution
+        (*good[:3], i64(1), *good[4:7], i64(0), i64(5), *good[9:]),  # a table past the tables
+    ]
+    for args in bad:
+        with pytest.raises(ValueError):
+            module.ChainRunner(*args, *tables, comp_off, np.zeros(1, dtype=np.int32), np.zeros(1, dtype=np.uint8), 1,
+                               0, 64, *logs)
+    with pytest.raises(ValueError):          # a column past the columns
+        module.ChainRunner(*good, *tables, comp_off, np.full(1, 3, dtype=np.int32), np.zeros(1, dtype=np.uint8), 1, 0,
+                           64, *logs)

@@ -237,11 +237,12 @@ def summarize(values) -> dict:
     return {"median": statistics.median(values), "min": min(values), "max": max(values)}
 
 
-def peak_rss_mb() -> float:
-    """Peak resident memory of this process in MB, NaN where the platform does not say (Windows)."""
+def peak_rss_mb() -> float | None:
+    """Peak resident memory of this process in MiB, or None without getrusage."""
     if resource is None:
-        return float("nan")
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+        return None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / 2 ** 20 if sys.platform == "darwin" else peak / 1024
 
 
 # --------------------------------------------------------------------------------------------
@@ -536,6 +537,15 @@ def _protocol_stream():
     return os.fdopen(fd, "w", buffering=1)
 
 
+def load_average() -> tuple[float, float, float] | None:
+    if not hasattr(os, "getloadavg"):
+        return None
+    try:
+        return os.getloadavg()
+    except OSError:
+        return None
+
+
 def machine_info() -> dict:
     """CPU model, core count, load and Python of this machine."""
     cpu = platform.processor() or ""
@@ -547,10 +557,6 @@ def machine_info() -> dict:
                     break
     except OSError:
         pass
-    try:
-        load = os.getloadavg()
-    except OSError:
-        load = None
     mem = None
     try:
         with open("/proc/meminfo") as f:
@@ -560,7 +566,7 @@ def machine_info() -> dict:
                     break
     except OSError:
         pass
-    return {"cpu": cpu, "cores": os.cpu_count(), "load": load, "memory_mb": mem,
+    return {"cpu": cpu, "cores": os.cpu_count(), "load": load_average(), "memory_mb": mem,
             "python": platform.python_version(), "platform": platform.platform()}
 
 

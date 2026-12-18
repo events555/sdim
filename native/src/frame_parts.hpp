@@ -19,7 +19,7 @@ nanobind::object store_runner_program(PartsInt64 ends, PartsInt64 gate_ids, Part
                                       PartsInt64 pauli_a, PartsInt64 pauli_b, int64_t skip_code);
 nanobind::object store_ir(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64 kinds, nanobind::list params,
                           PartsInt64 qudits, PartsInt64 targets, int64_t num_qudits, nanobind::handle dimension,
-                          nanobind::handle probability_mode);
+                          nanobind::handle probability_mode, nanobind::handle table_row);
 nanobind::object prepare_frame(PartsInt64 gate_ids, PartsInt64 qudit, PartsInt64 target, PartsInt64 scalar,
                                PartsBool frame_table, PartsBool magic_table, PartsBool two_qudit_table,
                                int64_t max_rounds, int64_t n, int64_t d);

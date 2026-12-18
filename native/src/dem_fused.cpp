@@ -40,9 +40,9 @@ struct FusedScratch {
     void trim() {
         trim_vectors(kScratchBound, gid, noise_gid, noise_q, noise_t, block_of, op_gid, op_qa, op_qb, op_scalar,
                      order, rptr, rtgt, rcoef, gate_op, recs, tgts, coefs, split.noise_at, split.ir_index,
-                     split.kept_before, row_ints.codes, row_ints.q0, row_ints.q1, ir.ir, ir.noise_kind,
-                     ir.noise_mode, ir.detector_at, ir.detector_seen, ir.noise_log_q, prep.qb, prep.mul_a,
-                     prep.mul_inv, prep.rec_of_op, drop);
+                     split.kept_before, row_ints.codes, row_ints.q0, row_ints.q1, row_ints.gate, ir.ir,
+                     ir.noise_kind, ir.noise_mode, ir.detector_at, ir.detector_seen, ir.noise_log_q, prep.qb,
+                     prep.mul_a, prep.mul_inv, prep.rec_of_op, drop);
         if (none_size > kScratchBound) {
             none.reset();
             none_size = 0;
@@ -68,7 +68,7 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
                              DemInt64 targets, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                              int64_t n1_id, double den1,
                              double den2, double den4, DemInt64 probe_count, DemInt64 probe_qudit,
-                             DemInt64 probe_kind, DemInt64 code_two_qudit) {
+                             DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows) {
     const size_t blocks = ends.shape(0);
     const size_t count = qudits.shape(0);
     if (gate_ids.shape(0) != blocks || kinds.shape(0) != blocks || targets.shape(0) != count ||
@@ -126,12 +126,16 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
     }
     NoiseRowInts& row_ints = sc.row_ints;
     nb::object rows = noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
-                                      span(ir_index), n1_id, n_qudits, den1, den2, den4, &row_ints);
-    if (rows.is_none() || row_ints.codes.size() != n_noise) return nb::none();
+                                      span(ir_index), n1_id, n_qudits, den1, den2, den4, &row_ints,
+                                      class_rows.ptr());
+    // One row per gate, or per subgroup of a gate of class keys (row_ints.gate holds each row's gate).
+    if (rows.is_none() || row_ints.gate.size() != row_ints.codes.size()) return nb::none();
     // The DEM reads no noise modes, so none are computed.
     StoreIr& ir = sc.ir;
+    // noise_rows_core has read every noise gate's params (a table of class keys included), and the noise
+    // rows are dropped below.
     if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), n_qudits,
-                       dimension, nb::none(), ir))
+                       dimension, nb::none(), ir, true))
         return nb::none();
     StoreTerms terms;
     Borrow borrow_recs(sc.recs, terms.recs), borrow_tgts(sc.tgts, terms.tgts), borrow_coefs(sc.coefs, terms.coefs);
@@ -203,10 +207,15 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
     }
     for (size_t r = 0; r < static_cast<size_t>(n_recs); ++r) rptr[r + 1] += rptr[r];
 
-    // The noise gates, each probed after the gate before it.
+    // The rows of the noise gates, each probed after the gate before the row's gate.
     std::vector<int64_t>& gate_op = sc.gate_op;
-    gate_op.resize(n_noise);
-    for (size_t k = 0; k < n_noise; ++k) gate_op[k] = split.kept_before[k] - 1;
+    const size_t n_noise_rows = row_ints.codes.size();
+    gate_op.resize(n_noise_rows);
+    for (size_t k = 0; k < n_noise_rows; ++k) {
+        const int64_t g = row_ints.gate[k];
+        if (g < 0 || static_cast<size_t>(g) >= n_noise) return nb::none();
+        gate_op[k] = split.kept_before[static_cast<size_t>(g)] - 1;
+    }
     DemResponses out;
     if (dem_responses_core(span(op_gid), span(op_qa), span(prep.qb), span(prep.mul_a), span(prep.mul_inv),
                            span(prep.rec_of_op), span(rptr), span(rtgt), span(rcoef), span(row_ints.codes),
@@ -226,7 +235,7 @@ void bind_dem_fused(nb::module_& m) {
           "kinds"_a.noconvert(), "params"_a, "qudits"_a.noconvert(), "targets"_a.noconvert(), "n_qudits"_a,
           "dimension"_a, "d"_a, "resolve"_a, "n1_id"_a, "den1"_a, "den2"_a, "den4"_a,
           "probe_count"_a.noconvert(), "probe_qudit"_a.noconvert(), "probe_kind"_a.noconvert(),
-          "code_two_qudit"_a.noconvert(),
+          "code_two_qudit"_a.noconvert(), "class_rows"_a = nb::none(),
           "The arguments of sdim.dem._Compiled after the dimension for a circuit held as a store, from its block "
           "arrays in one call, or None where sdim.dem._compile takes another path or raises.");
 }

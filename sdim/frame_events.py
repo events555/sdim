@@ -18,7 +18,13 @@ fill (and no initial Z row) reaches any column, the columns of a shot are their 
 effects of its noise events, which `_analyze` lists at every noise gate (one sparse column list per
 X and Z part of each of its qudits).  Otherwise the program keeps the frame kernels.
 
-Random numbers.  The events must be the frame kernels' own, so this sampler draws every number
+Random numbers.  On the chain stream of `sdim.frame_chain` (the default), each group of equal noise
+mechanisms draws from its own generators, keyed by the stream's seed and the block, and no fill
+draws from them, so this sampler walks only the groups with a mechanism that reaches a column
+(`frame_chain.visible_groups`) and never draws a fill: sdim._native's ChainRunner (q = 2) and
+ChainRunnerQ (q > 2), or `frame_chain.event_run` in numba at q = 2.  The rest of this paragraph,
+and the jumps and runners below, are those of the previous stream (SDIM_FRAME_CHAIN=0, or a shot
+count beyond int64).  The events must be the frame kernels' own, so this sampler draws every number
 they draw, in the same order: block by block of the stream's block size, and within a block in op
 order, a noise gate drawing its errors on the shots of the block where it fires (geometric skips
 over all the shots, as there).  A fill draws one xoshiro256** output per shot and, at q = 2, keeps
@@ -989,6 +995,16 @@ class EventModel:
         n_det, n_obs = int(widths[0]), int(widths[1])
         ncols = n_det + n_obs
         num_records = plan.num_records
+        native = _backend._native()
+        if native is not None:
+            # What the code below makes of the forms, in C++ (None: build returns None; False: the
+            # forms are not as it reads them, and the code below reads them).
+            columns = native.event_model_columns(linear[False], linear[True], n_det, n_obs, int(num_records))
+            if columns is None:
+                return None
+            if columns is not False:
+                consts, rec_off, rec_cols = columns
+                return EventModel._from_columns(plan, consts, rec_off, rec_cols, n_det, n_obs, native)
         consts = np.zeros(ncols, dtype=np.uint8)
         term_rows, term_cols = [], []
         for is_logical, base, width in ((False, 0, n_det), (True, n_det, n_obs)):
@@ -1021,6 +1037,14 @@ class EventModel:
         rec_cols = key - rec_rows * max(ncols, 1)
         rec_off = np.zeros(num_records + 1, dtype=np.int64)
         np.cumsum(np.bincount(rec_rows, minlength=num_records), out=rec_off[1:])
+        return EventModel._from_columns(plan, consts, rec_off, rec_cols, n_det, n_obs, native)
+
+    @staticmethod
+    def _from_columns(plan, consts, rec_off, rec_cols, n_det: int, n_obs: int, native):
+        """The rest of `build`, from the columns of each record (rec_off, rec_cols) and the constants."""
+        op, zf = plan.op, plan.zf
+        ncols = n_det + n_obs
+        num_records = plan.num_records
         noise_ops = plan.noise_ops
         num_gates = int(noise_ops.shape[0])
         if num_gates and not np.array_equal(plan.pa[noise_ops], np.arange(num_gates)):
@@ -1039,6 +1063,15 @@ class EventModel:
             cap *= 4
         if n < 0:
             return None
+        if native is not None:
+            # What the code below makes of the components and the plan, in C++ (False: its arguments
+            # are not as it reads them, and the code below raises what it raises).
+            layout = native.event_model_layout(comp_start, comp_end, cols, op, zf, plan.z_live0, num_gates,
+                                               _MAX_ENDS, _Z_A, _M, _M_X, _RESET, _NOISE1, _NOISE2)
+            if layout is None:
+                return None
+            if layout is not False:
+                return EventModel(*layout, consts, n_det, n_obs)
         # The components were written backwards; lay them out in gate order.
         lengths = comp_end - comp_start
         comp_off = np.zeros(4 * num_gates + 1, dtype=np.int64)
@@ -1512,6 +1545,8 @@ class EventModelQ:
         from . import _geometric as geo
         from ._backend import native_isa
         from .dem_fast import _INV_C, _LN2, _LN_C
+        # Outside the try below: an unsupported SDIM_NATIVE_ISA raises, the runner's ValueError does not.
+        isa = native_isa()
         modes = np.ascontiguousarray(stream.modes[:g], dtype=np.int64)
         every = np.flatnonzero((modes == _NOISE_ALWAYS) | (modes == _NOISE_PER_SHOT)).astype(np.int64)
         # Above 2**62 the distribution cannot exist, and EventRunnerQ rejects a gate that reads one.
@@ -1532,7 +1567,7 @@ class EventModelQ:
                 _lane_polys(), self.consts, self.n_det, self.n_obs, int(stream.block), self.dimension,
                 np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
                 np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
-                float(geo._LN2_LO), native_isa())
+                float(geo._LN2_LO), isa)
         except ValueError:
             runner = None
         self._runner = (key, runner)

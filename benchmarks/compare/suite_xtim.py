@@ -27,7 +27,7 @@ from harness import compare_stats
 from report import (STATS_COLUMNS, STATS_TESTS, cell, detectable_cell, exponent_table, fmt_seconds, index, loaded,
                     markdown_table, plot, reasons)
 
-TITLE = "xtim at d = 2: per-Pauli and biased channels, DEM lines, speed"
+TITLE = "xtim at q = 2: per-Pauli and biased channels, DEM lines, speed"
 ORDER = 30
 
 TOOLS = ["sdim", "xtim"]
@@ -181,7 +181,7 @@ def analyse(records, quick):
 
 def _label(spec: dict) -> str:
     code = Spec.from_dict(spec).code
-    return f"{code} L={spec['L']}"
+    return f"{code} d={spec['L']}"
 
 
 def _speed_rows(records):
@@ -283,7 +283,7 @@ T_GATES = """\
 ### T gates
 
 Neither tool's T-gate route is timed here: xtim runs T gates on qubits and sdim runs them at odd
-prime d >= 3, so no circuit runs in both, and a timing would not compare like with like. This
+prime q >= 3, so no circuit runs in both, and a timing would not compare like with like. This
 section states what each tool supports and how its extended DEM is built, from the two tools'
 documentation and code (xtim `docs/xdem.md`, `docs/xtim_simulable_class.md`, `docs/usage.md`;
 sdim `sdim/magic.py`, `sdim/tableau/MAGIC.md`).
@@ -292,8 +292,8 @@ What each tool supports:
 
 | | xtim | sdim |
 |---|---|---|
-| Dimension | qubits only | odd prime d >= 3 below 2^31; d = 2 and composite d are refused (`UNSUPPORTED_DIMENSION`) |
-| Non-Clifford gates | `T`, `T_DAG`, `CS`, `CS_DAG`, `CCZ`, `CH`, and `TPP` / `TPP_DAG` (Pauli-product pi/8 rotations), on top of stim's gates | `T` and `T_INV` on top of sdim's qudit Clifford gates: T = diag(omega^(k^3/6)) for d >= 5 and diag(1, xi, xi^-1) with xi = e^(2 pi i/9) at d = 3 |
+| Dimension | qubits only | odd prime q >= 3 below 2^31; q = 2 and composite q are refused (`UNSUPPORTED_DIMENSION`) |
+| Non-Clifford gates | `T`, `T_DAG`, `CS`, `CS_DAG`, `CCZ`, `CH`, and `TPP` / `TPP_DAG` (Pauli-product pi/8 rotations), on top of stim's gates | `T` and `T_INV` on top of sdim's qudit Clifford gates: T = diag(omega^(k^3/6)) for q >= 5 and diag(1, xi, xi^-1) with xi = e^(2 pi i/9) at q = 3 |
 | Accepted circuits | the pi/8 rotations, folded back through the Cliffords, mutually commute ("generalized T-depth 1"); a same-axis pair that multiplies to a Clifford merges (`T; H; T; T` is accepted). Otherwise refused by class: `OUTSIDE_T_DEPTH_1`, `NONCOMMUTING_MAGIC`, `LAW_LIMITATION_PROPAGATION` | the axes of all `T` / `T_INV` gates commute pairwise as written, with no merging (`T; H; T; T_INV` is refused), and every detector and observable is deterministic without noise. Otherwise `NONCOMMUTING_T_GATES` or `NONDETERMINISTIC_DETECTOR`, naming the gates or the detector |
 | Circuit sampler | the twirl record sampler: the exact joint law of the records; its cost grows with chi = 2^(rank of the folded layer) | `sdim.magic.compile_sampler`: the exact law (offset plus coin space, `MAGIC.md` 6.4); the faults come from the walk of `sdim.dem`'s sampler |
 | Extended DEM | `detector_error_model_text(format="xdem")`, sampled by `xtim.XdemSampler` | `sdim.magic.to_dem` (a `MagicDetectorErrorModel`), sampled by `compile_sampler`, with a text form that reads back to an equal object |
@@ -326,7 +326,7 @@ def report(data, out_dir) -> str:
     text = []
     text.append(
         f"Correctness at p = 0.01. Two-proportion z-tests of the detector and observable statistics of two samplers: "
-        f"{STATS_TESTS}. At d = 2 only the rates and joint rates apply. {STATS_COLUMNS}. `xtim twirl` is xtim's twirl record sampler, which draws each noise "
+        f"{STATS_TESTS}. At q = 2 only the rates and joint rates apply. {STATS_COLUMNS}. `xtim twirl` is xtim's twirl record sampler, which draws each noise "
         "channel as one mechanism with its disjoint alternatives; `sdim frame` is sdim's circuit sampler "
         "(`Program.sample_detectors`); `DEM` is each tool's DEM sampler. `dep` is "
         "stim-style circuit noise "
@@ -398,7 +398,7 @@ def report(data, out_dir) -> str:
     if plots:
         text.append("\n" + loaded(data) + "\n".join(plots))
 
-    text.append("\n### Steps xtim has no equivalent of, and d > 2\n")
+    text.append("\n### Steps xtim has no equivalent of, and q > 2\n")
     text.append(_qudit_table(records))
     failed = reasons([r for r in records if r.get("group") in ("stats", "speed")])
     if failed:

@@ -47,7 +47,7 @@ def versions() -> dict:
 
 def _qubits(ctx) -> None:
     if ctx.ir.d != 2:
-        raise NotSupported(f"xtim simulates qubits only (d = 2); this circuit has d = {ctx.ir.d}")
+        raise NotSupported(f"xtim simulates qubits only (q = 2); this circuit has q = {ctx.ir.d}")
 
 
 def _text(ctx) -> str:

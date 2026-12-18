@@ -263,7 +263,10 @@ def test_memory_circuit_matches_gate_loop(d):
         assert new == _simulate(circuit, 7, False, **mode)
 
 
-def test_records_match_the_code_before_the_compiled_loop(always_compile):
+def test_records_match_the_code_before_the_compiled_loop(always_compile, monkeypatch):
+    # The fixture's frame shots were recorded on the frame stream before sdim.frame_chain's.
+    from sdim import frame_chain
+    monkeypatch.setattr(frame_chain, "ENABLED", False)
     with open(FIXTURE) as f:
         cases = json.load(f)
     assert len(cases) >= 20

@@ -5,8 +5,9 @@ measurement outcomes.
 Every frame sampler (simulate's frame run, `Program.sample_measurements`, `sample_detectors`,
 `iter_detectors`, in numba and in sdim._native, at every q) draws the same numbers this way, so
 they give the same values, and `sample_detectors(shots)` the frame values of `simulate(shots + 1)`.
-The stream is used when `ENABLED` is true (set by SDIM_FRAME_CHAIN=1 for now); otherwise the
-samplers draw the stream of `sdim.program._frame_ops`.
+The stream is used when `ENABLED` is true, the default (SDIM_FRAME_CHAIN=0 sets it false); otherwise,
+and for a shot count beyond int64, the samplers draw the previous stream of
+`sdim.program._frame_ops`.
 
 Blocks.  The shots run in blocks of the stream's block size B (see `_frame_block_size`); block c
 holds the shots c B .. c B + W - 1, W = B but for a last block that the shot count cuts short.
@@ -94,8 +95,8 @@ from .program import (
     _sub_mod,
 )
 
-# Whether the frame samplers draw this stream.
-ENABLED = os.environ.get("SDIM_FRAME_CHAIN", "") == "1"
+# Whether the frame samplers draw this stream (read when a _FrameStream is made).
+ENABLED = os.environ.get("SDIM_FRAME_CHAIN", "") != "0"
 
 _GOLDEN = np.uint64(0x9E3779B97F4A7C15)
 _MIX1 = np.uint64(0xBF58476D1CE4E5B9)
@@ -177,8 +178,29 @@ def split_one_qudit(d: int, rows, probs):
     return out
 
 
+def _canonical_in_order(values: np.ndarray, content) -> np.ndarray:
+    """values with each (>= 0) replaced by the first value, in array order, of equal content(value)."""
+    live = values[values >= 0]
+    if not live.shape[0]:
+        return values
+    distinct, first_at = np.unique(live, return_index=True)
+    if distinct.shape[0] < 2:
+        return values
+    first = {}
+    to = {}
+    for value in distinct[np.argsort(first_at)].tolist():
+        to[value] = first.setdefault(content(value), value)
+    if all(k == v for k, v in to.items()):
+        return values
+    out = values.copy()
+    for value, canon in to.items():
+        if value != canon:
+            out[values == value] = canon
+    return out
+
+
 def mechanism_keys(d, kinds, modes, log_q, cdf_offset, table_offset, table_size, table_exponents, table_probs,
-                   num_gates: int) -> tuple:
+                   num_gates: int, table_cdf=None, cdf_data=None, cdf_len: int = 0) -> tuple:
     """
     The mechanisms of noise gates 0 .. num_gates - 1 (see the module docstring), in gate order and
     within a gate in the order of its split: (keys, count, split, split_keys), with keys an
@@ -205,6 +227,23 @@ def mechanism_keys(d, kinds, modes, log_q, cdf_offset, table_offset, table_size,
     keys[:, 5] = np.where(typ == TABLE, np.asarray(table_offset[:n], dtype=np.int64), -1)
     keys[:, 6] = np.where(typ == TABLE, np.asarray(table_size[:n], dtype=np.int64), 0)
     keys[:, 7] = np.where(per_shot, np.asarray(cdf_offset[:n], dtype=np.int64), -1)
+    # A table or distribution goes by its content, not its offset (sdim._native's chain_groups_noise).
+    # The first offset of each content in gate order is the one kept.
+    if cdf_data is not None and per_shot.any():
+        keys[:, 7] = _canonical_in_order(keys[:, 7], lambda off: np.asarray(cdf_data[off:off + cdf_len]).tobytes())
+    if table_cdf is not None and (typ == TABLE).any():
+        tab = typ == TABLE
+        code = np.where(tab, keys[:, 5] * 8 + keys[:, 3], -1)
+        sizes = dict(zip(code[tab].tolist(), keys[tab, 6].tolist()))
+
+        def content(c):
+            off, kind = c >> 3, c & 7
+            size = sizes[c]
+            return (kind, size, np.asarray(table_cdf[off:off + size]).tobytes(),
+                    np.asarray(table_exponents[off:off + size]).tobytes())
+
+        canon = _canonical_in_order(code, content)
+        keys[tab, 5] = canon[tab] >> 3
     count = (modes != _NOISE_NEVER).astype(np.int64)
     # The tables that split, by (kind, offset, size): their mechanisms' keys.
     split_of = np.full(n, -1, dtype=np.int64)
@@ -368,9 +407,11 @@ def _native_groups(native, d, stream, num_gates: int):
     split_rows = np.concatenate(rows) if rows else np.zeros((0, 8), dtype=np.int64)
     starts = np.zeros(len(rows) + 1, dtype=np.int64)
     np.cumsum([r.shape[0] for r in rows], out=starts[1:])
-    start, gate, head = native.chain_groups_noise(kinds, modes, np.ascontiguousarray(stream.log_q, dtype=np.float64),
-                                                  i64(stream.cdf_offset), toffs, tsizes, num_gates, d, split_tables,
-                                                  split_rows, starts)
+    start, gate, head = native.chain_groups_noise(
+        kinds, modes, np.ascontiguousarray(stream.log_q, dtype=np.float64), i64(stream.cdf_offset), toffs, tsizes,
+        num_gates, d, split_tables, split_rows, starts, np.ascontiguousarray(stream.table_cdf, dtype=np.float64),
+        np.ascontiguousarray(np.asarray(stream.table_exponents, dtype=np.int64).reshape(-1, 4)),
+        np.ascontiguousarray(stream.cdf_data, dtype=np.float64), int(stream.cdf_len))
     return Groups(gate, head, num_gates, head=head, start=start)
 
 
@@ -388,7 +429,8 @@ def groups_of(stream) -> Groups:
                 return groups
         parts = mechanism_keys(int(stream.plan.dimension), stream.kinds, stream.modes, stream.log_q,
                                stream.cdf_offset, stream.table_offset, stream.table_size, stream.table_exponents,
-                               stream.memo.get("table_probs"), num_gates)
+                               stream.memo.get("table_probs"), num_gates, stream.table_cdf, stream.cdf_data,
+                               int(stream.cdf_len))
         groups = stream.memo["chain_groups"] = make_groups(parts, num_gates)
     return groups
 

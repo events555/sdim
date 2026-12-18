@@ -26,12 +26,16 @@ inline I64Span span(const std::vector<int64_t>& v) { return {v.data(), v.size()}
 struct StoreIr {
     std::vector<int64_t> ir, noise_kind, noise_mode, detector_at, detector_seen;
     std::vector<double> noise_log_q;
+    // With a table_row callback: the table offset and size of each noise row (-1 and 0 off a table).
+    std::vector<int64_t> noise_table_offset, noise_table_size;
     int64_t measured = 0;
 };
 // store_ir without making arrays; false where store_ir returns None.  A None probability_mode
-// leaves the mode columns 0 (callers that do not read them).
+// leaves the mode columns 0 (callers that do not read them).  A table_row other than a null handle
+// or None reads the pauli_probs noise gates (see store_ir in first_call.cpp).
 bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* params, I64Span qudits, I64Span targets,
-                   int64_t num_qudits, nanobind::handle dimension, nanobind::handle probability_mode, StoreIr& out);
+                   int64_t num_qudits, nanobind::handle dimension, nanobind::handle probability_mode, StoreIr& out,
+                   bool tables_unread = false, nanobind::handle table_row = nanobind::handle());
 
 // store_terms's results.
 struct StoreTerms {
@@ -71,16 +75,18 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
 
 // noise_rows_arrays's columns (a tuple of 10 lists, or None) and, when it is not None, the
 // codes and qudits of the gates as ints.
+// codes, q0 and q1 of each row, and the gate (its position in the gates read) of each row.
 struct NoiseRowInts {
-    std::vector<int64_t> codes, q0, q1;
+    std::vector<int64_t> codes, q0, q1, gate;
 };
+// class_rows: None, or sdim.dem._class_rows(d) to read gates of class keys as well (see rows_of).
 nanobind::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_of, PyObject* block_params,
                                  I64Span ir_indices, int64_t n1_id, int64_t n_qudits, double den1, double den2,
-                                 double den4, NoiseRowInts* ints);
+                                 double den4, NoiseRowInts* ints, PyObject* class_rows = nullptr);
 
 nanobind::object store_ir(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, nanobind::list params, DemInt64 qudits,
                           DemInt64 targets, int64_t num_qudits, nanobind::handle dimension,
-                          nanobind::handle probability_mode);
+                          nanobind::handle probability_mode, nanobind::handle table_row);
 nanobind::object store_terms(DemInt64 ends, DemInt64 gate_ids, nanobind::list params, DemInt64 detector_at,
                              DemInt64 detector_seen, nanobind::handle resolve);
 nanobind::object split_noise_fields(DemInt64 gid, DemInt64 qudit, DemInt64 target, DemBool qudit_none,
