@@ -1,6 +1,6 @@
 # Parity lead status
 
-Last updated 2026-12-18 00:20 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
+Last updated 2026-12-18 05:40 UTC by the parity lead (session_012n4FDvC7zZKyCKeXHk2Fdr).
 
 Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inventory is
 `docs/xtim-features.md` on branch `magic-parity`. Rows that gate the release are listed below.
@@ -20,6 +20,7 @@ Goal: every xtim 4.4.0 feature in sdim at every prime q, q = 2 included. The inv
 | 2240ba2 | Merge of the release branch at de217c5 (full suite: 6600 passed, 37 skipped) |
 | 7b26df4 | Merge of parity-accepted-class's kernel ops f91a9ac (DIAG 1000, FEEDBACK_X/Z 1001/1002) and parity-gates up to c1e0017 (OUTPUT_QUBITS 34, DECISION 35, MAGIC.md 16.1 to 16.3, large-prime and xtim law tests). Magic suites 764 passed, fingerprints q = 2, 3, 5 unchanged |
 | 6093fb2 | stim_io reads and writes OUTPUT_QUBITS and DECISION as sdim annotations |
+| ee01a915 | Batches 4 and 5: parity-qubit-t eda96cb, parity-columns-2 ac3d8bf (decisions, expectations, IF, carried states), parity-corrections c18c802, parity-accepted-class 448db9b (feedback at q = 2), parity-output-state 5dcba2e, parity-decoder-model e90c3fb, parity-ch-tpp ed53dc5 rows, lead-fixes (outside review). Glue: section 24 names exported lazily (PEP 562), xdem kernel through the shared cache, operator model refuses feedback by name. Native 7668 passed and numba-only 7209 passed with 3 failures, all fixed in the push and re-run; fingerprints q = 2, 3, 5 equal |
 | beb58fe | Batch 3: parity-corrections bce3946 (operator model, none/r2b/optimal, MagicLoop, sampler options), parity-decoder-model 1f95ba6 (line forms, Stim DEM text, DemWithReject, xdem reader and writer), lead-fixes (outside review fixes), lead-cli (analyze_errors flags), attempts review fixes. Native 7469 passed, numba-only 7010 passed, fingerprints equal |
 | 34f43df | Batch 2: parity-qubit-t 7bb37b0 (DIAG/FEEDBACK at q = 2), parity-output-state 92edd16 (output fidelity), parity-accepted-class 0185ff0 (merging, feedback at odd q, class-key fix), glue: the merge pass passes mul_a/mul_inv to the q = 2 sweep, test sweeps forward the merge flag. Native 7095 passed, numba-only 6636 passed |
 | 288f548 | Batch 1: parity-ch-tpp 9546e8c (CH, TPP, SPP), parity-attempts 72cf4a8 (attempts, port, examples, reports), parity-gates cacbfc2 (weighted-axis value tests, xtim timing benchmark), from_stim reads TPP/SPP as sdim gates. Native 6930 passed, numba-only 6471 passed, fingerprints q = 2, 3, 5 equal |
@@ -69,23 +70,21 @@ Row 6.11 (GPU) is out of this release. Every other row ships if it is merged in 
 
 ## In progress
 
-- Batch 4 under test (local merge-b4 on beb58fe): parity-qubit-t eda96cb (per-component q = 2 offset solve,
-  byte-identical, 5x faster at 1000 copies), parity-columns-2 ac3d8bf (decisions, expectations, IF,
-  carried states; section 24 re-check closed except one test gap, fixed in ac3d8bf), parity-corrections
-  12f8934, table rows. Glue: section 24 exports bound lazily (PEP 562) to break an import cycle; a
-  random-circuit test accepts the new FAULT_BETWEEN_MERGED_GATES refusal.
-- Batch 5 assembled (merge-b5): parity-accepted-class 448db9b (feedback at q = 2, equals xtim to 1e-12),
-  parity-output-state 5dcba2e (RecordFidelity conditioned on records, row 4.1 has), parity-corrections
-  c18c802 (append_observables, drawn seed, canonical report), parity-decoder-model 029873a (writer tests
-  run on the operator model), parity-ch-tpp ed53dc5 (rows), lead-fixes 5cb68f1 (circuit_io keyword TPP).
-- Reviews: all sections closed (16 to 25). The outside review (shared task list 21:13) is fully answered;
-  every item was a real bug and is fixed with a test.
-- Feature table: 65 rows has, 8 partial, 1 empty (3.1, q = 2 twirl sampler row, owner parity-qubit-t).
-  Gating partials being closed: 3.5 (decisions in the barrier stand-in), 6.5 (threads on XdemModel),
-  6.6 (status from an xdem file: converter), 6.8 (`extended`), 7.7 (q = 2 phase of the optimal frame).
-- Fingerprints: parity-ch-tpp prepared the new keys (+336: q = 2 magic, gates, decompositions, attempts,
-  port, examples, Stim text, ch_rounds, tpp_spp) on parity-ch-tpp ea1884f; added once at the end.
-- Speed vs xtim (q = 2): benchmarks/results/xtim_compare.md on parity-gates; collected per worker.
+- Batch 6 under test (local merge-b6, 5f31503d, on ee01a915): parity-columns-2 2ecdcc4 (DecisionSampler hook),
+  parity-output-state 91f09bf (decisions in OutputShots, row 3.5 has), parity-decoder-model dfd7381
+  (threads on XdemModel, row 6.5 has; its kernel version taken), parity-corrections fd50fd1 (row 7.7 has),
+  lead-fixes 0f83e974 (rows 6.8 and 7.7 notes). Both suites past 50% with no failure.
+- Batch 7 assembled on lead-fixes ca032417: compile_sampler(p_factor=) (row 3.1 now has), MAGIC.md sections
+  in order and stale t-gates.md text fixed, parity-gates 347e8c3 (feedback timings), parity-qubit-t d0e1763
+  (single-word q = 2 solve, rows hash identical, fingerprints all modes equal on the worker).
+- Feature table: every gating row has. Non-gating partials: 1.9 and 1.10 (random q = 2 decisions and
+  expectations on a T axis refused by name), 5.2 (decompose_errors). 6.11 (GPU) not in 2.0.0.
+- Still open: parity-corrections adds record-controlled Paulis to the operator model (rm15rep and
+  miniature_oracle against xtim); parity-ch-tpp fills the fingerprint keys of the later features (added
+  once at the end, equal across modes); parity-attempts brings CHANGELOG and README in line (parity-docs);
+  parity-gates reruns the full xtim comparison at ca032417 (about 1.5 h).
+- Then: both suites with tomography, fingerprints --check --all-modes, CI green on magic-parity, the ship
+  lead's review, merge into the release branch.
 
 ## Next steps, in order
 
