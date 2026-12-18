@@ -527,6 +527,9 @@ def test_high_flip_in_an_extended_file_keeps_its_probability():
     model = magic.read_xdem(ml.detector_error_model_text(text, format="xdem"))
     assert model.extended
     assert model.exact_law() == pytest.approx({0: 0.3, 1: 0.7})
+    tiny = text.replace("X_ERROR(0.7) 0", "X_ERROR(1) 0\nX_ERROR(1e-20) 0\nX_ERROR(1) 0")
+    model = magic.read_xdem(ml.detector_error_model_text(tiny, format="xdem"))
+    assert model.exact_law()[1] == pytest.approx(1e-20, abs=1e-33)
 
 
 def _xtim_cases():

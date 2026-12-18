@@ -1719,6 +1719,7 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
     # Keys, the side of t_c, and xtim's merge in time order.
     lines: list = []          # [p, targets, tau, rot, late, side, members]
     open_line: dict = {}
+    inverted: set = set()
     for time, p, f, tau, m in sorted(raw, key=lambda item: item[0]):
         raw_f = f
         side = time > tc_instr
@@ -1734,6 +1735,10 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
         odd = frozenset(rot) | frozenset(late)
         operator = raw_f | frozenset(n_real + g for g in tau)
         i = open_line.get(key)
+        if p > 0.5:
+            # Keep the certain part separate until the last merge, even if this key closes and reopens.
+            inverted.symmetric_difference_update((len(lines) if i is None else i,))
+            p = 1 - p
         if i is not None:
             q0 = lines[i][0]
             lines[i][0] = q0 * (1 - p) + p * (1 - q0)
@@ -1749,6 +1754,8 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
             o_tau, o_odd = lines[j][2], frozenset(lines[j][3]) | frozenset(lines[j][4])
             if _visible(o_tau, o_odd, tau, odd, img_bits):
                 del open_line[other_key]
+    for i in inverted:
+        lines[i][0] = 1 - lines[i][0]
     # A line with no target and no rotation, whose x axes no later line rotates, changes no law (its x only
     # flips the sign of later rotations of those axes). xtim leaves its faults out as absorbed, and so do we.
     rotated_after: set = set()
