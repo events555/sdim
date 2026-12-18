@@ -186,3 +186,26 @@ def test_spp_circuits_go_to_sdim_magic(tmp_path):
     assert main(["detect", "--in", str(path), "--shots", "5", "--seed", "1", "--out", str(tmp_path / "o")]) == 0
     assert main(["analyze_errors", "--in", str(path), "--out", str(tmp_path / "a")]) == 0
 
+
+
+def test_dimension_of_a_chp_file_must_match_its_own(tmp_path, capsys):
+    from sdim.__main__ import main
+
+    path = tmp_path / "c.chp"
+    path.write_text("#\nd 3\nM 0\nDETECTOR expr=\"rec[-1]\"\n")
+    assert main(["detect", "--in", str(path), "--shots", "2", "--dimension", "5"]) == 1
+    assert "differs from the dimension 3" in capsys.readouterr().err
+    assert main(["detect", "--in", str(path), "--shots", "2", "--dimension", "3"]) == 0
+    assert main(["detect", "--in", str(path), "--shots", "2"]) == 0
+
+
+def test_feedback_on_an_earlier_record_of_a_chp_file_is_read(tmp_path):
+    from sdim.circuit_io import read_circuit
+
+    path = tmp_path / "c.chp"
+    path.write_text("#\nd 3\nM 0\nM_X 1\nCNOT rec[-2] 2\nCZ rec[1] 2\nM 2\n")
+    circuit = read_circuit(str(path))
+    assert [op.name for op in circuit.operations].count("FEEDBACK") == 2
+    path.write_text("#\nd 3\nM 0\nCNOT rec[1] 2\n")
+    with pytest.raises(ValueError, match="rec\\[1\\] refers to a record that does not exist: 1 measurement"):
+        read_circuit(str(path))

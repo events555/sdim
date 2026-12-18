@@ -125,9 +125,12 @@ def load_example(name, dimension: int | None = None):
         ValueError: If the name is unknown, or the dimension is not a prime.
     """
     from ..circuit_io import read_circuit
+    from ..gatedata import _is_prime_dimension
     path = example_path(name)
     if dimension is None:
         return read_circuit(path)
+    if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
+        raise ValueError(f"the examples are written for a prime dimension q (2, 3, 5, ...), not {dimension!r}")
     dimension = int(dimension)
     with open(path, encoding="utf-8") as f:
         lines = f.read().split("\n")

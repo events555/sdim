@@ -8,8 +8,9 @@ python -m sdim: sampling and detector error models from the command line.
 
 The verbs are those of xtim's and Stim's command lines. `--in` reads a Stim circuit (a file ending in
 `.stim`, or any file with `--stim`) through `sdim.stim_io.from_stim` at the dimension `--dimension`
-(2 by default), or an sdim `.chp` circuit through `sdim.circuit_io.read_circuit` (its dimension is in the
-file). A circuit with non-Clifford gates goes to `sdim.magic`, any other to `sdim.dem`.
+(a prime, 2 by default), or an sdim `.chp` circuit through `sdim.circuit_io.read_circuit` (its dimension
+is in the file, and `--dimension`, if given, must match it). A circuit with non-Clifford gates goes to
+`sdim.magic`, any other to `sdim.dem`.
 
 `detect` samples the detectors to `--out` (default stdout) and, with `--obs_out`, the observables, from
 one run of the exact sampler, as shifts from their noiseless values. The output formats at q = 2 are
@@ -67,11 +68,19 @@ class _Exit(Exception):
         self.code = code
 
 
-def _read(path: str, stim_text: bool, dimension: int):
-    """The circuit of `path`, and the `StimInfo` of a Stim circuit (None for a .chp file)."""
+def _read(path: str, stim_text: bool, dimension):
+    """
+    The circuit of `path`, and the `StimInfo` of a Stim circuit (None for a .chp file).
+
+    `dimension` is the value of --dimension, None when it was not given: 2 for a Stim circuit, and
+    for a .chp file it must equal the dimension the file declares.
+    """
     from .circuit_io import read_circuit
+    from .gatedata import _is_prime_dimension
     from .stim_io import from_stim
 
+    if dimension is not None and not _is_prime_dimension(dimension):
+        raise _Exit(_USAGE, f"--dimension must be a prime (2, 3, 5, ...), not {dimension}")
     p = Path(path)
     if not p.is_file():
         raise _Exit(_USAGE, f"cannot open {path}")
@@ -81,13 +90,17 @@ def _read(path: str, stim_text: bool, dimension: int):
         except (OSError, UnicodeDecodeError) as error:
             raise _Exit(_USAGE, f"cannot read {path}: {error}") from None
         try:
-            return from_stim(text, dimension, return_info=True)
+            return from_stim(text, 2 if dimension is None else dimension, return_info=True)
         except ValueError as error:
             raise _Exit(_PARSE, str(error)) from None
     try:
-        return read_circuit(str(p)), None
+        circuit = read_circuit(str(p))
     except ValueError as error:
         raise _Exit(_PARSE, str(error)) from None
+    if dimension is not None and dimension != circuit.dimension:
+        raise _Exit(_USAGE, f"--dimension {dimension} differs from the dimension {circuit.dimension} that {path} "
+                            "declares; a .chp file sets its own dimension")
+    return circuit, None
 
 
 def _has_magic(circuit) -> bool:
@@ -118,12 +131,17 @@ def _sampler(circuit, seed):
         raise _refusal(error) from None
 
 
-def _write_rows(rows: np.ndarray, out, fmt: str, label: str, q: int) -> None:
-    """Writes the shot rows (shots x n residues) in one of the formats of the module docstring."""
-    n = rows.shape[1]
+def _check_format(fmt: str, q: int) -> None:
+    """Refuses an output format that cannot hold residues mod q, before anything is sampled or opened."""
     if fmt in ("01", "b8", "r8") and q != 2:
         raise _Exit(_USAGE, f"--out_format {fmt} writes bits and needs q = 2 (this circuit has q = {q}); "
                             "use txt or dets")
+
+
+def _write_rows(rows: np.ndarray, out, fmt: str, label: str, q: int) -> None:
+    """Writes the shot rows (shots x n residues) in one of the formats of the module docstring."""
+    n = rows.shape[1]
+    _check_format(fmt, q)
     if fmt == "01":
         for row in rows:
             out.write(("".join("1" if v else "0" for v in row) + "\n").encode())
@@ -172,6 +190,7 @@ def _detect(args) -> None:
     fmt = args.out_format or ("01" if q == 2 else "txt")
     if args.shots < 0:
         raise _Exit(_USAGE, "--shots must not be negative")
+    _check_format(fmt, q)
     sampler = _sampler(circuit, args.seed)
     try:
         det, obs = sampler.sample(args.shots)
@@ -195,11 +214,15 @@ def _detect(args) -> None:
 def _analyze(args) -> None:
     circuit, info = _read(args.in_file, args.stim, args.dimension)
     cutoff = None if args.clifford_cutoff == "inf" else args.clifford_cutoff
+    if args.format != "dem" and (args.erasure or args.clifford_cutoff != 2):
+        raise _Exit(_USAGE, f"--clifford-cutoff and --erasure are options of --format dem, not of --format "
+                            f"{args.format}: " + ("the exact model cuts nothing" if args.format == "qxdem" else
+                                                  "an xdem file keeps every Clifford fault as it is"))
+    if args.format == "xdem" and int(circuit.dimension) != 2:
+        raise _Exit(_USAGE, f"--format xdem writes xtim's files, which hold qubit circuits (q = 2); this circuit "
+                            f"has q = {circuit.dimension}. Use --format dem or qxdem")
     try:
         if args.format == "qxdem":
-            if args.erasure or args.clifford_cutoff != 2:
-                raise _Exit(_USAGE, "--clifford-cutoff and --erasure are options of --format dem: the exact "
-                                    "model cuts nothing")
             if _has_magic(circuit):
                 from .magic import to_dem
 
@@ -246,8 +269,9 @@ def main(argv=None) -> int:
         p.add_argument("--in", dest="in_file", required=True, metavar="FILE",
                        help="the circuit: Stim text (.stim, or any file with --stim) or an sdim .chp file")
         p.add_argument("--stim", action="store_true", help="read the input as Stim text whatever its name")
-        p.add_argument("--dimension", type=int, default=2, metavar="Q",
-                       help="the qudit dimension of a Stim circuit (default 2); a .chp file has its own")
+        p.add_argument("--dimension", type=int, default=None, metavar="Q",
+                       help="the qudit dimension of a Stim circuit, a prime (default 2); a .chp file has its "
+                            "own, which --dimension must match if given")
         p.add_argument("--out", default=None, metavar="FILE", help="default: stdout")
 
     dp = sub.add_parser("detect", help="sample detectors (and observables)")

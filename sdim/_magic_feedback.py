@@ -44,19 +44,25 @@ def read(instr, records_before: int, n_qudits: int, d: int) -> list:
         d (int): The prime dimension.
 
     Raises:
-        IndexError: If the record or the qudit is not in the circuit.
-        ValueError: If the Pauli is not one that FEEDBACK applies.
+        ValueError: If the record is not in the circuit, as for a DETECTOR that reads a missing record,
+            or the Pauli is not one that FEEDBACK applies.
+        IndexError: If the qudit is not in the circuit.
     """
     from .gatedata import feedback_label
 
     params = instr.params or {}
     record = params.get("rec")
     if isinstance(record, bool) or not isinstance(record, (int, np.integer)):
-        raise IndexError(f"FEEDBACK needs an integer record rec[k], not {record!r}")
+        raise ValueError(f"FEEDBACK needs an integer record rec[k], not {record!r}")
     record = int(record)
     absolute = records_before + record if record < 0 else record
     if not 0 <= absolute < records_before:
-        raise IndexError(f"FEEDBACK reads rec[{record}], but {records_before} records come before it")
+        if records_before == 0:
+            available = "no measurement (M or M_X) comes before it"
+        else:
+            available = (f"only {records_before} measurement{'s' if records_before != 1 else ''} (M or M_X) "
+                         f"{'come' if records_before != 1 else 'comes'} before it")
+        raise ValueError(f"FEEDBACK refers to rec[{record}], but {available}.")
     pauli = params.get("pauli")
     try:
         x, z = feedback_label(pauli, d)

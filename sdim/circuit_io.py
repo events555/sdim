@@ -362,8 +362,24 @@ def read_circuit(filename):
     # parsed dict (see _parse_param), which becomes one stored table here, checked once per gate
     # kind.  add_gate then keeps that table as it is, so all these gates share it.
     stored_tables = {}
+    measurements = {circuit.gate_data.get_gate_id("M"), circuit.gate_data.get_gate_id("M_X")}
+    records = 0
     for gate_name, gate_qubits, params_dict, line in gates:
         try:
+            words = [q for q in gate_qubits if type(q) is str]
+            if words and gate_name not in _PAULI_PRODUCT_NAMES:
+                # A record rec[k] controls a Pauli (CNOT rec[-1] 3); no other gate takes one, and a
+                # detector reads records as DETECTOR expr="rec[-1]".
+                if not circuit._takes_text(gate_name):
+                    raise ValueError(f"{gate_name} takes no measurement record {words[0]}; a record controls "
+                                     "CNOT, CNOT_INV, CZ, CZ_INV and CY only, and a detector or observable reads "
+                                     'records as expr="rec[-1]"')
+                for word in words:
+                    k = int(word[4:-1])
+                    if not -records <= k < records:
+                        raise ValueError(f"{word} refers to a record that does not exist: "
+                                         f"{records} measurement{'' if records == 1 else 's'} (M or M_X) "
+                                         f"come{'s' if records == 1 else ''} before it")
             if gate_name in _PAULI_PRODUCT_NAMES:
                 params = dict(params_dict or {})
                 if gate_qubits and "pauli" in params:
@@ -382,8 +398,10 @@ def read_circuit(filename):
                 circuit.add_gate(gate_name, *gate_qubits, **params_dict)
             else:
                 circuit.add_gate(gate_name, *gate_qubits)
-        except ValueError as error:
+        except (ValueError, TypeError) as error:
             raise ValueError(f"{filename}: gate line {line!r}: {error}") from error
+        if circuit.gate_data.get_gate_id(gate_name.upper()) in measurements:
+            records += 1
 
     return circuit
 

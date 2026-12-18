@@ -412,3 +412,20 @@ def test_empty_stim_arguments_are_zero_not_absent():
 def test_malformed_text_is_refused(text, words):
     with pytest.raises(ValueError, match=words):
         from_stim(text)
+
+
+def test_to_stim_writes_the_coordinates_of_its_info():
+    stim = pytest.importorskip("stim")
+    text = ("QUBIT_COORDS(0, 0) 0\nQUBIT_COORDS(1.5, 2) 1\nR 0 1\nX_ERROR(0.1) 0 1\nM 0 1\n"
+            "DETECTOR(0, 1) rec[-1]\nSHIFT_COORDS(0, 1)\nDETECTOR(2, 0.5, 3) rec[-2]\nDETECTOR rec[-1] rec[-2]\n")
+    circuit, info = from_stim(text, return_info=True)
+    original, written = stim.Circuit(text), stim.Circuit(to_stim(circuit, info))
+    assert written.get_detector_coordinates() == original.get_detector_coordinates()
+    assert written.get_final_qubit_coordinates() == original.get_final_qubit_coordinates()
+    bare = stim.Circuit(to_stim(circuit))
+    assert bare.get_final_qubit_coordinates() == {}
+
+    def errors(c):
+        return [str(i) for i in c.detector_error_model() if i.type == "error"]
+
+    assert errors(bare) == errors(written) == errors(original)

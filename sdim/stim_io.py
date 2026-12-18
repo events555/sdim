@@ -777,8 +777,13 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         Circuit, or (Circuit, StimInfo) with `return_info`.
 
     Raises:
-        ValueError: For a refused or malformed instruction, with its line number.
+        ValueError: If the dimension is not a prime, and for a refused or malformed instruction, with
+            its line number.
     """
+    from .gatedata import _is_prime_dimension
+
+    if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
+        raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
     reader = _Reader(int(dimension))
     for no, s in _lines(text):
         m = _INSTRUCTION.match(s)
@@ -853,7 +858,12 @@ def _format_probability(p: float) -> str:
     return repr(float(p))
 
 
-def to_stim(circuit: Circuit) -> str:
+def _coords_text(coords) -> str:
+    """Coordinates as Stim writes them: integral values without a decimal point."""
+    return ", ".join(str(int(x)) if float(x).is_integer() else repr(float(x)) for x in coords)
+
+
+def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     """
     Writes an sdim circuit at q = 2 as Stim text, with xtim's names for the non-Clifford gates.
 
@@ -865,8 +875,14 @@ def to_stim(circuit: Circuit) -> str:
     Each detector and observable becomes `DETECTOR` or `OBSERVABLE_INCLUDE` over the records with an odd
     coefficient. Observables are written at the end of the text, which Stim reads the same way.
 
+    An sdim circuit holds no coordinates, so without `info` the text has no `QUBIT_COORDS` and its
+    detectors have none. With the `StimInfo` that `from_stim(text, return_info=True)` returned, the
+    qubit coordinates come first as `QUBIT_COORDS` and each detector carries its coordinates, with
+    `SHIFT_COORDS` already applied, so Stim reads the same coordinates as from the original text.
+
     Args:
         circuit (Circuit): A circuit of dimension 2.
+        info (StimInfo, optional): The coordinates to write. Defaults to None, no coordinates.
 
     Returns:
         str: The Stim text, one instruction per line.
@@ -889,6 +905,10 @@ def to_stim(circuit: Circuit) -> str:
         np.random.set_state(rng)
     dets, obs, _, _ = _detector_coefficients(detector_info, 2)
     lines = []
+    if info is not None:
+        for qubit in sorted(info.qubit_coords):
+            lines.append(f"QUBIT_COORDS({_coords_text(info.qubit_coords[qubit])}) {qubit}")
+    det_coords = list(info.detector_coords) if info is not None else []
     records = 0
     det_i = 0
     for instr in circuit.operations:
@@ -906,9 +926,11 @@ def to_stim(circuit: Circuit) -> str:
             lines.append("TICK")
         elif name == "DETECTOR":
             coeffs = dets[det_i]
+            coords = det_coords[det_i] if det_i < len(det_coords) and det_coords[det_i] else None
             det_i += 1
             targets = " ".join(f"rec[{k - records}]" for k in sorted(coeffs) if coeffs[k] % 2)
-            lines.append(f"DETECTOR {targets}".rstrip())
+            head = f"DETECTOR({_coords_text(coords)})" if coords else "DETECTOR"
+            lines.append(f"{head} {targets}".rstrip())
         elif name == "LOGICAL_OBSERVABLE":
             continue
         elif name in _ONE_OUT:

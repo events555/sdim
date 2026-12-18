@@ -241,7 +241,7 @@ def test_read_and_splice():
     X, Z = magic._FEEDBACK_X, magic._FEEDBACK_Z
     assert ops == [[(X, 2, 1, 1)], [(X, 2, 1, 4)], [(Z, 2, 1, 1)], [(Z, 2, 1, 4)], [(X, 2, 1, 1), (Z, 2, 1, 1)],
                    [(X, 0, 1, 1)]]
-    with pytest.raises(IndexError):
+    with pytest.raises(ValueError, match="no measurement"):
         fb.read(c.operations[3], 0, 2, d)
     bad = sdim.Circuit(2, d)
     bad.add_gate("M", 0)
@@ -249,7 +249,7 @@ def test_read_and_splice():
     bad.add_gate("CNOT", "rec[1]", 1)
     bad.add_gate("M", 1)
     bad.add_gate("DETECTOR", expr="rec[0]")
-    with pytest.raises(IndexError, match="rec\\[1\\]"):
+    with pytest.raises(ValueError, match="rec\\[1\\]"):
         magic.analyze(bad)
 
 
