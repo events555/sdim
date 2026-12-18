@@ -609,11 +609,36 @@ struct DemSamplerCore {
     // The ChainWalkPlan of the model, or None.
     nb::object chain() const { return chain_plan; }
 
-    // The chain walk of block b of the core's stream into det and obs (sdim_chain::walk_block):
+    // The chain walk of block b of the core's stream into det and obs (sdim_chain::walk_blocks):
     // whether it drew.
     bool draw_block(int64_t b, nb::handle det, nb::handle obs, bool packed, const std::string& isa) const {
         return has_key && !chain_plan.is_none()
-               && sdim_chain::walk_block(chain_plan, b, start, gamma, det, obs, packed, isa);
+               && sdim_chain::walk_blocks(chain_plan, b, 1, start, gamma, det, obs, packed, isa);
+    }
+
+    // The dense rows of the next `shots` shots of the core's stream from block b, as new arrays of
+    // `dtype`, when they are whole blocks among the first 256 shots: (det, obs, the next block),
+    // else None.
+    nb::object draw_first(int64_t b, int64_t shots, nb::handle dtype, const std::string& isa) const {
+        if (!has_key || chain_plan.is_none() || b < 0 || b >= 9 || shots < 1 || shots > 256) return nb::none();
+        int64_t n = 0, covered = 0;
+        while (covered < shots && b + n < 9) covered += sdim_chain::first_block_shots(b + n++);
+        if (covered != shots) return nb::none();
+        auto& np = numpy_out_detail::numpy();
+        // A NumPy dtype: its type is an instance of the metaclass of NumPy's dtype classes.
+        if (!np.ok() || PyObject_IsInstance(reinterpret_cast<PyObject*>(Py_TYPE(dtype.ptr())),
+                                            reinterpret_cast<PyObject*>(Py_TYPE(Py_TYPE(np.i64)))) != 1) {
+            PyErr_Clear();
+            return nb::none();
+        }
+        void* d = nullptr;
+        void* o = nullptr;
+        nb::object det = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(n_det), d));
+        if (!det.is_valid()) throw nb::python_error();
+        nb::object obs = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(n_obs), o));
+        if (!obs.is_valid()) throw nb::python_error();
+        if (!sdim_chain::walk_blocks(chain_plan, b, n, start, gamma, det, obs, false, isa)) return nb::none();
+        return nb::make_tuple(det, obs, b + n);
     }
 
     // build_chains of the model into out (full or not, as build_chains): whether the chain walk takes it.
@@ -806,6 +831,7 @@ void bind_dem_sampler(nb::module_& m) {
         .def("flat", &DemSamplerCore::flat)
         .def("chain", &DemSamplerCore::chain)
         .def("draw_block", &DemSamplerCore::draw_block, "b"_a, "det"_a, "obs"_a, "packed"_a, "isa"_a)
+        .def("draw_first", &DemSamplerCore::draw_first, "b"_a, "shots"_a, "dtype"_a, "isa"_a)
         .def("chain_arrays", &DemSamplerCore::chain_arrays);
     m.def("dem_sampler_core", &dem_sampler_core, "mechanisms"_a, "mechanism_type"_a, "d"_a, "num_detectors"_a,
           "num_observables"_a, "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a, "constants"_a, "no_tables"_a,

@@ -3276,6 +3276,17 @@ class CompiledDemSampler:
             return _postselected(self.sample(shots, return_fired), mask)
         if return_fired:
             return self._sample_fired(shots)
+        core = self._core
+        if not bit_packed and core is not None and self._rest is None and self._next_block < _SMALL_BLOCKS:
+            # Whole blocks among the first 256 shots (a first small call, as most samplers that draw
+            # once make): the core makes the rows and walks them, with the rows of the steps below.
+            with self._lock:
+                block = self._next_block
+                if self._rest is None and block < _SMALL_BLOCKS and self._live:
+                    got = core.draw_first(block, shots, self._dtype, _backend.native_isa() or "")
+                    if got is not None:
+                        det, obs, self._next_block = got
+                        return det, obs
         # With bit_packed, the rows are bit-packed and `packed` is the number of detectors.
         packed = self._num_detectors if bit_packed else None
         dtype = np.dtype(np.uint8) if bit_packed else self._dtype

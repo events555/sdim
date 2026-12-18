@@ -1938,18 +1938,22 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
     return true;
 }
 
-bool walk_block(nb::handle plan, int64_t b, uint64_t start, uint64_t gamma, nb::handle det, nb::handle obs, bool packed,
-                const std::string& isa) {
-    if (b < 0 || b > (int64_t{1} << 52) || !nb::isinstance<ChainWalkPlan>(plan)) return false;
+bool walk_blocks(nb::handle plan, int64_t b0, int64_t n, uint64_t start, uint64_t gamma, nb::handle det,
+                 nb::handle obs, bool packed, const std::string& isa) {
+    if (b0 < 0 || n < 1 || n > 64 || b0 > (int64_t{1} << 52) || !nb::isinstance<ChainWalkPlan>(plan)) return false;
     AnyRows d, o;
     if (!nb::try_cast<AnyRows>(det, d) || !nb::try_cast<AnyRows>(obs, o)) return false;
-    // The state of block b of the stream (start, gamma): words 4 b + j, j < 4, of SplitMix64
-    // (sdim.dem._block_states).
-    uint64_t state[4];
-    const uint64_t base = start + (4 * static_cast<uint64_t>(b) + 1) * gamma;
-    for (int k = 0; k < 4; ++k) state[k] = mix(base + static_cast<uint64_t>(k) * gamma);
-    return chain_walk_raw(nb::cast<const ChainWalkPlan&>(plan), b, 0, 1, state, d, o, packed, isa, false);
+    // The states of blocks b0 .. b0 + n - 1 of the stream (start, gamma): words 4 b + j, j < 4, of
+    // SplitMix64 (sdim.dem._block_states).
+    uint64_t states[4 * 64];
+    for (int64_t c = 0; c < n; ++c) {
+        const uint64_t base = start + (4 * static_cast<uint64_t>(b0 + c) + 1) * gamma;
+        for (int k = 0; k < 4; ++k) states[4 * c + k] = mix(base + static_cast<uint64_t>(k) * gamma);
+    }
+    return chain_walk_raw(nb::cast<const ChainWalkPlan&>(plan), b0, 0, n, states, d, o, packed, isa, false);
 }
+
+int64_t first_block_shots(int64_t b) { return int64_t{1} << block_shift(b); }
 
 nb::object walk_plan_of(int64_t q, int64_t nd, int64_t no, const ChainArrays& a, const void* pack, bool int32_pack,
                         size_t pack_len, uint64_t nprime) {
