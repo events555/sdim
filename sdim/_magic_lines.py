@@ -560,6 +560,15 @@ def _combine(basis: list, c, d: int) -> dict:
     return out
 
 
+def _high_flip(shifts: dict) -> tuple | None:
+    """A single binary flip above 1/2 is a Stim error but not a uniform subgroup line."""
+    if len(shifts) == 1:
+        key, p = next(iter(shifts.items()))
+        if 0.5 < p <= 1.0:
+            return key, p
+    return None
+
+
 def solve_channel(shifts: dict, d: int, max_size: int = 1 << 16):
     """
     The exact independent split of a channel of disjoint shifts into lines, or None.
@@ -907,6 +916,9 @@ class LineForm:
 
     def to_stim(self):
         """The lines as a `stim.DetectorErrorModel` (q = 2, not the erasure form). Needs stim."""
+        return self._to_stim(())
+
+    def _to_stim(self, flips):
         if self.dimension != 2:
             raise ValueError(f"a stim.DetectorErrorModel holds qubit models only, and this model has q = {self.dimension}")
         if self.erasure:
@@ -915,10 +927,10 @@ class LineForm:
             stim = importlib.import_module("stim")   # optional: sdim itself does not depend on stim
         except ImportError as e:
             raise ImportError("to_stim needs stim (pip install stim); text() is the same model as Stim DEM text") from e
-        return stim.DetectorErrorModel(self.text())
+        return stim.DetectorErrorModel(_write_text(self, flips=flips) if flips else self.text())
 
 
-def _pauli_lines(split: _Split, approximate: bool) -> tuple:
+def _pauli_lines(split: _Split, approximate: bool, flips: list | None = None) -> tuple:
     """
     The lines of the Pauli mechanisms, merged by vector: (probability, ptr, target, value, approximate).
 
@@ -928,7 +940,8 @@ def _pauli_lines(split: _Split, approximate: bool) -> tuple:
     mechanism of a channel without Clifford alternatives is solved exactly when it factors, and
     otherwise refused unless `approximate` (Stim's `approximate_disjoint_errors`), which gives its
     first-order lines. The Pauli sub-channel of a rotating channel is solved alone, and written as
-    first-order lines when it does not factor, as xtim does.
+    first-order lines when it does not factor, as xtim does. Only the Stim writer supplies
+    `flips`, for binary errors that cannot be represented by a uniform line.
     """
     d = split.dimension
     used_first_order = False
@@ -957,7 +970,8 @@ def _pauli_lines(split: _Split, approximate: bool) -> tuple:
     for mech, shifts, alone in zip(split.pauli, split.pauli_tables, alone_of):
         if shifts is None and mech.table is None:
             continue
-        if shifts is None:
+        table = shifts is None
+        if table:
             shifts = {}
             coeffs = mech.table.coefficients.tolist()
             for row, p in zip(coeffs, mech.table.probabilities.tolist()):
@@ -967,24 +981,25 @@ def _pauli_lines(split: _Split, approximate: bool) -> tuple:
                 if vec:
                     key = _key(vec)
                     shifts[key] = shifts.get(key, 0.0) + float(p)
-            lines = solve_channel(shifts, d)
-            if lines is None:
-                if not approximate:
-                    raise ValueError(f"the Pauli channel {mech.source or '(unnamed)'} has no exact split into "
-                                     "independent lines. Pass approximate_disjoint_errors=True for its first-order "
-                                     "lines (each shift an independent line with its disjoint probability), as in "
-                                     "Stim")
-                lines = first_order_lines(shifts, d)
-                used_first_order = True
-        else:
-            lines = solve_channel(shifts, d)
-            if lines is None:
-                if alone and not approximate:
-                    raise ValueError(f"the channel {mech.source or '(unnamed)'} changes the detectors and observables "
-                                     "by plain shifts only, and they have no exact split into independent lines. Pass "
-                                     "approximate_disjoint_errors=True for its first-order lines, as in Stim")
-                lines = first_order_lines(shifts, d)
-                used_first_order = True
+        if d == 2 and alone and flips is not None:
+            flip = _high_flip(shifts)
+            if flip is not None:
+                vec, p = flip
+                flips.append((tuple(t for t, _ in vec), p))
+                continue
+        lines = solve_channel(shifts, d)
+        if lines is None:
+            if table and not approximate:
+                raise ValueError(f"the Pauli channel {mech.source or '(unnamed)'} has no exact split into "
+                                 "independent lines. Pass approximate_disjoint_errors=True for its first-order "
+                                 "lines (each shift an independent line with its disjoint probability), as in "
+                                 "Stim")
+            if alone and not approximate:
+                raise ValueError(f"the channel {mech.source or '(unnamed)'} changes the detectors and observables "
+                                 "by plain shifts only, and they have no exact split into independent lines. Pass "
+                                 "approximate_disjoint_errors=True for its first-order lines, as in Stim")
+            lines = first_order_lines(shifts, d)
+            used_first_order = True
         extra.extend(lines)
     if extra:
         index = {}
@@ -1100,7 +1115,7 @@ def _refuse_budget(form: str, total: int, max_lines: int, d: int, detail: str):
                      "and its qxdem text). Use one of them, or a larger max_lines")
 
 
-def _build(split: _Split, *, cutoff, erasure: bool, max_lines: int, approximate: bool) -> LineForm:
+def _build(split: _Split, *, cutoff, erasure: bool, max_lines: int, approximate: bool, flips=None) -> LineForm:
     d = split.dimension
     nd = split.num_detectors
     record_lines = []
@@ -1123,7 +1138,7 @@ def _build(split: _Split, *, cutoff, erasure: bool, max_lines: int, approximate:
         elif counts:
             detail += f" The records add {len(counts)} erasure lines."
         _refuse_budget("erasure form" if erasure else "pattern-line form", total, max_lines, d, detail)
-    *pauli_lines, used_first_order = _pauli_lines(split, approximate)
+    *pauli_lines, used_first_order = _pauli_lines(split, approximate, flips)
     if not erasure:
         for rec in split.records:
             lines, n_dropped = _record_patterns(rec, nd, d, cutoff)
@@ -1178,7 +1193,7 @@ def _coordinate_text(values) -> str:
     return ", ".join(str(int(x)) if float(x).is_integer() else repr(float(x)) for x in values)
 
 
-def _write_text(form: LineForm, detector_coordinates=None) -> str:
+def _write_text(form: LineForm, detector_coordinates=None, *, flips=()) -> str:
     d = form.dimension
     nd = form.num_detectors
     no = form.num_observables
@@ -1206,14 +1221,27 @@ def _write_text(form: LineForm, detector_coordinates=None) -> str:
         else:
             by_record.setdefault(r, []).append(i)
     if stim:
-        keys = [tuple(tgt[ptr[i]:ptr[i + 1]]) for i in pauli]
+        errors = [(tuple(tgt[ptr[i]:ptr[i + 1]]), prob[i]) for i in pauli]
+        if flips:
+            # Flip p > 1/2 is a certain flip XOR a uniform line with pi = 2(1 - p).
+            # Keep the parity separate so two certain flips cancel even beside a tiny error.
+            merged = dict(errors)
+            inverted = set()
+            for key, p in flips:
+                inverted.symmetric_difference_update((key,))
+                merged[key] = merge_subgroup_probabilities(merged.get(key, 0.0), 2 * (1 - p))
+            errors = [(key, pi) for key, pi in merged.items() if pi or key in inverted]
+            for key, _ in flips:
+                if merged[key] or key in inverted:
+                    touched[list(key)] = True
+        errors.sort()
         heads: dict = {}
         name = names.__getitem__
-        for key, i in sorted(zip(keys, pauli)):
-            p = prob[i]
+        for key, pi in errors:
+            p = 1 - pi / 2 if flips and key in inverted else pi / 2
             head = heads.get(p)
             if head is None:
-                head = heads[p] = f"error({_g17(p / 2)}) "
+                head = heads[p] = f"error({_g17(p)}) "
             out.append(head + " ".join(map(name, key)))
     else:
         for i in pauli:
@@ -1389,6 +1417,14 @@ def _attach_absorbed(form: LineForm, model, circuit) -> None:
     form.circuit = circuit
 
 
+def _export_lines(source, cutoff, erasure, max_lines, approximate) -> tuple:
+    cutoff = _check_cutoff(cutoff)
+    split, _, _ = _split_of(source, max_lines)
+    flips = []
+    form = _build(split, cutoff=cutoff, erasure=erasure, max_lines=max_lines, approximate=approximate, flips=flips)
+    return form, flips
+
+
 def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = False,
                               approximate_disjoint_errors: bool = False, max_lines: int = DEFAULT_MAX_LINES,
                               detector_coordinates=None, format: str = "stim", require_canonical: bool = False,
@@ -1403,7 +1439,8 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
     `error[clifford:f<id>](p)` lines, then a `detector D<j>` line for each detector and a
     `logical_observable L<k>` line for each observable that no line touches, or with its
     coordinates when `detector_coordinates` gives them. Probabilities are printed with %.17g and
-    are flip probabilities: half of sdim's line probability. Compared with xtim's text, the lines,
+    are flip probabilities: half of sdim's line probability, or the probability itself for a
+    single binary shift above 1/2, which only the export can hold. Compared with xtim's text, the lines,
     their order and the headers are the same, the names in `loc=` and `alt=` follow sdim's circuit,
     and the probabilities agree to a few ulps (sdim's and xtim's evaluations of the closed forms
     round differently in the last digit). Stim and pymatching read it unless `erasure` is set.
@@ -1454,11 +1491,8 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
             if clifford_cutoff != 2:
                 raise ValueError("clifford_cutoff is not an option of an extended xdem file: nothing is cut")
             return xdem.to_text() + (provenance_text(prov) if prov else "")
-    if erasure:
-        return erasure_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
-                             approximate_disjoint_errors=approximate_disjoint_errors).text(detector_coordinates)
-    return pattern_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
-                         approximate_disjoint_errors=approximate_disjoint_errors).text(detector_coordinates)
+    form, flips = _export_lines(source, clifford_cutoff, erasure, max_lines, approximate_disjoint_errors)
+    return _write_text(form, detector_coordinates, flips=flips)
 
 
 def detector_error_model(source, *, clifford_cutoff=2, approximate_disjoint_errors: bool = False,
@@ -1474,6 +1508,5 @@ def detector_error_model(source, *, clifford_cutoff=2, approximate_disjoint_erro
         ValueError: At q > 2, and as `pattern_lines` raises.
         ImportError: If stim is not installed.
     """
-    form = pattern_lines(source, clifford_cutoff=clifford_cutoff, max_lines=max_lines,
-                         approximate_disjoint_errors=approximate_disjoint_errors)
-    return form.to_stim()
+    form, flips = _export_lines(source, clifford_cutoff, False, max_lines, approximate_disjoint_errors)
+    return form._to_stim(flips)

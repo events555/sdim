@@ -1622,7 +1622,7 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
             a non-canonical circuit with `require_canonical`, and as `operator_model` raises.
     """
     from . import magic
-    from ._magic_lines import _add, _key, _rref, alternatives, channel_paulis, first_order_lines, solve_channel
+    from ._magic_lines import _add, _high_flip, _key, _rref, alternatives, channel_paulis, first_order_lines, solve_channel
     from .dem import line_probability
 
     if int(circuit.dimension) != 2:
@@ -1691,6 +1691,13 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
                     _add(v, row, int(c), 2)
                 if v:
                     shifts[_key(v)] = shifts.get(_key(v), 0.0) + float(p)
+            flip = _high_flip(shifts)
+            if flip is not None:
+                key, p = flip
+                f = frozenset(t for t, _ in key if t < n_real)
+                tau = frozenset(t - n_real for t, _ in key if t >= n_real)
+                raw.append((time, p, f, tau, m))
+                continue
             lines = solve_channel(shifts, 2)
             if lines is None:
                 if not approximate_disjoint_errors:

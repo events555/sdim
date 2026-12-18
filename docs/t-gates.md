@@ -417,6 +417,11 @@ dem = stim.DetectorErrorModel(text)          # also pymatching.Matching.from_det
 
 The Pauli alternatives of a channel that also has Clifford alternatives are solved alone into independent lines, as in xtim, and written as first-order lines when they do not factor. A channel whose alternatives are all plain shifts with no exact split into independent lines (a `PAULI_CHANNEL_1` with large probabilities, for example) is refused unless `approximate_disjoint_errors=True`, as in Stim.
 
+At q = 2 a channel with one nonzero shift is a single Stim error, even above probability 1/2.
+`detector_error_model_text`, `detector_error_model` and `analyze_errors` keep that probability
+and combine independent flips on the same targets by XOR. `pattern_lines` cannot represent a
+flip above 1/2 as a uniform subgroup line and still refuses it by default.
+
 ### The reject list, the canonical form and absorbed faults
 
 - `detector_error_model_with_reject(source)` returns a `DemWithReject`: the pattern lines (`dem`), the records (`clifford_faults`, `clifford_dropped_mass`), the faults to post-select (`postselect_faults`, `reject_detectors`) and `keep_mask(dets)`, which keeps the shots in which no reject detector fired. As in xtim, nothing is flagged for a circuit without expectation columns. `flag_unmodelled=True` flags the records the line model does not hold: those the cutoff removes entirely, and lossy ones, whose coin space randomizes an observable that no detector sees.

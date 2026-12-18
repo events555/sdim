@@ -494,6 +494,41 @@ def test_colliding_lines_of_a_table_and_a_subgroup_are_merged_as_stim_does():
     assert max(abs(ours[k] - want[k]) / want[k] for k in want) < 1e-11
 
 
+@pytest.mark.parametrize("p,q", [(0.7, 0.2), (0.7, 0.9), (1.0, 1.0), (0.6, 0.5)])
+def test_stim_export_combines_high_probability_flips_by_parity(p, q):
+    stim = pytest.importorskip("stim")
+    from sdim.stim_io import from_stim
+
+    text = (f"R 0\nX_ERROR({p}) 0\nM({q}) 0\nDETECTOR(3, 4) rec[-1]\n"
+            "OBSERVABLE_INCLUDE(0) rec[-1]\n")
+    circuit, info = from_stim(text, return_info=True)
+    for fmt in ("stim", "xdem"):
+        got = ml.detector_error_model_text(circuit, detector_coordinates=info.detector_coords, format=fmt)
+        assert stim.DetectorErrorModel(got).approx_equals(stim.Circuit(text).detector_error_model(), atol=1e-14)
+    plain = stim.Circuit(text.replace("DETECTOR(3, 4)", "DETECTOR")).detector_error_model()
+    assert ml.detector_error_model(circuit).approx_equals(plain, atol=1e-14)
+
+
+def test_high_flip_is_a_stim_error_not_a_uniform_sdim_line():
+    from sdim.stim_io import from_stim
+
+    circuit = from_stim("X_ERROR(1) 0\nM 0\nDETECTOR rec[-1]")
+    assert ml.detector_error_model_text(circuit) == "error(1) D0\n"
+    with pytest.raises(ValueError, match="no exact split"):
+        ml.pattern_lines(circuit)
+    with pytest.raises(ValueError, match="max_lines"):
+        ml.detector_error_model_text(circuit, max_lines=0)
+    tiny = "X_ERROR(1) 0\nX_ERROR(1e-20) 0\nX_ERROR(1) 0\nM 0\nDETECTOR rec[-1]"
+    assert magic.read_xdem(ml.detector_error_model_text(tiny)).exact_law()[1] == pytest.approx(1e-20, abs=1e-33)
+
+
+def test_high_flip_in_an_extended_file_keeps_its_probability():
+    text = "R 0\nX_ERROR(0.7) 0\nT 0\nM 0\nDETECTOR rec[-1]"
+    model = magic.read_xdem(ml.detector_error_model_text(text, format="xdem"))
+    assert model.extended
+    assert model.exact_law() == pytest.approx({0: 0.3, 1: 0.7})
+
+
 def _xtim_cases():
     path = TESTDATA / "dem_lines.json"
     if not path.exists():
