@@ -162,6 +162,77 @@ using OutInt64Matrix = nb::ndarray<nb::numpy, int64_t, nb::ndim<2>>;
 
 }  // namespace
 
+namespace {
+
+// store_runner_program's rows into data (count * 5 values), and with stats its scan of them.  False
+// when the arrays do not match.
+bool runner_rows(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds, ConstInt64Vector qudits,
+                 ConstInt64Vector targets, int64_t n, int64_t d, ConstInt64Vector one_table, ConstInt64Vector two_table,
+                 ConstBoolVector annotation_table, ConstBoolVector pauli_table, ConstInt64Vector pauli_a,
+                 ConstInt64Vector pauli_b, int64_t skip_code, int64_t* data, RunnerStats* stats) {
+    const size_t blocks = ends.shape(0);
+    const size_t size = one_table.shape(0);
+    const size_t count = blocks ? static_cast<size_t>(ends.data()[blocks - 1]) : 0;
+    size_t start = 0;
+    for (size_t b = 0; b < blocks; ++b) {
+        const size_t end = static_cast<size_t>(ends.data()[b]);
+        if (end < start || end > count) return false;
+        const int64_t g = gate_ids.data()[b];
+        const bool qn = !(kinds.data()[b] & 1), tn = !(kinds.data()[b] & 2);
+        const bool known = g >= 0 && static_cast<uint64_t>(g) < size;
+        for (size_t i = start; i < end; ++i) {
+            int64_t* row = data + 5 * i;
+            row[0] = -1;
+            row[1] = row[2] = row[3] = row[4] = 0;
+            if (known) {
+                const int64_t qi = qudits.data()[i], ti = targets.data()[i];
+                const bool q_in = !qn && qi >= 0 && qi < n;
+                const bool t_in = !tn && ti >= 0 && ti < n;
+                if (one_table.data()[g] >= 0 && q_in && tn) {
+                    row[0] = one_table.data()[g];
+                    row[1] = qi;
+                    if (pauli_table.data()[g]) {
+                        row[3] = ((pauli_a.data()[g] % d) + d) % d;
+                        row[4] = ((pauli_b.data()[g] % d) + d) % d;
+                    }
+                } else if (two_table.data()[g] >= 0 && q_in && t_in && qi != ti) {
+                    row[0] = two_table.data()[g];
+                    row[1] = qi;
+                    row[2] = ti;
+                } else if (annotation_table.data()[g] && qn && tn) {
+                    row[0] = skip_code;
+                }
+            }
+            if (stats == nullptr) continue;
+            const int64_t code = row[0];
+            if (code < 0) {
+                stats->negative = true;
+            } else if (code == stats->measure || code == stats->measure_x || code == stats->reset) {
+                ++stats->measuring;
+                const size_t slot = static_cast<size_t>(row[1]);    // a qudit in range, or 0
+                if (slot >= stats->per_qudit.size()) stats->per_qudit.resize(slot + 1, 0);
+                stats->max_rounds = std::max(stats->max_rounds, ++stats->per_qudit[slot]);
+            }
+        }
+        start = end;
+    }
+    return true;
+}
+
+bool runner_arrays_match(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds,
+                         ConstInt64Vector qudits, ConstInt64Vector targets, int64_t d, ConstInt64Vector one_table,
+                         ConstInt64Vector two_table, ConstBoolVector annotation_table, ConstBoolVector pauli_table,
+                         ConstInt64Vector pauli_a, ConstInt64Vector pauli_b) {
+    const size_t blocks = ends.shape(0);
+    const size_t size = one_table.shape(0);
+    const size_t count = blocks ? static_cast<size_t>(ends.data()[blocks - 1]) : 0;
+    return !(d < 1 || gate_ids.shape(0) != blocks || kinds.shape(0) != blocks || qudits.shape(0) != count ||
+             targets.shape(0) != count || two_table.shape(0) != size || annotation_table.shape(0) != size ||
+             pauli_table.shape(0) != size || pauli_a.shape(0) != size || pauli_b.shape(0) != size);
+}
+
+}  // namespace
+
 // runner_codes (frame_prep.cpp) on the block arrays of a store, as TableauRunner.compile calls it on
 // the store's fields: the (count, 5) program of (code, qudit, target, a, b) rows, code -1 where the
 // operation goes one at a time.  None when the arrays do not match.
@@ -170,47 +241,27 @@ nb::object store_runner_program(ConstInt64Vector ends, ConstInt64Vector gate_ids
                                 ConstInt64Vector one_table, ConstInt64Vector two_table,
                                 ConstBoolVector annotation_table, ConstBoolVector pauli_table,
                                 ConstInt64Vector pauli_a, ConstInt64Vector pauli_b, int64_t skip_code) {
-    const size_t blocks = ends.shape(0);
-    const size_t size = one_table.shape(0);
-    const size_t count = blocks ? static_cast<size_t>(ends.data()[blocks - 1]) : 0;
-    if (d < 1 || gate_ids.shape(0) != blocks || kinds.shape(0) != blocks || qudits.shape(0) != count ||
-        targets.shape(0) != count || two_table.shape(0) != size || annotation_table.shape(0) != size ||
-        pauli_table.shape(0) != size || pauli_a.shape(0) != size || pauli_b.shape(0) != size)
+    RunnerStats* none = nullptr;
+    return store_runner_program_scan(ends, gate_ids, kinds, qudits, targets, n, d, one_table, two_table,
+                                     annotation_table, pauli_table, pauli_a, pauli_b, skip_code, none);
+}
+
+nb::object store_runner_program_scan(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds,
+                                     ConstInt64Vector qudits, ConstInt64Vector targets, int64_t n, int64_t d,
+                                     ConstInt64Vector one_table, ConstInt64Vector two_table,
+                                     ConstBoolVector annotation_table, ConstBoolVector pauli_table,
+                                     ConstInt64Vector pauli_a, ConstInt64Vector pauli_b, int64_t skip_code,
+                                     RunnerStats* stats) {
+    if (!runner_arrays_match(ends, gate_ids, kinds, qudits, targets, d, one_table, two_table, annotation_table,
+                             pauli_table, pauli_a, pauli_b))
         return nb::none();
+    const size_t blocks = ends.shape(0);
+    const size_t count = blocks ? static_cast<size_t>(ends.data()[blocks - 1]) : 0;
     auto* data = new int64_t[count * 5 + 1];
     nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<int64_t*>(p); });
-    size_t start = 0;
-    for (size_t b = 0; b < blocks; ++b) {
-        const size_t end = static_cast<size_t>(ends.data()[b]);
-        if (end < start || end > count) return nb::none();
-        const int64_t g = gate_ids.data()[b];
-        const bool qn = !(kinds.data()[b] & 1), tn = !(kinds.data()[b] & 2);
-        const bool known = g >= 0 && static_cast<uint64_t>(g) < size;
-        for (size_t i = start; i < end; ++i) {
-            int64_t* row = data + 5 * i;
-            row[0] = -1;
-            row[1] = row[2] = row[3] = row[4] = 0;
-            if (!known) continue;
-            const int64_t qi = qudits.data()[i], ti = targets.data()[i];
-            const bool q_in = !qn && qi >= 0 && qi < n;
-            const bool t_in = !tn && ti >= 0 && ti < n;
-            if (one_table.data()[g] >= 0 && q_in && tn) {
-                row[0] = one_table.data()[g];
-                row[1] = qi;
-                if (pauli_table.data()[g]) {
-                    row[3] = ((pauli_a.data()[g] % d) + d) % d;
-                    row[4] = ((pauli_b.data()[g] % d) + d) % d;
-                }
-            } else if (two_table.data()[g] >= 0 && q_in && t_in && qi != ti) {
-                row[0] = two_table.data()[g];
-                row[1] = qi;
-                row[2] = ti;
-            } else if (annotation_table.data()[g] && qn && tn) {
-                row[0] = skip_code;
-            }
-        }
-        start = end;
-    }
+    if (!runner_rows(ends, gate_ids, kinds, qudits, targets, n, d, one_table, two_table, annotation_table,
+                     pauli_table, pauli_a, pauli_b, skip_code, data, stats))
+        return nb::none();
     return numpy_wrap<int64_t>(data, count, 5, owner);
 }
 
