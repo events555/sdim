@@ -3,6 +3,7 @@ from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import format_pauli_key as _format_pauli_key
 from .gatedata import _check_t_dimension
 import numpy as np
+from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 import os
 import re
 import shlex

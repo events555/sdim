@@ -3,6 +3,7 @@ from typing import Optional, Tuple
 from functools import cached_property
 import operator
 import numpy as np
+from .. import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from math import gcd
 from .._primes import isprime
 

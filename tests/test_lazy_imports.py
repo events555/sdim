@@ -64,6 +64,73 @@ def test_import_sdim_and_building_circuits_leave_numba_unimported():
     assert lines == ["False", "False", "True True", "True", "True", "2"]
 
 
+def test_building_a_circuit_leaves_numpy_unimported_and_reads_numpy_values_loaded_later():
+    lines = _run("\n".join([
+        "import sys",
+        "import sdim",
+        "def build(i, many, key):",
+        "    c = sdim.Circuit(3, 3)",
+        "    c.add_gates('RESET', many([0, 1, 2]))",
+        "    c.add_gates('H', many([0, 1]))",
+        "    c.add_gate('H', i(2))",
+        "    c.add_gate('CNOT', i(0), many([1, 2]))",
+        "    c.add_gates('N1', many([0, 1]), noise_channel='d', prob=0.01)",
+        "    c.add_gates('N1', [i(2)], pauli_probs={'X*': 0.01, 'Z*': 0.02})",
+        "    c.add_gates('N1', [1], pauli_probs={key(1, 0): 0.01, key(1, 2): 0.02})",
+        "    c.add_gates('N2', [i(0)], [1], prob=0.01)",
+        "    c.add_gates('N2', [1], [2], pauli_probs={'X,Z': 0.01})",
+        "    c.add_gates('M', many([0, 1, 2]))",
+        "    c.add_gate('DETECTOR', expr='rec[-1] - rec[-2]')",
+        "    c.add_gate('LOGICAL_OBSERVABLE', expr='rec[-3]')",
+        "    c.add_gate('M', (0, 1))",
+        "    c.add_gate('M', range(2))",
+        "    return str(c)",
+        "plain = build(int, list, lambda a, b: (a, b))",
+        "print('numpy' in sys.modules)",
+        "import numpy as np",
+        "print(build(np.int64, lambda t: np.array(t, dtype=np.uint8), lambda a, b: (np.int32(a), np.int64(b))) == plain)",
+        "c = sdim.Circuit(2, 3)",
+        "for bad in ((np.bool_(True), 3), (np.int64(2), np.float64(3.0))):",
+        "    try:",
+        "        sdim.Circuit(*bad)",
+        "    except TypeError as error:",
+        "        print(error)",
+        "for key in ((np.bool_(True), 0), (np.int64(1), np.bool_(False))):",
+        "    try:",
+        "        c.add_gate('N1', 0, pauli_probs={key: 0.1})",
+        "    except ValueError as error:",
+        "        print(str(error).split('. ')[0])",
+    ]))
+    assert lines == ["False", "True", "num_qudits must be an integer, not np.True_",
+                     "dimension must be an integer, not np.float64(3.0)",
+                     "N1 pauli_probs: Pauli key (np.True_, 0) holds np.True_",
+                     "N1 pauli_probs: Pauli key (np.int64(1), np.False_) holds np.False_"]
+
+
+def test_each_entry_that_loads_numpy_after_a_circuit_build_loads_sdim_tls_after_it():
+    # sdim._tls must run after NumPy loads (see there). A circuit's build loads sdim._native and not
+    # NumPy, so whichever module loads NumPy next has to bring sdim._tls with it.
+    entries = ["from sdim import Program", "import sdim.dem", "from sdim import ExtendedTableau",
+               "from sdim import WeylTableau", "from sdim import Tableau, MeasurementResult",
+               "from sdim import read_circuit", "import sdim.random_circuit", "from sdim import _backend",
+               "sdim.Program(c).sample_detectors(2)"]
+    for entry in entries:
+        lines = _run("\n".join([
+            "import sys",
+            "import sdim",
+            "c = sdim.Circuit(2, 3)",
+            "c.add_gates('H', [0])",
+            "c.add_gates('CNOT', [0], [1])",
+            "c.add_gates('N1', [0], pauli_probs={'X*': 0.01})",
+            "c.add_gates('M', [0, 1])",
+            "c.add_gate('DETECTOR', expr='rec[-1]')",
+            "assert 'numpy' not in sys.modules",
+            entry,
+            "print('numpy' in sys.modules, 'sdim._tls' in sys.modules)",
+        ]))
+        assert lines == ["True True"], entry
+
+
 def test_an_outside_njit_can_inline_a_kernel_before_any_kernel_is_made():
     # Inlining dem_fast._log_unit makes it, which imports sdim._jit and registers its overloads
     # (_clz64), in the middle of this caller's compile.

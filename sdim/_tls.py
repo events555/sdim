@@ -8,6 +8,9 @@ Python code runs measurably slower meanwhile: on Perlmutter (glibc 2.38), readin
 about 30% longer. NumPy's extension is such a library and its import does not touch one;
 formatting a float does (Dragon4's scratch space), with no other effect. sdim._native touches its own
 when it loads. Elsewhere this only costs the few microseconds of the format.
+
+A module that loads NumPy on first use, as sdim.circuit and sdim.pauli_channel do (a circuit's build
+does not need it), takes it from here (`from ._tls import np`), so that the format follows the load.
 """
 
 import numpy as np

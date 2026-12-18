@@ -1,6 +1,6 @@
 from .gatedata import (GateData, NON_CLIFFORD_GATES, _check_t_dimension, _dataclass_eq, _dataclass_repr,
                        _GET_GATE_ID, _GET_GATE_NAME)
-from .pauli_channel import _reuse_or_canonical
+from .pauli_channel import _is_bool, _numpy_type, _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
 from contextlib import contextmanager
@@ -11,7 +11,6 @@ from _thread import RLock, get_ident
 import math
 import os
 import sys
-import numpy as np
 import operator
 
 # Keyword parameters accepted by gates that take any.  Catches typos such as probability=0.1,
@@ -21,9 +20,6 @@ _GATE_PARAMS = {
     "N2": {"prob", "prob_dist", "pauli_probs"},
     "MUL": {"a", "scalar"},
 }
-
-# A single qudit index.  NumPy integers come from indexing arrays and from random generators.
-_INTEGER_TYPES = (int, np.integer)
 
 _index = operator.index
 
@@ -41,7 +37,9 @@ def _qudit_list(qudits, name: str, _index=operator.index):
         TypeError: If an index is not an integer.
     """
     if type(qudits) is not list:
-        if isinstance(qudits, _INTEGER_TYPES):
+        # A single qudit index.  NumPy integers come from indexing arrays and from random generators.
+        integer = _numpy_type("integer")
+        if isinstance(qudits, int) or integer is not None and isinstance(qudits, integer):
             return [_index(qudits)]
         # An iterator can only be read once, and the check below reads the entries again.
         qudits = list(qudits)
@@ -78,7 +76,8 @@ def _bulk_qudit_list(qudits, name: str):
         except TypeError:
             pass                # _qudit_list raises the error, outside this block
         return _qudit_list(qudits, name)
-    if isinstance(qudits, np.ndarray) and qudits.ndim == 1 and qudits.dtype.kind in "iu":
+    ndarray = _numpy_type("ndarray")
+    if ndarray is not None and isinstance(qudits, ndarray) and qudits.ndim == 1 and qudits.dtype.kind in "iu":
         return qudits.tolist()
     return _qudit_list(qudits, name)
 
@@ -96,7 +95,7 @@ def _exact_array_qudit_list(qudits, name: str):
         ValueError: If a list holds None.
         TypeError: If an index is not an integer.
     """
-    if type(qudits) is np.ndarray and qudits.ndim == 1 and qudits.dtype.kind in "iu":
+    if type(qudits) is _numpy_type("ndarray") and qudits.ndim == 1 and qudits.dtype.kind in "iu":
         return qudits.tolist()
     return _qudit_list(qudits, name)
 
@@ -530,6 +529,7 @@ class _OperationStore:
         except (OverflowError, TypeError):
             result = None
         else:
+            from ._tls import np
             ends = np.cumsum(np.frombuffer(counts, dtype=np.int64)) if count else np.zeros(0, dtype=np.int64)
             result = (ends, np.array(gate_ids, dtype=np.int64), np.array(kinds, dtype=np.int64), params,
                       int(ends[-1]) if count else 0, np.array(qudits, dtype=np.int64),
@@ -594,6 +594,7 @@ class _OperationStore:
             native = _native()
             columns = None if native is None else native.store_fields(ends, gate_ids, kinds, qudits, targets)
             if columns is None:
+                from ._tls import np
                 counts = np.diff(ends, prepend=0)
                 columns = (np.repeat(gate_ids, counts), qudits, targets, np.repeat((kinds & 1) == 0, counts),
                            np.repeat((kinds & 2) == 0, counts))
@@ -612,6 +613,7 @@ class _OperationStore:
         gate id, name, params and gate data of its first, so a pass that reads only those reads it
         in place of the operation's own.
         """
+        from ._tls import np
         arrays = self._arrays()
         ends = arrays[7]
         heads = self._derived.setdefault("heads", {})
@@ -664,6 +666,7 @@ class _OperationStore:
         store = subsets.get(key)
         if store is not None and not store.closed:
             return store
+        from ._tls import np
         blocks = self.blocks
         starts = np.concatenate(([0], ends[:-1])) if len(ends) else ends
         counts = np.add.reduceat(keep.astype(np.int64), starts) if len(ends) else ends
@@ -690,6 +693,7 @@ class _OperationStore:
 
     def params_at(self, positions) -> list:
         """The params object of the operations at positions (an int64 array of valid indices)."""
+        from ._tls import np
         ends, _, _, params, _, _, _, _ = self._arrays()
         blocks = np.searchsorted(ends, positions, side="right").tolist()
         return [params[block] for block in blocks]
@@ -799,7 +803,7 @@ class Circuit:
             # Floats have no __index__; bools have one, but are not sizes either.
             for name in ("num_qudits", "dimension"):
                 value = getattr(self, name)
-                if isinstance(value, (bool, np.bool_)) or not hasattr(value, "__index__"):
+                if _is_bool(value) or not hasattr(value, "__index__"):
                     raise TypeError(f"{name} must be an integer, not {value!r}")
                 setattr(self, name, operator.index(value))
         fields = self.__dict__
@@ -1070,6 +1074,7 @@ class Circuit:
             # Same checks (and messages) as the simulators.  A (q, q, q, q) array is accepted and
             # stored flat, in the (x1, z1, x2, z2) lexicographic order the simulators use.
             from .program import _prob_dist_cdf
+            from ._tls import np
             dist = np.asarray(kwargs["prob_dist"], dtype=float)
             if dist.ndim != 1:
                 # Flat inputs are stored as given, so gates sharing one distribution keep sharing it.
