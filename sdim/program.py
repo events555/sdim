@@ -4892,18 +4892,6 @@ class Program:
         """
         if (options is None and SimulationOptions is _SIMULATION_OPTIONS
                 and SimulationOptions.__init__ is _SIMULATION_OPTIONS_INIT and SimulationOptions.__new__ is object.__new__):
-            if (shots == 1 and type(shots) is int and not (show_measurement or record_tableau or force_tableau or verbose
-                                                            or show_gate or exact or building_error_mechanism)):
-                # One noiseless shot of a plain Program, without making the options (_lazy_one_shot).
-                with self._lock, _circuit_locks(self.circuits):
-                    _check_simulation(self.circuits)
-                    flat = self._lazy_one_shot(False)
-                    if flat is not None:
-                        return flat
-                    # What _simulate does for one shot after the check above, without checking again.
-                    options = SimulationOptions(shots, show_measurement, record_tableau, force_tableau,
-                                                verbose, show_gate, exact, raw_detector_output)
-                    return self._simulate_tableau(options)
             options = SimulationOptions(shots, show_measurement, record_tableau, force_tableau,
                                         verbose, show_gate, exact, raw_detector_output)
         elif options is None:
@@ -5284,7 +5272,7 @@ class Program:
         # simulate's checks, up front.
         _check_simulation(self.circuits)
         if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
-            values = self._lazy_one_shot(True)
+            values = self._lazy_array_shot()
             if values is not None:
                 # As the loop below: the row view reduced into an independent (1, count) array.
                 values = values[None, :]
@@ -5307,6 +5295,46 @@ class Program:
                         for circuit in self.circuits for instruction in circuit.operations)
             out = np.empty((0, count), dtype=dtype)
         return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
+
+    def _lazy_array_shot(self):
+        """
+        `_simulate_tableau(SimulationOptions(shots=1), array=True)` for a plain Program whose shot
+        runs as a lazy single shot (TableauRunner.lazy_shot) on a runner an earlier call compiled
+        and kept (TableauRunner.kept_runner): the same steps as _run_tableau's lazy array branch,
+        and the same state left behind, without the options and the general loop.  For
+        sample_measurements(1, method="tableau") only; call it with the program's and its circuits'
+        locks held, after _check_simulation.
+
+        Returns None where the shot does not run that way, and at once without sdim._native.
+        Then nothing has changed but measurement_results, made empty as _run_tableau makes it
+        first, and the caller runs _simulate_tableau, which does the same steps again and
+        compiles as before.
+        """
+        if (type(self) is not Program or self._pending_reference is not None
+                or Program.measurement_results is not _PROGRAM_RESULTS
+                or Program.stabilizer_tableau is not _PROGRAM_TABLEAU or _backend._native() is None):
+            return None
+        num_qudits = self._tableau_size()[0]
+        self._measurement_results = [[] for _ in range(num_qudits)]
+        initial = self._shot_initial()
+        noise_on = self._tableau_noise_enabled
+        found, runner = _sdim_module("tableau.tableau_runner").TableauRunner.kept_runner(
+            self.circuits, initial, noise_on, 1)
+        if runner is None:
+            return None
+        lazy, bits = runner.lazy_shot_draws(initial, noise_on)
+        if lazy is None:
+            return None
+        # From here as _run_tableau's lazy branch, which runs no code of others before the shot, so
+        # the generator `bits` came from is the one the shot reads.
+        self._stabilizer_tableau = None
+        self.__dict__["_lazy_tableau"] = lazy
+        arrays = runner.record_arrays()
+        try:
+            runner.run_lazy_shot(lazy, *arrays, bits=bits)
+        finally:
+            values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
+        return values
 
     def _keep_records(self, runner, num_qudits: int, arrays, count: int) -> np.ndarray:
         """Keeps the first `count` records of `arrays` as the shot's measurement_results; returns the outcomes."""
@@ -6166,28 +6194,22 @@ class Program:
         # integer (1.0 == 1) raises TypeError there as in the shot loop below and at daa2041.
         shot_range = range(options.shots)
         if options.shots == 1 and not records and runner is not None:
-            lazy, bits = runner.lazy_shot_draws(self._shot_initial(), self._tableau_noise_enabled)
+            lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)
             if lazy is not None:
                 if (type(self) is Program and self._pending_reference is None
                         and Program.stabilizer_tableau is _PROGRAM_TABLEAU):
                     self._stabilizer_tableau = None
                 else:
-                    # A property of a subclass can run code that changes the generator: the run
-                    # reads it again.
                     self.stabilizer_tableau = None
-                    bits = None
                 self.__dict__["_lazy_tableau"] = lazy
                 if array:
                     arrays = runner.record_arrays()
                     try:
-                        if bits is None:
-                            runner.run_lazy_shot(lazy, *arrays)
-                        else:
-                            runner.run_lazy_shot(lazy, *arrays, bits=bits)
+                        runner.run_lazy_shot(lazy, *arrays)
                     finally:
                         values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
                     return values
-                return self._run_lazy_shot(runner, lazy, results, options, bits)
+                return self._run_lazy_shot(runner, lazy, results, options)
         compile_operations = _backend.compile_operations
         if options.show_gate:
             length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
@@ -6317,56 +6339,7 @@ class Program:
         else:
             return self.measurement_results
 
-    def _lazy_one_shot(self, array: bool):
-        """
-        `_simulate_tableau(SimulationOptions(shots=1), array=array)` for a plain Program whose shot
-        runs as a lazy single shot (TableauRunner.lazy_shot): the same steps and the same state
-        left behind, without the options and the general loop.  Call with the program's and its
-        circuits' locks held, after _check_simulation.
-
-        Returns None where the shot does not run that way, or no runner was kept for the circuits
-        (see TableauRunner.kept_runner), and at once without sdim._native.  Then nothing has changed
-        but measurement_results, made empty as _run_tableau makes it first, and the caller runs
-        _simulate_tableau, which does the same steps again and compiles as before.
-        """
-        if (type(self) is not Program or self._pending_reference is not None
-                or Program.measurement_results is not _PROGRAM_RESULTS
-                or Program.stabilizer_tableau is not _PROGRAM_TABLEAU):
-            return None
-        if _backend._native() is None:
-            return None
-        num_qudits = self._tableau_size()[0]
-        results = self._measurement_results = [[] for _ in range(num_qudits)]
-        initial = self._shot_initial()
-        noise_on = self._tableau_noise_enabled
-        # Only a runner an earlier call compiled and kept: where none is kept, or the shot does not
-        # run lazily, the general path compiles once, as before.
-        found, runner = _sdim_module("tableau.tableau_runner").TableauRunner.kept_runner(
-            self.circuits, initial, noise_on, 1)
-        if runner is None:
-            return None
-        lazy, bits = runner.lazy_shot_draws(initial, noise_on)
-        if lazy is None:
-            return None
-        # From here as _run_tableau's lazy branch, which runs no code of others before the shot, so
-        # the generator `bits` came from is the one the shot reads.
-        self._stabilizer_tableau = None
-        self.__dict__["_lazy_tableau"] = lazy
-        if array:
-            arrays = runner.record_arrays()
-            try:
-                runner.run_lazy_shot(lazy, *arrays, bits=bits)
-            finally:
-                values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
-            return values
-        cls = MeasurementResult
-        flat = runner.run_lazy_results(lazy, cls, _fast_result_class(cls), results, defer_rounds=True, bits=bits)
-        if type(flat) is tuple:
-            flat, groups = flat
-            self.__dict__["_reference_records"] = _SingleShotResults(groups)
-        return flat
-
-    def _run_lazy_shot(self, runner, lazy, results: list, options: SimulationOptions, bits=None) -> list:
+    def _run_lazy_shot(self, runner, lazy, results: list, options: SimulationOptions) -> list:
         """
         The one shot of _run_tableau in native storage (TableauRunner.lazy_shot), with the draws,
         results and final tableau of the loop below: the tableau stays private until it is read (a
@@ -6374,12 +6347,8 @@ class Program:
         results before that are kept and the tableau is where the shot stopped, as in the loop.
         """
         cls = MeasurementResult
-        if bits is None:   # not read by the caller with nothing run since: the run reads it
-            flat = runner.run_lazy_results(lazy, cls, _fast_result_class(cls), results,
-                                           defer_rounds=not options.show_measurement)
-        else:
-            flat = runner.run_lazy_results(lazy, cls, _fast_result_class(cls), results,
-                                           defer_rounds=not options.show_measurement, bits=bits)
+        flat = runner.run_lazy_results(lazy, cls, _fast_result_class(cls), results,
+                                       defer_rounds=not options.show_measurement)
         if type(flat) is tuple:
             flat, groups = flat
             self.__dict__["_reference_records"] = _SingleShotResults(groups)

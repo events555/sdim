@@ -158,3 +158,115 @@ def test_results_are_the_dataclass_s_own(name):
     results[1].stabilizer_tableau = "kept"
     assert vars(results[1])["extra"] == 3 and results[1].stabilizer_tableau == "kept"
     assert list(vars(results[1])) == ["qudit_index", "deterministic", "measurement_value", "stabilizer_tableau", "extra"]
+
+
+def _scenario_digest(scenario: str, seed: int) -> str:
+    """
+    The sha256 of what a seeded sequence of calls gives, for the cases the single-shot array path
+    leaves to the general one or must agree with: a pending reference shot of a cached frame
+    sampler call, the lazy tableau read after an array shot and a second shot on the same program,
+    a private generator (sdim.tableau._draws.private_draws), and a subclass of Program.
+    """
+    from sdim.tableau._draws import private_draws
+    h = hashlib.sha256()
+
+    def add(*values):
+        for value in values:
+            if isinstance(value, np.ndarray):
+                h.update(value.dtype.str.encode() + repr(value.shape).encode() + value.tobytes())
+            else:
+                h.update(repr(value).encode())
+
+    def state(program):
+        add([[[(r.qudit_index, bool(r.deterministic), int(r.measurement_value)) for r in shots]
+              for shots in rounds] for rounds in program.measurement_results])
+        tableau = program.stabilizer_tableau
+        for array in (tableau.x_block, tableau.z_block, tableau.phase_vector, tableau.destab_x_block,
+                      tableau.destab_z_block, tableau.destab_phase_vector):
+            add(np.ascontiguousarray(array, dtype=np.int64))
+
+    random.seed(seed)
+    np.random.seed(seed)
+    circuit = CIRCUITS["repetition q=2" if scenario.endswith("q=2") else "clifford q=3"]()
+    if scenario.startswith("pending"):
+        program = Program(circuit)
+        program.sample_detectors(5)
+        program.sample_detectors(5)        # a cached call: its reference shot is pending
+        add(program.sample_measurements(1, method="tableau"))
+        state(program)
+    elif scenario.startswith("lazy"):
+        program = Program(circuit)
+        add(program.sample_measurements(1, method="tableau"))
+        state(program)                      # reads the lazy tableau and the kept records
+        add(program.sample_measurements(1, method="tableau"))
+        add(program.sample_measurements(1, method="tableau"))
+        state(program)
+        add([(r.qudit_index, r.measurement_value) for r in program.simulate(shots=1)])
+        add(program.sample_measurements(1, method="tableau"))
+        state(program)
+    elif scenario.startswith("private"):
+        rng = random.Random(seed + 100)
+        with private_draws(rng):
+            program = Program(circuit)
+            add(program.sample_measurements(1, method="tableau"))
+            add(Program(circuit).sample_measurements(1, method="tableau"))
+        add(rng.random())
+        state(program)
+    elif scenario.startswith("subclass"):
+        class Sub(Program):
+            pass
+        program = Sub(circuit)
+        add(program.sample_measurements(1, method="tableau"))
+        add(Sub(circuit).sample_measurements(1, method="tableau"))
+        state(program)
+    add(random.random(), np.random.random())
+    return h.hexdigest()
+
+
+SCENARIOS = tuple(f"{kind} {q}" for kind in ("pending", "lazy", "private", "subclass") for q in ("q=2", "q=3"))
+
+# Computed with sdim at cc50082, before the single-shot array path.
+SCENARIO_PINS = {
+    ('pending q=2', 1): 'd96e475a4b21772754cbdc3ceb01ea6d21e30ce9e6083c48a6b52510535b9b9d',
+    ('pending q=2', 2): '75a6523b23e5d7f1e85d97b66755e21d119976cd8a0f8700bdad64a8278ce49c',
+    ('pending q=3', 1): '919ff998ba83dcf89d279e62fad9ec1e83d87c6a82d740dc709d5ac3f07aeff6',
+    ('pending q=3', 2): '3f13b53c0202d71d06a53d863c6dbe4766537a4387ef79eb8d5cafa90da0d404',
+    ('lazy q=2', 1): 'e2f0c34125f439a443100b909bafc494ef4a635d9da9de47f88b80f407978152',
+    ('lazy q=2', 2): 'd0f4a65884865cdbde04fdb1bf088b08d4c69a159602655b8eca5211674db3e1',
+    ('lazy q=3', 1): 'b15245ec000a075665ca37e71b9ccc9233263d77b83e3eab1f7270705bd898b9',
+    ('lazy q=3', 2): 'a2725d281febc2481b6f1d965bcc1436bd8c6192cb06b5d4e18919c57c8ad338',
+    ('private q=2', 1): '9cd6d7471938fb3e45385a9a88543060149944aeb0757c7c069e94afe976642f',
+    ('private q=2', 2): '2d05ddd1d9d936c0b6ba442f9316b0d12512b3ad2b6421cd767d6c739f575892',
+    ('private q=3', 1): '9fd24d8803331776b33f32848f646b6b29f7a3d53a58239e7899e379cc2d48b2',
+    ('private q=3', 2): 'ecdc2b6f9dc55e8a42a712528cccd10401f6320df82245041a791f189df66620',
+    ('subclass q=2', 1): 'f302bc04f96b5e730134c2289d07c14e182d80ccbfc183439acde4db01c2d7fe',
+    ('subclass q=2', 2): 'b5746d40e07af9777e33698fd59ea442d03d71e8b59caff6bf33fbcaaadf98c2',
+    ('subclass q=3', 1): 'f71a03de3c8a2e24d776a492729a7e0aac45b9abf34e26b1d7c704e5128a2f77',
+    ('subclass q=3', 2): 'f3652104a3b9deee75093e3edfd289922be6ab9da26842fe35751f5ac2ccf4ce',
+}
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.parametrize("seed", (1, 2))
+def test_array_shot_cases_are_pinned(scenario, seed):
+    assert _scenario_digest(scenario, seed) == SCENARIO_PINS[(scenario, seed)]
+
+
+def test_only_the_array_form_takes_the_single_shot_path(monkeypatch):
+    from sdim import _backend
+    calls = []
+    original = Program._lazy_array_shot
+
+    def counted(self):
+        result = original(self)
+        calls.append(result is not None)
+        return result
+
+    monkeypatch.setattr(Program, "_lazy_array_shot", counted)
+    circuit = CIRCUITS["clifford q=2 wide"]()
+    Program(circuit).sample_measurements(1, method="tableau")    # compiles and keeps the runner
+    Program(circuit).sample_measurements(1, method="tableau")
+    Program(circuit).sample_measurements(2, method="tableau")
+    Program(circuit).simulate(shots=1)
+    assert len(calls) == 2
+    assert calls[1] is (_backend._native() is not None)
