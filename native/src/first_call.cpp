@@ -28,6 +28,13 @@ nb::object ints(std::vector<int64_t>&& values) { return numpy_array<int64_t>(std
 // meaning "no arrays" (false) and any other error raised.
 bool as_int64(PyObject* item, int64_t& out) {
     if (PyLong_CheckExact(item)) {
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API)
+        // A compact int (one digit) is read in place, as PyLong_AsLongLongAndOverflow reads it.
+        if (PyUnstable_Long_IsCompact(reinterpret_cast<PyLongObject*>(item))) {
+            out = static_cast<int64_t>(PyUnstable_Long_CompactValue(reinterpret_cast<PyLongObject*>(item)));
+            return true;
+        }
+#endif
         int overflow = 0;
         out = PyLong_AsLongLongAndOverflow(item, &overflow);
         if (!overflow) return true;
@@ -89,6 +96,20 @@ nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
     ends.reserve(count);
     gate_ids.reserve(count);
     kinds.reserve(count);
+    {
+        // Room for the indices of blocks whose lists or tuples tell their length without Python code
+        // (a hint only: the loop below reads every block as before).
+        size_t room = 0;
+        for (Py_ssize_t b = 0; b < count; ++b) {
+            PyObject* block = PyList_GET_ITEM(blocks.ptr(), b);
+            if (!PyTuple_CheckExact(block) || PyTuple_GET_SIZE(block) < 2) continue;
+            PyObject* controls = PyTuple_GET_ITEM(block, 0);
+            if (PyList_CheckExact(controls) || PyTuple_CheckExact(controls))
+                room += static_cast<size_t>(PySequence_Fast_GET_SIZE(controls));
+        }
+        qudits.reserve(room);
+        targets.reserve(room);
+    }
     nb::object params = nb::steal(PyList_New(count));
     if (!params.is_valid()) throw nb::python_error();
     int64_t size = 0;
@@ -259,11 +280,13 @@ struct IrKeys {
 // dicts of the same size whose items, in order, are exact tuples of the same length with entries
 // that are exact ints or exact strs, equal one by one, and exact floats with the same bits.  Then
 // table_row gives both the same row (sdim.program._TableRows keys its samplers by such items), so
-// store_ir reuses the row of the table before instead of calling it again.
+// store_ir reuses the row of the table before instead of calling it again.  The same dict twice is
+// equal at once: table_row gives one dict the same row all through a build (_TableRows keeps its
+// rows by id).  Entries that are the same object (small ints, interned strs) are equal at once too.
 bool same_stored_table(PyObject* a, PyObject* b) {
-    if (a == nullptr || b == nullptr || !PyDict_CheckExact(a) || !PyDict_CheckExact(b) ||
-        PyDict_GET_SIZE(a) != PyDict_GET_SIZE(b))
-        return false;
+    if (a == nullptr || b == nullptr || !PyDict_CheckExact(a) || !PyDict_CheckExact(b)) return false;
+    if (a == b) return true;
+    if (PyDict_GET_SIZE(a) != PyDict_GET_SIZE(b)) return false;
     Py_ssize_t pa = 0, pb = 0;
     PyObject *ka, *va, *kb, *vb;
     while (PyDict_Next(a, &pa, &ka, &va)) {
@@ -276,6 +299,7 @@ bool same_stored_table(PyObject* a, PyObject* b) {
         for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(ka); ++i) {
             PyObject* ea = PyTuple_GET_ITEM(ka, i);
             PyObject* eb = PyTuple_GET_ITEM(kb, i);
+            if (ea == eb && (PyLong_CheckExact(ea) || PyUnicode_CheckExact(ea))) continue;
             if (PyLong_CheckExact(ea) && PyLong_CheckExact(eb)) {
                 const int c = PyObject_RichCompareBool(ea, eb, Py_EQ);
                 if (c != 1) {
