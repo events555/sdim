@@ -442,6 +442,22 @@ class XdemModel:
                 rotation only for an axis that the fault shifts, so the file has no form there,
                 and `law` and `sample` of this model are the only route for it.
         """
+        return self._virtual_gates()[:3]
+
+    def virtual_gate_late(self) -> list:
+        """
+        Whether each gate of `virtual_gates` comes from the side after t_c (the field `late`), in its order.
+
+        A gate from `late` rotates its axis after t_c: these are the late axes of the file, the axes
+        that read-to-branch (r2b) acts on. The gates from `rot` give False.
+
+        Raises:
+            ValueError: As `virtual_gates` raises.
+        """
+        return self._virtual_gates()[3]
+
+    def _virtual_gates(self) -> tuple:
+        """(gate_axis, gate_weight, after, gate_late) of `virtual_gates` and `virtual_gate_late`."""
         shifting: dict = {}
         for j, line in enumerate(self.lines):
             for a in set(line.rot) | set(line.late):
@@ -451,7 +467,7 @@ class XdemModel:
                                     "XdemModel")
             for a in line.x:
                 shifting.setdefault(a, []).append(j)
-        gate_axis, gate_weight = [], []
+        gate_axis, gate_weight, gate_late = [], [], []
         after: list = [[] for _ in self.lines]
         for a in range(self.num_axes):
             lines = shifting.get(a, [])
@@ -464,9 +480,10 @@ class XdemModel:
                         g = len(gate_axis)
                         gate_axis.append(a)
                         gate_weight.append(weight)
+                        gate_late.append(side == "late")
                         for jj in lines[:i + 1]:
                             after[jj].append(g)
-        return gate_axis, gate_weight, after
+        return gate_axis, gate_weight, after, gate_late
 
     def to_model(self):
         """
@@ -1510,7 +1527,8 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
         approximate_disjoint_errors (bool): Write a channel with no exact split as first-order lines.
         stim_info (StimInfo or None): What `from_stim(..., return_info=True)` returned for the circuit.
             With it, the provenance names the flip of a noisy measurement, which `from_stim` puts on
-            its ancilla, as xtim does: `M rec<k> flip` for record k.
+            its ancilla, as xtim does: `M rec<k> flip` for record k. And a `Y_ERROR`, which
+            `from_stim` writes as an X flip between `P_INV` and `P`, reads `Y` as in xtim.
 
     Raises:
         ValueError: At q > 2 (the qxdem text of `MagicDetectorErrorModel` is the exact file there), for
@@ -1697,7 +1715,10 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
                 where.setdefault((m, operator), i)
         ancilla = getattr(stim_info, "ancilla", None)
         readout = _readout_flips(circuit, ancilla) if ancilla is not None else {}
+        y_flips = _y_flips(circuit) if stim_info is not None else set()
         for instr, m, name, qudits, word, p_alt, vec in entries:
+            if instr in y_flips and word == "X":
+                word = "Y"
             if instr in readout and word == "X":
                 loc = f"M rec{readout[instr]} flip @{instr}#0 p={_g17(p_alt)}"
             else:
@@ -1746,6 +1767,24 @@ def _noise_paulis(noise, r: int) -> tuple:
             keyed.append((tuple(_pauli_order_key(c[2 * i], c[2 * i + 1]) for i in range(len(qudits))), c))
     keyed.sort(key=lambda item: item[0])
     return qudits, [(c, p_each) for _, c in keyed]
+
+
+def _y_flips(circuit) -> set:
+    """
+    The instruction indices of the X flips that `from_stim` writes for a `Y_ERROR`: `P_INV`, `N1(f)`, `P` on one qudit.
+
+    The flip between the two acts as P X P^-1, which is Y up to a phase.
+    """
+    ops = circuit.operations
+    out = set()
+    for i in range(1, len(ops) - 1):
+        op = ops[i]
+        if op.name == "N1" and (op.params or {}).get("noise_channel") == "f":
+            q = op.qudit_index
+            before, after = ops[i - 1], ops[i + 1]
+            if before.name == "P_INV" and before.qudit_index == q and after.name == "P" and after.qudit_index == q:
+                out.add(i)
+    return out
 
 
 def _readout_flips(circuit, ancilla: int) -> dict:

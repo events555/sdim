@@ -353,6 +353,24 @@ def test_virtual_gates_of_merged_axes():
     assert after == [[0, 1, 2, 3], [1, 2, 3], [2, 3], [3]]
 
 
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_late_virtual_gates_are_the_late_axes(name):
+    """
+    `virtual_gate_late` marks the gates read from the field `late`: one flag per gate of
+    `virtual_gates`, and the axes of the marked gates are the file's `late_axes`. tdag_cycle has none.
+    """
+    xdem = mx.read_xdem((TESTDATA / "xdem" / f"{name}.xdem").read_text())
+    try:
+        gate_axis, _, _ = xdem.virtual_gates()
+    except ValueError:
+        pytest.skip("a CZ residue: no virtual gates")
+    late = xdem.virtual_gate_late()
+    assert len(late) == len(gate_axis)
+    assert sorted({a for a, is_late in zip(gate_axis, late) if is_late}) == xdem.late_axes
+    if name == "tdag_cycle":
+        assert late == [False] * 4
+
+
 def test_plain_dem_to_sdim_lines():
     """A plain Stim DEM is sdim's lines at q = 2, each with probability 2 p."""
     model = mx.read_xdem("error(0.1) D0 L0\nerror(0.25) D0 D1\ndetector D2\n")
@@ -362,12 +380,6 @@ def test_plain_dem_to_sdim_lines():
 
 
 # ------------------------------------------------------------------------------ writing
-def _writer_available() -> bool:
-    from sdim import magic
-
-    return hasattr(magic, "operator_model")
-
-
 WRITTEN = ["tdag_cycle", "ex422_obs", "ch_cultivation", "ccz_toy", "ccz_toy_obs", "toy2obs"]
 
 
@@ -382,8 +394,6 @@ def test_written_file_has_the_law_of_xtims_file(name):
     from sdim import magic
     from sdim.stim_io import from_stim
 
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     circuit = from_stim((TESTDATA / "xdem" / f"{name}.stim").read_text())
     text = magic.detector_error_model_text(circuit, format="xdem")
     ours = mx.read_xdem(text)
@@ -409,8 +419,6 @@ def test_writer_options_and_refusals():
         magic.detector_error_model_text(odd, format="qdem")
     with pytest.raises(ValueError, match='format="xdem" options'):
         magic.detector_error_model_text(odd, provenance=True)
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     # Noise between t_c and the last T gate, which rotates: not canonical, and the file is extended.
     bad = from_stim("RX 0 1\nMX 0\nDETECTOR rec[-1]\nT 1\nX_ERROR(0.1) 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
     with pytest.raises(ValueError, match="canonical"):
@@ -441,22 +449,16 @@ def test_provenance_is_xtims(name):
     qubits, the Pauli word, the record of a readout flip and the probability (the names and lines
     of the instructions are each tool's). Each Pauli of each channel is listed once with its own
     probability, absorbed ones on the none list, and the flip of a noisy measurement as
-    `M rec<k> flip`. The lines group the same locations and the none lists are equal, except on two
-    circuits. On ex422_obs, from_stim writes a Y_ERROR as an X flip between P_INV and P, so its
-    location reads X. On cultivation_d3_faithful, sdim leaves out one more line with no target and
-    no rotation, whose axes no later line rotates: its 3 locations are on sdim's none list.
+    `M rec<k> flip`, and a Y_ERROR, which from_stim writes as an X flip between P_INV and P, as Y.
+    The lines group the same locations and the none lists are equal, except on
+    cultivation_d3_faithful, where sdim leaves out one more line with no target and no rotation,
+    whose axes no later line rotates: its 3 locations are on sdim's none list.
     """
     from sdim import magic
 
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     case = PROVENANCE[name]
     ours = mx.read_provenance(magic.detector_error_model_text(case["circuit"], format="xdem", provenance=True))
     theirs = mx.read_provenance(case["text"])
-    if name == "ex422_obs":
-        for loc in theirs[2]:
-            assert loc["instruction"] == "Y_ERROR"
-            loc["pauli"] = "X"
     lines, none = _grouping(ours)
     want_lines, want_none = _grouping(theirs)
     if name == "cultivation_d3_faithful":
@@ -477,8 +479,6 @@ def test_none_list_is_the_absorbed_header(name):
     """
     from sdim import magic
 
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     text = magic.detector_error_model_text(PROVENANCE[name]["circuit"], format="xdem", provenance=True)
     model = mx.read_xdem(text)
     if not model.extended:   # a plain file, as xtim writes it: no header and no provenance
@@ -499,8 +499,6 @@ def test_live_xtim_reads_sdims_files():
     from . import _xtim
 
     _xtim.require_xtim()
-    if not _writer_available():
-        pytest.skip("the xdem writer needs magic.operator_model (section 5.4), which is not on this branch yet")
     for name in WRITTEN:
         text = magic.detector_error_model_text(from_stim((TESTDATA / "xdem" / f"{name}.stim").read_text()),
                                                format="xdem")
