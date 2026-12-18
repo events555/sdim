@@ -702,3 +702,138 @@ def test_a_two_qudit_table_that_commutes_with_the_axis_keeps_nothing_apart(d):
     an = magic.analyze(c)
     assert an.merged_gates and an.reference.tolist() == [0, 0]
     check_laws(c, np.random.default_rng(d), sets=0)
+
+
+def nested(d, depth, noise=False):
+    """
+    The mirror (T H)^k (H^-1 T^-1)^k of depth k on qudit 0 of two: each round of the pass removes the
+    innermost pair. With `noise`, a Z channel on qudit 0 and a depolarizing one on qudit 1 after every
+    gate, so that removing a pair brings two fault positions together.
+    """
+    c = sdim.Circuit(2, d)
+    c.add_gate("H", 0)
+    gates = [("T", "H")] * depth + [("H_INV", "T_INV")] * depth
+    for pair in gates:
+        for g in pair:
+            c.add_gate(g, 0)
+            if noise:
+                c.add_gate("N1", 0, pauli_probs={(0, 1): 0.01})
+                c.add_gate("N1", 1, prob=0.01)
+    c.add_gate("H_INV", 0)
+    c.add_gate("M", 0)
+    c.add_gate("M", 1)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    return c
+
+
+def merge_rounds(circuit, monkeypatch, restrict):
+    """
+    The rounds of the pass on `circuit` that find anticommuting axes, as the data that the runs are
+    read from, and the number of sweeps. Without `restrict` every round is a sweep.
+    """
+    rounds, sweeps = [], [0]
+    runs, sweep_round = mm._runs, mm._sweep_round
+
+    def record(rnd, block):
+        _, first, inverse = np.unique(rnd.group, return_index=True, return_inverse=True)
+        rounds.append((rnd.axis_op.tolist(), first[inverse.reshape(-1)].tolist(), rnd.lead.tolist(),
+                       rnd.phase.tolist(), rnd.last_anti.tolist(), rnd.last_noise_op.tolist(),
+                       rnd.last_noise_gate.tolist(), block))
+        return runs(rnd, block)
+
+    def count(*args):
+        sweeps[0] += 1
+        return sweep_round(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mm, "_runs", record)
+        patch.setattr(mm, "_sweep_round", count)
+        if not restrict:
+            patch.setattr(mm, "_restrict", lambda *args: None)
+        try:
+            outcome = magic.analyze(circuit).reference.tolist()
+        except magic.MagicCircuitError as error:
+            outcome = (error.code, str(error))
+    return rounds, sweeps[0], outcome
+
+
+@pytest.mark.parametrize("d", SMALL + LARGE[:1])
+def test_a_round_read_from_the_round_before_is_the_round_of_a_sweep(d, monkeypatch):
+    """
+    After a round whose runs all fold to the identity, the next round is read from it (section 17.6):
+    on nested mirrors, with and without faults, and on random merged circuits with noise, every round
+    is the round that a sweep gives, and the outcome is the same. The mirror of depth 40 needs a few
+    sweeps instead of 40, and `checked_qudit`, with its faults, one instead of two.
+    """
+    rng = np.random.default_rng(d)
+    cases = [nested(d, 40), nested(d, 12, noise=True), checked_qudit(d, 6)]
+    for _ in range(6):
+        block = mirrored(rng, [0, 1], 6)
+        ops = [("H", 0)] + block + [("H_INV", 0), ("M", 0), ("M", 1)]
+        cases.append(build(d, 2, ops, [{0: 1}, {1: 1}], noise_after=set(rng.choice(len(ops), 4).tolist())))
+    for c in cases:
+        read, sweeps, outcome = merge_rounds(c, monkeypatch, restrict=True)
+        swept, every, swept_outcome = merge_rounds(c, monkeypatch, restrict=False)
+        assert read == swept and outcome == swept_outcome
+        assert sweeps <= every
+    _, sweeps, _ = merge_rounds(cases[0], monkeypatch, restrict=True)
+    _, every, _ = merge_rounds(cases[0], monkeypatch, restrict=False)
+    assert every >= 39 and sweeps <= 3
+    _, sweeps, _ = merge_rounds(cases[2], monkeypatch, restrict=True)
+    _, every, _ = merge_rounds(cases[2], monkeypatch, restrict=False)
+    assert (sweeps, every) == (1, 2)
+
+
+@pytest.mark.parametrize("d", (2, 3, 7))
+def test_a_probe_class_stores_the_latest_ops_of_each_target(d):
+    """
+    A probe of class c (flag c + 2) stores a target only at the class_limit largest ops at which probes
+    of its class hold it, with every probe at such an op, and a check probe ends the sweep at the first
+    target at or above stop_target: against the same sweep without classes on `checked_qudit`.
+    """
+    sweep = magic._Sweep(checked_qudit(d, 5))
+    gid = sweep.gid
+    probe_op = np.concatenate((sweep.axis_op, np.flatnonzero(gid == magic._RESET)))
+    probe_qudit = np.concatenate((sweep.axis_qudit, sweep.qa[gid == magic._RESET]))
+    rng = np.random.default_rng(d)
+    probe_kind = rng.integers(0, 2, len(probe_op))
+
+    def run(*args, **kwargs):
+        return magic._magic_qubit.run_sweep(sweep, *args, **kwargs) if d == 2 else sweep.run(*args, **kwargs)
+
+    full = run(probe_op, probe_qudit, probe_kind)
+    n_real = sweep.num_detectors + sweep.num_observables
+    for limit in (1, 2, 3):
+        flags = rng.integers(2, 4, len(probe_op))
+        if d == 2:
+            ptr, tgt, _, _, _ = magic._magic_qubit._qubit_kernel(
+                sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.rec_of_op, sweep.rptr, sweep.rtgt,
+                sweep.rcoef, np.argsort(-probe_op, kind="stable"), probe_op, probe_qudit, probe_kind, flags,
+                sweep.num_qudits, n_real + sweep.num_axes, 0, 0, limit)
+        else:
+            ptr, tgt, _, _, _ = magic._magic_kernel(
+                sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.rec_of_op, sweep.rptr, sweep.rtgt,
+                sweep.rcoef, np.argsort(-probe_op, kind="stable"), probe_op, probe_qudit, probe_kind, flags, d,
+                sweep.num_qudits, n_real + sweep.num_axes, 0, 0, limit)
+        for c in (2, 3):
+            held: dict = {}
+            for k in np.flatnonzero(flags == c).tolist():
+                for t in full[1][full[0][k]:full[0][k + 1]].tolist():
+                    held.setdefault(t, set()).add(int(probe_op[k]))
+            for k in np.flatnonzero(flags == c).tolist():
+                expect = [t for t in full[1][full[0][k]:full[0][k + 1]].tolist()
+                          if int(probe_op[k]) in sorted(held[t], reverse=True)[:limit]]
+                assert tgt[ptr[k]:ptr[k + 1]].tolist() == expect
+    # The checks: the axis probes, with a stop at the first axis that one of them holds.
+    n_axes = sweep.num_axes
+    stopped = run(probe_op, probe_qudit, np.ones(len(probe_op), dtype=np.int64), stop_probes=n_axes,
+                  stop_target=n_real)
+    unstopped = run(probe_op, probe_qudit, np.ones(len(probe_op), dtype=np.int64))
+    clash = [k for k in range(n_axes) if (unstopped[1][unstopped[0][k]:unstopped[0][k + 1]] >= n_real).any()]
+    assert clash, "checked_qudit as written has axes that do not commute"
+    last = max(clash)
+    read = [k for k in range(len(probe_op)) if probe_op[k] >= probe_op[last]]
+    for k in range(len(probe_op)):
+        mine = stopped[1][stopped[0][k]:stopped[0][k + 1]].tolist()
+        assert mine == (unstopped[1][unstopped[0][k]:unstopped[0][k + 1]].tolist() if k in read else [])

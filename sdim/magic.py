@@ -794,12 +794,12 @@ class _Sweep:
                              np.ascontiguousarray(probe_qudit, dtype=np.int64),
                              np.ascontiguousarray(probe_kind, dtype=np.int64),
                              np.ascontiguousarray(probe_dedupe, dtype=np.int64), self.dimension, self.num_qudits,
-                             n_targets, stop_probes, stop_target)
+                             n_targets, stop_probes, stop_target, 1)
 
 
 @_kernel(nogil=True)
 def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit,
-                  probe_kind, probe_dedupe, d, n_qudits, n_targets, stop_probes=0, stop_target=0):
+                  probe_kind, probe_dedupe, d, n_qudits, n_targets, stop_probes=0, stop_target=0, class_limit=1):
     """
     One backward sweep over a Clifford+T circuit: the responses of the probes and the phases.
 
@@ -854,10 +854,10 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     entry by cross multiplication. On a memory circuit almost all gauge columns are multiples of
     a few, and this keeps the output at the size of the distinct ones.
 
-    A probe with probe_dedupe = c + 2 (c >= 0) is in class c, and stores only the targets that no
-    probe of class c has read at a later op: for every target, the probes of the class that hold
-    it at the largest op. The merge pass reads its latest anticommuting gate and latest fault this
-    way (section 17.6 of `MAGIC.md`).
+    A probe with probe_dedupe = c + 2 (c >= 0) is in class c, and stores only the targets that
+    probes of class c have read at fewer than class_limit later ops: for every target, the probes
+    of the class that hold it at its class_limit largest ops. The merge pass reads its latest
+    anticommuting gates and latest faults this way (section 17.6 of `MAGIC.md`).
 
     The probes k < stop_probes are checks: the sweep ends right after it reads a check whose
     response holds a target t >= stop_target, and the probes it has not read by then have empty
@@ -903,12 +903,14 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     w = 0
     # Up to two merges per op: (destination map, source map or -1 - record, multiplier).
     act = np.empty((2, 3), dtype=np.int64)
-    # first_op[c, t]: the op of the first probe of class c (flag c + 2) that read target t, or -2.
+    # first_op[c, t]: the op of the last probe of class c (flag c + 2) that stored target t, or -2,
+    # and class_count[c, t] the number of ops at which probes of class c stored it.
     n_classes = 1
     for k in range(n_probes):
         if probe_dedupe[k] - 1 > n_classes:
             n_classes = probe_dedupe[k] - 1
     first_op = np.full((n_classes, n_targets), -2, dtype=np.int64)
+    class_count = np.zeros((n_classes, n_targets), dtype=np.int64)
     v = 0
     stopped = False
     op = n_ops - 1
@@ -985,14 +987,16 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
                 out_v = grown_v
             s = mstart[m]
             if probe_dedupe[pr] >= 2:
-                # Only the targets that no probe of the class has read at a later op.
+                # Only the targets that probes of the class have read at fewer than
+                # class_limit later ops.
                 c = probe_dedupe[pr] - 2
                 p = probe_op[pr]
                 kept = 0
                 for i in range(n):
                     t = pool_t[s + i]
-                    if first_op[c, t] == -2:
+                    if first_op[c, t] != p and class_count[c, t] < class_limit:
                         first_op[c, t] = p
+                        class_count[c, t] += 1
                     if first_op[c, t] == p:
                         out_t[w + kept] = t
                         out_v[w + kept] = pool_v[s + i]

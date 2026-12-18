@@ -24,7 +24,7 @@ from .dem import _segments
 
 @_kernel(nogil=True)
 def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
-                  probe_dedupe, n_qudits, n_targets, stop_probes=0, stop_target=0):
+                  probe_dedupe, n_qudits, n_targets, stop_probes=0, stop_target=0, class_limit=1):
     """
     One backward sweep over a qubit Clifford+T circuit, on labels lifted to Z_4 (section 19.2 of `MAGIC.md`).
 
@@ -102,6 +102,7 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
         if probe_dedupe[k] - 1 > n_classes:
             n_classes = probe_dedupe[k] - 1
     first_op = np.full((n_classes, n_targets), -2, dtype=np.int64)
+    class_count = np.zeros((n_classes, n_targets), dtype=np.int64)
     v = 0
     stopped = False
     op = n_ops - 1
@@ -118,14 +119,16 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
                     scratch[n] = pool_t[s + i]
                     n += 1
             if probe_dedupe[pr] >= 2:
-                # Only the targets that no probe of the class has read at a later op.
+                # Only the targets that probes of the class have read at fewer than
+                # class_limit later ops.
                 c = probe_dedupe[pr] - 2
                 p = probe_op[pr]
                 kept = 0
                 for i in range(n):
                     t = scratch[i]
-                    if first_op[c, t] == -2:
+                    if first_op[c, t] != p and class_count[c, t] < class_limit:
                         first_op[c, t] = p
+                        class_count[c, t] += 1
                     if first_op[c, t] == p:
                         scratch[kept] = t
                         kept += 1
@@ -424,7 +427,7 @@ def run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chain
                          np.ascontiguousarray(probe_qudit, dtype=np.int64),
                          np.ascontiguousarray(probe_kind, dtype=np.int64),
                          np.ascontiguousarray(probe_dedupe, dtype=np.int64), sweep.num_qudits, n_targets,
-                         stop_probes, stop_target)
+                         stop_probes, stop_target, 1)
 
 
 # ------------------------------------------------------------------------------ signs (section 19.4)
@@ -550,7 +553,8 @@ def query_phases(sweep, queries) -> np.ndarray:
     rcoef = np.ascontiguousarray(np.array(coef, dtype=np.int64)[order])
     empty = np.zeros(0, dtype=np.int64)
     _, _, _, out, _ = _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.rec_of_op, rptr,
-                                    rtgt, rcoef, empty, empty, empty, empty, empty, sweep.num_qudits, len(queries))
+                                    rtgt, rcoef, empty, empty, empty, empty, empty, sweep.num_qudits, len(queries), 0,
+                                    0, 1)
     return out
 
 
