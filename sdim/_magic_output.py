@@ -1175,6 +1175,27 @@ def _with_probability(dem, probability):
         observable_labels=list(dem.observable_labels), axis_parent=dem.axis_parent)
 
 
+def _extended_circuit(out: _Output, correction: bool = True) -> tuple:
+    """
+    The extended circuit: the circuit with its observables read as detectors in place, with
+    `correction` an N1 channel on each output qudit for the correction, the undo as TPP gates,
+    and a measurement of each V_k with a fresh ancilla, read as an observable. Returns (circuit,
+    detector sources, index of the first correction channel).
+    """
+    rows = out.rows
+    circuit = out.circuit
+    ext, sources = _rebuild(circuit, extra=len(out.generators), annotations="detect")
+    first = len(ext.operations)
+    if correction:
+        for q in rows.output:
+            ext.add_gate("N1", q, prob=0.5)
+    _add_undo(ext, [(out.text(rows.coefficients(label)), -w) for label, w in out.undo])
+    for k, c in enumerate(out.generators):
+        _add_pauli_measurement(ext, rows.output, rows.label(c), circuit.num_qudits + k)
+        ext.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return ext, sources, first
+
+
 def _circuit_extended_model(out: _Output, merge: bool = True):
     """
     The model of the extended circuit (sections 22.5 and 22.9), built from a circuit: the
@@ -1186,16 +1207,8 @@ def _circuit_extended_model(out: _Output, merge: bool = True):
     """
     m = _magic()
     rows = out.rows
-    circuit = out.circuit
     n_o = rows.n_o
-    ext, sources = _rebuild(circuit, extra=len(out.generators), annotations="detect")
-    first = len(ext.operations)
-    for q in rows.output:
-        ext.add_gate("N1", q, prob=0.5)
-    _add_undo(ext, [(out.text(rows.coefficients(label)), -w) for label, w in out.undo])
-    for k, c in enumerate(out.generators):
-        _add_pauli_measurement(ext, rows.output, rows.label(c), circuit.num_qudits + k)
-        ext.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    ext, sources, first = _extended_circuit(out, correction=True)
     model = m.model(ext, merge=merge)
     dem = model.to_dem()
     corr = np.full((n_o, 2), -1, dtype=np.int64)
@@ -1256,7 +1269,11 @@ class OutputShots(NamedTuple):
             reads them, `OutputFidelity.evaluate` does not. None for shots built by hand.
         coins (MagicCoins or None): The gauge coins that each shot drew (`MagicSampler.sample`
             with `return_coins`). `RecordFidelity` reads them for a correction that rotates an
-            axis of the undo.
+            axis of the undo. None for shots with decisions, whose coins are in the coordinates
+            of the decision model.
+        decisions (np.ndarray or None): (shots, num_decisions) raw values of the circuit's
+            `DECISION` records, drawn with the rest of the shot from their joint law (section
+            24 of `MAGIC.md`). None for a circuit without decisions.
     """
 
     detectors: np.ndarray
@@ -1264,6 +1281,7 @@ class OutputShots(NamedTuple):
     faults: object
     outputs: np.ndarray = None
     coins: object = None
+    decisions: np.ndarray = None
 
 
 class OutputFidelity:
@@ -1308,7 +1326,13 @@ class OutputFidelity:
         self.num_detectors = out.rows.n_det
         self.num_observables = out.rows.n_obs
         n_o = len(qudits)
-        if self.dimension == 2 or _CIRCUIT_ROUTE:
+        # Decisions are drawn by the decision model of the extended circuit, whose fault rows are
+        # mapped onto this model's by their unit fault, so both are built unmerged.
+        self.num_decisions = sum(op.name == "DECISION" for op in circuit.operations)
+        if self.num_decisions:
+            merge = False
+        self._decisions = None
+        if self.dimension == 2 or _CIRCUIT_ROUTE or self.num_decisions:
             self.model, self._num_fault_rows, self._magic_model, self._correction_rows, sources = \
                 _circuit_extended_model(out, merge)
             index = {("D", j): j for j in range(self.num_detectors)}
@@ -1351,6 +1375,8 @@ class OutputFidelity:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if self.num_decisions:
+            return self._sample_with_decisions(shots, seed)
         from ._magic_sample import fired_hypothesis
         sampler = self._sampler(seed)
         det, outputs, fired, coins = sampler.sample(shots, return_fired=True, return_coins=True)
@@ -1359,6 +1385,43 @@ class OutputFidelity:
         values = np.empty((shots, len(self._order)), dtype=np.int64)
         values[:, self._order] = np.asarray(det, dtype=np.int64)
         return OutputShots(values[:, :n_det], values[:, n_det:], hyp, np.asarray(outputs, dtype=np.int64), coins)
+
+    def _sample_with_decisions(self, shots: int, seed) -> OutputShots:
+        """
+        Shots with the circuit's decisions: the decision model of the extended circuit draws the
+        detectors, the V_k and the decisions together with the fired faults (section 24 of
+        `MAGIC.md`), and the faults are mapped onto the rows of `model` by their unit fault (gate,
+        qudit, kind). A fault that changes only decisions has no row in `model` and is left out.
+        """
+        try:
+            from . import _magic_decisions
+        except ImportError as exc:                  # pragma: no cover - the decision model is part of sdim.magic
+            raise _error("UNSUPPORTED_GATE", "drawing DECISION records with the output needs the decision model of "
+                         "sdim.magic (section 24 of MAGIC.md)") from exc
+        if self._decisions is None:
+            ext, _, _ = _extended_circuit(self._out, correction=False)
+            dm = _magic_decisions.decision_model(ext, merge=False)
+
+            def unit(mm, r):
+                return (int(mm.noise_instruction[int(mm.fault_gate[r])]), int(mm.fault_qudit[r]), int(mm.fault_kind[r]))
+
+            mine = {unit(self._magic_model, r): r for r in range(self._num_fault_rows)}
+            mapping = np.array([mine.get(unit(dm.model, r), -1) for r in range(int(dm.model.num_rows))] or [-1],
+                               dtype=np.int64)
+            self._decisions = (dm, mapping)
+        dm, mapping = self._decisions
+        det, outputs, decisions, hyp = dm.compile_sampler(seed=seed).sample(shots, return_fired=True)
+        ptr, row, coef = (np.asarray(a, dtype=np.int64) for a in hyp)
+        shot_of = np.repeat(np.arange(shots, dtype=np.int64), np.diff(ptr))
+        mapped = mapping[row] if len(row) else row
+        keep = mapped >= 0
+        faults = _magic().Hypothesis(np.concatenate(([0], np.cumsum(np.bincount(shot_of[keep], minlength=shots))))
+                                     .astype(np.int64), mapped[keep], coef[keep] % self.dimension)
+        n_det = self.num_detectors
+        values = np.empty((shots, len(self._order)), dtype=np.int64)
+        values[:, self._order] = np.asarray(det, dtype=np.int64)
+        return OutputShots(values[:, :n_det], values[:, n_det:], faults, np.asarray(outputs, dtype=np.int64), None,
+                           np.asarray(decisions, dtype=np.int64))
 
     def evaluate(self, shots: OutputShots, shot_index=None, *, correction=None):
         """
