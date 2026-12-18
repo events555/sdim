@@ -60,7 +60,8 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     A probe reads its map just before the sweep goes back over op probe_op, as in `_magic_kernel`,
     and its response is the set of targets with an odd value (the values mod 2). With
     probe_dedupe set, a probe whose response equals the response of an earlier such probe is not
-    stored, and rep names that probe. The probes k < stop_probes are checks, as in `_magic_kernel`.
+    stored, and rep names that probe. Probe classes (probe_dedupe >= 2) and the checks k < stop_probes
+    are as in `_magic_kernel`.
 
     Returns:
         tuple: (ptr, tgt, val, phase, rep) as `_magic_kernel` returns them, with val all 1 and
@@ -96,6 +97,11 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     w = 0
     scratch = np.empty(1024, dtype=np.int64)
     act = np.empty((2, 3), dtype=np.int64)
+    n_classes = 1
+    for k in range(n_probes):
+        if probe_dedupe[k] - 1 > n_classes:
+            n_classes = probe_dedupe[k] - 1
+    first_op = np.full((n_classes, n_targets), -2, dtype=np.int64)
     v = 0
     stopped = False
     op = n_ops - 1
@@ -111,7 +117,20 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
                 if pool_v[s + i] & 1:
                     scratch[n] = pool_t[s + i]
                     n += 1
-            if probe_dedupe[pr] != 0:
+            if probe_dedupe[pr] >= 2:
+                # Only the targets that no probe of the class has read at a later op.
+                c = probe_dedupe[pr] - 2
+                p = probe_op[pr]
+                kept = 0
+                for i in range(n):
+                    t = scratch[i]
+                    if first_op[c, t] == -2:
+                        first_op[c, t] = p
+                    if first_op[c, t] == p:
+                        scratch[kept] = t
+                        kept += 1
+                n = kept
+            if probe_dedupe[pr] == 1:
                 if n == 0:
                     v += 1
                     continue

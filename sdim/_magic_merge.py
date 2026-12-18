@@ -232,9 +232,10 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
     rtgt = np.arange(n_axes, dtype=np.int64)
     rcoef = np.ones(n_axes, dtype=np.int64)
 
-    def sweep(probe_op, probe_qudit, probe_kind, stop):
+    def sweep(probe_op, probe_qudit, probe_kind, stop, dedupe=None):
         visit = np.argsort(-probe_op, kind="stable")
-        dedupe = np.zeros(len(probe_op), dtype=np.int64)
+        if dedupe is None:
+            dedupe = np.zeros(len(probe_op), dtype=np.int64)
         if d == 2:
             # The qubit sweep (section 19 of the note): labels mod 2 for the rows, phases mod 4.
             from ._magic_qubit import _qubit_kernel
@@ -272,7 +273,12 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
     probe_qudit = np.concatenate([p[1] for p in parts]).astype(np.int64)
     probe_kind = np.concatenate([p[2] for p in parts]).astype(np.int64)
     bounds = np.cumsum([0] + [len(p[0]) for p in parts])
-    ptr, tgt, val, phase, _ = sweep(probe_op, probe_qudit, probe_kind, 0)
+    # Of the anticommuting axes and of the direct faults only the latest matter: the kernel stores,
+    # for each axis, the probes of the class that hold it at the largest op (classes 0 and 1).
+    classes = np.zeros(len(probe_op), dtype=np.int64)
+    classes[bounds[0]:bounds[1]] = 2
+    classes[bounds[7]:bounds[8]] = np.where(sites.direct, 3, 0)
+    ptr, tgt, val, phase, _ = sweep(probe_op, probe_qudit, probe_kind, 0, classes)
     probe_of = np.repeat(np.arange(len(probe_op), dtype=np.int64), np.diff(ptr))
 
     # Anticommuting pairs: probe g holds the later axes h with an X component on the qudit of g.
@@ -356,27 +362,32 @@ def _runs(rnd: _Round, block: bool):
     """
     The runs of gates about one axis, each a list of axis indices, and every link that a fault site
     blocked, as (earlier axis, later axis, noise gate), ordered by the later axis.
+
+    The axes are taken label by label, in the order in which the labels first occur, and in circuit
+    order within a label. Two neighbours i < j of one label link when no axis between them fails
+    to commute with j and no fault between them does. A run is a maximal chain of links.
     """
-    members: dict = {}
-    for g, k in enumerate(rnd.group.tolist()):
-        members.setdefault(k, []).append(g)
-    runs, blocked = [], []
-    for gates in members.values():
-        run = [gates[0]]
-        for i, j in zip(gates, gates[1:]):
-            linked = rnd.last_anti[j] < i
-            if linked and block and rnd.last_noise_op[j] >= rnd.axis_op[i]:
-                blocked.append((i, j, int(rnd.last_noise_gate[j])))
-                linked = False
-            if linked:
-                run.append(j)
-            else:
-                if len(run) > 1:
-                    runs.append(run)
-                run = [j]
-        if len(run) > 1:
-            runs.append(run)
-    return runs, sorted(blocked, key=lambda link: link[1])
+    n = len(rnd.group)
+    if n < 2:
+        return [], []
+    _, first, inverse = np.unique(rnd.group, return_index=True, return_inverse=True)
+    label = first[inverse.reshape(-1)]
+    order = np.lexsort((np.arange(n), label))
+    i, j = order[:-1], order[1:]
+    linked = (label[i] == label[j]) & (rnd.last_anti[j] < i)
+    if block:
+        stopped = linked & (rnd.last_noise_op[j] >= rnd.axis_op[i])
+        linked &= ~stopped
+    else:
+        stopped = np.zeros(n - 1, dtype=bool)
+    # Link p joins order[p] and order[p + 1]: a run is order[s:e + 1] for a maximal block s:e of links.
+    edges = np.diff(np.concatenate(([0], linked.astype(np.int8), [0])))
+    runs = [order[s:e + 1].tolist() for s, e in zip(np.flatnonzero(edges == 1).tolist(),
+                                                     np.flatnonzero(edges == -1).tolist())]
+    at = np.flatnonzero(stopped)
+    at = at[np.argsort(j[at], kind="stable")]
+    blocked = list(zip(i[at].tolist(), j[at].tolist(), rnd.last_noise_gate[j[at]].tolist()))
+    return runs, blocked
 
 
 def _t_parents(gid, qa) -> list:
@@ -425,27 +436,24 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
             break
         # Rebuild the op list, and count the new ops before every old position for the noise gates.
         emitted = np.ones(len(gid), dtype=np.int64)
-        new = []
-        for op in range(len(gid)):
-            if op in remove:
-                emitted[op] = 0
-            elif op in replace:
-                emitted[op] = len(replace[op])
-                new.extend((g, int(qa[op]), -1, a, b, int(instruction[op])) for g, a, b in replace[op])
-            else:
-                new.append((int(gid[op]), int(qa[op]), int(qb[op]), int(mul_a[op]), int(mul_inv[op]),
-                            int(instruction[op])))
+        emitted[sorted(remove)] = 0
+        firsts = sorted(replace)
+        emitted[firsts] = [len(replace[op]) for op in firsts]
         count = np.zeros(len(gid) + 1, dtype=np.int64)
         np.cumsum(emitted, out=count[1:])
         noise = [(index, int(count[b]), ir) for index, b, ir in noise]
-        keep = [g for g in range(len(t_sign)) if int(rnd.axis_op[g]) not in remove and int(rnd.axis_op[g])
-                not in replace]
+        gone = np.isin(rnd.axis_op, np.array(sorted(remove) + firsts, dtype=np.int64))
+        keep = np.flatnonzero(~gone).tolist()
         t_qudit = [t_qudit[g] for g in keep]
         t_sign = [t_sign[g] for g in keep]
         t_instr = [t_instr[g] for g in keep]
         t_source = [t_source[g] for g in keep]
-        cols = list(zip(*new)) if new else [()] * 6
-        gid, qa, qb, mul_a, mul_inv, instruction = (np.array(c, dtype=np.int64) for c in cols)
+        # Every op is copied emitted[op] times, and the copies of a replaced op become its Clifford ops.
+        gid, qa, qb, mul_a, mul_inv, instruction = (np.repeat(a, emitted) for a in (gid, qa, qb, mul_a, mul_inv,
+                                                                                   instruction))
+        for op in firsts:
+            for k, (g, a, b) in enumerate(replace[op], start=int(count[op])):
+                gid[k], qb[k], mul_a[k], mul_inv[k] = g, -1, a, b
     ops = (gid, qa, qb, mul_a, mul_inv, instruction)
     return ops, (t_qudit, t_sign, t_instr, t_source), noise, tuple(folded), commutes, tuple(blocked_links)
 
