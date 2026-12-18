@@ -110,3 +110,40 @@ def test_analyze_errors_reads_a_flip_above_one_half_as_stim_does(tmp_path, capsy
     assert code == 0, err
     assert stim.DetectorErrorModel(out.read_text()).approx_equals(stim.Circuit(text).detector_error_model(),
                                                                    atol=1e-9)
+
+
+# --- option errors of analyze_errors and detect --------------------------------------------------
+
+def _q3_magic_file():
+    from sdim.examples import example_path
+
+    return example_path("magic_state_verification")
+
+
+@pytest.mark.parametrize("extra", [["--format", "xdem"]])
+def test_xdem_at_odd_q_is_a_usage_error(capsys, extra):
+    # --format xdem on a q = 3 circuit exits 4 ("no detector error model"), while the matching
+    # misuse of --format qxdem (with --erasure) exits 1. Exit 4 is documented for a circuit
+    # without a model, not for an option the format does not take.
+    code, err = _run(capsys, ["analyze_errors", "--in", _q3_magic_file(), *extra])
+    assert code == 1, err
+
+
+@pytest.mark.parametrize("extra", [["--erasure"], ["--clifford-cutoff", "3"]])
+def test_xdem_options_are_usage_errors(tmp_path, capsys, extra):
+    from sdim.circuit_io import write_circuit
+    from sdim.examples import load_example
+
+    write_circuit(load_example("magic_state_verification", dimension=2), "m.chp", directory=str(tmp_path))
+    code, err = _run(capsys, ["analyze_errors", "--in", str(tmp_path / "m.chp"), "--format", "xdem", *extra])
+    assert code == 1, err
+
+
+def test_a_bit_format_at_odd_q_leaves_no_output_file(tmp_path, capsys):
+    # The format is checked after the file is opened, so the refusal leaves an empty file behind
+    # (and samples every shot first).
+    out = tmp_path / "shots.01"
+    code, _ = _run(capsys, ["detect", "--in", _q3_magic_file(), "--shots", "2", "--out_format", "01",
+                            "--out", str(out)])
+    assert code == 1
+    assert not out.exists()
