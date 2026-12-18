@@ -13,10 +13,10 @@ offset the coins whose bits the caller drew.
 from __future__ import annotations
 
 import numpy as np
-from numba import njit
+from ._lazy_jit import _kernel
 
 
-@njit(cache=True, nogil=True)
+@_kernel(nogil=True)
 def _lowest(v) -> int:
     """The index of the lowest set bit of a multiword bit set, or -1 when it is zero."""
     for w in range(v.shape[0]):
@@ -29,12 +29,12 @@ def _lowest(v) -> int:
     return -1
 
 
-@njit(cache=True, nogil=True)
+@_kernel(nogil=True)
 def _bit(v, i) -> bool:
     return (v[i >> 6] >> np.uint64(i & 63)) & np.uint64(1) != 0
 
 
-@njit(cache=True, nogil=True)
+@_kernel(nogil=True)
 def _popcount(v) -> int:
     c = 0
     for w in range(v.shape[0]):
@@ -45,7 +45,7 @@ def _popcount(v) -> int:
     return c
 
 
-@njit(cache=True, nogil=True)
+@_kernel(nogil=True)
 def _rref(rows, n_rows):
     """
     The reduced row echelon form of the first n_rows rows (pivot the lowest set bit, each pivot in its
@@ -74,7 +74,7 @@ def _rref(rows, n_rows):
     return basis[:k][order].copy(), pivots[:k][order].copy()
 
 
-@njit(cache=True, nogil=True)
+@_kernel(nogil=True)
 def _half_weight(kappa, k):
     """
     `_half_weight_solution` on the k rows of kappa: a vector y over the rows, as bits of a word array,
@@ -164,7 +164,7 @@ def _half_weight(kappa, k):
     return y
 
 
-@njit(cache=True, nogil=True)
+@_kernel(nogil=True)
 def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, x_axis, img, gauge, sign):
     """
     The law of the fired lines of each shot, as `XdemModel._law_bits` computes it.
@@ -305,7 +305,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     return offsets, coin_ptr, coins[:coin_ptr[m]].copy()
 
 
-@njit(cache=True, nogil=True)
+@_kernel(nogil=True)
 def apply_coins(offsets, coin_ptr, coins, pool):
     """Each offset plus the coins whose bits of `pool` are 1, the bits taken in shot order, then coin order."""
     out = offsets.copy()
