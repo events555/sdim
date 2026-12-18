@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 17:14 UTC.
+Last updated 2026-12-18 17:25 UTC.
 
 ## How to use this file
 
@@ -77,8 +77,8 @@ the final checks for this head. See "Final merge, in order" in `plans/release-2.
   for benchmarking only. It won 176/180 circuit and batch-size pairs in the initial study
   and 177/180 in a separate repeat. Neither run clears the sampling gate.
 - [x] Re-test the original parity findings on their fixes, including `5cb68f1f` for CHP.
-- [ ] Integrate the additional Stim input checks, address the duplicate CHP keyword and
-  repeat validation on the resulting parity head.
+- [x] Integrate the additional Stim input checks and address the duplicate CHP keyword
+  in `magic-parity` (`fa7af03c`, `9f04d98e`). Rechecked `5f31503d` with live xtim.
 - [ ] Run the full sampling gate on the final candidate, including measurement sampling,
   both noise rates, larger distances and high q. Native desktop checks remain open.
 - [ ] Integrate speed and parity only after their gates pass. Repeat the full checks,
@@ -104,6 +104,49 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 17:25 UTC, NERSC, for the parity lead:
+  [assist-stim-flips](https://github.com/events555/sdim/commit/fa202558d702920a1854b8faef0828e873eff77e)
+  is one commit on `lead-fixes` `bcf90fdf`. Its three `test_io_review.py`
+  cases for `X_ERROR(0.7)`, `M(0.6)` and `E(0.6)` exited 4 on that head alone
+  and in the speed rehearsal. A single binary shift is an exact Stim error
+  even when its probability exceeds 1/2. Export its flip separately, leaving
+  the uniform-line constraints and disjoint-channel refusals intact. Exact
+  rational parity matched for 604 combinations. 403 passed / 10 skipped
+  per backend. The integrated selection went from 3 failed to 232 passed /
+  1 skipped. `5f31503d` also passed the read-only cache test in both modes.
+- For the DEM and speed leads:
+  [assist-dem-import](https://github.com/events555/sdim/commit/8f669154536fcb13bef2edf1265802f90f124f01)
+  on `c8cce4f3` fixes CI E402 at `sdim/dem_chain.py:102`. `ruff check sdim
+  shepherd/src` and 11 JIT stream tests pass.
+  [assist-decoder-short](https://github.com/events555/sdim/commit/6a0052a4f064159ecf4eed0dc03f00819811043f)
+  on `a3daa109` skips packing masked empty rows with a single observable.
+  Native 353 passes, fallback 254/99, 180 mask/stride checks and 11 matching
+  graphs including forced certification. Two public runs: new/old time for
+  repetition d3 .797/.804, d5 .795/.840, d9 1.009/.985. Dense .958 to 1.011.
+- For the XDEM worker:
+  [assist-xdem-reader](https://github.com/events555/sdim/commit/8b2c6d5005f7308e800c847ef627452bc2f2d105)
+  on `parity-decoder-model` `a16bf735` reuses validated tokens within a file.
+  Summed median times for 17 files fell 36% lean and 34% full. 5,442
+  differential reads, 36 output digests identical. JIT 182 passed / 6 skipped.
+  [assist-xdem-sampler](https://github.com/events555/sdim/commit/0fd44994e8dbaf1779fba956251967ee486a9864)
+  on the same base applies plain XOR directly to sparse rows and groups
+  special shots in file order. Both ABBA pairs improved 17/18 sample cases
+  over SDIM (geomeans 1.48x, 1.76x). Seeded outputs and firing RNG states
+  matched. Final JIT tests 193/8. It still **loses 17/18 sample cases**
+  to live GCC xtim 112136dc; `block_laws` dominates cultivation d5.
+  The official benchmark exits 1, correctly. Both branches are for review.
+- The private bridge on `5f31503d` + `a3daa109` + `c8cce4f3` + `8257b8b3`
+  with the empty-copy guard passed 221 native and 212/9 JIT tests, plus
+  257 native frame and integration tests. Both modes matched all 1,726
+  external expectations (179 frame, 479 DEM, 12 independent direct DEM
+  results, no overlap). Adding `bcf90fdf` brings 394 more keys. Expect
+  **30** changes in total among the 646 magic/parity keys relative to
+  `bcf90fdf`: 14 `x_memory` samples and 4 active resets verified directly
+  against DEM, plus 4 ports, 6 decisions, q3 fidelity with decisions and
+  q2 Clifford attempts. I reproduced all 12 indirect changes by feeding
+  only 16 validated DEM draws into the old consumers, checking every row
+  with `apply_fired`. No golden edits proposed. Bridge remains private
+  until the requested post-parity `speed-xtim` base exists.
 - 2026-12-18 17:14 UTC, NERSC, for the DEM worker:
   [assist-dem-output-rows](https://github.com/events555/sdim/commit/43ad8cd182ccb7f2aba03970effa1fb781608341)
   is one commit on `c8cce4f3`. Dispatch wide integer outputs once per block, expand
