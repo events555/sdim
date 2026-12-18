@@ -34,13 +34,16 @@ import numpy as np
 
 from sdim import Circuit
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
-from sdim.gatedata import NON_CLIFFORD_GATES
+from sdim.gatedata import MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATES
 
 # Prepend to strong_id to avoid diluting results from different versions
 STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
 
-# The values of `Task.correction`.
-CORRECTIONS = ("first_order", "exact")
+# The values of `Task.correction`. "r2b" and "optimal" are the Clifford corrections of section 20 of
+# sdim/tableau/MAGIC.md, scored in the loop of `sdim.magic.MagicLoop`.
+CORRECTIONS = ("first_order", "exact", "r2b", "optimal")
+# The corrections that sample and score through `sdim.magic.MagicLoop` on the circuit's operator model.
+LOOP_CORRECTIONS = ("r2b", "optimal")
 
 
 def _is_prime(n: int) -> bool:
@@ -63,18 +66,25 @@ def _decoder_version(name: str) -> int | None:
         return None
 
 
+_MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
+
+
 def has_t_gates(circuit: Circuit) -> bool:
     """
-    Whether the circuit has a T or T_INV gate, so that `sdim.magic` samples it.
+    Whether the circuit has a gate that only `sdim.magic` runs, so that `sdim.magic` samples it.
+
+    These are the non-Clifford gates of `sdim.gatedata.NON_CLIFFORD_GATES` (`T`, `T_INV`, `CS`,
+    `CS_INV`, `CCZ`, `CH`, `TPP`, `TPP_INV`) and the Clifford gates of
+    `sdim.gatedata.MAGIC_ONLY_CLIFFORD_GATES` that `sdim.dem` refuses (`SPP`, `SPP_INV` and the
+    record-controlled `FEEDBACK`).
 
     Args:
         circuit: An sdim circuit.
 
     Returns:
-        bool: True if any instruction is in `sdim.gatedata.NON_CLIFFORD_GATES` (T and T_INV).
-        One pass over the instructions.
+        bool: True if any instruction is one of those gates. One pass over the instructions.
     """
-    return any(op.name in NON_CLIFFORD_GATES for op in circuit.operations)
+    return any(op.name in _MAGIC_GATES for op in circuit.operations)
 
 
 def circuit_model(circuit: Circuit) -> Any:
@@ -204,12 +214,21 @@ class Task:
             readout of largest probability given it and the syndrome under the exact law of the
             circuit (`sdim.magic.ExactCorrector`, section 14 of `sdim/tableau/MAGIC.md`). It
             needs a decoder that names its lines (`Decoder.names_lines`: "union_find" and
-            "pymatching"). The id of an "exact" task covers the word, so its rows never add to
-            those of a first-order task; a first-order task has the id it had before the option.
+            "pymatching"). "r2b" and "optimal" apply the Clifford corrections of section 20 of
+            `MAGIC.md` before the readout, with the hypothesis that the decoder's lines name
+            ("genie" takes the faults that fired). Such a task samples the operator model of the
+            circuit (`sdim.magic.operator_model`) through `sdim.magic.MagicLoop`, decodes on its
+            first-order lines, and draws whether each kept shot fails from its exact pass
+            probability Pr(observables = prediction | detectors, faults, correction), so each row
+            is a sample of the corrected readout. "r2b" needs a circuit where it is defined
+            (`MagicOperatorModel.r2b_available`). The id of a task with a correction other than
+            "first_order" covers the word, so its rows never add to those of a first-order task;
+            a first-order task has the id it had before the option.
 
     Raises:
-        ValueError: If correction is not "first_order" or "exact", or is "exact" for a circuit
-            without T gates, whose first-order prediction is already exact.
+        ValueError: If correction is not one of "first_order", "exact", "r2b" and "optimal", or is
+            not "first_order" for a circuit without T gates, whose first-order prediction is
+            already exact.
         TypeError: If an entry of postselection is not an integer (a Python int or a NumPy
             integer): a float, a string or a bool, say.
     """
@@ -242,13 +261,36 @@ class Task:
 
         if self.correction not in CORRECTIONS:
             raise ValueError(f"correction must be one of {CORRECTIONS}, not {self.correction!r}")
-        if self.correction == "exact" and not has_t_gates(self.circuit):
-            raise ValueError("correction='exact' is for a circuit with T gates: this circuit has none, so its "
-                             "DetectorErrorModel is exact and the first-order prediction is the exact one")
+        if self.correction != "first_order" and not has_t_gates(self.circuit):
+            raise ValueError(f"correction={self.correction!r} is for a circuit with T gates: this circuit has none, "
+                             "so its DetectorErrorModel is exact and the first-order prediction is the exact one")
 
     @property
     def dimension(self) -> int:
         return self.circuit.dimension
+
+    def operator_model(self) -> Any:
+        """
+        The operator model of the circuit (`sdim.magic.operator_model`), built on first use, for a
+        task with correction "r2b" or "optimal". Its fault table is what such a task samples and
+        what its decoder's lines name.
+
+        Raises:
+            ValueError: For a task with another correction, or as `sdim.magic.operator_model`
+                raises; for "r2b" on a circuit where it is not defined.
+        """
+        if self.correction not in LOOP_CORRECTIONS:
+            raise ValueError(f"a task with correction={self.correction!r} samples its DEM, not the operator model")
+        found = self.__dict__.get("_operator_model")
+        if found is None:
+            from sdim.magic import operator_model
+            found = operator_model(self.circuit)
+            if self.correction == "r2b":
+                ok, reason = found.r2b_available
+                if not ok:
+                    raise ValueError(f"correction='r2b' is not defined for this circuit: {reason}")
+            object.__setattr__(self, "_operator_model", found)
+        return found
 
     def dem(self) -> Any:
         """

@@ -56,6 +56,9 @@ Gates
              "single_qudit_noise_gate_target": "control" or "target", or an independent copy
              on each of them: "both".
 * Single-qudit gates take neither key.
+* Gates whose qudits sit in their parameters (TPP, TPP_INV, SPP and SPP_INV about a Pauli
+  product, and CCZ) take a single-qudit channel and neither key. The channel acts on each
+  qudit of the gate, and those qudits do not idle in its layer.
 * "I" (identity) is an ordinary gate: a circuit can place I where qudits wait, and the model
   gives that wait its noise. The memory experiment (benchmarking/ler.py) puts I on every data
   qudit once per round, so code-capacity and phenomenological noise are models too.
@@ -94,7 +97,7 @@ from typing import Any, Iterable, Mapping
 
 import numpy as np
 from sdim import Circuit
-from sdim.gatedata import GateData
+from sdim.gatedata import PAULI_PRODUCT_GATES, GateData, parse_pauli_product
 from sdim.dem import _class_split
 from sdim.pauli_channel import STAR, canonical_pauli_probs, format_pauli_key
 
@@ -340,6 +343,10 @@ class GateNoise:
         if self.channel.two_qudit and self.target is not None:
             raise NoiseModelError(f"{where}: with '{TWO_QUDIT_KEY}': true the channel acts on "
                                   f"both qudits; remove '{TARGET_KEY}'")
+        if gate_name in _PARAMS_QUDIT_GATES and self.is_two_qudit_gate:
+            raise NoiseModelError(f"{where}: {gate_name} acts on the qudits in its parameters, and its "
+                                  f"channel acts on each of them; give a single-qudit channel without "
+                                  f"'{TWO_QUDIT_KEY}' / '{TARGET_KEY}'")
         gate_arity = KNOWN_GATE_ARITY.get(gate_name)
         if gate_arity == 1 and self.is_two_qudit_gate:
             raise NoiseModelError(f"{where}: {gate_name} acts on one qudit; remove "
@@ -425,6 +432,17 @@ def _check_two_qudit_kind(gate_name: str, ch: Channel) -> None:
 
 
 _NO_QUDITS = ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE")
+# Gates whose qudits sit in their parameters: the Pauli product of TPP, TPP_INV, SPP and SPP_INV
+# (params["pauli"]) and the three qudits of CCZ (params["qudits"]). Their instructions have no
+# qudit_index.
+_PARAMS_QUDIT_GATES = frozenset(PAULI_PRODUCT_GATES + ("CCZ",))
+
+
+def _params_qudits(op, d: int) -> list[int]:
+    """The qudits of an instruction of `_PARAMS_QUDIT_GATES`, in the order its parameters list them."""
+    if op.name == "CCZ":
+        return [int(q) for q in op.params["qudits"]]
+    return [qudit for qudit, _, _ in parse_pauli_product(op.params["pauli"], d)[0]]
 
 
 @contextlib.contextmanager
@@ -892,6 +910,24 @@ class NoiseModel:
             if noise is not None and noise.when == "after":
                 _emit(out, name, noise, qudits, params_of)
 
+        def copy_params_gate(op) -> None:
+            """
+            Copies an instruction whose qudits sit in its parameters (SPP, TPP, CCZ), with its noise.
+
+            The gate's channel acts on each of its qudits, through one add_gates call of N1, and the
+            qudits count as touched in their layer, so they get no idle noise there.
+            """
+            name = op.name
+            qudits = _params_qudits(op, self.dimension)
+            touched.update(qudits)
+            noise = self.gate(name)
+            emit = noise is not None and noise.channel.p != 0
+            if emit and noise.when == "before":
+                out.add_gates("N1", qudits, None, **params_of(noise.channel, False))
+            out.add_gate(name, None, op.target_index, **dict(op.params))
+            if emit and noise.when == "after":
+                out.add_gates("N1", qudits, None, **params_of(noise.channel, False))
+
         def flush(segment: list) -> None:
             """Copies a stretch of gate instructions, with their noise."""
             nonlocal measures
@@ -985,6 +1021,8 @@ class NoiseModel:
                 out.add_gate("TICK")
             elif name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
                 out.add_gate(name, **dict(op.params))
+            elif name in _PARAMS_QUDIT_GATES and op.params:
+                copy_params_gate(op)
             else:
                 # A gate instruction without its qudit. add_gate refuses it and words the error.
                 out.add_gate(name, None, op.target_index, **dict(op.params))

@@ -25,6 +25,7 @@ import pytest
 
 from sdim import Circuit, magic
 from sdim.magic import MagicCircuitError
+from sdim.stim_io import from_stim
 from sdim.unitary import generate_ch_matrix, generate_pauli_rotation_matrix
 from tests import _magic_sparse as sparse
 from tests import _statevector as sv
@@ -743,32 +744,6 @@ def _xtim_data():
         return json.load(handle)
 
 
-def _sdim_circuit(name, text):
-    """The sdim circuit of a stored xtim circuit at q = 2: CH through `from_stim`, TPP and SPP as sdim's own gates."""
-    from sdim.stim_io import from_stim
-    lines = text.splitlines()
-    rotations = [i for i, line in enumerate(lines) if line.split()[0] in ("TPP", "TPP_DAG", "SPP", "SPP_DAG")]
-    if not rotations:
-        return from_stim(text)
-    names = {"TPP": "TPP", "TPP_DAG": "TPP_INV", "SPP": "SPP", "SPP_DAG": "SPP_INV"}
-    circuit, start = None, 0
-    for i in rotations + [len(lines)]:
-        part = from_stim("\n".join(lines[start:i]) + "\n") if i > start else None
-        if part is not None:
-            circuit = part if circuit is None else circuit + part
-        if i < len(lines):
-            gate, product = lines[i].split(maxsplit=1)
-            n = max(int(f.lstrip("!XYZ")) for f in product.split("*")) + 1
-            if circuit is None or circuit.num_qudits < n:
-                grown = Circuit(n, 2)
-                if circuit is not None:
-                    grown.operations = list(circuit.operations)
-                circuit = grown
-            circuit.add_gate(names[gate], product)
-        start = i + 1
-    return circuit
-
-
 def _law_from_data(entry):
     n = entry["num_detectors"] + entry["num_observables"]
     law = np.zeros((2,) * n)
@@ -781,7 +756,7 @@ def _law_from_data(entry):
 def test_xtim_laws_match_the_statevector_at_q2(name):
     """xtim's exact law (stored) against sdim's statevector oracle on the same circuit: the q = 2 definitions agree."""
     entry = _xtim_data()["circuits"][name]
-    circuit = _sdim_circuit(name, entry["text"])
+    circuit = from_stim(entry["text"])
     law = sv.detector_law(circuit, with_noise=True)
     assert law.shape == (2,) * (entry["num_detectors"] + entry["num_observables"])
     assert np.allclose(law, _law_from_data(entry), atol=1e-12), name
@@ -791,7 +766,7 @@ def test_xtim_laws_match_the_statevector_at_q2(name):
 def test_xtim_laws_match_sdim_magic_at_q2(name):
     """xtim's exact law (stored) against sdim.magic's law over every fault set of the same circuit."""
     entry = _xtim_data()["circuits"][name]
-    circuit = _sdim_circuit(name, entry["text"])
+    circuit = from_stim(entry["text"])
     model = magic.model(circuit, merge=False)
     assert np.allclose(_model_mixture(circuit, model, relative=True), _law_from_data(entry), atol=1e-12), name
 
@@ -818,7 +793,7 @@ def test_sdim_samples_match_xtim_samples_at_q2():
     for name, entry in data["circuits"].items():
         if "counts" not in entry:
             continue
-        circuit = _sdim_circuit(name, entry["text"])
+        circuit = from_stim(entry["text"])
         dets, obs = magic.compile_sampler(circuit, seed=20261217).sample(data["shots"])
         bits = np.concatenate((np.asarray(dets), np.asarray(obs)), axis=1).astype(np.int64)
         keys = bits @ (1 << np.arange(bits.shape[1], dtype=np.int64))
@@ -840,7 +815,7 @@ def test_xtim_samples_follow_the_exact_law_at_q2():
     for name, entry in data["circuits"].items():
         if "counts" not in entry:
             continue
-        law = sv.detector_law(_sdim_circuit(name, entry["text"]), with_noise=True).reshape(-1, order="F")
+        law = sv.detector_law(from_stim(entry["text"]), with_noise=True).reshape(-1, order="F")
         counts = np.zeros(law.size)
         for key, number in entry["counts"]:
             counts[key] += number
@@ -871,5 +846,5 @@ def test_xtim_live():
         """, script=script, text=entry["text"])
         law = _law_from_data(live)
         assert np.allclose(law, _law_from_data(entry), atol=1e-12), name
-        circuit = _sdim_circuit(name, entry["text"])
+        circuit = from_stim(entry["text"])
         assert np.allclose(law, sv.detector_law(circuit, with_noise=True), atol=1e-12), name

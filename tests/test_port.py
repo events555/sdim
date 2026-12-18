@@ -121,3 +121,35 @@ def test_model_source_and_dem():
         assert T == {} and F == r.group_law(g).offset
         x = np.concatenate((r.detectors, r.observables), axis=1)[r.group_first_shot[g]]
         assert {t: int(v) for t, v in enumerate(x) if v} == F
+
+
+def test_analysis_of_an_exported_model():
+    from sdim import Circuit
+    from sdim.magic import to_dem
+    c = Circuit(1, 3)
+    for g in ("H", "T", "T_INV", "M_X"):
+        c.add_gate(g, 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    an = compile_segment(to_dem(c), Consume(model=True)).analysis
+    assert an.num_axes == 2 and an.num_detectors == 1
+
+
+@pytest.mark.parametrize("groups", [False, True])
+def test_a_seed_sequence_is_not_changed_and_gives_the_same_rows(groups):
+    from sdim.stim_io import from_stim
+    c = from_stim("X_ERROR(0.4) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    seg = compile_segment(c, Consume(detectors=True, groups=groups))
+    ss = np.random.SeedSequence(7)
+    a = seg.run(64, seed=ss).detectors
+    b = seg.run(64, seed=ss).detectors
+    assert ss.n_children_spawned == 0
+    assert np.array_equal(a, b)
+    assert np.array_equal(a, seg.run(64, seed=np.random.SeedSequence(7)).detectors)
+
+
+def test_spp_goes_to_sdim_magic():
+    from sdim.stim_io import from_stim
+    c = from_stim("SPP Z0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+    seg = compile_segment(c, Consume(detectors=True, groups=True, model=True))
+    assert seg.analysis is not None
+    assert seg.run(16, seed=1).detectors.tolist() == [[0]] * 16
