@@ -696,6 +696,17 @@ int64_t presolve(U64In2 src, U64In1 keep, U64Out2 packed, I64In2 wide, int64_t s
     int64_t left = 0;
     for (int64_t s = 0; s < shots; ++s) {
         uint64_t* prow = pp + left * p0;
+        // A short, empty syndrome needs neither packing nor a population count.
+        // Keep the scratch row identical to the general path.
+        if (pw == 1 && no == 1) {
+            uint64_t any = 0;
+            for (int64_t b = 0; b < nwords; ++b) any |= sp[s * s0 + b * s1] & kp[b];
+            if (any == 0) {
+                prow[0] = 0;
+                op[s * o0] = 0;
+                continue;
+            }
+        }
         int64_t k = 0;
         for (int64_t j = 0; j < pw; ++j) {
             uint64_t acc = 0;

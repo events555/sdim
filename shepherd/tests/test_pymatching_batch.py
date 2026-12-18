@@ -436,8 +436,8 @@ def _presolve_rows(detections, width, pad):
     return raw.view(np.uint64)[:, :width]
 
 
-@pytest.mark.parametrize("case", ["repetition-3", "repetition-11", "rotated-5", "rotated-5-dep1", "unrotated-5",
-                                  "rotated-11", "unrotated-11", "hand-repetition", "hand-surface"])
+@pytest.mark.parametrize("case", ["repetition-3", "repetition-5", "repetition-11", "rotated-5", "rotated-5-dep1",
+                                  "unrotated-5", "rotated-11", "unrotated-11", "hand-repetition", "hand-surface"])
 def test_native_presolve_gives_numba_presolve_bit_for_bit(case):
     """
     `sdim._native.decode_presolve` against `_certify.presolve` on the same shots: sampled ones,
@@ -473,6 +473,7 @@ def test_native_presolve_gives_numba_presolve_bit_for_bit(case):
         stats = [counts.copy(), counts.copy()]
         for b, block in enumerate(np.array_split(detections, 4)):
             src = _presolve_rows(block, keep.shape[0], pad=b % 2)
+            src[-1].view(np.uint8)[:] = 254  # empty mod 2, including the final scratch row
             outs = []
             for k, kernel in enumerate(("numba", "native")):
                 packed = np.full((len(block), (keep.shape[0] + 7) // 8 + 1), 7, dtype=np.uint64)
