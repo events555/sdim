@@ -831,6 +831,12 @@ def test_mean_output_infidelity_matches_xtim():
     accepted, accepted_x = float((~shots.detectors.any(axis=1)).mean()), stats["accepted"] / nx
     assert abs(accepted - accepted_x) < 5 * math.sqrt(accepted_x * (1 - accepted_x) * (1 / n + 1 / nx))
     assert set(np.unique(f).tolist()) <= {0.0, 0.5, 1.0}
+    # Theorem 22.8: given every record, as xtim's RecordFidelity. The fraction of shots with each value of F.
+    g = RecordFidelity(fid).evaluate(shots)
+    assert abs(float(g.mean()) - float(f.mean())) < 5 * math.sqrt(var / n)
+    for value, count in stats["histogram"]:
+        p, p_x = float((np.abs(g - value) < 1e-9).mean()), count / nx
+        assert abs(p - p_x) < 5 * math.sqrt(max(p_x * (1 - p_x), 1 / nx) * (1 / n + 1 / nx)), (value, p, p_x)
 
 
 def test_output_state_matches_live_xtim():
