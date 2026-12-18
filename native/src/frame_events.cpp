@@ -1669,13 +1669,13 @@ constexpr int kInlineWins = 4;
 constexpr uint32_t kObsWin = uint32_t{1} << 31;
 
 struct alignas(64) CMech {
-    uint64_t mask[kInlineWins];
+    uint64_t mask[kInlineWins];     // fmt 0: unused windows have mask 0 (and offset 0)
     uint32_t off[kInlineWins];
     uint8_t start[5];
     uint8_t fmt;
     uint8_t pad[2];
     uint32_t xbase;
-    uint32_t pad2;
+    uint8_t place[kInlineWins];     // fmt 0: the place of each window
 };
 static_assert(sizeof(CMech) == 64);
 
@@ -1688,6 +1688,7 @@ struct CGroup {
     uint64_t rej = 0;       // 2048 mod nout (ChainRunnerQ: the vector's bound q**r - 1, or 0)
     uint64_t lim = 0;       // ChainRunnerQ, bound >= 2**32: the largest multiple of it below 2**63
     uint64_t rinv = 0;      // ChainRunnerQ, bound >= 2**32: floor((2**64 - 1) / bound)
+    int nwin = 0;           // ChainRunner: the most inline windows of its mechanisms
 };
 
 struct ChainScratch {
@@ -1832,6 +1833,9 @@ public:
                     for (size_t w = 0; w < wins.size(); ++w) {
                         R.mask[w] = wins[w].mask;
                         R.off[w] = wins[w].off | (wins[w].obs ? kObsWin : 0);
+                        int b = 0;
+                        while (start[b + 1] <= w) ++b;
+                        R.place[w] = static_cast<uint8_t>(b);
                     }
                 } else {
                     R.fmt = 1;
@@ -1840,9 +1844,11 @@ public:
                     xwins_.insert(xwins_.end(), wins.begin(), wins.end());
                 }
                 visible = visible || !wins.empty();
+                if (R.fmt == 0) G.nwin = std::max(G.nwin, static_cast<int>(wins.size()));
             }
             if (visible) groups_.push_back(G);
         }
+        far_ = recs_.size() * sizeof(CMech) > (size_t{1} << 20);
     }
 
     // Draws the shots first .. last - 1 of `shots` from the stream of `seed` into rows
@@ -1895,18 +1901,18 @@ public:
     int64_t visible_groups() const { return static_cast<int64_t>(groups_.size()); }
 
 private:
-    // Mechanism m's columns of the places whose bits v sets, on shot s.
-    SDIM_FE_INLINE void toggle(int64_t m, uint64_t v, int64_t s, uint8_t* drows, uint8_t* orows) const {
+    // Mechanism m's columns of the places whose bits v sets, on shot s (nwin: the most inline windows
+    // of the group's mechanisms).
+    SDIM_FE_INLINE void toggle(int64_t m, uint64_t v, int64_t s, uint8_t* drows, uint8_t* orows, int nwin) const {
         const CMech& R = recs_[static_cast<size_t>(m)];
         uint8_t* rd = drows + s * nbd_;
         uint8_t* ro = orows + s * nbo_;
         if (SDIM_FE_LIKELY(R.fmt == 0)) {
-            for (int b = 0; v; ++b, v >>= 1) {
-                if (!(v & 1)) continue;
-                for (int w = R.start[b]; w < R.start[b + 1]; ++w) {
-                    const uint32_t o = R.off[w];
-                    xor64(((o & kObsWin) ? ro : rd) + (o & ~kObsWin), R.mask[w]);
-                }
+            // Every window, its mask kept where v sets its place: no branch on the outcome.
+            for (int w = 0; w < nwin; ++w) {
+                const uint32_t o = R.off[w];
+                uint8_t* base = (o & kObsWin) ? ro : rd;
+                xor64(base + (o & ~kObsWin), R.mask[w] & (uint64_t{0} - ((v >> R.place[w]) & 1)));
             }
             return;
         }
@@ -2000,11 +2006,11 @@ private:
                 ++ne;
             }
             const CMech* recs = recs_.data() + G.m0;
-            for (int e = 0; e < ne && e < kAhead; ++e) {
+            for (int e = 0; e < ne && e < kAhead && far_; ++e) {
                 SDIM_FE_PREFETCH(recs + (Shift ? epos[e] >> shift : epos[e] / width));
             }
             for (int e = 0; e < ne; ++e) {
-                if (e + kAhead < ne) {
+                if (far_ && e + kAhead < ne) {
                     const int64_t xa = epos[e + kAhead];
                     SDIM_FE_PREFETCH(recs + (Shift ? xa >> shift : xa / width));
                 }
@@ -2028,7 +2034,7 @@ private:
                 } else {
                     v = table_outcome(G, aux);
                 }
-                toggle(G.m0 + jm, static_cast<uint64_t>(v), s, drows, orows);
+                toggle(G.m0 + jm, static_cast<uint64_t>(v), s, drows, orows, G.nwin);
             }
             batch = 64;
         }
@@ -2055,7 +2061,7 @@ private:
                 // idx = ((x1 2 + z1) 2 + x2) 2 + z2.
                 const int64_t v = ((lo >> 3) & 1) | (((lo >> 2) & 1) << 1) | (((lo >> 1) & 1) << 2) | ((lo & 1) << 3);
                 const int64_t j = x / width;
-                toggle(G.m0 + j, static_cast<uint64_t>(v), x - j * width, drows, orows);
+                toggle(G.m0 + j, static_cast<uint64_t>(v), x - j * width, drows, orows, G.nwin);
             }
             return;
         }
@@ -2067,7 +2073,7 @@ private:
                 v = table_outcome(G, aux);
             }
             const int64_t j = x / width;
-            toggle(G.m0 + j, static_cast<uint64_t>(v), x - j * width, drows, orows);
+            toggle(G.m0 + j, static_cast<uint64_t>(v), x - j * width, drows, orows, G.nwin);
         }
     }
 
@@ -2212,6 +2218,7 @@ private:
     std::vector<CGroup> groups_;
     std::vector<CMech> recs_;
     std::vector<CWin> xwins_;
+    bool far_ = true;   // whether the records are too many to stay in the cache (then fetched ahead)
     std::vector<double> cdf_data_, table_cdf_;
     std::vector<int64_t> table_exp_;
     std::vector<uint8_t> templ_det_, templ_obs_;
