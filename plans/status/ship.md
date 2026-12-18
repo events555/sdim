@@ -1,6 +1,6 @@
 # Ship lead status
 
-Last updated 2026-12-18 00:08 UTC. Release branch head: `beca853` (fast-forward from f0a38c3 after its branch CI passed; tests and canary green, wheels and the publish dry run queued). PR actions are on hold by the owner's request: no new PR, no merge of #6, no push to main, and #6 stays open.
+Last updated 2026-12-18 05:00 UTC. Release branch head: `beca853`, CI fully green (tests, wheels, canary, publish dry run). PR actions are on hold by the owner's request: no new PR, no merge of #6, no push to main, and #6 stays open.
 
 ## What the ship lead owns
 
@@ -73,22 +73,22 @@ only (a local patch skips stats_*, ler and dem_lines), per-shot target 0.25 s, 4
   1.006 (xtim), 1.009 (QuickQudits); DEM sampling 0.990, 1.015, 0.998.
 - 19 cells slower by more than 5% in every round, 20 faster. The worst slow ones are the first circuit
   of a job list (Stim unrotated-L3 build, decoder_compile and decode at 1.5 to 1.8x, spread 1.0 to 3.0x),
-  which looks like process start-up noise. The 16 circuits are being re-measured in 7 more rounds
-  (`/home/user/ab/recheck.sh`, output in `/home/user/ab/re`).
+  which looked like process start-up noise. A recheck of those 16 circuits in 7 more interleaved rounds
+  (121 cells) found no cell slower in every round, and the first-pass outliers came in below 1.03.
+  Verdict: no regression over 5% beyond noise, so no CHANGELOG entry is needed.
 
 Provisional default warm wins of 27bff77 on this machine (not the recorded protocol): Stim 144/192
 (the published t31 summary recounts to 153/192; the difference is in dem_compile and decoder_compile,
-where the A/B shows no slowdown), xtim 124/228 (published 124/228), QuickQudits running (published 128/128).
+where the A/B shows no slowdown), xtim 124/228 (published 124/228), QuickQudits 128/128 (published 128/128; its noisy cells at q >= 65537 are refused for memory, as published).
 All of this is repeated on the release head after the speed-xtim merge.
 
 ## In progress
 
 | Who | What |
 |---|---|
-| ship lead | recheck of the 16 flagged circuits and the QuickQudits win counts, as tracked background tasks (container restarts killed untracked ones seven times) |
-| ship lead | watching PR #6 and CI on `beca853`; answering the shared file's review entries for the release branch |
+| ship lead | watching PR #6 and CI on the release branch; reviews of merges into it and of `assist-*` branches the planner routes to the ship lead |
 
-Copilot's automatic review on PR #6 works again on smaller pushes: review 6401916461 on `beca853` reports no open issues. Every push to the release branch also gets an independent-agent review.
+Done: the speed comparison and the recheck, the QuickQudits win counts.
 
 ## PR #6 review state
 
