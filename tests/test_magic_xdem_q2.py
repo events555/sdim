@@ -226,6 +226,25 @@ def test_sampler_only_load_gives_the_full_loads_bytes(name, tmp_path):
         assert len(lean.lines.special) == sum(1 for line in full.lines if line.x or line.rot or line.late)
 
 
+@pytest.mark.parametrize("lean", [False, True])
+def test_reused_error_tokens(tmp_path, lean):
+    path = tmp_path / "tokens.xdem"
+    text = ("xdem 1 detectors 2 observables 1 gauge 0 hidden 0 tc 0\n"
+            "error(.1) D0 L0\nerror(.1) L0 D0 D0\nshift_detectors 1\nerror(.1) D0 L0\n")
+    path.write_text(text)
+    model = mx.XdemModel.from_file(path, sampler_only=lean)
+    assert [line.targets for line in model.lines] == [{0, 2}, {2}, {1, 2}]
+    path.write_text(text + "error(.1) D0 D01\n")
+    with pytest.raises(ValueError, match="^xdem: line 6: non-canonical integer '01'$"):
+        mx.XdemModel.from_file(path, sampler_only=lean)
+
+    text = ("xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\n"
+            "axis Q0 img D0\nerror(.1) rot +Q0\nerror(.1) x +Q0\n")
+    path.write_text(text)
+    with pytest.raises(ValueError, match=r"^xdem: line 4: x token '\+Q0'$"):
+        mx.XdemModel.from_file(path, sampler_only=lean)
+
+
 def test_loader_conveniences(tmp_path):
     """
     A Stim DEM object reads through its text, sdim's own model text is refused by name, and
