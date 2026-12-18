@@ -33,7 +33,6 @@ only when the two candidates give different floors.
 from __future__ import annotations
 
 import math
-from fractions import Fraction
 
 import numpy as np
 
@@ -115,8 +114,16 @@ _LN2_LO = float.fromhex("0x1.abc9e3b39803fp-56")
 _SPLIT = 134217729.0
 # The terms of the series of ln(1 + t) for |t| <= 1/512, and 1 / k as double-doubles.
 _TERMS = 12
-_INV_K_HI = np.array([float(Fraction(1, k)) for k in range(1, _TERMS + 1)])
-_INV_K_LO = np.array([float(Fraction(1, k) - Fraction(float(Fraction(1, k)))) for k in range(1, _TERMS + 1)])
+_INV_K_HI = np.array([float.fromhex(h) for h in (
+    "0x1.0000000000000p+0", "0x1.0000000000000p-1", "0x1.5555555555555p-2", "0x1.0000000000000p-2",
+    "0x1.999999999999ap-3", "0x1.5555555555555p-3", "0x1.2492492492492p-3", "0x1.0000000000000p-3",
+    "0x1.c71c71c71c71cp-4", "0x1.999999999999ap-4", "0x1.745d1745d1746p-4", "0x1.5555555555555p-4",
+)])
+_INV_K_LO = np.array([float.fromhex(h) for h in (
+    "0x0.0p+0", "0x0.0p+0", "0x1.5555555555555p-56", "0x0.0p+0",
+    "-0x1.999999999999ap-57", "0x1.5555555555555p-57", "0x1.2492492492492p-57", "0x0.0p+0",
+    "0x1.c71c71c71c71cp-58", "-0x1.999999999999ap-58", "-0x1.745d1745d1746p-59", "0x1.5555555555555p-58",
+)])
 # u = n * 2**-54 is 1 for n = 2**54, and within 2**-9 of 1 from _NEAR_ONE on.
 _ONE_N = np.uint64(1 << 54)
 _NEAR_ONE = np.uint64((1 << 54) - (1 << 45))

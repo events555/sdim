@@ -233,3 +233,34 @@ def test_skips_do_not_depend_on_the_jit_or_the_platform_log(tmp_path):
     for key, value in expected.items():
         assert plain[key] == value, key
         assert perturbed[key] == value, key
+
+
+def test_written_out_tables_are_their_exact_values():
+    """The tables written out as literals, so that importing sdim reads no fractions or decimal, are exact."""
+    from fractions import Fraction
+
+    from sdim import dem_fast
+    assert g._INV_K_HI.tolist() == [float(Fraction(1, k)) for k in range(1, 13)]
+    assert g._INV_K_LO.tolist() == [float(Fraction(1, k) - Fraction(float(Fraction(1, k)))) for k in range(1, 13)]
+    assert dem_fast._INV_C.tolist() == [float(Fraction(1, (513 + 2 * i) << 54)) for i in range(256)]
+
+
+def test_importing_the_dem_sampler_reads_no_fractions_or_decimal():
+    """
+    sdim.dem and the walk's modules import without fractions or decimal, and with the extension a
+    first compiled sampler draws without them too (numba, when it compiles, reads them itself).
+    """
+    script = ("import sys, sdim.dem, sdim.dem_chain\n"
+              "from sdim import _backend\n"
+              "from sdim.dem import DetectorErrorModel, ErrorMechanism\n"
+              "seen = [m for m in ('fractions', 'decimal') if m in sys.modules]\n"
+              "if _backend._native() is not None:\n"
+              "    s = DetectorErrorModel(2, 2, 0, [ErrorMechanism(0.1, [{0: 1}])]).compile_sampler(1)\n"
+              "    s.sample(10)\n"
+              "    seen += [m for m in ('fractions', 'decimal') if m in sys.modules]\n"
+              "print(sorted(set(seen)))\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(_SDIM_DIR)] + [p for p in [env.get("PYTHONPATH")] if p])
+    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"

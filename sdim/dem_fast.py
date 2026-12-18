@@ -58,8 +58,6 @@ from __future__ import annotations
 
 import functools
 import sys
-from decimal import Decimal, localcontext
-from fractions import Fraction
 
 import numpy as np
 
@@ -138,7 +136,72 @@ _LN_C = np.array([float.fromhex(h) for h in (
     "0x1.5f611c5841d9fp-1", "0x1.60629ea1148fdp-1", "0x1.61639fa77b069p-1", "0x1.62641fecf8743p-1",
 )])
 # 2**-63 / (1 + (2 i + 1) / 512) = 2**-54 / (513 + 2 i), with one rounding.
-_INV_C = np.array([float(Fraction(1, (513 + 2 * i) << 54)) for i in range(256)])
+_INV_C = np.array([float.fromhex(h) for h in (
+    "0x1.ff007fc01ff00p-64", "0x1.fd04794a10e6ap-64", "0x1.fb0c610d5e939p-64", "0x1.f9182b6813bafp-64",
+    "0x1.f727cce5f530ap-64", "0x1.f53b3a3fa204ep-64", "0x1.f3526859b8cecp-64", "0x1.f16d4c4401f17p-64",
+    "0x1.ef8bdb389ebadp-64", "0x1.edae0a9b3d3a5p-64", "0x1.ebd3cff850b0cp-64", "0x1.e9fd21044e799p-64",
+    "0x1.e829f39aef509p-64", "0x1.e65a3dbe74d6bp-64", "0x1.e48df596f3394p-64", "0x1.e2c511719ee16p-64",
+    "0x1.e0ff87c01e100p-64", "0x1.df3d4f17de4dbp-64", "0x1.dd7e5e316d94cp-64", "0x1.dbc2abe7d71d4p-64",
+    "0x1.da0a2f3803b41p-64", "0x1.d854df401d855p-64", "0x1.d6a2b33ef7448p-64", "0x1.d4f3a293769cap-64",
+    "0x1.d347a4bc01d34p-64", "0x1.d19eb155f08a4p-64", "0x1.cff8c01cff8c0p-64", "0x1.ce55c8eac7900p-64",
+    "0x1.ccb5c3b636e3ap-64", "0x1.cb18a8930de60p-64", "0x1.c97e6fb15e44dp-64", "0x1.c7e7115d0ce95p-64",
+    "0x1.c65285fd56843p-64", "0x1.c4c0c61456a8ep-64", "0x1.c331ca3e91679p-64", "0x1.c1a58b327f576p-64",
+    "0x1.c01c01c01c01cp-64", "0x1.be9526d0769fap-64", "0x1.bd10f365451b6p-64", "0x1.bb8f609879493p-64",
+    "0x1.ba10679bd8488p-64", "0x1.b89401b89401cp-64", "0x1.b71a284ee6b34p-64", "0x1.b5a2d4d5b081fp-64",
+    "0x1.b42e00da17007p-64", "0x1.b2bba5ff26a23p-64", "0x1.b14bbdfd760e6p-64", "0x1.afde42a2cb482p-64",
+    "0x1.ae732dd1c2a09p-64", "0x1.ad0a798177693p-64", "0x1.aba41fbd2e5b1p-64", "0x1.aa401aa401aa4p-64",
+    "0x1.a8de64688ebabp-64", "0x1.a77ef750a56dap-64", "0x1.a621cdb4f8fdfp-64", "0x1.a4c6e200d2637p-64",
+    "0x1.a36e2eb1c432dp-64", "0x1.a217ae575ff2fp-64", "0x1.a0c35b92ecdf1p-64", "0x1.9f713117200d0p-64",
+    "0x1.9e2129a7d5f0ap-64", "0x1.9cd34019cd340p-64", "0x1.9b876f5262dd1p-64", "0x1.9a3db2474fb98p-64",
+    "0x1.98f603fe670a0p-64", "0x1.97b05f8d56652p-64", "0x1.966cc01966cc0p-64", "0x1.952b20d73ee97p-64",
+    "0x1.93eb7d0aa6759p-64", "0x1.92add0064ab74p-64", "0x1.9172152b841ddp-64", "0x1.903847ea1cec1p-64",
+    "0x1.8f0063c018f00p-64", "0x1.8dca64397e408p-64", "0x1.8c9644f01efbcp-64", "0x1.8b64018b64019p-64",
+    "0x1.8a3395c018a34p-64", "0x1.8904fd503744bp-64", "0x1.87d8340ab6e97p-64", "0x1.86ad35cb59a84p-64",
+    "0x1.8583fe7a7c018p-64", "0x1.845c8a0ce5129p-64", "0x1.8336d48397a24p-64", "0x1.8212d9eba4018p-64",
+    "0x1.80f0965dfabcbp-64", "0x1.7fd005ff40180p-64", "0x1.7eb124ffa053bp-64", "0x1.7d93ef9aa4b46p-64",
+    "0x1.7c7862170949fp-64", "0x1.7b5e78c693733p-64", "0x1.7a463005e918cp-64", "0x1.792f843c689c3p-64",
+    "0x1.781a71dc01782p-64", "0x1.7706f5610d8d0p-64", "0x1.75f50b522b17cp-64", "0x1.74e4b040174e5p-64",
+    "0x1.73d5e0c5899f7p-64", "0x1.72c899870f91fp-64", "0x1.71bcd732e940ap-64", "0x1.70b29680e66fap-64",
+    "0x1.6fa9d43244380p-64", "0x1.6ea28d118b474p-64", "0x1.6d9cbdf26eaefp-64", "0x1.6c9863b1ab429p-64",
+    "0x1.6b957b34e7803p-64", "0x1.6a94016a94017p-64", "0x1.6993f349cc726p-64", "0x1.68954dd2390bap-64",
+    "0x1.67980e0bf08c7p-64", "0x1.669c31075ab40p-64", "0x1.65a1b3dd13357p-64", "0x1.64a893adcd25fp-64",
+    "0x1.63b0cda236e1cp-64", "0x1.62ba5eeade65ep-64", "0x1.61c544c0161c5p-64", "0x1.60d17c61da198p-64",
+    "0x1.5fdf0317b5c6fp-64", "0x1.5eedd630a9fb3p-64", "0x1.5dfdf303137b6p-64", "0x1.5d0f56ec91e57p-64",
+    "0x1.5c21ff51ef005p-64", "0x1.5b35e99f06714p-64", "0x1.5a4b1346add2bp-64", "0x1.596179c29d2cep-64",
+    "0x1.58791a9357ccep-64", "0x1.5791f34015792p-64", "0x1.56ac0156ac015p-64", "0x1.55c7426b79286p-64",
+    "0x1.54e3b4194ce66p-64", "0x1.5401540154015p-64", "0x1.53201fcb02fb1p-64", "0x1.5240152401524p-64",
+    "0x1.516131c015161p-64", "0x1.508373590ec9cp-64", "0x1.4fa6d7aeb597cp-64", "0x1.4ecb5c86b3d24p-64",
+    "0x1.4df0ffac83c01p-64", "0x1.4d17bef15cb4ep-64", "0x1.4c3f982c20723p-64", "0x1.4b68893948d1cp-64",
+    "0x1.4a928ffad5b5cp-64", "0x1.49bdaa583b401p-64", "0x1.48e9d63e504d1p-64", "0x1.4817119f3d325p-64",
+    "0x1.47455a726abf2p-64", "0x1.4674aeb4717e9p-64", "0x1.45a50c670938fp-64", "0x1.44d67190f8b43p-64",
+    "0x1.4408dc3e05b22p-64", "0x1.433c4a7ee52b4p-64", "0x1.4270ba692bc4dp-64", "0x1.41a62a173e821p-64",
+    "0x1.40dc97a843ae8p-64", "0x1.4014014014014p-64", "0x1.3f4c65072bf74p-64", "0x1.3e85c12a9d651p-64",
+    "0x1.3dc013dc013dcp-64", "0x1.3cfb5b51698ebp-64", "0x1.3c3795c553afbp-64", "0x1.3b74c1769aa5cp-64",
+    "0x1.3ab2dca869b81p-64", "0x1.39f1e5a22f36ep-64", "0x1.3931daaf8f721p-64", "0x1.3872ba2057e04p-64",
+    "0x1.37b4824872744p-64", "0x1.36f7317fd9212p-64", "0x1.363ac622898b1p-64", "0x1.357f3e9078e5bp-64",
+    "0x1.34c4992d87fd9p-64", "0x1.340ad461776d3p-64", "0x1.3351ee97dbfc6p-64", "0x1.3299e6401329ap-64",
+    "0x1.31e2b9cd37dc2p-64", "0x1.312c67b6173eep-64", "0x1.3076ee7525c2cp-64", "0x1.2fc24c8874486p-64",
+    "0x1.2f0e8071a5703p-64", "0x1.2e5b88b5e3104p-64", "0x1.2da963ddd3cfbp-64", "0x1.2cf8107590e67p-64",
+    "0x1.2c478d0c9c013p-64", "0x1.2b97d835d548ep-64", "0x1.2ae8f087718d0p-64", "0x1.2a3ad49af0907p-64",
+    "0x1.298d830d13780p-64", "0x1.28e0fa7dd35a3p-64", "0x1.2835399057efdp-64", "0x1.278a3eeaee650p-64",
+    "0x1.26e009370049cp-64", "0x1.263697210aa18p-64", "0x1.258de75895121p-64", "0x1.24e5f89029305p-64",
+    "0x1.243ec97d49eaep-64", "0x1.239858d86b11fp-64", "0x1.22f2a55ce8fc5p-64", "0x1.224dadc900489p-64",
+    "0x1.21a970ddc5ba7p-64", "0x1.2105ed5f1e336p-64", "0x1.20632213b6c6dp-64", "0x1.1fc10dc4fce8bp-64",
+    "0x1.1f1faf3f16b64p-64", "0x1.1e7f0550db594p-64", "0x1.1ddf0ecbcb841p-64", "0x1.1d3fca840a074p-64",
+    "0x1.1ca13750547fep-64", "0x1.1c035409fc1dfp-64", "0x1.1b661f8cde833p-64", "0x1.1ac998b75eb90p-64",
+    "0x1.1a2dbe6a5e3e4p-64", "0x1.19928f89362b7p-64", "0x1.18f80af9b06dcp-64", "0x1.185e2fa401186p-64",
+    "0x1.17c4fc72bfcb9p-64", "0x1.172c7052e1316p-64", "0x1.16948a33b08fap-64", "0x1.15fd4906c96f1p-64",
+    "0x1.1566abc011567p-64", "0x1.14d0b155b19aep-64", "0x1.143b58c01143bp-64", "0x1.13a6a0f9cf01ep-64",
+    "0x1.131288ffbb3b6p-64", "0x1.127f0fd0d2295p-64", "0x1.11ec346e36092p-64", "0x1.1159f5db29606p-64",
+    "0x1.10c8531d0952ep-64", "0x1.10374b3b480aap-64", "0x1.0fa6dd3f67322p-64", "0x1.0f170834f27fap-64",
+    "0x1.0e87cb297a51ep-64", "0x1.0df9252c8e5e6p-64", "0x1.0d6b154fb86f9p-64", "0x1.0cdd9aa677344p-64",
+    "0x1.0c50b446391f3p-64", "0x1.0bc4614657569p-64", "0x1.0b38a0c010b39p-64", "0x1.0aad71ce84d16p-64",
+    "0x1.0a22d38eaf2bfp-64", "0x1.0998c51f624d5p-64", "0x1.090f45a1430aap-64", "0x1.08865436c3cf7p-64",
+    "0x1.07fdf0041ff7cp-64", "0x1.0776182f57386p-64", "0x1.06eecbe029155p-64", "0x1.06680a4010668p-64",
+    "0x1.05e1d27a3ee9cp-64", "0x1.055c23bb98e2ap-64", "0x1.04d6fd32b0c7bp-64", "0x1.04525e0fc2fcbp-64",
+    "0x1.03ce4584b19a0p-64", "0x1.034ab2c50040dp-64", "0x1.02c7a505cffbfp-64", "0x1.02451b7ddb2d2p-64",
+    "0x1.01c315657186bp-64", "0x1.014191f674111p-64", "0x1.00c0906c513cfp-64", "0x1.0040100401004p-64",
+)])
 # ln 2, correctly rounded.
 _LN2 = float.fromhex("0x1.62e42fefa39efp-1")
 # Below this probability ln(1 - p) comes from its series, above it directly (see _log_keep).
@@ -668,6 +731,7 @@ def _log_keep(p: float) -> float:
     ln(1 - p) for p in [0, 1), correctly rounded to a float (computed with `decimal`).  A model has
     few distinct bin probabilities, so the last 4096 are kept.
     """
+    from decimal import Decimal, localcontext
     with localcontext() as ctx:
         ctx.prec = 50
         x = Decimal(p)
@@ -682,6 +746,7 @@ def _keep_factor(q: int, r: int) -> float:
     """1 - q**-r, correctly rounded to a float."""
     if r * (q.bit_length() - 1) > 1100:
         return 1.0
+    from fractions import Fraction
     return float(1 - Fraction(1, q ** r))
 
 

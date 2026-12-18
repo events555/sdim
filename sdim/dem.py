@@ -391,8 +391,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._geometric import _skip_unit, log_keep as _log_keep
-from . import dem_chain as _dem_chain
-from .dem_chain import block_rows, whole_rows
+from ._blocks import SMALL_BLOCKS as _SMALL_BLOCKS, block_rows, whole_rows
 from . import _backend
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
@@ -519,6 +518,12 @@ class _gc_paused:
         if self.was_enabled:
             gc.enable()
         return False
+
+
+def _chain_native():
+    """`sdim.dem_chain._native()`: sdim._native ready for the chain walk, or None."""
+    from .dem_chain import _native
+    return _native()
 
 
 def _output_empty(shape, dtype) -> tuple:
@@ -3179,12 +3184,12 @@ class CompiledDemSampler:
         sampler's chain walk (bit-packed rows when `packed` is not None). Returns the next block.
         """
         core = self._core
-        if core is not None and block < _dem_chain.SMALL_BLOCKS and det.shape[0] <= block_rows(block):
+        if core is not None and block < _SMALL_BLOCKS and det.shape[0] <= block_rows(block):
             # One block of the first 256 shots (a small call at the start of the stream, as most
             # samplers that draw once make): the walk of the sampler's plan, without making the
             # ChainWalk object, which draws the same rows.
             plan = core.chain()
-            native = _dem_chain._native() if plan is not None else None
+            native = _chain_native() if plan is not None else None
             if native is not None and native.chain_walk(plan, block, 0, 1, self._stream.states(block, 1), det, obs,
                                                         packed is not None, _backend.native_isa()):
                 return block + 1
@@ -3544,7 +3549,7 @@ class CompiledDemSampler:
         the FiredMechanisms or None). The detectors are drawn as dense rows of about
         `_SPARSE_PIECE_BYTES` at a time, whole blocks but for the last piece, and made sparse.
         """
-        from .dem_chain import BLOCK
+        from ._blocks import BLOCK
         walk = self._chain()
         shots = obs.shape[0]
         width = max(1, self._num_detectors * self._dtype.itemsize)
@@ -4310,20 +4315,14 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     which gives the rows of `_sample_chunks` packed. Otherwise the blocks are
     drawn by `_sample_chunks`. `walk`, a one-item list kept with `arrays`,
     keeps their DemWalkPlan for the next calls. With `core`, the sampler's
-    sdim._native DemSamplerCore, `arrays` is None: the core draws the blocks
-    in the single call of dem_walk below when it makes one, and gives the
-    arrays otherwise.
+    sdim._native DemSamplerCore, `arrays` is None and the core gives them.
 
     Returns:
         int: The block after the last one used.
     """
     if core is not None:
-        shots = det.shape[0]
-        n_chunks = -(-shots // _SAMPLE_CHUNK)
-        if n_chunks <= 1 or shots * core.cost <= _SAMPLE_PARALLEL_WORK or _thread_count() <= 1:
-            if core.draw(det, obs, stream.states(first, n_chunks), n_chunks, -1 if bits is None else bits,
-                         _backend.native_isa()):
-                return first + n_chunks
+        # The sampler core no longer draws the block walk itself (the samplers run the chain walk),
+        # so it gives the arrays.
         arrays = core.arrays()
     cost, (bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off, pack, d, thresh, nprime, tab_info, tab_keep,
            tab_alias, tab_coef) = arrays
