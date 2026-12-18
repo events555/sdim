@@ -54,6 +54,8 @@ from .circuit import Circuit
 from .gatedata import parse_pauli_product
 
 _M_GATES = ("M", "M_X")
+# Build the extended model from a real circuit at odd q too (it always is at q = 2).
+_CIRCUIT_ROUTE = False
 _ANNOTATIONS = ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "OUTPUT_QUBITS", "DECISION", "I")
 
 
@@ -773,32 +775,119 @@ def _rebuild(circuit: Circuit, extra: int = 0, noise: bool = True, annotations: 
 
 
 def _add_undo(circuit: Circuit, texts_and_weights: list) -> None:
-    """Appends the qubit rotations T**w about the Pauli products (w odd, mod 8) as TPP and SPP gates."""
+    """
+    Appends the rotations T**w about the Pauli products as gates: at q = 2 (w odd, mod 8) as TPP
+    and SPP gates, at odd q as |w| TPP or TPP_INV gates (w signed), which the analysis merges into
+    one rotation of weight w about their axis.
+    """
+    d = circuit.dimension
     for text, w in texts_and_weights:
-        w %= 8
-        gates = {1: ["TPP"], 3: ["TPP", "SPP"], 5: ["TPP_INV", "SPP_INV"], 7: ["TPP_INV"]}[w]
-        for gate in gates:
-            circuit.add_gate(gate, text)
+        if d == 2:
+            w %= 8
+            for gate in {1: ["TPP"], 3: ["TPP", "SPP"], 5: ["TPP_INV", "SPP_INV"], 7: ["TPP_INV"]}[w]:
+                circuit.add_gate(gate, text)
+            continue
+        modulus = 9 if d == 3 else d
+        w %= modulus
+        if w > modulus // 2:
+            w -= modulus
+        for _ in range(abs(w)):
+            circuit.add_gate("TPP" if w > 0 else "TPP_INV", text)
+
+
+def _scaled(circuit: Circuit, gate: str, ancilla: int, target: int, scale: int) -> None:
+    """The gate controlled by scale times the ancilla's value: MUL scale, gate, MUL 1/scale."""
+    d = circuit.dimension
+    scale %= d
+    if scale != 1:
+        circuit.add_gate("MUL", ancilla, scalar=scale)
+    circuit.add_gate(gate, ancilla, target)
+    if scale != 1:
+        circuit.add_gate("MUL", ancilla, scalar=pow(scale, -1, d))
+
+
+def _quadratic_phase(circuit: Circuit, qudit: int, kappa: int) -> None:
+    """
+    diag(w**(kappa k (k - 1) / 2)) on a qudit up to a linear phase (a Z power), at odd q. With
+    kappa = n s**2 and n = 1 or the least non-residue, it is P**n between MUL s and MUL 1/s.
+    """
+    d = circuit.dimension
+    kappa %= d
+    if not kappa:
+        return
+    n = 1
+    if pow(kappa, (d - 1) // 2, d) != 1:
+        n = 2
+        while pow(n, (d - 1) // 2, d) == 1:
+            n += 1
+    s = _sqrt_mod(kappa * pow(n, -1, d) % d, d)
+    if s != 1:
+        circuit.add_gate("MUL", qudit, scalar=s)
+    for _ in range(n):
+        circuit.add_gate("P", qudit)
+    if s != 1:
+        circuit.add_gate("MUL", qudit, scalar=pow(s, -1, d))
+
+
+def _sqrt_mod(a: int, d: int) -> int:
+    """A square root of the quadratic residue a mod the odd prime d (Tonelli and Shanks)."""
+    a %= d
+    if a == 0:
+        return 0
+    if d % 4 == 3:
+        return pow(a, (d + 1) // 4, d)
+    q, s = d - 1, 0
+    while q % 2 == 0:
+        q //= 2
+        s += 1
+    z = 2
+    while pow(z, (d - 1) // 2, d) != d - 1:
+        z += 1
+    m, c, t, r = s, pow(z, q, d), pow(a, q, d), pow(a, (q + 1) // 2, d)
+    while t != 1:
+        i, t2 = 0, t
+        while t2 != 1:
+            t2 = t2 * t2 % d
+            i += 1
+        b = pow(c, 1 << (m - i - 1), d)
+        m, c, t, r = i, b * b % d, t * b * b % d, r * b % d
+    return r
 
 
 def _add_pauli_measurement(circuit: Circuit, output: list, label: dict, ancilla: int) -> None:
     """
-    Measures the Hermitian qubit Pauli W(label) on the output with a fresh ancilla (H, the
-    controlled Paulis, H, M): the record is 0 exactly on the eigenvalue +1. A factor Y = W(1, 1) is
-    controlled as P CNOT P_INV.
+    Measures the Pauli W(label) on the output with a fresh ancilla, so that the record is its
+    eigenvalue exponent up to a sign and a constant. At q = 2 (Hermitian W, Y = W(1, 1) controlled
+    as P CNOT P_INV) the record is 0 exactly on the eigenvalue +1. At odd q the ancilla in |+>
+    controls X**(x a) and Z**(z a) on each qudit, which is (X**x Z**z)**a times the phase
+    w**(kappa a (a - 1) / 2), kappa = sum x z, and P**-kappa on the ancilla removes that phase up
+    to a linear one, which shifts the record by a constant.
     """
+    d = circuit.dimension
     circuit.add_gate("H", ancilla)
-    for i, (x, z) in sorted(label.items()):
-        q = output[i]
-        if x % 2 and z % 2:
-            circuit.add_gate("P_INV", q)
-            circuit.add_gate("CNOT", ancilla, q)
-            circuit.add_gate("P", q)
-        elif x % 2:
-            circuit.add_gate("CNOT", ancilla, q)
-        elif z % 2:
-            circuit.add_gate("CZ", ancilla, q)
-    circuit.add_gate("H", ancilla)
+    if d == 2:
+        for i, (x, z) in sorted(label.items()):
+            q = output[i]
+            if x % 2 and z % 2:
+                circuit.add_gate("P_INV", q)
+                circuit.add_gate("CNOT", ancilla, q)
+                circuit.add_gate("P", q)
+            elif x % 2:
+                circuit.add_gate("CNOT", ancilla, q)
+            elif z % 2:
+                circuit.add_gate("CZ", ancilla, q)
+        circuit.add_gate("H", ancilla)
+    else:
+        kappa = 0
+        for i, (x, z) in sorted(label.items()):
+            q = output[i]
+            if x % d:
+                _scaled(circuit, "CNOT", ancilla, q, x)
+            if z % d:
+                _scaled(circuit, "CZ", ancilla, q, z)
+            kappa += x * z
+        _quadratic_phase(circuit, ancilla, -kappa)
+        circuit.add_gate("H_INV", ancilla)
     circuit.add_gate("M", ancilla)
 
 
@@ -1086,9 +1175,9 @@ def _with_probability(dem, probability):
         observable_labels=list(dem.observable_labels), axis_parent=dem.axis_parent)
 
 
-def _qubit_extended_model(out: _Output, merge: bool = True):
+def _circuit_extended_model(out: _Output, merge: bool = True):
     """
-    The model of the extended circuit at q = 2 (sections 22.5 and 22.9), built from a circuit: the
+    The model of the extended circuit (sections 22.5 and 22.9), built from a circuit: the
     circuit with its observables read as detectors in place, an N1 channel on each output qubit
     for the correction, the undo as TPP gates, and a measurement of each V_k with a fresh ancilla,
     read as an observable. The correction channels get probability 0 in the returned model.
@@ -1219,9 +1308,9 @@ class OutputFidelity:
         self.num_detectors = out.rows.n_det
         self.num_observables = out.rows.n_obs
         n_o = len(qudits)
-        if self.dimension == 2:
+        if self.dimension == 2 or _CIRCUIT_ROUTE:
             self.model, self._num_fault_rows, self._magic_model, self._correction_rows, sources = \
-                _qubit_extended_model(out, merge)
+                _circuit_extended_model(out, merge)
             index = {("D", j): j for j in range(self.num_detectors)}
             index.update({("L", j): self.num_detectors + j for j in range(self.num_observables)})
             # The k-th detector of the model is the column order[k] of (detectors, observables).

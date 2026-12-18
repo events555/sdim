@@ -755,6 +755,24 @@ def test_the_two_fidelities_have_one_mean_under_a_fixed_correction(d, seed):
     assert found == 4
 
 
+@pytest.mark.parametrize("d,seed,count", [(3, 25, 4), (5, 26, 3)])
+def test_the_extended_model_built_from_a_circuit_at_odd_q(d, seed, count, monkeypatch):
+    # The extended circuit with the undo as TPP gates and the V_k measured by ancillas (MUL-scaled CNOT and CZ,
+    # and P powers for the quadratic phase), which the decision sampler reads, against the statevector.
+    from sdim import _magic_output
+    monkeypatch.setattr(_magic_output, "_CIRCUIT_ROUTE", True)
+    checked = 0
+    for c, out, rng in _strict_circuits(d, seed, count):
+        checked += _check_fidelity_against_statevector(c, out, rng, False)
+    assert checked > 0
+    for q in LARGE:
+        fid = compile_fidelity(_magic_state(q), output=[0], merge=False)
+        rows, coefs = _rows_of(fid, 0, 1, 0)
+        hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows), np.array(coefs))
+        shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp)
+        assert fid.evaluate(shots, 0) == 1.0 / q
+
+
 # ----------------------------------------------------------------------------------- regressions
 def _gates(d, n, gates):
     c = Circuit(n, d)
