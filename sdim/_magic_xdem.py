@@ -232,6 +232,53 @@ class XdemModel:
             return sorted(self.lines.special.items())
         return [(i, line) for i, line in enumerate(self.lines) if line.x or line.rot or line.late]
 
+    def _kernel_tables(self) -> tuple:
+        """
+        The file as the arrays of `_magic_xdem_kernel.block_laws`: the targets, exponents and x fields
+        of the lines as CSR, and img, gauge and sign of the axes as words. Kept with `_bitsets`.
+        """
+        memo = self._bitsets()
+        tables = memo.get("kernel")
+        if tables is not None:
+            return tables
+        n = self.num_detectors + self.num_observables
+        words = max(1, (n + 63) // 64)
+        n_axes = self.num_axes
+        img = np.zeros((n_axes, words), dtype=np.uint64)
+        gw = max(1, (self.num_gauge + 63) // 64)
+        gauge = np.zeros((n_axes, gw), dtype=np.uint64)
+        sign = np.zeros(n_axes, dtype=np.int64)
+        for a, ax in enumerate(self.axes):
+            for j in ax.img:
+                img[a, j >> 6] |= np.uint64(1) << np.uint64(j & 63)
+            for k in ax.gauge:
+                gauge[a, k >> 6] |= np.uint64(1) << np.uint64(k & 63)
+            sign[a] = ax.sign
+        _, _, t_ptr, t_idx = self._arrays()
+        n_lines = len(self.lines)
+        e_ptr = np.zeros(n_lines + 1, dtype=np.int64)
+        x_ptr = np.zeros(n_lines + 1, dtype=np.int64)
+        e_axis, e_val, x_axis = [], [], []
+        special = memo["special"]
+        for i in sorted(special):
+            line = special[i]
+            for a in sorted(set(line.rot) | set(line.late)):
+                e = line.exponent(a)
+                if e:
+                    e_axis.append(a)
+                    e_val.append(e)
+            x_axis.extend(sorted(line.x))
+            e_ptr[i + 1] = len(e_axis)
+            x_ptr[i + 1] = len(x_axis)
+        # the pointers of the plain lines between the special ones: running maxima
+        e_ptr = np.maximum.accumulate(e_ptr)
+        x_ptr = np.maximum.accumulate(x_ptr)
+        tables = (np.asarray(t_ptr, dtype=np.int64), np.asarray(t_idx, dtype=np.int64), e_ptr,
+                  np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
+                  np.array(x_axis, dtype=np.int64), img, gauge, sign)
+        memo["kernel"] = tables
+        return tables
+
     def _arrays(self) -> tuple:
         """(p, special, ptr, idx): the probabilities, the mask of `_special_lines`, and the sorted targets as CSR."""
         n = len(self.lines)
@@ -566,8 +613,9 @@ class XdemModel:
         Seeding and threads: the fired lines of all shots are drawn from the first child of the
         seed's `SeedSequence`, and the coins of shots 256 b to 256 b + 255 from a generator that
         depends on the seed and b alone. The blocks of 256 shots run on `threads` threads, so the
-        rows do not depend on the number of threads. The laws are computed in Python, which holds
-        the interpreter lock, so threads shorten only the parts that numpy runs.
+        rows do not depend on the number of threads. The laws of a block are computed by the numba
+        kernel `_magic_xdem_kernel.block_laws`, which releases the interpreter lock and gives the
+        law of `law` word for word.
 
         Args:
             shots (int): Number of shots. With `postselect`, the attempted shots.
@@ -616,29 +664,22 @@ class XdemModel:
                 sl_list = sl.tolist()
                 for a, b, shot in zip(cuts[:-1].tolist(), cuts[1:].tolist(), ss[cuts[:-1]].tolist()):
                     blocks.setdefault(shot >> 8, []).append((shot, tuple(sl_list[a:b])))
-            cache: dict = {}
+            tables = self._kernel_tables()
 
             def draw(block: int) -> tuple:
-                """The rows and values of the shots of one block, with the block's own coins."""
+                """The rows and values (uint64 words) of the shots of one block, with the block's own coins."""
+                from ._magic_xdem_kernel import apply_coins, block_laws
+
                 members = blocks[block]
-                laws = []
-                for _, key in members:
-                    law = cache.get(key)
-                    if law is None:
-                        law = cache[key] = self._law_bits(key)
-                    laws.append(law)
+                shot_ptr = np.zeros(len(members) + 1, dtype=np.int64)
+                np.cumsum([len(key) for _, key in members], out=shot_ptr[1:])
+                shot_lines = np.fromiter((i for _, key in members for i in key), dtype=np.int64,
+                                         count=int(shot_ptr[-1]))
+                offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
                 coin_rng = np.random.default_rng(
                     np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
-                pool = coin_rng.integers(0, 2, size=sum(len(c) for _, c in laws), dtype=np.uint8).tolist()
-                values, pos = [], 0
-                for offset, coins in laws:
-                    v = offset
-                    for c in coins:
-                        if pool[pos]:
-                            v ^= c
-                        pos += 1
-                    values.append(v)
-                return [shot for shot, _ in members], values
+                pool = coin_rng.integers(0, 2, size=int(coin_ptr[-1]), dtype=np.uint8)
+                return [shot for shot, _ in members], apply_coins(offsets, coin_ptr, coins, pool)
 
             keys = sorted(blocks)
             if threads is None or threads == 1 or len(keys) < 2:
@@ -649,12 +690,10 @@ class XdemModel:
                 with ThreadPoolExecutor(max_workers=threads) as pool_ex:
                     done = list(pool_ex.map(draw, keys))
             rows = [r for block_rows, _ in done for r in block_rows]
-            values = [v for _, block_values in done for v in block_values]
             if rows and n:
-                nbytes = (n + 7) // 8
-                buf = np.frombuffer(b"".join(v.to_bytes(nbytes, "little") for v in values), dtype=np.uint8)
+                words = np.concatenate([block_values for _, block_values in done]).astype("<u8")
                 out[np.asarray(rows, dtype=np.int64)] = np.unpackbits(
-                    buf.reshape(len(values), nbytes), axis=1, count=n, bitorder="little")
+                    words.view(np.uint8).reshape(len(rows), -1), axis=1, count=n, bitorder="little")
         dets, obs = out[:, :nd], out[:, nd:]
         if mask is None:
             return dets, obs
