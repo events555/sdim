@@ -213,6 +213,8 @@ void generate_avx512(const LogTables& T, Rng& gen, Rng* snap, uint64_t* out, dou
     gen = g;
 }
 
+}  // namespace
+
 // ln_fast four at a time with AVX2, which has neither lzcnt nor conversions of 64-bit integers:
 // the same values, through binary64 numbers that hold every step exactly.  skip_n(r) = 2 m with
 // m = 2**53 - (r >> 11) in [1, 2**53], which a double holds; it is made from its high and low 32
@@ -261,6 +263,8 @@ void ln_batch_avx2(const LogTables& T, const uint64_t* raw, double* ln, int n) {
     }
     ln_batch_scalar(T, raw + i, ln + i, n - i);
 }
+
+namespace {
 #endif
 
 void StreamBuf::generate(int at, int n) {

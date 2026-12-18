@@ -27,6 +27,7 @@
 #include <nanobind/stl/tuple.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -465,9 +466,9 @@ SDIM_FE_INLINE Rng chain_generator(const uint64_t* words, uint64_t i) {
 
 struct ChainGroup {
     int64_t m0 = 0, n = 0;
-    int mode = 0, typ = 0, coords = 0, kind = 0, r = 0;
+    int mode = 0, typ = 0, coords = 0, kind = 0;
     uint64_t nout = 1, rej = 0;
-    int place[4] = {0, 0, 0, 0};
+    uint8_t outcome[16] = {};
     double lk = 0.0, inv = 0.0;
     int64_t toff = 0, tsize = 0, coff = 0;
 };
@@ -686,10 +687,14 @@ public:
                                G.coff > static_cast<int64_t>(cdf_data_.size()) - cdf_len_)) {
                 throw nb::value_error("PackedDraw2.set_chain: a distribution is out of range");
             }
-            for (int j = 0; j < 4; ++j) {
-                if ((G.coords >> j) & 1) G.place[G.r++] = j;
+            // Expand subgroup bits into the two-bit fields of make_event once per group.
+            G.nout = (1u << std::popcount(static_cast<unsigned>(G.coords))) - 1;
+            for (unsigned v = 1; v <= G.nout; ++v) {
+                int b = 0;
+                for (int j = 0; j < 4; ++j) {
+                    if ((G.coords >> j) & 1) G.outcome[v] |= ((v >> b++) & 1) << (2 * j);
+                }
             }
-            G.nout = (uint64_t{1} << G.r) - 1;
             G.rej = 2048 % G.nout;
             groups.push_back(G);
         }
@@ -735,8 +740,8 @@ public:
                 Rng lanes4[4];
                 for (int i = 0; i < 4; ++i) lanes4[i] = chain_generator(words, 5 * gi + i + 1);
                 Rng aux = chain_generator(words, 5 * gi + 5);
-                walk_chain(G, lanes4, aux, width, [&](int64_t j, int64_t s, const int64_t* e) {
-                    ev.push_back(make_event(chain_gate_[G.m0 + j], s0 + s, e[0], e[1], e[2], e[3]));
+                walk_chain(G, lanes4, aux, width, [&](int64_t j, int64_t s, int64_t bits) {
+                    ev.push_back((chain_gate_[G.m0 + j] << 24) | ((s0 + s) << 8) | bits);
                 });
             }
             if (static_cast<int64_t>(ev.size()) > cap && b0 > col0) {
@@ -883,15 +888,10 @@ private:
     }
 
     // The events of a group in a block of `width` shots (sdim.frame_chain.walk_group at q = 2):
-    // emit(j, s, e) for its mechanism j on shot s with exponents e.
+    // emit(j, s, bits) for its mechanism j on shot s with packed exponents.
     template <class Emit>
     void walk_chain(const ChainGroup& G, Rng* lanes, Rng& aux, int64_t width, Emit&& emit) const {
         const int64_t npos = G.n * width;
-        int64_t e[4];
-        auto outcome = [&](uint64_t v) {
-            e[0] = e[1] = e[2] = e[3] = 0;
-            for (int b = 0; b < G.r; ++b) e[G.place[b]] = static_cast<int64_t>((v >> b) & 1);
-        };
         auto row = [&]() {
             const double u = aux.unit();
             int64_t lo = G.toff, hi = G.toff + G.tsize - 1;
@@ -905,21 +905,47 @@ private:
             }
             const int64_t* x = table_exp_.data() + 4 * lo;
             // A class's 1 + below(1) is 1, with no draw.
+            int64_t e[4];
             for (int j = 0; j < 4; ++j) e[j] = G.kind == kPauliClass ? (x[j] != 0) : (x[j] & 1);
+            return make_event(0, 0, e[0], e[1], e[2], e[3]);
         };
         if (G.mode == kGeometric) {
-            int64_t x = -1, n = 0;
+            const auto w = static_cast<uint64_t>(width);
+            const int shift = std::countr_zero(w);
+            int64_t x = -1;
+            // Skip lanes are local to this block and group. Look ahead without advancing aux.
+            int batch = 16;
+            alignas(64) uint64_t raw[64];
+            alignas(64) double ln[64];
+            int i = batch;
             while (true) {
-                const uint64_t r = lanes[n & 3].next();
-                ++n;
+                if (i == batch) {
+                    if (x >= 0) batch = 64;
+                    for (int k = 0; k < batch; k += 4) {
+                        raw[k] = lanes[0].next();
+                        raw[k + 1] = lanes[1].next();
+                        raw[k + 2] = lanes[2].next();
+                        raw[k + 3] = lanes[3].next();
+                    }
+#if SDIM_FE_X86
+                    if (fill_kind_ != kFillScalar) {
+                        ln_batch_avx2(T_, raw, ln, batch);
+                    } else
+#endif
+                    {
+                        for (int k = 0; k < batch; ++k) ln[k] = ln_fast(T_, skip_n(raw[k]));
+                    }
+                    i = 0;
+                }
+                const uint64_t r = raw[i];
                 const int64_t room = npos - 1 - x;
-                const double l = ln_fast(T_, skip_n(r));
+                const double l = ln[i++];
                 const double xx = l * G.inv;
                 const double delta = (xx + (G.inv < 0 ? -G.inv : G.inv)) * kMargin;
                 if (xx - delta >= static_cast<double>(room)) return;
                 int64_t gi = static_cast<int64_t>(xx);
                 const double f = static_cast<double>(gi);
-                if (!(xx - f > delta && (f + 1.0) - xx > delta)) {
+                if (SDIM_FE_UNLIKELY(!(xx - f > delta && (f + 1.0) - xx > delta))) {
                     const double gap = skip_exact(T_, skip_n(r), G.lk);
                     if (gap >= static_cast<double>(room)) return;
                     gi = static_cast<int64_t>(gap);
@@ -927,18 +953,19 @@ private:
                     return;
                 }
                 x += 1 + gi;
+                int64_t bits;
                 if (G.typ == 0) {
                     uint64_t v = 1;
                     if (G.nout > 1) {
                         const uint64_t m = (r & 2047) * G.nout;
                         v = (m & 2047) >= G.rej ? (m >> 11) + 1 : static_cast<uint64_t>(aux.below(G.nout)) + 1;
                     }
-                    outcome(v);
+                    bits = G.outcome[v];
                 } else {
-                    row();
+                    bits = row();
                 }
-                const int64_t j = x / width;
-                emit(j, x - j * width, e);
+                const int64_t j = std::has_single_bit(w) ? x >> shift : x / width;
+                emit(j, x - j * width, bits);
             }
         }
         if (G.typ == 2) {
@@ -955,23 +982,15 @@ private:
                         lo = mid + 1;
                     }
                 }
-                e[0] = lo >> 3;
-                e[1] = (lo >> 2) & 1;
-                e[2] = (lo >> 1) & 1;
-                e[3] = lo & 1;
                 const int64_t j = x / width;
-                emit(j, x - j * width, e);
+                emit(j, x - j * width, make_event(0, 0, lo >> 3, (lo >> 2) & 1, (lo >> 1) & 1, lo & 1));
             }
             return;
         }
         for (int64_t x = 0; x < npos; ++x) {
-            if (G.typ == 0) {
-                outcome(G.nout > 1 ? static_cast<uint64_t>(aux.below(G.nout)) + 1 : 1);
-            } else {
-                row();
-            }
+            const int64_t bits = G.typ == 0 ? G.outcome[G.nout > 1 ? aux.below(G.nout) + 1 : 1] : row();
             const int64_t j = x / width;
-            emit(j, x - j * width, e);
+            emit(j, x - j * width, bits);
         }
     }
 
