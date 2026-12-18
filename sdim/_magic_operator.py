@@ -494,7 +494,8 @@ def _from_xdem(xm) -> MagicOperatorModel:
     """
     dem = xm.to_model()
     gate_axis, _, _ = xm.virtual_gates()
-    late_side = _virtual_gate_sides(xm)
+    # XdemModel.virtual_gate_late (parity-decoder-model) gives the sides itself, where it is.
+    late_side = xm.virtual_gate_late() if hasattr(xm, "virtual_gate_late") else _virtual_gate_sides(xm)
     if len(late_side) != len(gate_axis):
         raise AssertionError("the gates of virtual_gates were counted differently")
     axes, lines = xm.axes, xm.lines

@@ -303,3 +303,43 @@ def test_the_seed_repeats_the_stream(d):
     loop = magic.compile_loop(with_observable(dataclasses.replace(circuits.magic_protocol(5), d=d)))
     repeat = magic.compile_loop(loop.operator_model, seed=loop.seed)
     assert np.array_equal(loop.sample(300)[0], repeat.sample(300)[0])
+
+
+def spp_circuit(d: int, n: int = 8, layers: int = 4):
+    """Products of P gates about two-qudit Paulis, each undone after noise: a model without a live axis."""
+    import sdim
+
+    c = sdim.Circuit(n, d)
+    c.add_gate("H", list(range(n)))
+    for layer in range(layers):
+        products = [f"X{i}*Z{i + 1}" if layer % 2 == 0 else f"Z{i}*X{i + 1}" for i in range(0, n - 1, 2)]
+        for p in products:
+            c.add_gate("SPP", p)
+        c.add_gate("N1", list(range(n)), noise_channel="d", prob=0.02)
+        for p in products:
+            c.add_gate("SPP_INV", p)
+    c.add_gate("M_X", list(range(n)))
+    for i in range(n - 1):
+        c.add_gate("DETECTOR", expr=f"rec[{i - n}]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return c
+
+
+@pytest.mark.parametrize("d", (2, 3, 2147483629))
+def test_a_model_without_live_axes_is_drawn_by_the_walk_of_sdim_dem(d):
+    """
+    Without a fault that rotates a live axis, the default call runs the walk of sdim.dem (natively when it
+    can), and its rows are those of the magic walk, which the calls with threads or fired lists run.
+    """
+    model = magic.model(spp_circuit(d))
+    s = magic.compile_sampler(model, seed=9)
+    assert s._axis_free
+    walk = s.sample(3000)
+    assert walk[0].any()
+    magic_walk = magic.compile_sampler(model, seed=9).sample(3000, threads=1)
+    fired = magic.compile_sampler(model, seed=9).sample(3000, return_fired=True)
+    for a, b, c in zip(walk, magic_walk, fired):
+        assert np.array_equal(a, b) and np.array_equal(a, c)
+    # A model with a live axis, or the loop's sampler with its extra chain position, keeps the magic walk.
+    assert not magic.compile_sampler(magic.model(with_observable(dataclasses.replace(
+        circuits.magic_protocol(5), d=d))), seed=1)._axis_free
