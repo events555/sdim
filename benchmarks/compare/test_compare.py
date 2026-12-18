@@ -477,6 +477,45 @@ def test_sampling_gate_rejects_failed_or_regressed_qudit_cells():
         list(qudit_regressions(before, after, [spec]))
 
 
+def test_all_steps_checks_fresh_setup_not_cached_or_packed_setup():
+    from review.sampling_gate import qubit_losses
+
+    spec = Spec("surface", 3)
+    jobs = {}
+    for name, seconds in (("sdim", 1), ("xtim-a", 3), ("xtim-b", 2)):
+        row = _timing_job(spec, name.split("-")[0], seconds, packed=name != "sdim")
+        jobs[spec.key(), name] = row
+        for step in ("build", "dem", "frame_compile", "dem_compile"):
+            time = 2 if name == "sdim" and step == "dem_compile" else seconds
+            row["records"].append(dict(step=step, status="ok", unit="s", values=[time] * 5,
+                                       repeats=5, median=time, extra={"fresh_object": True}))
+    for step in ("frame_sample", "dem_sample"):
+        jobs[spec.key(), "sdim-packed-" + step] = _timing_job(spec, "sdim", 1, packed=True)
+    assert not list(qubit_losses(jobs, [spec], ["a", "b"]))
+    problem, = qubit_losses(jobs, [spec], ["a", "b"], all_steps=True)
+    assert "dem_compile" in problem
+    jobs[spec.key(), "sdim"]["records"][-1]["extra"]["fresh_object"] = False
+    with pytest.raises(ValueError, match="fresh"):
+        list(qubit_losses(jobs, [spec], ["a", "b"], all_steps=True))
+
+
+def test_all_steps_checks_default_decode_and_qudit_tableau():
+    from pathlib import Path
+    from review.sampling_gate import competitor_losses
+    from run import load_summary
+
+    for suite, step in (("stim", "decode"), ("quickqudits", "tableau_run")):
+        records = load_summary(Path(HERE) / "results" / f"{suite}.json")["records"]
+        row = next(r for r in records if r["step"] == step and r["tool"] == "sdim"
+                   and r["group"] in ("speed", "speed-L"))
+        row["median"] = 1e6
+        assert any(row["key"] in s and step in s for s in list(competitor_losses(suite, records, all_steps=True)))
+        assert not any(step in s for s in competitor_losses(suite, records))
+        row["status"] = "timeout"
+        with pytest.raises(ValueError, match=step):
+            list(competitor_losses(suite, records, all_steps=True))
+
+
 def test_sampling_gate_catches_partial_reruns_and_stale_builds(tmp_path):
     import json
     from review.sampling_gate import read_grid
