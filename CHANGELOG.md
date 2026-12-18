@@ -193,6 +193,7 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
 
 - `sdim.wide.compile_sampler` samples Clifford detector shifts from signed circuit templates at arbitrary integer dimensions with Python integers. The fixed-width circuit and DEM APIs keep their existing dimension checks. As with `sdim.dem`'s compiled sampler, calls from several threads take turns, a sampler cannot be copied or pickled, and N1 and N2 probabilities above full mixing are refused. `iter_sparse` checks its shot count when it is called, not at the first `next()`.
 - `CompiledDemSampler.sample_into(detectors, observables)` reuses dense output buffers across batches without changing the seeded stream.
+- With the C++ extension, sampler outputs of 64 KiB or more reuse the buffers of outputs that were released, so their pages need not be faulted in again: `Program.sample_detectors`, `sample_measurements`, their iterators, `DetectorErrorModel.sample` and `CompiledDemSampler.sample`. The pool keeps at most one buffer per size class and 512 MiB in all, and a pooled array does not own its data, so `ndarray.resize` refuses it. `SDIM_OUTPUT_POOL=0` turns it off and `SDIM_OUTPUT_POOL=fresh` maps fresh pages on every call for benchmarks (see docs/installation.md). The values are unchanged.
 - Documentation notation: q is now the qudit dimension and d the code distance
   (previously d and L). Parameter names, CLI options, error messages, benchmark and
   fingerprint keys and earlier changelog entries are unchanged. Python docstrings and

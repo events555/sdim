@@ -1867,17 +1867,20 @@ class DetectorErrorModel:
                 det, obs, discarded = self.sample(shots, seed, dtype, postselect=postselect)
                 return _bit_packed_rows(det), _bit_packed_rows(obs), discarded
             nd = self.num_detectors
-            det = np.zeros((shots, (nd + 7) // 8), dtype=np.uint8)
-            obs = np.zeros((shots, (self.num_observables + 7) // 8), dtype=np.uint8)
+            det = _backend.output_zeros((shots, (nd + 7) // 8), np.uint8)
+            obs = _backend.output_zeros((shots, (self.num_observables + 7) // 8), np.uint8)
             if self.mechanisms and shots:
                 _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs, bits=nd)
             return det, obs
         if postselect is not None:
             mask = _postselect_indices(postselect, self.num_detectors)
-            return _postselected(self.sample(shots, seed, dtype), mask)
+            # Arrays that own their data, so that the kept rows shrink them in place.
+            with _backend._without_pool():
+                result = self.sample(shots, seed, dtype)
+            return _postselected(result, mask)
         nd = self.num_detectors
-        det = np.zeros((shots, nd), dtype=dtype)
-        obs = np.zeros((shots, self.num_observables), dtype=dtype)
+        det = _backend.output_zeros((shots, nd), dtype)
+        obs = _backend.output_zeros((shots, self.num_observables), dtype)
         if not self.mechanisms or shots == 0:
             return det, obs
         _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
@@ -3270,8 +3273,8 @@ class CompiledDemSampler:
                         if rows is not None:
                             self._next_block, self._rest = block + 1, _Undrawn(block, shots, None)
                             return rows
-            det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-            obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+            det = _backend.output_zeros((shots, self._num_detectors), self._dtype)
+            obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
             with self._lock:
                 if self._rest is None:
                     block = self._next_block
@@ -3289,7 +3292,10 @@ class CompiledDemSampler:
             self._refuse_fast("fired lists (return_fired)")
         if postselect is not None:
             mask = _postselect_indices(postselect, self._num_detectors)
-            return _postselected(self.sample(shots, return_fired), mask)
+            # Arrays that own their data, so that the kept rows shrink them in place.
+            with _backend._without_pool():
+                result = self.sample(shots, return_fired)
+            return _postselected(result, mask)
         if return_fired:
             return self._sample_fired(shots)
         # With bit_packed, the rows are bit-packed and `packed` is the number of detectors.
@@ -3297,8 +3303,8 @@ class CompiledDemSampler:
         dtype = np.dtype(np.uint8) if bit_packed else self._dtype
         nd = (self._num_detectors + 7) // 8 if bit_packed else self._num_detectors
         no = (self._num_observables + 7) // 8 if bit_packed else self._num_observables
-        det = np.zeros((shots, nd), dtype=dtype)
-        obs = np.zeros((shots, no), dtype=dtype)
+        det = _backend.output_zeros((shots, nd), dtype)
+        obs = _backend.output_zeros((shots, no), dtype)
         self._sample_rows(det, obs, packed)
         return det, obs
 
@@ -3368,8 +3374,8 @@ class CompiledDemSampler:
         block is still the one in `_rest`. Otherwise the block is drawn
         again from its state, which gives the same rows and their lists.
         """
-        det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+        det = _backend.output_zeros((shots, self._num_detectors), self._dtype)
+        obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
         if self._arrays is None or shots == 0:
             return det, obs, _no_fired(shots)
         arrays, fired_arrays = self._arrays, self._fired_arrays
@@ -3503,7 +3509,7 @@ class CompiledDemSampler:
         by a call that did not record them come from drawing that block
         again.
         """
-        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+        obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
         if self._arrays is None or shots == 0:
             sparse = _no_sparse(shots, self._dtype)
             return (sparse, obs, _no_fired(shots)) if return_fired else (sparse, obs)

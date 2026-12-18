@@ -3585,7 +3585,8 @@ class _ArraySampler:
         self.widths = widths
         self.dtype = dtype
         self.piece = piece
-        self.alloc = np.zeros if zeroed else np.empty
+        # Without `zeroed`, compute writes every value of the rows it gets.
+        self.alloc = _backend.output_zeros if zeroed else _backend.output_empty
         self.shots = source.shots
         self.returned = 0
         self.rest = None
