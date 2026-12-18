@@ -43,7 +43,7 @@ import numpy as np
 
 from shepherd.stats import (FaultCountStats, StatsWriter, TaskStats, note_settings_without_effect,
                             read_stats_file, same_settings, settings_without_effect)
-from shepherd.task import Task, decoder_model, is_magic_model
+from shepherd.task import LOOP_CORRECTIONS, Task, decoder_model, is_magic_model
 from shepherd import decoder_cache
 from shepherd.worker import WorkerTask, init_worker, run_batch, run_fault_count_batch, warm_decoder_cache
 
@@ -300,9 +300,8 @@ def collect(
             run covers at least `start_batch_shots` shots per stratum, above
             `max_batch_shots` if need be; later batches obey `max_batch_shots` and
             `target_batch_seconds` as in the direct mode. A task with T gates is sampled by
-            `sdim.magic`, which has no fault-count sampler and no fired lists, so for it
-            "fault_count" and a decoder that `needs_fired` ("genie") raise a ValueError before
-            anything is sampled.
+            `sdim.magic`, which has no fault-count sampler, so for it "fault_count" raises a
+            ValueError before anything is sampled.
 
     Returns:
         Totals for each distinct task, in the order the tasks were given, including results
@@ -418,10 +417,7 @@ def collect(
     to_warm = _missing_cache_entries(by_id, custom_decoders, cache_dir) if cache_dir and num_workers else []
 
     # A task with T gates sends its decoder model along, built once here (see decoder_model).
-    payloads = {i: WorkerTask(i, t.dimension, t.dem(), t.decoder, t.postselection,
-                              decoder_model(t.dem(), _decoder_or_class(t.decoder, custom_decoders)),
-                              t.correction)
-                for i, t in by_id.items()}
+    payloads = {i: _worker_task(i, t, custom_decoders) for i, t in by_id.items()}
     if num_workers == 0:
         init_worker(payloads, custom_decoders, cache_dir)
         executor: Executor = _InlineExecutor()
@@ -515,17 +511,35 @@ def _check_decoders(tasks: Iterable[Task], custom_decoders: dict[str, Any], pick
             Decoder.lookup(name)          # raises KeyError with the available names
 
 
+def _worker_task(strong_id: str, t: Task, custom_decoders: dict[str, Any]) -> WorkerTask:
+    """
+    What a worker needs of a task. A task with T gates sends its decoder model along, built once
+    here (see decoder_model). A task with correction "r2b" or "optimal" also sends the operator
+    model of its circuit, and its decoder is compiled on that model's first-order lines, which
+    are the lines its hypotheses are read from.
+    """
+    decoder = _decoder_or_class(t.decoder, custom_decoders)
+    if t.correction in LOOP_CORRECTIONS:
+        op = t.operator_model()
+        lines = op.model.to_generator_lines(approximate=True) if getattr(decoder, "reads_mechanisms", True) else None
+        return WorkerTask(strong_id, t.dimension, t.dem(), t.decoder, t.postselection, lines, t.correction, op)
+    return WorkerTask(strong_id, t.dimension, t.dem(), t.decoder, t.postselection, decoder_model(t.dem(), decoder),
+                      t.correction)
+
+
 def _check_t_gate_tasks(tasks: Iterable[Task], custom_decoders: dict[str, Any], by_fault_count: bool) -> None:
     """
     Fails fast, before anything is sampled or built, on what a task with T gates cannot do.
 
-    Its exact sampler (`sdim.magic`) draws neither shots of a fixed fault count nor the fired
-    mechanisms of a shot, so fault-count sampling and a decoder that `needs_fired`, such as
-    "genie", are refused for it. A custom decoder whose object does not say `needs_fired` but
-    whose compiled decoder does is refused by the worker when it compiles it. A task with
-    correction="exact" is refused for a decoder that says `names_lines = False` (every
-    registered decoder but "union_find" and "pymatching"); a custom decoder that does not say is
-    refused by the worker if its compiled decoder has no `decode_shots_with_lines`.
+    Its exact sampler (`sdim.magic`) draws no shots of a fixed fault count, so fault-count
+    sampling is refused for it. A decoder that `needs_fired`, such as "genie", gets the fired
+    mechanisms of `sdim.magic.MagicSampler` (`sample(return_fired=True)`). A task with a
+    correction other than "first_order" is refused for a decoder that says `names_lines = False`
+    (every registered decoder but "union_find", "pymatching" and "genie", which takes the faults
+    that fired); a custom decoder that does not say is refused by the worker if its compiled
+    decoder has no `decode_shots_with_lines`. A task with correction "r2b" or "optimal" builds its
+    operator model here, so that a circuit where "r2b" is not defined is refused before anything
+    is sampled.
     """
     for t in tasks:
         if not is_magic_model(t.dem()):
@@ -534,15 +548,14 @@ def _check_t_gate_tasks(tasks: Iterable[Task], custom_decoders: dict[str, Any], 
         if by_fault_count:
             raise ValueError(f"sampling='fault_count' is not supported for a circuit with T gates: "
                              f"{where}, which draws no shots of a fixed fault count; use sampling='direct'")
-        if getattr(_decoder_or_class(t.decoder, custom_decoders), "needs_fired", False):
-            raise ValueError(f"decoder {t.decoder!r} reads the fired mechanisms of each shot "
-                             f"(needs_fired), which a circuit with T gates does not give: {where}, "
-                             f"which reports none")
-        if t.correction == "exact" and getattr(_decoder_or_class(t.decoder, custom_decoders), "names_lines",
-                                               None) is False:
+        decoder = _decoder_or_class(t.decoder, custom_decoders)
+        if (t.correction != "first_order" and not getattr(decoder, "needs_fired", False)
+                and getattr(decoder, "names_lines", None) is False):
             raise ValueError(f"decoder {t.decoder!r} does not name the lines of its correction "
-                             f"(names_lines = False), which correction='exact' reads: use 'union_find' or "
-                             f"'pymatching'")
+                             f"(names_lines = False), which correction={t.correction!r} reads: use 'union_find', "
+                             f"'pymatching' or 'genie'")
+        if t.correction in LOOP_CORRECTIONS:
+            t.operator_model()
 
 
 def _resolved_settings(by_id: dict[str, Task], custom_decoders: dict[str, Any]) -> dict[str, dict | None]:

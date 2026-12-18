@@ -31,7 +31,10 @@ the same measurement records in the same order:
   chain of several alternatives on at most two qubits are `pauli_probs` tables (a chain's alternatives
   are disjoint, the k-th with probability `p_k prod_{j<k} (1 - p_j)`). A lone `E` on one qubit is an
   `X_ERROR`, `Y_ERROR` or `Z_ERROR`, and on two or more qubits a flip of the reset ancilla followed by
-  controlled Paulis from it, which applies the product exactly when the flip fires. These forms
+  controlled Paulis from it, which applies the product exactly when the flip fires. At q = 2 a flip
+  probability above 1/2 is a one-entry Pauli table, so it stays noise and the detection events are
+  Stim's. Paulis that an `E` or `MPP` product names on one qubit multiply, as in Stim; an
+  anti-Hermitian `MPP` product is refused, and a product equal to +-I gives a constant record. These forms
   compile to subgroup mechanisms. A chain of several alternatives on three or more qubits has no exact
   sdim noise gate and is refused.
 - `TPP P` and `SPP P` (and `_DAG`) are sdim's gates `TPP`, `SPP` (and `_INV`) about the same product,
@@ -51,17 +54,25 @@ blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUD
 control on anything but a Pauli feedback gate, and an `ELSE_CORRELATED_ERROR` chain on more than two
 qubits.
 
+Malformed text is refused with its line: a zero-count or unclosed `REPEAT` block, an unmatched `}`,
+numeric arguments on argument-free Stim gates, a noise instruction without its probability, a
+probability outside [0, 1], and noise above full mixing.
+
 At an odd prime q, `from_stim(text, dimension=q)` reads the instructions that have a qudit meaning in
 sdim: `H`, `S` / `S_DAG` (sdim's `P`, `P_INV`), `CX` / `CNOT`, `CZ`, `SWAP`, `X`, `Z`, `I`, `M`, `MX`, `R`,
 `RX`, `MR`, `MRX`, `X_ERROR` and `Z_ERROR` (flip and phase noise), `DEPOLARIZE1`, `DEPOLARIZE2`, `T`, `T_DAG`,
 `CS`, `CS_DAG`, `CCZ`, `CH`, `DETECTOR`, `OBSERVABLE_INCLUDE` (each record with coefficient 1), `REPEAT`,
-coordinates and `TICK`. Other instructions are qubit gates and are refused at odd q.
+coordinates and `TICK`. Other instructions are qubit gates and are refused at odd q, and so are inverted
+records `!`, which are a qubit notion. An X-basis measurement through the ancilla uses `H_INV` before
+the copy and `H` after it, so it gives `M_X`'s record and leaves the state as `M_X` does.
 
 Cost: linear in the unrolled instructions and their targets.
 """
 from __future__ import annotations
 
+import math
 import re
+from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -146,7 +157,36 @@ _REFUSED = {
 }
 _PAULI_FACTOR = re.compile(r"(!?)([XYZ])(\d+)$")
 _REC = re.compile(r"rec\[(-\d+)\]$")
+_NO_ARGUMENTS = (ONE_QUBIT.keys() | TWO_QUBIT.keys() | _MAGIC_ONE.keys() | _MAGIC_TWO.keys()
+                 | {"R", "RX", "RY", "CCZ", "TPP", "TPP_INV", "SPP", "SPP_INV", "TICK", "OUTPUT_QUBITS"})
+_ONE_PROBABILITY = {"X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2"}
+_MEASUREMENTS = {"M", "MX", "MY", "MR", "MRX", "MRY", "MPP", "MXX", "MYY", "MZZ", "MPAD"}
 _INSTRUCTION = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\(([^)]*)\))?\s*(.*)$")
+
+# Products of one-qubit Paulis: _TIMES[(a, b)] = (k, c) with a b = i^k c, for a, b, c in I, X, Y, Z.
+_TIMES = {}
+for _a in "IXYZ":
+    for _b in "IXYZ":
+        if _a == "I" or _b == "I":
+            _TIMES[(_a, _b)] = (0, _b if _a == "I" else _a)
+        elif _a == _b:
+            _TIMES[(_a, _b)] = (0, "I")
+        else:
+            _c = ({"X", "Y", "Z"} - {_a, _b}).pop()
+            _TIMES[(_a, _b)] = (1 if (_a, _b) in (("X", "Y"), ("Y", "Z"), ("Z", "X")) else 3, _c)
+
+
+def _multiply(factors):
+    """The product of factors [(negated, letter, qubit)] in order, as (phase k, [(letter, qubit)]) with
+    the product i^k times the listed Paulis (identity factors dropped, qubits in first-seen order).
+    A negated factor adds 2 to k."""
+    k, letters = 0, {}
+    for negated, letter, q in factors:
+        k += 2 * negated
+        step, letters[q] = _TIMES[(letters.get(q, "I"), letter)]
+        k += step
+    return k % 4, [(letter, q) for q, letter in letters.items() if letter != "I"]
+
 
 
 @dataclass
@@ -217,10 +257,12 @@ class _Reader:
             values[i] += s
         return tuple(values)
 
-    # Basis changes taking the Pauli `letter` on qubit q to Z, and back.
+    # Basis changes taking the Pauli `letter` on qubit q to Z, and back. At odd q, H_INV takes the
+    # eigenvector of X with eigenvalue w^k to |k>, so that M after it gives the record of M_X, and H
+    # undoes it (H is not its own inverse there: H^2 negates).
     def to_z(self, letter, q):
         if letter == "X":
-            self.emit("H", q)
+            self.emit("H" if self.d == 2 else "H_INV", q)
         elif letter == "Y":
             self.emit("P_INV", q)
             self.emit("H", q)
@@ -242,8 +284,7 @@ class _Reader:
             self.from_z(letter, q)
         if inverted:
             self.emit("X", a)
-        if p:
-            self.emit("N1", a, noise_channel="f", prob=p)
+        self.flip(a, "f", p)
         self.emit("M", a)
         self.records += 1
 
@@ -312,7 +353,7 @@ class _Reader:
                 return
             a = self.ancilla()
             self.emit("RESET", a)
-            self.emit("N1", a, noise_channel="f", prob=p)
+            self.flip(a, "f", p)
             for _, letter, q in factors:
                 if letter in ("Z", "Y"):
                     self.emit("CZ", a, q)
@@ -333,21 +374,37 @@ class _Reader:
             none_yet *= 1 - p
         if not table:
             return
+        # p_k prod_{j<k} (1 - p_j) sums to at most 1 in exact arithmetic, but its rounded terms can
+        # exceed 1 by an ulp: take that back from the largest entry, a step at a time.
+        if sum(map(Fraction, table.values())) > 1 + Fraction(1, 10 ** 12):
+            self.fail(line_no, f"the alternatives of this chain sum to {math.fsum(table.values())}, more than 1")
+        big = max(table, key=table.get)
+        while sum(map(Fraction, table.values())) > 1:
+            table[big] = math.nextafter(table[big], 0.0)
         if len(support) == 1:
             self.emit("N1", support[0], pauli_probs=table)
         else:
             self.emit("N2", support[0], support[1], pauli_probs=table)
 
+    def flip(self, q, channel, p):
+        """X (channel 'f') or Z ('p') on qubit q with probability p. At q = 2 a probability above 1/2,
+        beyond the full mixing of sdim's channel, is a one-entry Pauli table: it stays noise, so the
+        noiseless values, and the detection events measured from them, are Stim's."""
+        if self.d == 2 and p > 0.5:
+            self.emit("N1", q, pauli_probs={"X" if channel == "f" else "Z": p})
+        elif p:
+            self.emit("N1", q, noise_channel=channel, prob=p)
+
     def pauli_error(self, letter, q, p):
         """The Pauli `letter` on qubit q with probability p, as a subgroup mechanism."""
         if letter == "X":
-            self.emit("N1", q, noise_channel="f", prob=p)
+            self.flip(q, "f", p)
         elif letter == "Z":
-            self.emit("N1", q, noise_channel="p", prob=p)
+            self.flip(q, "p", p)
         else:
             # S X S^dag = Y, so a flip between P_INV and P is a Y error.
             self.emit("P_INV", q)
-            self.emit("N1", q, noise_channel="f", prob=p)
+            self.flip(q, "f", p)
             self.emit("P", q)
 
     def instruction(self, name, args, targets, line_no):
@@ -358,13 +415,15 @@ class _Reader:
         if name in ("E", "ELSE_CORRELATED_ERROR"):
             if len(args) != 1:
                 self.fail(line_no, f"{name} takes one probability")
+            if not 0 <= args[0] <= 1:
+                self.fail(line_no, f"{name}: a probability must lie in [0, 1], not {args[0]}")
             if name == "ELSE_CORRELATED_ERROR" and not self.chain:
                 self.fail(line_no, "ELSE_CORRELATED_ERROR must follow E or another ELSE_CORRELATED_ERROR")
             factors = [f for product in self.products(targets, line_no) for f in product]
             if any(n for n, _, _ in factors):
                 self.fail(line_no, f"{name} takes no inverted targets")
-            if len({q for _, _, q in factors}) != len(factors):
-                self.fail(line_no, f"{name} names one qubit twice")
+            # Paulis on one qubit multiply, as in Stim; the phase of an error does not matter.
+            factors = [(0, letter, q) for letter, q in _multiply(factors)[1]]
             if name == "E":
                 self.chain_line = line_no
             self.chain.append((args[0], factors))
@@ -376,6 +435,8 @@ class _Reader:
         if d != 2 and name not in _QUDIT_OK:
             self.fail(line_no, f"{name} is a qubit instruction: at d = {d} sdim reads only the instructions "
                                "with a qudit meaning (see sdim.stim_io)")
+        if args and name in _NO_ARGUMENTS:
+            self.fail(line_no, f"{name} takes no arguments")
         if name == "TICK":
             self.emit("TICK")
             return
@@ -469,11 +530,21 @@ class _Reader:
             for factors in self.products(targets, line_no):
                 self.rotation(name, factors, line_no)
             return
+        if name in _ONE_PROBABILITY and len(args) != 1:
+            self.fail(line_no, f"{name} takes one probability, not {len(args)}")
+        if name in _MEASUREMENTS and len(args) > 1:
+            self.fail(line_no, f"{name} takes at most one probability (the flip of its record), not {len(args)}")
+        if (name in _ONE_PROBABILITY or name in _MEASUREMENTS or name.startswith("PAULI_CHANNEL")) and \
+                any(not 0 <= a <= 1 for a in args):
+            self.fail(line_no, f"{name}: a probability must lie in [0, 1], not {args}")
         p = args[0] if args else 0.0
         if name in ("M", "MX", "MY", "MR", "MRX", "MRY"):
             letter = {"M": "Z", "MX": "X", "MY": "Y", "MR": "Z", "MRX": "X", "MRY": "Y"}[name]
             for t in targets:
                 inverted = t.startswith("!")
+                if inverted and self.d != 2:
+                    self.fail(line_no, f"{name} {t}: an inverted record '!' is a qubit notion (1 - x) and is refused "
+                                       "at odd q")
                 q = self.qubit(t[1:] if inverted else t, line_no)
                 self.measure_one(letter, q, p, inverted)
                 if name.startswith("MR"):
@@ -496,10 +567,23 @@ class _Reader:
                 for i, prod in enumerate(products):
                     prod[0] = (int(inv[2 * i]) ^ int(inv[2 * i + 1]), prod[0][1], prod[0][2])
             for factors in products:
-                if len({q for _, _, q in factors}) != len(factors):
-                    self.fail(line_no, f"{name}: a Pauli product names one qubit twice")
-                negated = sum(n for n, _, _ in factors) % 2
-                self.measure_product([(letter, q) for _, letter, q in factors], p, negated)
+                # Paulis on one qubit multiply, as in Stim. The product must be Hermitian, +-P.
+                k, paulis = _multiply(factors)
+                if k % 2:
+                    self.fail(line_no, f"{name}: the product is anti-Hermitian (i times a Pauli), so it is not "
+                                       "an observable")
+                negated = k // 2
+                if not paulis:
+                    # The product is +-I: its record is the constant `negated`, as MPAD writes it.
+                    a = self.ancilla()
+                    self.emit("RESET", a)
+                    if negated:
+                        self.emit("X", a)
+                    self.flip(a, "f", p)
+                    self.emit("M", a)
+                    self.records += 1
+                    continue
+                self.measure_product(paulis, p, negated)
             return
         if name == "MPAD":
             for t in targets:
@@ -509,43 +593,57 @@ class _Reader:
                 self.emit("RESET", a)
                 if t == "1":
                     self.emit("X", a)
-                if p:
-                    self.emit("N1", a, noise_channel="f", prob=p)
+                self.flip(a, "f", p)
                 self.emit("M", a)
                 self.records += 1
             return
         if name in ("X_ERROR", "Z_ERROR", "Y_ERROR", "DEPOLARIZE1"):
+            # The qubits are read even at p = 0, so that a qubit named only here is still a qubit.
+            qs = [self.qubit(t, line_no) for t in targets]
+            if name == "DEPOLARIZE1" and p > 1 - 1 / d ** 2:
+                self.fail(line_no, f"DEPOLARIZE1({p}) is above full mixing (1 - 1/q^2 = {1 - 1 / d ** 2})")
+            if name != "DEPOLARIZE1" and d != 2 and p > 1 - 1 / d:
+                self.fail(line_no, f"{name}({p}) is above full mixing at q = {d} (1 - 1/q); only q = 2 reads "
+                                   "a flip probability above it")
             if p == 0:
                 return
-            for t in targets:
-                q = self.qubit(t, line_no)
+            for q in qs:
                 if name in ("X_ERROR", "Y_ERROR", "Z_ERROR"):
                     self.pauli_error(name[0], q, p)
                 else:
                     self.emit("N1", q, noise_channel="d", prob=p)
             return
         if name == "DEPOLARIZE2":
+            pairs = self.pairs(targets, line_no, name)
+            if p > 1 - 1 / d ** 4:
+                self.fail(line_no, f"DEPOLARIZE2({p}) is above full mixing (1 - 1/q^4 = {1 - 1 / d ** 4})")
             if p == 0:
                 return
-            for a, b in self.pairs(targets, line_no, name):
+            for a, b in pairs:
                 self.emit("N2", a, b, prob=p)
             return
         if name == "PAULI_CHANNEL_1":
             if len(args) != 3:
                 self.fail(line_no, "PAULI_CHANNEL_1 takes three probabilities")
+            if sum(args) > 1 + 1e-12:
+                self.fail(line_no, f"PAULI_CHANNEL_1 probabilities sum to {sum(args)}, more than 1")
             table = {k: v for k, v in zip(("X", "XZ", "Z"), args) if v}
+            qs = [self.qubit(t, line_no) for t in targets]
             if table:
-                for t in targets:
-                    self.emit("N1", self.qubit(t, line_no), pauli_probs=dict(table))
+                for q in qs:
+                    self.emit("N1", q, pauli_probs=dict(table))
             return
         if name == "PAULI_CHANNEL_2":
             if len(args) != 15:
                 self.fail(line_no, "PAULI_CHANNEL_2 takes fifteen probabilities")
             words = ("I", "X", "XZ", "Z")
             keys = [f"{a},{b}" for a in words for b in words][1:]
+            if sum(args) > 1 + 1e-12:
+                self.fail(line_no, f"PAULI_CHANNEL_2 probabilities sum to {sum(args)}, more than 1")
             table = {k: v for k, v in zip(keys, args) if v}
+            pairs = self.pairs(targets, line_no, name)
             if table:
-                for a, b in self.pairs(targets, line_no, name):
+                for a, b in pairs:
                     self.emit("N2", a, b, pauli_probs=dict(table))
             return
         self.fail(line_no, f"unknown or unsupported instruction {name}")
@@ -601,11 +699,12 @@ def _expression(terms: dict, d: int) -> str:
     return " + ".join(parts) if parts else "0"
 
 
-def _parse_args(text: str, line_no: int):
-    if text is None or not text.strip():
+def _parse_args(text: str | None, line_no: int):
+    if text is None:
         return []
     try:
-        return [float(x) for x in text.split(",")]
+        # Stim treats empty fields in parentheses as zero, including the one in ().
+        return [float(x) if x.strip() else 0.0 for x in text.split(",")]
     except ValueError:
         raise ValueError(f"line {line_no}: bad arguments ({text})") from None
 
@@ -618,16 +717,22 @@ def _lines(text: str):
         if s:
             raw.append((no, s))
 
-    def block(i):
+    def block(i, opened):
+        # `opened` is the line number of the REPEAT whose body this is, or None at the top level.
         out = []
         while i < len(raw):
             no, s = raw[i]
             if s == "}":
+                if opened is None:
+                    raise ValueError(f"line {no}: unmatched '}}'")
                 return out, i + 1
             m = re.match(r"REPEAT\s+(\d+)\s*\{$", s)
             if m:
-                body, i = block(i + 1)
-                out.append(("REPEAT", int(m.group(1)), body, no))
+                count = int(m.group(1))
+                if count == 0:
+                    raise ValueError(f"line {no}: REPEAT count must be positive")
+                body, i = block(i + 1, no)
+                out.append(("REPEAT", count, body, no))
                 continue
             if s.startswith("IF") and s.endswith("{"):
                 raise ValueError(f"line {no}: IF blocks are refused: sdim circuits have no IF blocks")
@@ -635,11 +740,11 @@ def _lines(text: str):
                 raise ValueError(f"line {no}: unknown block {s!r}")
             out.append((no, s))
             i += 1
+        if opened is not None:
+            raise ValueError(f"line {opened}: REPEAT block is not closed by '}}'")
         return out, i
 
-    tree, end = block(0)
-    if end != len(raw):
-        raise ValueError(f"line {raw[end - 1][0]}: unmatched '}}'")
+    tree, _ = block(0, None)
 
     def walk(nodes):
         for node in nodes:

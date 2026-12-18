@@ -616,3 +616,28 @@ def test_cirq_distributions_match_sdim(d, seed):
     np.random.seed(seed)
     random.seed(seed)
     assert _two_sample_p_value(_cirq_records(c, 600, seed), _sdim_records(c, 600)) > 1e-4
+
+
+@pytest.mark.parametrize("gate", ["TPP", "TPP_INV", "SPP", "SPP_INV"])
+def test_a_pauli_product_given_as_a_keyword_is_kept(tmp_path, gate):
+    path = tmp_path / "keyword.chp"
+    path.write_text(f"d 2\n#\nH 3\n{gate} pauli=Z3\nM_X 3\nDETECTOR expr=rec[-1]\n")
+    circuit = read_circuit(str(path))
+    assert circuit.num_qudits == 4
+    assert [(op.name, op.params) for op in circuit.operations][1] == (gate, {"pauli": "Z3"})
+    for text, words in [(f"{gate}\n", "needs a Pauli product"), (f"{gate} Z0 pauli=Z0\n", "once")]:
+        path.write_text(f"d 2\n#\n{text}")
+        with pytest.raises(ValueError, match=words):
+            read_circuit(str(path))
+
+
+@pytest.mark.parametrize("gate", ["TPP", "TPP_INV", "SPP", "SPP_INV"])
+def test_a_parameter_given_twice_is_refused(tmp_path, gate):
+    path = tmp_path / "twice.chp"
+    path.write_text(f"d 2\n#\n{gate} pauli=X0 pauli=Z1\n")
+    with pytest.raises(ValueError, match="given twice"):
+        read_circuit(str(path))
+    path.write_text("d 3\n#\nN1 0 prob=0.1 prob=0.2\n")
+    with pytest.raises(ValueError, match="given twice"):
+        read_circuit(str(path))
+

@@ -330,5 +330,85 @@ def test_pauli_product_rotations_are_read_as_sdim_gates():
 
 def test_refusals_name_the_pauli_product_gate():
     from sdim.magic import MagicCircuitError, analyze
-    with pytest.raises(MagicCircuitError, match="^NONCOMMUTING_T_GATES: TPP at instruction 1"):
+    with pytest.raises(MagicCircuitError, match=r"^NONCOMMUTING_T_GATES: (T \()?TPP\b.* at instruction 1"):
         analyze(from_stim("H 0\nTPP X0\nTPP Z0\nMX 0\nDETECTOR rec[-1]\n"))
+
+
+@pytest.mark.parametrize("d", [3, 5])
+def test_a_noisy_x_readout_keeps_the_state_at_odd_q(d):
+    import sdim.magic as magic
+
+    text = ("H 0\nZ 0\nZ_ERROR(0.1) 0\nMX 0\nDETECTOR rec[-1]\nMX(0.1) 0\nDETECTOR rec[-1]\nMX 0\n"
+            "DETECTOR rec[-1]\n")
+    assert magic.analyze(from_stim(text, d).without_noise()).reference.tolist() == [1, 1, 1]
+    with pytest.raises(ValueError, match="inverted record"):
+        from_stim("M !0\nM 0\nDETECTOR rec[-1]\n", d)
+
+
+def _detector_means(text, shots=200_000):
+    det, _ = DetectorErrorModel.from_circuit(from_stim(text)).sample(shots, seed=3)
+    theirs = stim.Circuit(text).compile_detector_sampler(seed=3).sample(shots, separate_observables=True)[0]
+    return det.mean(axis=0), theirs.mean(axis=0)
+
+
+@pytest.mark.parametrize("text", [
+    "X_ERROR(1) 0\nM 0\nDETECTOR rec[-1]\n",
+    "X_ERROR(0.8) 0\nM(0.7) 0\nDETECTOR rec[-1]\n",
+    "RX 0\nY_ERROR(0.9) 0\nMX(0.6) 0\nDETECTOR rec[-1]\n",
+    "E(0.1) X0\nELSE_CORRELATED_ERROR(1) Y0\nM 0\nDETECTOR rec[-1]\n",
+    "E(0.9) X0 X1\nM 0 1\nDETECTOR rec[-1]\nDETECTOR rec[-2]\n",
+    "E(1) X0 Z0\nM 0\nDETECTOR rec[-1]\n",
+    "MPAD(0.7) 1\nDETECTOR rec[-1]\n",
+    "MPP X0*X0 !X0*X0\nDETECTOR rec[-1]\nDETECTOR rec[-2]\n",
+    "R 0 1\nH 0\nCX 0 1\nMPP(0.8) X0*X1*Z1*Z1\nDETECTOR rec[-1]\n",
+])
+def test_probabilities_above_one_half_and_repeated_qubits_are_stims(text):
+    ours, theirs = _detector_means(text)
+    assert np.all(np.abs(ours - theirs) < 0.01)
+
+
+def test_qubits_named_only_by_zero_noise_are_kept():
+    circuit, info = from_stim("X_ERROR(0) 1\nM(0.1) 0\nDETECTOR rec[-1]\n", return_info=True)
+    assert circuit.num_qudits == 3 and info.ancilla == 2
+
+
+def test_optional_stim_arguments():
+    text = "I_ERROR(0.1,0.2) 0\nII_ERROR(0.3) 0 1\nMZ(0.5) 0\nMPP(0.1) X0*X1"
+    _, info = from_stim(text, return_info=True)
+    assert info.num_measurements == stim.Circuit(text).num_measurements == 2
+
+
+def test_empty_stim_arguments_are_zero_not_absent():
+    text = "QUBIT_COORDS(,1,) 0\nX_ERROR() 0\nM() 0\nDETECTOR() rec[-1]"
+    _, info = from_stim(text, return_info=True)
+    reference = stim.Circuit(text)
+    assert list(info.qubit_coords[0]) == reference[0].gate_args_copy()
+    assert list(info.detector_coords[0]) == reference[-1].gate_args_copy()
+
+
+@pytest.mark.parametrize("text, words", [
+    ("REPEAT 0 {\nM 0\n}", "line 1: REPEAT"),
+    ("REPEAT 2 {\nREPEAT 00 {\nM 0\n}\n}", "line 2: REPEAT"),
+    ("H(0.5) 0", "line 1: H takes no arguments"),
+    ("H() 0", "line 1: H takes no arguments"),
+    ("M 0\nCNOT(0) rec[-1] 1", "line 2: CX takes no arguments"),
+    ("RZ(0.1) 0", "line 1: R takes no arguments"),
+    ("SPP_DAG(0.1) X0", "line 1: SPP_INV takes no arguments"),
+    ("T_DAG(1) 0", "line 1: T_INV takes no arguments"),
+    ("CS(1) 0 1", "line 1: CS takes no arguments"),
+    ("CCZ(1) 0 1 2", "line 1: CCZ takes no arguments"),
+    ("CH(1) 0 1", "line 1: CH takes no arguments"),
+    ("TPP(1) Z0", "line 1: TPP takes no arguments"),
+    ("OUTPUT_QUBITS(1) r 0", "line 1: OUTPUT_QUBITS takes no arguments"),
+    ("TICK(1)", "line 1: TICK takes no arguments"),
+    ("REPEAT 2 {\nH 0\n", "not closed"),
+    ("H 0\n}\n", "unmatched"),
+    ("X_ERROR 0\nM 0\n", "one probability"),
+    ("X_ERROR(1.5) 0\n", r"\[0, 1\]"),
+    ("PAULI_CHANNEL_1(0.5,0.5,0.5) 0\n", "more than 1"),
+    ("DEPOLARIZE1(0.8) 0\n", "full mixing"),
+    ("H 0\nMPP X0*Z0*Y0\n", "anti-Hermitian"),
+])
+def test_malformed_text_is_refused(text, words):
+    with pytest.raises(ValueError, match=words):
+        from_stim(text)

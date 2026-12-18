@@ -1,0 +1,251 @@
+{
+ "circuits": {
+  "check": {
+   "genie": {
+    "none": [
+     1.0,
+     0.0
+    ],
+    "optimal": [
+     1.0,
+     0.0
+    ],
+    "r2b": [
+     1.0,
+     0.0
+    ]
+   },
+   "genie_counters": {
+    "none": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    },
+    "optimal": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    },
+    "r2b": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    }
+   },
+   "invisible_residues": 0,
+   "r2b_available": true,
+   "text": "R 0 1\nRX 2\nH 0\nCX 0 1\nT 0 1\nDEPOLARIZE1(0.03) 0 1\nT_DAG 0 1\nCX 2 0 2 1\nZ_ERROR(0.03) 2\nMX 2\nDETECTOR rec[-1]\nT 0 1\nT_DAG 0 1\nMX 0 1\nOBSERVABLE_INCLUDE(0) rec[-1] rec[-2]\n",
+   "zero": [
+    0.03927275,
+    9.712158686414691e-05
+   ],
+   "zero_postselected": [
+    0.001252566757119402,
+    1.830787633006663e-05,
+    3732336
+   ]
+  },
+  "check_late": {
+   "genie": {
+    "none": [
+     1.0,
+     0.0
+    ],
+    "optimal": [
+     1.0,
+     0.0
+    ],
+    "r2b": [
+     1.0,
+     0.0
+    ]
+   },
+   "genie_counters": {
+    "none": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    },
+    "optimal": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    },
+    "r2b": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    }
+   },
+   "invisible_residues": 0,
+   "r2b_available": true,
+   "text": "R 0 1\nRX 2\nH 0\nCX 0 1\nT 0 1\nDEPOLARIZE1(0.03) 0 1\nT_DAG 0 1\nCX 2 0 2 1\nZ_ERROR(0.03) 2\nMX 2\nDETECTOR rec[-1]\nDEPOLARIZE1(0.03) 0 1\nT 0 1\nT_DAG 0 1\nMX 0 1\nOBSERVABLE_INCLUDE(0) rec[-1] rec[-2]\n",
+   "zero": [
+    0.07538025,
+    0.00013200197473376945
+   ],
+   "zero_postselected": [
+    0.04037854991022315,
+    0.00010189497558917547,
+    3732031
+   ]
+  },
+  "protocol": {
+   "genie": {
+    "none": [
+     0.986937125,
+     3.9877313058098804e-05
+    ],
+    "optimal": [
+     1.0,
+     0.0
+    ],
+    "r2b": [
+     0.99895025,
+     1.144304544123623e-05
+    ]
+   },
+   "genie_counters": {
+    "none": {
+     "lines_applied": 0,
+     "lines_coin_after": 104503,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    },
+    "optimal": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    },
+    "r2b": {
+     "lines_applied": 245873,
+     "lines_coin_after": 8398,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 312602
+    }
+   },
+   "invisible_residues": 1,
+   "r2b_available": true,
+   "text": "H 0\nDEPOLARIZE1(0.01) 0 1 2 3\nCX 0 1\nDEPOLARIZE1(0.01) 0 1 2 3\nH 2\nDEPOLARIZE1(0.01) 0 1 2 3\nT 0 1\nDEPOLARIZE1(0.01) 0 1 2 3\nT_DAG 0 1\nDEPOLARIZE1(0.01) 0 1 2 3\nCX 2 0 2 1\nDEPOLARIZE1(0.01) 0 1 2 3\nMX 2\nDEPOLARIZE1(0.01) 0 1 2 3\nT 0 1\nDEPOLARIZE1(0.01) 0 1 2 3\nCX 0 3 1 3\nDEPOLARIZE1(0.01) 0 1 2 3\nM 3\nT_DAG 0 1\nMX 0 1\nDETECTOR rec[-4]\nDETECTOR rec[-3]\nOBSERVABLE_INCLUDE(0) rec[-2] rec[-1]\n",
+   "zero": [
+    0.102240625,
+    0.00014599320481928707
+   ],
+   "zero_postselected": [
+    0.03600211126385517,
+    9.841997543734676e-05,
+    3199979
+   ]
+  },
+  "protocol_late": {
+   "genie": {
+    "none": [
+     0.980669375,
+     4.8196581206605864e-05
+    ],
+    "optimal": [
+     1.0,
+     0.0
+    ]
+   },
+   "genie_counters": {
+    "none": {
+     "lines_applied": 0,
+     "lines_coin_after": 154645,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    },
+    "optimal": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    }
+   },
+   "invisible_residues": 1,
+   "r2b_available": false,
+   "text": "H 0\nDEPOLARIZE1(0.01) 0 1 2 3\nCX 0 1\nDEPOLARIZE1(0.01) 0 1 2 3\nH 2\nDEPOLARIZE1(0.01) 0 1 2 3\nT 0 1\nDEPOLARIZE1(0.01) 0 1 2 3\nT_DAG 0 1\nDEPOLARIZE1(0.01) 0 1 2 3\nCX 2 0 2 1\nDEPOLARIZE1(0.01) 0 1 2 3\nMX 2\nDEPOLARIZE1(0.01) 0 1 2 3\nT 0 1\nDEPOLARIZE1(0.01) 0 1 2 3\nCX 0 3 1 3\nDEPOLARIZE1(0.01) 0 1 2 3\nM 3\nDEPOLARIZE1(0.01) 0 1 2 3\nT_DAG 0 1\nMX 0 1\nDETECTOR rec[-4]\nDETECTOR rec[-3]\nOBSERVABLE_INCLUDE(0) rec[-2] rec[-1]\n",
+   "zero": [
+    0.112894125,
+    0.0001504025861325382
+   ],
+   "zero_postselected": [
+    0.04838769629043332,
+    0.00011053893359131109,
+    3201506
+   ]
+  },
+  "rounds": {
+   "genie": {
+    "none": [
+     1.0,
+     0.0
+    ],
+    "optimal": [
+     1.0,
+     0.0
+    ],
+    "r2b": [
+     1.0,
+     0.0
+    ]
+   },
+   "genie_counters": {
+    "none": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    },
+    "optimal": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    },
+    "r2b": {
+     "lines_applied": 0,
+     "lines_coin_after": 0,
+     "lines_lossy": 0,
+     "lines_shots": 4000000,
+     "lines_withheld": 0
+    }
+   },
+   "invisible_residues": 0,
+   "r2b_available": true,
+   "text": "R 0 1\nRX 2\nH 0\nCX 0 1\nT 0 1\nDEPOLARIZE1(0.02) 0 1\nT_DAG 0 1\nCX 2 0 2 1\nZ_ERROR(0.02) 2\nMX 2\nDETECTOR rec[-1]\nRX 2\nT 0 1\nDEPOLARIZE1(0.02) 0 1\nT_DAG 0 1\nCX 2 0 2 1\nZ_ERROR(0.02) 2\nMX 2\nDETECTOR rec[-1] rec[-2]\nRX 2\nT 0 1\nDEPOLARIZE1(0.02) 0 1\nT_DAG 0 1\nCX 2 0 2 1\nZ_ERROR(0.02) 2\nMX 2\nDETECTOR rec[-1] rec[-2]\nT 0 1\nT_DAG 0 1\nMX 0 1\nOBSERVABLE_INCLUDE(0) rec[-1] rec[-2]\n",
+   "zero": [
+    0.074885,
+    0.00013160286290038822
+   ],
+   "zero_postselected": [
+    0.0005916598114282098,
+    1.3041467759261984e-05,
+    3476660
+   ]
+  }
+ },
+ "seed": 7,
+ "shots": 4000000,
+ "xtim": "4.4.0 xtim-engine-19"
+}

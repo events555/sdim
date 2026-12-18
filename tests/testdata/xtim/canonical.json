@@ -1,0 +1,89 @@
+{
+ "xtim": "4.4.0",
+ "cases": [
+  {
+   "name": "readout_after_detectors",
+   "circuit": "RX 0 1\nZ_ERROR(0.01) 0\nMX 0\nDETECTOR rec[-1]\nT 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "canonical": true,
+   "reason": null
+  },
+  {
+   "name": "same_instruction",
+   "circuit": "R 0 1 2\nX_ERROR(0.1) 0\nM 0 1 2\nDETECTOR rec[-3]\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "canonical": false,
+   "reason": "observable L0 reads no record measured after the last detector record (record #0 of D0, line 3): its latest, record #2 (line 3), is measured by the same instruction"
+  },
+  {
+   "name": "separate_instructions",
+   "circuit": "R 0 1 2\nX_ERROR(0.1) 0\nM 0 1\nM 2\nDETECTOR rec[-3]\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "canonical": true,
+   "reason": null
+  },
+  {
+   "name": "noise_before_last_t",
+   "circuit": "RX 0 1\nMX 0\nDETECTOR rec[-1]\nX_ERROR(0.1) 1\nT 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "canonical": false,
+   "reason": "noise X_ERROR at line 4 acts between the last detector record (record #0 of D0, line 2) and the last non-Clifford gate (T_DAG, line 6)"
+  },
+  {
+   "name": "noise_after_last_t",
+   "circuit": "RX 0 1\nMX 0\nDETECTOR rec[-1]\nT 1\nT_DAG 1\nZ_ERROR(0.1) 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "canonical": true,
+   "reason": null
+  },
+  {
+   "name": "zero_noise_before_t",
+   "circuit": "RX 0 1\nMX 0\nDETECTOR rec[-1]\nX_ERROR(0) 1\nT 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "canonical": true,
+   "reason": null
+  },
+  {
+   "name": "noisy_measurement_before_t",
+   "circuit": "RX 0 1 2\nMX 0\nDETECTOR rec[-1]\nMX(0.01) 2\nT 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "canonical": false,
+   "reason": "noisy measurement at line 4 (record #1, readout flip p=0.01) acts between the last detector record (record #0 of D0, line 2) and the last non-Clifford gate (T_DAG, line 6)"
+  },
+  {
+   "name": "observable_before_tc",
+   "circuit": "RX 0 1\nMX 1\nMX 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-2]\n",
+   "canonical": false,
+   "reason": "observable L0 reads no record measured after the last detector record (record #1 of D0, line 3): its latest, record #0 (line 2), is measured before it"
+  },
+  {
+   "name": "observable_frame_and_readout",
+   "circuit": "RX 0 1 2\nMX 2\nMX 0\nDETECTOR rec[-1]\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1] rec[-3]\n",
+   "canonical": true,
+   "reason": null
+  },
+  {
+   "name": "no_detector",
+   "circuit": "RX 0\nX_ERROR(0.1) 0\nT 0\nT_DAG 0\nMX 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "canonical": false,
+   "reason": "noise X_ERROR at line 2 acts between t_c = the start of the circuit (no detector reads a record) and the last non-Clifford gate (T_DAG, line 4)"
+  },
+  {
+   "name": "repeat_block",
+   "circuit": "RX 0 1\nREPEAT 3 {\n  Z_ERROR(0.01) 0\n  MX 0\n  DETECTOR rec[-1]\n}\nT 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "canonical": true,
+   "reason": null
+  },
+  {
+   "name": "observable_and_noise",
+   "circuit": "RX 0 1 2\nMX 0 2\nDETECTOR rec[-2]\nX_ERROR(0.1) 1\nT 1\nT_DAG 1\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(1) rec[-2]\n",
+   "canonical": false,
+   "reason": "observable L1 reads no record measured after the last detector record (record #0 of D0, line 2): its latest, record #1 (line 2), is measured by the same instruction (and 1 more violation(s))"
+  },
+  {
+   "name": "empty_observable",
+   "circuit": "RX 0 1\nMX 0\nDETECTOR rec[-1]\nMX 1\nOBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(1) rec[-1] rec[-1]\nOBSERVABLE_INCLUDE(1)\n",
+   "canonical": false,
+   "reason": "observable L1 reads no record (none measured after the last detector record (record #0 of D0, line 2))"
+  },
+  {
+   "name": "two_violations",
+   "circuit": "RX 0 1 2\nMX 0\nDETECTOR rec[-1]\nX_ERROR(0.1) 1\nZ_ERROR(0.1) 2\nT 1 2\nT_DAG 1 2\nMX 1 2\nOBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(1) rec[-2]\n",
+   "canonical": false,
+   "reason": "noise X_ERROR at line 4 acts between the last detector record (record #0 of D0, line 2) and the last non-Clifford gate (T_DAG, line 7) (and 1 more violation(s))"
+  }
+ ]
+}
