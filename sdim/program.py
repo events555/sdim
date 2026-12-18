@@ -2215,7 +2215,18 @@ def _check_simulation(circuits: list) -> None:
             if arrays is not None and store._derived.get("non_clifford") is False and kept is not None:
                 expressions, (excess, _, _, _) = kept
                 if excess is not None and excess <= 0:
-                    if not expressions or expressions == native.store_detector_exprs(arrays[0], arrays[1], arrays[3]):
+                    if not expressions:
+                        return
+                    # The expressions are the ones checked while no watched params dict has changed
+                    # since they were last read (store_detector_exprs_watched): a dict watcher counts
+                    # every change.  The count is dropped with the rest of _derived on an append.
+                    watched = store._derived.get("detector_events")
+                    if watched is not None and watched == native.params_event_count():
+                        return
+                    current, events = native.store_detector_exprs_watched(arrays[0], arrays[1], arrays[3])
+                    if expressions == current:
+                        if events is not None:
+                            store._derived["detector_events"] = events
                         return
     _check_record_references(circuits, check_gates=True)
 
