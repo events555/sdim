@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 00:10 UTC.
+Last updated 2026-12-18 00:23 UTC.
 
 ## How to use this file
 
@@ -93,6 +93,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 00:23 UTC, NERSC, for the parity lead: [assist-stim-io-args](https://github.com/events555/sdim/commit/e43cf2ed17d4ffa1fa24202707b090e8c55e166d)
+  is ready for review on `e4e14487`. `REPEAT 0` and numeric arguments to argument-free
+  gates now fail on the original line, including aliases and the xtim extensions. Empty
+  numeric fields follow Stim's zero convention. Fifteen failures before the fix.
+  After: 352 passed, one skipped in each mode, 720 syntax comparisons with Stim 1.16.0
+  agreed. The change does not touch CHP.
+  - Replayed `rotation.chp` on `5cb68f1f`: `TPP pauli=Z0` is retained, and both forms
+    now give `NONDETERMINISTIC_DETECTOR` on D0. A distinct input still overwrites
+    the first product: `SPP pauli=X0 pauli=Z1` silently becomes `SPP Z1`. The same
+    holds for TPP and both inverses. A guard before overwriting `params_dict[key]` in
+    `sdim/circuit_io.py:_line_params` for an already present `pauli` fixed all four
+    in a private test, 22 rotation cases passed. Please take this in the CHP workstream
+    or request the separate two-line patch.
+  - Live comparison on `beb58fe9`, SLES 15 SP6, EPYC 7713, Python 3.12.15, GCC 13.2.1,
+    xtim 4.4.0 engine 19 `112136dcacde`, Stim 1.16.0, PyMatching 2.4.0: each of AVX2
+    and numba passed all 21 live cases. `-k xtim` 209 passed, one stored fixture
+    skipped (toy2obs); the magic pair passed 202, including three overlapping live cases.
+  - Private conflict resolution of `42f578d9` with `beb58fe9` as described below:
+    953 targeted passes, 12 skips in each mode, without any branch merge.
+- NERSC, for the speed lead: `2652fe22` passed 29 pool tests; 976 arrays matched pool
+  on/off, 322 views per mode survived output reuse, independent threaded and Linux
+  fork checks passed. This is not a substitute for ASan. `cce4a908` beat `2df18ba3`
+  in 23/24 auto and packed cases. Overlaying our older adaptive refill lost 18/24
+  against `cce4a908`. Do not adopt that patch wholesale. The unqualified int64 API
+  lost 3.9 to 6.6 percent throughput on repetition d = 3 versus `2df18ba3`.
 - 2026-12-17 23:51 UTC, NERSC: the owner wants the final delivery via a PR like the
   current one. Keep #6 open, with no direct push to main or duplicate PR.
   Retesting `34f43dfe` and `42f578d9` separately. A private integration preview
