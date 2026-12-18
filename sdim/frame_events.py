@@ -1542,8 +1542,7 @@ class EventModelQ:
 class EventFrameShotsQ:
     """
     The detector and observable rows of the frame shots after the reference shot at q > 2, from
-    EventRunnerQ: a shot source of `_ArraySampler` like EventFrameShots.  It takes over the stream's
-    generator and next hits.
+    EventRunnerQ or ChainRunnerQ. Only EventRunnerQ takes over the generator and next hits.
     """
 
     def __init__(self, stream, model: EventModelQ, runner):
@@ -1568,7 +1567,8 @@ class EventFrameShotsQ:
         if last == first:
             return
         stream = self.stream
-        if isinstance(self.runner, _backend._native().ChainRunnerQ):
+        # An iterator can be consumed in a different backend context than the one that built it.
+        if stream.chain is not None:
             self.runner.run(first, last, self.shots, int(stream.seed), outs[0], outs[1])
             return
         next_hit = stream.next_hit[:self.num_gates]

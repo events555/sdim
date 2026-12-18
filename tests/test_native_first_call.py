@@ -707,6 +707,8 @@ def test_native_packed_setup_matches_the_python_setup(q, monkeypatch):
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_packed_run_matches_the_python_loop(monkeypatch):
     from sdim import frame_packed
+    # _drawer and _run_native implement the sequential noise stream only.
+    monkeypatch.setattr("sdim.frame_chain.ENABLED", False)
     calls = []
     run_native = frame_packed.PackedFrameShots._run_native
 
@@ -739,6 +741,37 @@ def test_native_packed_run_matches_the_python_loop(monkeypatch):
     assert sum(drawers) > 20
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_packed_chain_matches_the_numba_loop(monkeypatch):
+    from sdim import frame_chain
+
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    native = _backend._native()
+    run = native.packed_run2
+    calls = []
+
+    def traced(*args):
+        done = run(*args)
+        calls.append(done)
+        return done
+
+    monkeypatch.setattr(native, "packed_run2", traced)
+    c = Circuit(2, 2)
+    c.add_gate("H", 0)
+    c.add_gate("N2", 0, 1, prob=0.03)
+    c.add_gate("M", [0, 1])
+    c.add_gate("RESET", 0)
+    for packed in (False, True):
+        how = ("measurements", packed, 257)
+        calls.clear()
+        actual = _packed_run(c, 71, 8193, how)
+        assert calls and all(calls)
+        assert isinstance(actual[0], list)
+        with _backend._without_native():
+            expected = _packed_run(c, 71, 8193, how)
+        assert actual == expected
+
+
 def _forked_runs(packed, drawer, state, python=True, **plan):
     """packed_run2 and (with python) _run_native of `drawer` on copies of `packed` from the noise state `state`,
     with `plan`'s arrays replaced: (what packed_run2 returned, its records and noise state, those of _run_native)."""
@@ -768,6 +801,7 @@ def _forked_runs(packed, drawer, state, python=True, **plan):
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_packed_run_keeps_compact_ops_only_for_the_same_arrays(monkeypatch):
     from sdim import frame_packed
+    monkeypatch.setattr("sdim.frame_chain.ENABLED", False)
     seen = {}
     drawer = frame_packed.PackedFrameShots._drawer
 

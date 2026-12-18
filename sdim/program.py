@@ -1653,6 +1653,7 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
         table_size=table_size,
         table_cdf=table_cdf,
         table_exponents=table_exponents,
+        table_probs=np.zeros(0, dtype=np.float64),
     )
     return ir_array, None, detection_info, noise_model
 
@@ -4057,7 +4058,9 @@ class _FrameCache:
         if not (plain == plain_copies and all(map(_same_value, other, other_copies))):
             return False
         if self.store_params:
-            same = _backend._native().store_params_same
+            same = getattr(_backend._native(), "store_params_same", None)
+            if same is None:
+                return False
             for (fields, count), held in zip(self.fields, self.store_params):
                 if held is not None and not same(fields.blocks, count, held):
                     return False
