@@ -4725,7 +4725,7 @@ class MagicSampler:
 
 
 def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64, *,
-                    merge: bool = True) -> MagicSampler:
+                    merge: bool = True, p_factor: float | None = None) -> MagicSampler:
     """
     Compiles an exact sampler of the detectors and observables of a noisy Clifford+T circuit.
 
@@ -4765,15 +4765,27 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
         merge (bool): For a circuit, whether `model` merges mechanisms on one line. The law is
             the same either way, the merged model is smaller. Ignored for a model. Defaults to
             True.
+        p_factor (float, optional): For a circuit, multiply every noise probability by this
+            factor first, by `scale_noise(circuit, p_factor, 1)` (xtim's `p_factor`). A factor of
+            1 leaves the circuit as it is. Defaults to None, the same as 1.
 
     Returns:
         MagicSampler: The sampler.
 
     Raises:
         MagicCircuitError: As `analyze` raises, for a circuit that is refused.
-        ValueError: As `model` raises, and if dtype is not valid or cannot hold q - 1.
-        TypeError: If `source` is not a `Circuit`, a `MagicModel` or a `MagicDetectorErrorModel`.
+        ValueError: As `model` raises, if dtype is not valid or cannot hold q - 1, and as
+            `scale_noise` raises for a negative or non-finite `p_factor` or a scaled channel
+            that is not a channel.
+        TypeError: If `source` is not a `Circuit`, a `MagicModel` or a `MagicDetectorErrorModel`,
+            or if `p_factor` is given with a model.
     """
+    if p_factor is not None:
+        if not isinstance(source, Circuit):
+            raise TypeError("p_factor scales the noise of a circuit; pass a Circuit, or scale the model yourself")
+        if float(p_factor) != 1.0:
+            from ._magic_tools import scale_noise
+            source = scale_noise(source, float(p_factor), 1.0)
     if isinstance(source, _FaultTable):
         return MagicSampler(source, seed, dtype)
     if not isinstance(source, Circuit):

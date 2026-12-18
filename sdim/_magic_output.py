@@ -54,6 +54,8 @@ from .circuit import Circuit
 from .gatedata import parse_pauli_product
 
 _M_GATES = ("M", "M_X")
+# Build the extended model from a real circuit at odd q too (it always is at q = 2).
+_CIRCUIT_ROUTE = False
 _ANNOTATIONS = ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "OUTPUT_QUBITS", "DECISION", "I")
 
 
@@ -773,32 +775,119 @@ def _rebuild(circuit: Circuit, extra: int = 0, noise: bool = True, annotations: 
 
 
 def _add_undo(circuit: Circuit, texts_and_weights: list) -> None:
-    """Appends the qubit rotations T**w about the Pauli products (w odd, mod 8) as TPP and SPP gates."""
+    """
+    Appends the rotations T**w about the Pauli products as gates: at q = 2 (w odd, mod 8) as TPP
+    and SPP gates, at odd q as |w| TPP or TPP_INV gates (w signed), which the analysis merges into
+    one rotation of weight w about their axis.
+    """
+    d = circuit.dimension
     for text, w in texts_and_weights:
-        w %= 8
-        gates = {1: ["TPP"], 3: ["TPP", "SPP"], 5: ["TPP_INV", "SPP_INV"], 7: ["TPP_INV"]}[w]
-        for gate in gates:
-            circuit.add_gate(gate, text)
+        if d == 2:
+            w %= 8
+            for gate in {1: ["TPP"], 3: ["TPP", "SPP"], 5: ["TPP_INV", "SPP_INV"], 7: ["TPP_INV"]}[w]:
+                circuit.add_gate(gate, text)
+            continue
+        modulus = 9 if d == 3 else d
+        w %= modulus
+        if w > modulus // 2:
+            w -= modulus
+        for _ in range(abs(w)):
+            circuit.add_gate("TPP" if w > 0 else "TPP_INV", text)
+
+
+def _scaled(circuit: Circuit, gate: str, ancilla: int, target: int, scale: int) -> None:
+    """The gate controlled by scale times the ancilla's value: MUL scale, gate, MUL 1/scale."""
+    d = circuit.dimension
+    scale %= d
+    if scale != 1:
+        circuit.add_gate("MUL", ancilla, scalar=scale)
+    circuit.add_gate(gate, ancilla, target)
+    if scale != 1:
+        circuit.add_gate("MUL", ancilla, scalar=pow(scale, -1, d))
+
+
+def _quadratic_phase(circuit: Circuit, qudit: int, kappa: int) -> None:
+    """
+    diag(w**(kappa k (k - 1) / 2)) on a qudit up to a linear phase (a Z power), at odd q. With
+    kappa = n s**2 and n = 1 or the least non-residue, it is P**n between MUL s and MUL 1/s.
+    """
+    d = circuit.dimension
+    kappa %= d
+    if not kappa:
+        return
+    n = 1
+    if pow(kappa, (d - 1) // 2, d) != 1:
+        n = 2
+        while pow(n, (d - 1) // 2, d) == 1:
+            n += 1
+    s = _sqrt_mod(kappa * pow(n, -1, d) % d, d)
+    if s != 1:
+        circuit.add_gate("MUL", qudit, scalar=s)
+    for _ in range(n):
+        circuit.add_gate("P", qudit)
+    if s != 1:
+        circuit.add_gate("MUL", qudit, scalar=pow(s, -1, d))
+
+
+def _sqrt_mod(a: int, d: int) -> int:
+    """A square root of the quadratic residue a mod the odd prime d (Tonelli and Shanks)."""
+    a %= d
+    if a == 0:
+        return 0
+    if d % 4 == 3:
+        return pow(a, (d + 1) // 4, d)
+    q, s = d - 1, 0
+    while q % 2 == 0:
+        q //= 2
+        s += 1
+    z = 2
+    while pow(z, (d - 1) // 2, d) != d - 1:
+        z += 1
+    m, c, t, r = s, pow(z, q, d), pow(a, q, d), pow(a, (q + 1) // 2, d)
+    while t != 1:
+        i, t2 = 0, t
+        while t2 != 1:
+            t2 = t2 * t2 % d
+            i += 1
+        b = pow(c, 1 << (m - i - 1), d)
+        m, c, t, r = i, b * b % d, t * b * b % d, r * b % d
+    return r
 
 
 def _add_pauli_measurement(circuit: Circuit, output: list, label: dict, ancilla: int) -> None:
     """
-    Measures the Hermitian qubit Pauli W(label) on the output with a fresh ancilla (H, the
-    controlled Paulis, H, M): the record is 0 exactly on the eigenvalue +1. A factor Y = W(1, 1) is
-    controlled as P CNOT P_INV.
+    Measures the Pauli W(label) on the output with a fresh ancilla, so that the record is its
+    eigenvalue exponent up to a sign and a constant. At q = 2 (Hermitian W, Y = W(1, 1) controlled
+    as P CNOT P_INV) the record is 0 exactly on the eigenvalue +1. At odd q the ancilla in |+>
+    controls X**(x a) and Z**(z a) on each qudit, which is (X**x Z**z)**a times the phase
+    w**(kappa a (a - 1) / 2), kappa = sum x z, and P**-kappa on the ancilla removes that phase up
+    to a linear one, which shifts the record by a constant.
     """
+    d = circuit.dimension
     circuit.add_gate("H", ancilla)
-    for i, (x, z) in sorted(label.items()):
-        q = output[i]
-        if x % 2 and z % 2:
-            circuit.add_gate("P_INV", q)
-            circuit.add_gate("CNOT", ancilla, q)
-            circuit.add_gate("P", q)
-        elif x % 2:
-            circuit.add_gate("CNOT", ancilla, q)
-        elif z % 2:
-            circuit.add_gate("CZ", ancilla, q)
-    circuit.add_gate("H", ancilla)
+    if d == 2:
+        for i, (x, z) in sorted(label.items()):
+            q = output[i]
+            if x % 2 and z % 2:
+                circuit.add_gate("P_INV", q)
+                circuit.add_gate("CNOT", ancilla, q)
+                circuit.add_gate("P", q)
+            elif x % 2:
+                circuit.add_gate("CNOT", ancilla, q)
+            elif z % 2:
+                circuit.add_gate("CZ", ancilla, q)
+        circuit.add_gate("H", ancilla)
+    else:
+        kappa = 0
+        for i, (x, z) in sorted(label.items()):
+            q = output[i]
+            if x % d:
+                _scaled(circuit, "CNOT", ancilla, q, x)
+            if z % d:
+                _scaled(circuit, "CZ", ancilla, q, z)
+            kappa += x * z
+        _quadratic_phase(circuit, ancilla, -kappa)
+        circuit.add_gate("H_INV", ancilla)
     circuit.add_gate("M", ancilla)
 
 
@@ -1086,9 +1175,30 @@ def _with_probability(dem, probability):
         observable_labels=list(dem.observable_labels), axis_parent=dem.axis_parent)
 
 
-def _qubit_extended_model(out: _Output, merge: bool = True):
+def _extended_circuit(out: _Output, correction: bool = True) -> tuple:
     """
-    The model of the extended circuit at q = 2 (sections 22.5 and 22.9), built from a circuit: the
+    The extended circuit: the circuit with its observables read as detectors in place, with
+    `correction` an N1 channel on each output qudit for the correction, the undo as TPP gates,
+    and a measurement of each V_k with a fresh ancilla, read as an observable. Returns (circuit,
+    detector sources, index of the first correction channel).
+    """
+    rows = out.rows
+    circuit = out.circuit
+    ext, sources = _rebuild(circuit, extra=len(out.generators), annotations="detect")
+    first = len(ext.operations)
+    if correction:
+        for q in rows.output:
+            ext.add_gate("N1", q, prob=0.5)
+    _add_undo(ext, [(out.text(rows.coefficients(label)), -w) for label, w in out.undo])
+    for k, c in enumerate(out.generators):
+        _add_pauli_measurement(ext, rows.output, rows.label(c), circuit.num_qudits + k)
+        ext.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return ext, sources, first
+
+
+def _circuit_extended_model(out: _Output, merge: bool = True):
+    """
+    The model of the extended circuit (sections 22.5 and 22.9), built from a circuit: the
     circuit with its observables read as detectors in place, an N1 channel on each output qubit
     for the correction, the undo as TPP gates, and a measurement of each V_k with a fresh ancilla,
     read as an observable. The correction channels get probability 0 in the returned model.
@@ -1097,16 +1207,8 @@ def _qubit_extended_model(out: _Output, merge: bool = True):
     """
     m = _magic()
     rows = out.rows
-    circuit = out.circuit
     n_o = rows.n_o
-    ext, sources = _rebuild(circuit, extra=len(out.generators), annotations="detect")
-    first = len(ext.operations)
-    for q in rows.output:
-        ext.add_gate("N1", q, prob=0.5)
-    _add_undo(ext, [(out.text(rows.coefficients(label)), -w) for label, w in out.undo])
-    for k, c in enumerate(out.generators):
-        _add_pauli_measurement(ext, rows.output, rows.label(c), circuit.num_qudits + k)
-        ext.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    ext, sources, first = _extended_circuit(out, correction=True)
     model = m.model(ext, merge=merge)
     dem = model.to_dem()
     corr = np.full((n_o, 2), -1, dtype=np.int64)
@@ -1167,7 +1269,11 @@ class OutputShots(NamedTuple):
             reads them, `OutputFidelity.evaluate` does not. None for shots built by hand.
         coins (MagicCoins or None): The gauge coins that each shot drew (`MagicSampler.sample`
             with `return_coins`). `RecordFidelity` reads them for a correction that rotates an
-            axis of the undo.
+            axis of the undo. None for shots with decisions, whose coins are in the coordinates
+            of the decision model.
+        decisions (np.ndarray or None): (shots, num_decisions) raw values of the circuit's
+            `DECISION` records, drawn with the rest of the shot from their joint law (section
+            24 of `MAGIC.md`). None for a circuit without decisions.
     """
 
     detectors: np.ndarray
@@ -1175,6 +1281,7 @@ class OutputShots(NamedTuple):
     faults: object
     outputs: np.ndarray = None
     coins: object = None
+    decisions: np.ndarray = None
 
 
 class OutputFidelity:
@@ -1219,9 +1326,15 @@ class OutputFidelity:
         self.num_detectors = out.rows.n_det
         self.num_observables = out.rows.n_obs
         n_o = len(qudits)
-        if self.dimension == 2:
+        # Decisions are drawn by the decision model of the extended circuit, whose fault rows are
+        # mapped onto this model's by their unit fault, so both are built unmerged.
+        self.num_decisions = sum(op.name == "DECISION" for op in circuit.operations)
+        if self.num_decisions:
+            merge = False
+        self._decisions = None
+        if self.dimension == 2 or _CIRCUIT_ROUTE or self.num_decisions:
             self.model, self._num_fault_rows, self._magic_model, self._correction_rows, sources = \
-                _qubit_extended_model(out, merge)
+                _circuit_extended_model(out, merge)
             index = {("D", j): j for j in range(self.num_detectors)}
             index.update({("L", j): self.num_detectors + j for j in range(self.num_observables)})
             # The k-th detector of the model is the column order[k] of (detectors, observables).
@@ -1262,6 +1375,8 @@ class OutputFidelity:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if self.num_decisions:
+            return self._sample_with_decisions(shots, seed)
         from ._magic_sample import fired_hypothesis
         sampler = self._sampler(seed)
         det, outputs, fired, coins = sampler.sample(shots, return_fired=True, return_coins=True)
@@ -1270,6 +1385,43 @@ class OutputFidelity:
         values = np.empty((shots, len(self._order)), dtype=np.int64)
         values[:, self._order] = np.asarray(det, dtype=np.int64)
         return OutputShots(values[:, :n_det], values[:, n_det:], hyp, np.asarray(outputs, dtype=np.int64), coins)
+
+    def _sample_with_decisions(self, shots: int, seed) -> OutputShots:
+        """
+        Shots with the circuit's decisions: the decision model of the extended circuit draws the
+        detectors, the V_k and the decisions together with the fired faults (section 24 of
+        `MAGIC.md`), and the faults are mapped onto the rows of `model` by their unit fault (gate,
+        qudit, kind). A fault that changes only decisions has no row in `model` and is left out.
+        """
+        try:
+            from . import _magic_decisions
+        except ImportError as exc:                  # pragma: no cover - the decision model is part of sdim.magic
+            raise _error("UNSUPPORTED_GATE", "drawing DECISION records with the output needs the decision model of "
+                         "sdim.magic (section 24 of MAGIC.md)") from exc
+        if self._decisions is None:
+            ext, _, _ = _extended_circuit(self._out, correction=False)
+            dm = _magic_decisions.decision_model(ext, merge=False)
+
+            def unit(mm, r):
+                return (int(mm.noise_instruction[int(mm.fault_gate[r])]), int(mm.fault_qudit[r]), int(mm.fault_kind[r]))
+
+            mine = {unit(self._magic_model, r): r for r in range(self._num_fault_rows)}
+            mapping = np.array([mine.get(unit(dm.model, r), -1) for r in range(int(dm.model.num_rows))] or [-1],
+                               dtype=np.int64)
+            self._decisions = (dm, mapping)
+        dm, mapping = self._decisions
+        det, outputs, decisions, hyp = dm.compile_sampler(seed=seed).sample(shots, return_fired=True)
+        ptr, row, coef = (np.asarray(a, dtype=np.int64) for a in hyp)
+        shot_of = np.repeat(np.arange(shots, dtype=np.int64), np.diff(ptr))
+        mapped = mapping[row] if len(row) else row
+        keep = mapped >= 0
+        faults = _magic().Hypothesis(np.concatenate(([0], np.cumsum(np.bincount(shot_of[keep], minlength=shots))))
+                                     .astype(np.int64), mapped[keep], coef[keep] % self.dimension)
+        n_det = self.num_detectors
+        values = np.empty((shots, len(self._order)), dtype=np.int64)
+        values[:, self._order] = np.asarray(det, dtype=np.int64)
+        return OutputShots(values[:, :n_det], values[:, n_det:], faults, np.asarray(outputs, dtype=np.int64), None,
+                           np.asarray(decisions, dtype=np.int64))
 
     def evaluate(self, shots: OutputShots, shot_index=None, *, correction=None):
         """
