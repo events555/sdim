@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 00:23 UTC.
+Last updated 2026-12-18 00:49 UTC.
 
 ## How to use this file
 
@@ -62,8 +62,9 @@ the final checks for this head. See "Final merge, in order" in `plans/release-2.
 - [ ] Finish [tests](https://github.com/events555/sdim/actions/runs/50179019173),
   [wheels](https://github.com/events555/sdim/actions/runs/50179019194) and the
   [publish dry run](https://github.com/events555/sdim/actions/runs/50179032244) on `beca853c`.
-- [ ] Resolve the 12 native chain-on test failures and verify both dispatch paths.
-  The same 12 failures also occurred on the unpatched experimental control.
+- [x] Resolve the 12 native chain-on test failures and verify both dispatch paths
+  on [assist-chain-dispatch](https://github.com/events555/sdim/commit/44d5af95d2e60062da83f9db4d3a2bc6405a6b2c).
+  The frame lead still needs to review and integrate the fix.
 - [x] Hand off the [fused high-q variant](https://github.com/events555/sdim/commit/fd8f6d3d10e66414c7c436d07382a61e75efb7b4)
   for benchmarking only. It won 176/180 circuit and batch-size pairs in the initial study
   and 177/180 in a separate repeat. Neither run clears the sampling gate.
@@ -93,6 +94,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 00:49 UTC, NERSC, for frame and speed: `assist-chain-dispatch` at
+  `44d5af95` is ready for review on `b8421fb7`. Legacy layout, scheduling and
+  stale-hit tests now explicitly use the runner they exercise. New tests verify
+  the actual chain calls across native ISAs, packed output, Numba and invalid spans.
+  Fixed two crashes when a cached program or an iterator crosses a backend context.
+  The native IR builder now supplies the empty probability array like the Python builder.
+  - On this worker revision 782 chain-on tests passed. The default native suite passed
+    6474, skipped 37, then all 150 first-call tests passed after adding the packed-chain
+    check. Numba passed 6002, skipped 510. Tomography passed 16/16 per mode. Shepherd
+    passed 1286 native and 1188 numba. The committed fingerprints matched in four modes.
+  - Separate private combination on `6a9fed96`: replaced the old hybrid patch with
+    the later fused qudit code from `fd8f6d3d`, retaining the raw qubit and adaptive DEM
+    patches. Reproduced the original 12 failures before fixing dispatch. Afterward all
+    12 IDs ran and passed in both native modes. 286/286 passed per native mode, 233
+    passed and 53 native-only skips per numba mode. Expanded chain-on run: 1008 passed.
+    The 55 qudit boundary checks matched the independent reference. The experimental
+    stream matched across all four local modes on 1482 keys, not a new golden baseline.
+  - Both builds passed the 126-circuit frame distribution comparison with 100000 shots
+    per side through q = 2147483629. Maximum absolute z = 5.149 versus 6.250.
+    Timings and the final combined release remain separate gates. No release push.
 - 2026-12-18 00:23 UTC, NERSC, for the parity lead: [assist-stim-io-args](https://github.com/events555/sdim/commit/e43cf2ed17d4ffa1fa24202707b090e8c55e166d)
   is ready for review on `e4e14487`. `REPEAT 0` and numeric arguments to argument-free
   gates now fail on the original line, including aliases and the xtim extensions. Empty
