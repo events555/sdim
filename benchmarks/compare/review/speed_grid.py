@@ -58,6 +58,8 @@ def main():
     ap.add_argument("--steps", nargs="*", default=STEPS)
     ap.add_argument("--no-packed", action="store_true")
     ap.add_argument("--timeout", type=float, default=600.0)
+    ap.add_argument("--memory-mb", type=int, default=2048,
+                    help="resident memory per adapter process, as in run.py")
     ap.add_argument("--label", default="", help="written into every line")
     ap.add_argument("--q", type=int, nargs="+", default=[2],
                     help="qudit dimensions; xtim and the packed samplers run at q = 2 only")
@@ -73,7 +75,7 @@ def main():
         for line in out.read_text().splitlines():
             row = json.loads(line)
             done.add((row["key"], row["job"]))
-    base = Settings(timeout=args.timeout)
+    base = Settings(timeout=args.timeout, memory_mb=args.memory_mb)
     log = sys.stderr
 
     def run(spec, job_name, tool, steps, settings, python):

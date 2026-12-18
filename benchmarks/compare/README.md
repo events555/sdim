@@ -34,7 +34,9 @@ Run [speed_grid.py](review/speed_grid.py) at both default noise rates with the
 default sizes and once with `--families rotated repetition --sizes 'rotated=21,23,25;repetition=121,161'`.
 On both the candidate and the previous release head, also run it with
 `--no-packed --steps frame_sample dem_sample measure_sample --q 2 3 5 7 65537 1000003 2147483629`
-and `--sizes 'rotated=5,9;unrotated=5;repetition=9,27'`, without `--xtim`.
+and `--sizes 'rotated=5,9;unrotated=5;repetition=9,27'` and `--memory-mb 4096`, without `--xtim`.
+At 2048 MiB the default int64 measurement output of repetition d = 27 at q >= 65537 reaches
+the limit at the largest batch, and the check refuses cells that did not finish.
 This last comparison includes raw measurement sampling, which xtim does not expose.
 Use the candidate's full `run.py --quiet-machine` summaries for all four suites.
 
