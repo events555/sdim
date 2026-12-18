@@ -442,6 +442,22 @@ class XdemModel:
                 rotation only for an axis that the fault shifts, so the file has no form there,
                 and `law` and `sample` of this model are the only route for it.
         """
+        return self._virtual_gates()[:3]
+
+    def virtual_gate_late(self) -> list:
+        """
+        Whether each gate of `virtual_gates` comes from the side after t_c (the field `late`), in its order.
+
+        A gate from `late` rotates its axis after t_c: these are the late axes of the file, the axes
+        that read-to-branch (r2b) acts on. The gates from `rot` give False.
+
+        Raises:
+            ValueError: As `virtual_gates` raises.
+        """
+        return self._virtual_gates()[3]
+
+    def _virtual_gates(self) -> tuple:
+        """(gate_axis, gate_weight, after, gate_late) of `virtual_gates` and `virtual_gate_late`."""
         shifting: dict = {}
         for j, line in enumerate(self.lines):
             for a in set(line.rot) | set(line.late):
@@ -451,7 +467,7 @@ class XdemModel:
                                     "XdemModel")
             for a in line.x:
                 shifting.setdefault(a, []).append(j)
-        gate_axis, gate_weight = [], []
+        gate_axis, gate_weight, gate_late = [], [], []
         after: list = [[] for _ in self.lines]
         for a in range(self.num_axes):
             lines = shifting.get(a, [])
@@ -464,9 +480,10 @@ class XdemModel:
                         g = len(gate_axis)
                         gate_axis.append(a)
                         gate_weight.append(weight)
+                        gate_late.append(side == "late")
                         for jj in lines[:i + 1]:
                             after[jj].append(g)
-        return gate_axis, gate_weight, after
+        return gate_axis, gate_weight, after, gate_late
 
     def to_model(self):
         """

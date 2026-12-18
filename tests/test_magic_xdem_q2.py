@@ -353,6 +353,24 @@ def test_virtual_gates_of_merged_axes():
     assert after == [[0, 1, 2, 3], [1, 2, 3], [2, 3], [3]]
 
 
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_late_virtual_gates_are_the_late_axes(name):
+    """
+    `virtual_gate_late` marks the gates read from the field `late`: one flag per gate of
+    `virtual_gates`, and the axes of the marked gates are the file's `late_axes`. tdag_cycle has none.
+    """
+    xdem = mx.read_xdem((TESTDATA / "xdem" / f"{name}.xdem").read_text())
+    try:
+        gate_axis, _, _ = xdem.virtual_gates()
+    except ValueError:
+        pytest.skip("a CZ residue: no virtual gates")
+    late = xdem.virtual_gate_late()
+    assert len(late) == len(gate_axis)
+    assert sorted({a for a, is_late in zip(gate_axis, late) if is_late}) == xdem.late_axes
+    if name == "tdag_cycle":
+        assert late == [False] * 4
+
+
 def test_plain_dem_to_sdim_lines():
     """A plain Stim DEM is sdim's lines at q = 2, each with probability 2 p."""
     model = mx.read_xdem("error(0.1) D0 L0\nerror(0.25) D0 D1\ndetector D2\n")
