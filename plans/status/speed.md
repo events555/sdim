@@ -126,7 +126,7 @@ default 0 / 25, dem_compile 19 / 27, dem_sample default 29 / 36.
 
 | Worker | Session | Branch | State at 05:05 |
 |---|---|---|---|
-| DEM sampler | session_012n4FDvMEggK4YmMgADyJE1 | speed-dem-sampler | e944125 (native fired lists, narrow packed and dense q = 2 rows, exact-skip and thinning tests). Next: the magic test commit (MagicSampler keeps its stream; two tests compare with the old walk, the row-for-row sentence reworded on parity-corrections' text), `_draw_blocks(walk=...)` kept on the old stream natively and in numba (parity-corrections 89f2f7a calls it), dense p = 0.001 with the pool, Stim dem_compile cells, docs/dem.md fast=True. |
+| DEM sampler | session_012n4FDvMEggK4YmMgADyJE1 | speed-dem-sampler | e944125 (native fired lists, narrow packed and dense q = 2 rows, exact-skip and thinning tests). Next: a minimal magic bridge (axis-free models through ChainWalk, rotating models on the old walk), `_draw_blocks` with axes kept on the old stream natively and in numba, dense p = 0.001 with the pool, Stim dem_compile cells, docs/dem.md fast=True. |
 | Frame sampler | session_012n4FDv9QY65agRQkdcHfvG | speed-frame-sampler | b8421fb: chain stream with native ChainRunnerQ for q > 2 and native measurement draws. To carry into a clean line cut from speed-xtim: NoiseModel.table_probs in the written-out methods and the native _TableRows route, assist-chain-dispatch 44d5af9, assist-frame-cdf d11f068 and 981de55 (by cherry-pick), the UBSan guard in chain_split_tables, and a decision on the fused q > 2 route (assist-fused-qudit-benchmark fd8f6d3). |
 | First calls | session_012n4FDvbWfHYniEzpRfUpgh | speed-first-calls-2 | de61a7b: the two review fixes, equal consecutive tables reuse a native row, sdim.program import 21 -> 10 ms, json and _class_math tables cheaper at import. Merges next. |
 | Output pool | session_012n4FDxbzk82fgWrU5XGqjJ | speed-output-pool | 3a26748 fixes the five items of the independent memory review (configure hang, unlocked Api state, OverflowError vs ValueError between native and fallback, bad_alloc in a capsule destructor, error state in numpy_output). Merges after its done report. |
@@ -161,9 +161,10 @@ default 0 / 25, dem_compile 19 / 27, dem_sample default 29 / 36.
 - Merge commits with default messages (c42b7e5 on speed-frame-sampler) must not reach speed-xtim;
   eef3646 on speed-xtim predates the rule and stays.
 
-- MagicSampler stays on its current stream in 2.0 (agreed with the parity lead 23:14): the xtim
-  grid has no magic step and the old DEM kernels stay in sdim/dem.py, so speed-xtim changes nothing
-  in sdim/magic.py or the magic tests. The DEM worker's port waits on branch speed-magic-port.
+- MagicSampler (planner, 05:05, replacing the 23:14 agreement to leave magic alone): models with a
+  rotating axis keep the current magic walk and stream; axis-free models draw through ChainWalk (the
+  bridge), so they keep giving compile_sampler's rows as documented. The full port stays unmerged on
+  speed-magic-port. magic-parity lands in the release first.
 - The sdim adapter's versions() keeps importing numba (23:05). The first-calls worker measured that
   the import leaves about 8,600 objects for a gen1 collection inside some timed first call
   (frame_compile first calls 0.85x without it). The harness stays as it was for every earlier grid;
@@ -182,6 +183,6 @@ the current suite run.
 
 ## Open questions
 
-- Merge order with magic-parity: whichever is ready first merges into the release first; speed-xtim
-  is not final before about 10:00 UTC. The second side resolves sdim/circuit.py and sdim/gatedata.py.
+- Merge order (planner, 05:05): magic-parity merges into the release first; speed-xtim
+  then merges the release head, resolves sdim/circuit.py and sdim/gatedata.py, and lands second.
 - Workers' containers mostly cannot clone xtim; the lead measures their branches.
