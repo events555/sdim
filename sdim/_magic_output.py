@@ -2049,7 +2049,16 @@ class RecordFidelity:
             ent_val = np.array([v for r in rows_used.tolist() for _, v in tau[r]], dtype=np.int64)
             np.add.at(totals, (np.repeat(shot_of, lens), ent_ax), np.repeat(coefs, lens) * ent_val % d)
             totals %= d
-        patterns, which = np.unique(totals, axis=0, return_inverse=True)
+        # Group the shots by their totals: shots without a rotation first, then by an exact integer key
+        # when the totals fit in 62 bits, else by the rows themselves.
+        bits = max(1, (d - 1).bit_length())
+        if len(axes) * bits <= 62:
+            shift = np.arange(len(axes), dtype=np.int64) * bits
+            keys = (totals << shift).sum(axis=1) if len(axes) else np.zeros(n, dtype=np.int64)
+            uniq, first_of, which = np.unique(keys, return_index=True, return_inverse=True)
+            patterns = totals[first_of]
+        else:
+            patterns, which = np.unique(totals, axis=0, return_inverse=True)
         which = np.asarray(which).reshape(-1)
         out = np.empty(n, dtype=np.float64)
         x_sel = x_v[index]
