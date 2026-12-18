@@ -333,6 +333,19 @@ def test_plain_lines_sample_the_exact_law():
         assert abs(z) < 5, (x, p, got.get(x, 0))
 
 
+def test_plain_flips_on_shots_with_and_without_rotations():
+    # D0 can be a free coin. The plain flips on D1 and L0 must survive in either case.
+    text = ("xdem 1 detectors 2 observables 1 gauge 1 hidden 0 tc 4\n"
+            "axis Q0 img D0 gauge g0\n"
+            "error(1) L0\nerror(.4) x Q0 rot -Q0\nerror(.3) x Q0\nerror(1) D1\n")
+    model = mx.read_xdem(text)
+    control = mx.read_xdem(text.replace("error(1) L0", "error(1)").replace("error(1) D1", "error(1)"))
+    det, obs = model.sample(513, seed=31, threads=2)
+    ref, _ = control.sample(513, seed=31)
+    assert np.array_equal(det, ref ^ [0, 1])
+    assert obs.all()
+
+
 def test_live_laws_are_xtims():
     """With SDIM_XTIM_PYTHON set: xtim writes the file of each stored circuit again, and the laws of new random sets agree."""
     from . import _xtim

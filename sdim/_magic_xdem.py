@@ -606,9 +606,10 @@ class XdemModel:
         Exact samples of the detectors and observables of the file, relative to their noiseless values.
 
         Each line fires with its probability, independently (section 23.5 of `MAGIC.md`). A shot
-        whose fired lines are all plain (no `x`, `rot` or `late`) is the XOR of their targets. Any
-        other shot draws from the law of its fired lines (`law`): its offset plus a uniform element
-        of its coin space. The laws are kept per set of fired lines.
+        whose fired lines are all plain (no `x`, `rot` or `late`) is the XOR of their targets,
+        computed directly on the sparse rows by a numba kernel. Any other shot draws from the
+        law of all its fired lines in file order (`law`): its offset plus a uniform element of
+        its coin space.
 
         Seeding and threads: the fired lines of all shots are drawn from the first child of the
         seed's `SeedSequence`, and the coins of shots 256 b to 256 b + 255 from a generator that
@@ -641,47 +642,36 @@ class XdemModel:
         p, extended, ptr, idx = self._arrays()
         fs, fl = _fired(rng, shots, p)
         if len(fs):
+            from ._magic_xdem_kernel import apply_coins, block_laws, xor_plain
+
             special = np.zeros(shots, dtype=bool)
             special[fs[extended[fl]]] = True
-            plain = ~special[fs]
-            # the plain shots: XOR of the targets of their lines, as counts mod 2 (uint8 wraps at 256)
-            ps, pl = fs[plain], fl[plain]
-            width = ptr[pl + 1] - ptr[pl]
-            total = int(width.sum())
-            if total:
-                rows = np.repeat(ps, width)
-                starts = np.repeat(ptr[pl] - np.r_[0, np.cumsum(width)[:-1]], width)
-                cols = idx[starts + np.arange(total)]
-                np.add.at(out.reshape(-1), rows * n + cols, 1)
-                out &= 1
-            # the other shots, in blocks of 256: each shot's set of fired lines, in shot order
-            ss, sl = fs[~plain], fl[~plain]
-            order = np.lexsort((sl, ss))
+            xor_plain(out, fs, fl, special, ptr, idx)
+            rows = np.flatnonzero(special)
+        if len(fs) and len(rows):
+            # _fired is in file order. Stable grouping preserves it even for plain lines
+            # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
+            selected = special[fs]
+            ss, sl = fs[selected], fl[selected]
+            order = np.argsort(ss, kind="stable")
             ss, sl = ss[order], sl[order]
-            blocks: dict = {}
-            if len(ss):
-                cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
-                sl_list = sl.tolist()
-                for a, b, shot in zip(cuts[:-1].tolist(), cuts[1:].tolist(), ss[cuts[:-1]].tolist()):
-                    blocks.setdefault(shot >> 8, []).append((shot, tuple(sl_list[a:b])))
+            cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
+            blocks = rows >> 8
+            edges = np.flatnonzero(np.r_[True, blocks[1:] != blocks[:-1], True]).tolist()
             tables = self._kernel_tables()
 
-            def draw(block: int) -> tuple:
-                """The rows and values (uint64 words) of the shots of one block, with the block's own coins."""
-                from ._magic_xdem_kernel import apply_coins, block_laws
-
-                members = blocks[block]
-                shot_ptr = np.zeros(len(members) + 1, dtype=np.int64)
-                np.cumsum([len(key) for _, key in members], out=shot_ptr[1:])
-                shot_lines = np.fromiter((i for _, key in members for i in key), dtype=np.int64,
-                                         count=int(shot_ptr[-1]))
+            def draw(k: int) -> np.ndarray:
+                a, b = edges[k], edges[k + 1]
+                block = int(blocks[a])
+                shot_ptr = cuts[a:b + 1] - cuts[a]
+                shot_lines = sl[cuts[a]:cuts[b]]
                 offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
                 coin_rng = np.random.default_rng(
                     np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
                 pool = coin_rng.integers(0, 2, size=int(coin_ptr[-1]), dtype=np.uint8)
-                return [shot for shot, _ in members], apply_coins(offsets, coin_ptr, coins, pool)
+                return apply_coins(offsets, coin_ptr, coins, pool)
 
-            keys = sorted(blocks)
+            keys = range(len(edges) - 1)
             if threads is None or threads == 1 or len(keys) < 2:
                 done = [draw(k) for k in keys]
             else:
@@ -689,10 +679,9 @@ class XdemModel:
 
                 with ThreadPoolExecutor(max_workers=threads) as pool_ex:
                     done = list(pool_ex.map(draw, keys))
-            rows = [r for block_rows, _ in done for r in block_rows]
-            if rows and n:
-                words = np.concatenate([block_values for _, block_values in done]).astype("<u8")
-                out[np.asarray(rows, dtype=np.int64)] = np.unpackbits(
+            if n:
+                words = np.concatenate(done).astype("<u8")
+                out[rows] = np.unpackbits(
                     words.view(np.uint8).reshape(len(rows), -1), axis=1, count=n, bitorder="little")
         dets, obs = out[:, :nd], out[:, nd:]
         if mask is None:

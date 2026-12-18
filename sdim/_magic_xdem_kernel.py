@@ -16,6 +16,17 @@ import numpy as np
 from ._lazy_jit import _kernel, njit
 
 
+@_kernel(nogil=True, boundscheck=True)
+def xor_plain(out, fs, fl, special, ptr, idx):
+    """XOR targets directly from CSR, leaving every line of a special shot to block_laws."""
+    for i in range(len(fs)):
+        shot = fs[i]
+        if not special[shot]:
+            line = fl[i]
+            for j in range(ptr[line], ptr[line + 1]):
+                out[shot, idx[j]] ^= 1
+
+
 @njit(inline="always")
 def _lowest(v) -> int:
     """The index of the lowest set bit of a multiword bit set, or -1 when it is zero."""
