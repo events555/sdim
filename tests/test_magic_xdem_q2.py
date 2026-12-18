@@ -247,6 +247,76 @@ def test_loader_conveniences(tmp_path):
         mx.read_xdem(b"error(0.1) D0")
 
 
+def _words(row) -> int:
+    return sum(int(w) << (64 * i) for i, w in enumerate(row.tolist()))
+
+
+def _kernel_matches_python(model, sets) -> None:
+    from sdim._magic_xdem_kernel import block_laws
+
+    ptr = np.zeros(len(sets) + 1, dtype=np.int64)
+    np.cumsum([len(x) for x in sets], out=ptr[1:])
+    lines = np.array([i for x in sets for i in x], dtype=np.int64)
+    offsets, coin_ptr, coins = block_laws(ptr, lines, *model._kernel_tables())
+    for s, key in enumerate(sets):
+        offset, basis = model._law_bits(key)
+        assert _words(offsets[s]) == offset, key
+        assert [_words(coins[j]) for j in range(coin_ptr[s], coin_ptr[s + 1])] == list(basis), key
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_compiled_laws_are_the_python_laws(name):
+    """
+    The compiled law of the sampler (`_magic_xdem_kernel.block_laws`) is `_law_bits` word for word on
+    random sets of lines of every stored file: the offset and the reduced coin basis in pivot
+    order, so the sampler's bytes are those of the Python law.
+    """
+    model = mx.read_xdem((TESTDATA / "xdem" / f"{name}.xdem").read_text())
+    if not model.num_lines:
+        return
+    rng = random.Random(name)
+    _kernel_matches_python(model, [tuple(sorted({rng.randrange(model.num_lines) for _ in range(rng.randint(1, 8))}))
+                                   for _ in range(200)])
+
+
+def test_compiled_laws_with_many_odd_axes():
+    """The compiled law on a random model whose shots rotate more than 64 axes, 70 gauge qubits and 130 readout bits."""
+    rng = random.Random(23)
+    n_axes, r, n = 150, 70, 130
+    axes = [mx.XdemAxis(rng.randrange(2), frozenset(rng.sample(range(n), rng.randint(1, 6))),
+                        frozenset(rng.sample(range(r), rng.randint(0, 4))), frozenset()) for _ in range(n_axes)]
+    lines = [mx.XdemLine(0.01, frozenset(rng.sample(range(n), rng.randint(0, 5))),
+                         frozenset(rng.sample(range(n_axes), rng.randint(0, 60))),
+                         {a: rng.choice((1, -1)) for a in rng.sample(range(n_axes), rng.randint(60, 140))}, {})
+             for _ in range(40)]
+    model = mx.XdemModel(n, 0, r, 0, 40, axes, lines, extended=True)
+    sets = [tuple(sorted({rng.randrange(40) for _ in range(rng.randint(1, 6))})) for _ in range(60)]
+    assert max(sum(1 for a, e in model._composite(key)[2].items() if e % 2) for key in sets) > 64
+    _kernel_matches_python(model, sets)
+
+
+def test_rows_do_not_depend_on_the_threads(tmp_path):
+    """
+    The same seed gives the same rows with 1, 2 or 4 threads and with None, on a file with
+    rotating lines and on a plain one, and `threads` is checked as xtim checks it. `extended`
+    is xtim's: True for a file with the xdem header, with or without axes.
+    """
+    for name in ("cultivation_d3_faithful", "cultivation_d3_rate"):
+        model = mx.XdemModel.from_file(TESTDATA / "xdem" / f"{name}.xdem", sampler_only=True, threads=2)
+        want = model.sample(3000, seed=17)
+        for threads in (1, 2, 4):
+            got = model.sample(3000, seed=17, threads=threads)
+            assert all(np.array_equal(a, b) for a, b in zip(got, want)), (name, threads)
+        assert model.extended == (name == "cultivation_d3_faithful")
+    assert not all(np.array_equal(a, b) for a, b in zip(model.sample(3000, seed=18), want))
+    with pytest.raises(ValueError, match="threads must be at least 1"):
+        model.sample(10, threads=0)
+    with pytest.raises(TypeError, match="threads must be None or a positive integer"):
+        mx.XdemModel.from_file(TESTDATA / "xdem" / "tdag_cycle.xdem", threads=1.5)
+    assert mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 1\nerror(0.1) D0\n").extended
+    assert not mx.read_xdem("error(0.1) D0\n").extended
+
+
 def test_plain_lines_sample_the_exact_law():
     """The vectorized XOR of the plain lines against the exact law, with overlapping targets and p = 1."""
     model = mx.read_xdem("error(0.3) D0 D1\nerror(0.2) D1 D2 L0\nerror(0.4) D0 L0\nerror(1) D2\nerror(0) D0\n")
