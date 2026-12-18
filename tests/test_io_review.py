@@ -36,3 +36,26 @@ def test_cli_refuses_a_dimension_that_is_not_prime_as_a_usage_error(tmp_path, ca
     code, err = _run(capsys, ["detect", "--in", str(path), "--shots", "2", "--dimension", dimension])
     assert code == 1
     assert "prime" in err
+
+
+# --- a measurement record on a .chp gate line that takes none -----------------------------------
+
+@pytest.mark.parametrize("line", ["M 0\nDETECTOR rec[-1]", "H rec[-1]", "M 0\nSWAP rec[-1] 0", "M rec[0]"])
+def test_read_circuit_names_the_line_of_a_misplaced_record(tmp_path, line):
+    # read_circuit raises a bare TypeError ("'str' object cannot be interpreted as an integer") with no
+    # file name or line. Its docstring promises a ValueError for a gate line that add_gate rejects.
+    from sdim.circuit_io import read_circuit
+
+    path = tmp_path / "c.chp"
+    path.write_text(f"#\nd 3\n{line}\n")
+    with pytest.raises(ValueError, match="gate line"):
+        read_circuit(str(path))
+
+
+def test_cli_reports_a_misplaced_record_in_a_chp_file_as_a_parse_error(tmp_path, capsys):
+    # The TypeError escapes main(): a traceback and exit code 1 instead of exit code 2.
+    path = tmp_path / "c.chp"
+    path.write_text("#\nd 3\nM 0\nDETECTOR rec[-1]\n")
+    code, err = _run(capsys, ["analyze_errors", "--in", str(path)])
+    assert code == 2
+    assert "rec[-1]" in err
