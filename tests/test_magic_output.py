@@ -755,6 +755,69 @@ def test_the_two_fidelities_have_one_mean_under_a_fixed_correction(d, seed):
     assert found == 4
 
 
+@pytest.mark.parametrize("d,seed,count", [(3, 25, 4), (5, 26, 3)])
+def test_the_extended_model_built_from_a_circuit_at_odd_q(d, seed, count, monkeypatch):
+    # The extended circuit with the undo as TPP gates and the V_k measured by ancillas (MUL-scaled CNOT and CZ,
+    # and P powers for the quadratic phase), which the decision sampler reads, against the statevector.
+    from sdim import _magic_output
+    monkeypatch.setattr(_magic_output, "_CIRCUIT_ROUTE", True)
+    checked = 0
+    for c, out, rng in _strict_circuits(d, seed, count):
+        checked += _check_fidelity_against_statevector(c, out, rng, False)
+    assert checked > 0
+    for q in LARGE:
+        fid = compile_fidelity(_magic_state(q), output=[0], merge=False)
+        rows, coefs = _rows_of(fid, 0, 1, 0)
+        hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows), np.array(coefs))
+        shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp)
+        assert fid.evaluate(shots, 0) == 1.0 / q
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_decisions_are_drawn_with_the_output(d):
+    # The decision model of the extended circuit draws the detectors, the V_k and the DECISION records together
+    # (section 24 of MAGIC.md). The decision here is the only random record, so the fidelity given every record
+    # is a function of the faults and the decision, and for one unit fault it is the statevector's.
+    pytest.importorskip("sdim._magic_decisions")
+    gates = [("H", 0), ("H", 1), ("CNOT", 0, 1), ("T", 1), ("CNOT_INV", 0, 1), ("N1", 0),
+             ("CNOT", 0, 1), ("T_INV", 1), ("CNOT_INV", 0, 1), ("M_X", 1)]
+    c = _gates(d, 2, gates)
+    c.add_gate("DECISION", index=0, rec=-1)
+    for op in c.operations:
+        if op.name == "N1":
+            op.params["prob"] = 0.3
+    phi = ref.noiseless_output(c, [0])
+    fid = compile_fidelity(c, output=[0])
+    shots = fid.sample(6000, seed=1)
+    assert shots.decisions.shape == (6000, 1) and fid.num_decisions == 1
+    given_records = RecordFidelity(fid).evaluate(shots)
+    given_detectors = fid.evaluate(shots)
+    assert abs(given_detectors.mean() - given_records.mean()) < 5 * math.sqrt(given_records.var() / 6000) + 1e-12
+    model = fid._magic_model
+    ptr, row, coef = (np.asarray(a) for a in shots.faults)
+    seen: dict = {}
+    for s in range(6000):
+        key = (tuple(row[ptr[s]:ptr[s + 1]].tolist()), tuple(coef[ptr[s]:ptr[s + 1]].tolist()), int(shots.decisions[s, 0]))
+        assert seen.setdefault(key, given_records[s]) == given_records[s]
+    checked = 0
+    for (rows, coefs, decision), f in seen.items():
+        places: dict = {}
+        for r, v in zip(rows, coefs):
+            if v % d:
+                place = (int(model.noise_instruction[int(model.fault_gate[r])]), int(model.fault_qudit[r]))
+                x, z = places.get(place, (0, 0))
+                places[place] = (v, z) if int(model.fault_kind[r]) == 0 else (x, v)
+        if len(places) != 1:
+            continue
+        faults = [sv.Fault(i, q, x, z) for (i, q), (x, z) in places.items()]
+        for w, rec, psi in sv.branches(c, faults=faults, with_noise=False):
+            if rec[0] == decision:
+                rho = ref.partial_trace_keep(psi, [0], 2, d)
+                assert abs(float(np.real(np.vdot(phi, rho @ phi))) - f) < 1e-9, (rows, coefs, decision)
+                checked += 1
+    assert checked >= 2
+
+
 # ----------------------------------------------------------------------------------- regressions
 def _gates(d, n, gates):
     c = Circuit(n, d)
