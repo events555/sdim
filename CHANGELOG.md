@@ -616,6 +616,24 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
   than before. It is faster than stim in every cell of `benchmarks/bench_dem_sampling.py`, and
   faster than xtim in every unpacked cell. Some packed cells are still slower than xtim
   (repetition d ≥ 11, rotated d = 5–17, unrotated d = 5). q > 2 runs at the previous speed.
+- **Seeded outputs change** again for the DEM sampler, and `fast=True` now draws the default rows.
+  One chain walk (`sdim/dem_chain.py`, in C++ in `native/src/dem_chain.cpp`) draws the rows of
+  `DetectorErrorModel.sample`, `CompiledDemSampler` (every call and form, with `fast=True` or not)
+  and `Program.sample_detectors` and `iter_detectors` with `method="dem"`. The mechanisms are
+  grouped into chains of one kind, number of generators and probability (mechanisms of close small
+  probabilities share a binned chain and are thinned to their own), and each chain is walked with
+  geometric skips over all its mechanisms and the shots of a block at once. A stream's first 256
+  shots come in blocks of 1, 1, 2, 4, ..., 128 shots and later shots in blocks of 256, so a call for
+  a few shots at the start of a stream walks only those shots. The law is the exact law of the
+  model, as before, and the fired lists, sparse rows, post-selection and the rows kept between calls
+  follow the new rows. Output still does not depend on how shots are split across calls or threads,
+  on the SIMD level, on native versus numba, or on libm. `sdim.magic`'s sampler keeps its stream,
+  the block walk of `_draw_blocks`. Evidence: old versus new walk
+  (`benchmarks/compare/dem_stream_check.py`) on rep/rot/unrot, d = 3, 5, q = 2, 3, 5, 65537,
+  dep/biased/dep1, 10^6 shots per side: 1,130,358 tests, max |z| 4.83 against the Bonferroni
+  threshold 6.13 (family-wise 1e-3). Changed fingerprint keys (479 of 1726, all DEM-sampler
+  outputs or decoder predictions on them) are listed in
+  `benchmarks/fingerprints-changes-dem-walk.txt`.
 - The DEM sampler's bit-packed rows at q = 2 are written faster, and q > 2 is faster too; seeded
   outputs are unchanged. A fired mechanism now flips its detectors with one 64-bit XOR per
   generator and 8-byte window (at most 4 generators and 2 windows a mechanism), or with
