@@ -131,6 +131,8 @@ _QUDIT_INDEX = operator.attrgetter("qudit_index")
 # Below these numbers of operations times shots the gate-by-gate loop is as fast or faster, measured
 # on random circuits and surface code circuits of 2 to 30 qudits (see `TableauRunner.compile`).
 _MIN_WORK = 64
+# What `run_lazy_shot` and `run_lazy_results` take for `bits` when the caller did not read it.
+_UNREAD = object()
 _MIN_WORK_NOISY = 512
 # Each shot also sets up its own arrays: the gate-by-gate loop stays below 16 operations per shot,
 # or below n**2 / 8192 for n qudits (the X counts read n**2 entries).
@@ -533,6 +535,30 @@ class TableauRunner:
         # As at daa2041, convert shots first: a NaN or infinite count raises ValueError or
         # OverflowError whatever the tableau and the circuits are.
         shot_work = max(int(shots), 1)
+        # The runner an earlier call kept for this store, n and d (see cache_key below), found before
+        # the calls below whose results it already depends on: a tableau of that n and d passed
+        # `supports`, and the store's arrays and the tables are checked to be the same objects.
+        # The checks whose answers can change between calls run as below.
+        if (type(circuits) is list and len(circuits) == 1 and JIT_ENABLED
+                and (type(tableau) is ExtendedTableau or type(tableau) is PendingIdentity)):
+            n, d = tableau.num_qudits, tableau.dimension
+            store = getattr(circuits[0], "__dict__", {}).get("operations")
+            if type(n) is int and type(d) is int and type(store) is _OperationStore and _backend._native() is not None:
+                arrays = store.block_arrays()   # first: an append since drops what _derived kept
+                kept = None if arrays is None else store._derived.get(("tableau_runner", cls, n, d))
+                if kept is not None and kept[0] is arrays and arrays[4]:
+                    per_shot = arrays[4]
+                    work = per_shot * shot_work
+                    if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
+                        return None
+                    if work < _MIN_WORK or per_shot < _MIN_PER_SHOT:
+                        if int(shots) != 1 or not _NATIVE_RUN or stock_getrandbits(measurement_outcome) is None:
+                            return None
+                    if all(map(operator.is_, kept[1], (*_runner_tables(), _QUDIT_INDEX))):
+                        runner = kept[2]
+                        if work < _MIN_WORK_NOISY and noise_on and runner._has_noise:
+                            return None
+                        return runner
         if not cls.supports(tableau):
             return None
         d = tableau.dimension
@@ -811,43 +837,55 @@ class TableauRunner:
         Both need stock draws (see `_native_records`). Returns None where the shot needs the
         ordinary copy of `initial`.
         """
-        if (not _NATIVE_RUN or (bool(noise_on) and self._has_noise)
-                or stock_getrandbits(measurement_outcome) is None
-                or (type(initial) is not ExtendedTableau and type(initial) is not PendingIdentity)
+        return self.lazy_shot_draws(initial, noise_on)[0]
+
+    def lazy_shot_draws(self, initial, noise_on):
+        """
+        `lazy_shot`, and the `stock_getrandbits(measurement_outcome)` it read: (lazy, bits), lazy
+        None as there.  A caller that runs no Python code of others before the shot can pass bits
+        to `run_lazy_shot` or `run_lazy_results`, which would read the same.
+        """
+        if not _NATIVE_RUN or (bool(noise_on) and self._has_noise):
+            return None, None
+        bits = stock_getrandbits(measurement_outcome)
+        if (bits is None or (type(initial) is not ExtendedTableau and type(initial) is not PendingIdentity)
                 or type(initial.dimension) is not int or initial.dimension != self.dimension
                 or initial.num_qudits != self.num_qudits):
-            return None
+            return None, bits
         if self.dimension == 2:
             if not _BIT_ROWS:
-                return None
+                return None, bits
         elif type(initial) is not PendingIdentity or not 1 <= self.num_qudits <= 1024:
-            return None
+            return None, bits
         native = _backend._native()
         if native is None:
-            return None
+            return None, bits
         if type(initial) is PendingIdentity:
-            return LazyTableau.identity(initial, native)
+            return LazyTableau.identity(initial, native), bits
         # A deep copy's arrays are C-contiguous, writeable int64 ones that `accepts`; these are the
         # same when the initial ones are (else the shot runs as before).
         if initial._check_fast_params(initial._arrays()) is None:
-            return None
-        return LazyTableau.of(initial, native)
+            return None, bits
+        return LazyTableau.of(initial, native), bits
 
     def record_arrays(self):
         """Empty arrays for the records of one shot: operation (int64), outcome (int64), deterministic (bool)."""
         count = self._num_measurements
         return np.empty(count, dtype=np.int64), np.empty(count, dtype=np.int64), np.empty(count, dtype=np.bool_)
 
-    def run_lazy_shot(self, lazy, ops, values, deterministic):
+    def run_lazy_shot(self, lazy, ops, values, deterministic, bits=_UNREAD):
         """
         Runs the shot of `lazy_shot` with the same draws as `run`, writing the records of
         `run_records` into the arrays of `record_arrays`: `lazy.shot.count` of them, also when
         something raises (a draw), with the tableau where the shot stopped, as `run` leaves them.
+        `bits` is what `lazy_shot_draws` read, when no other code ran since.
         """
         draw = measurement_outcome
-        lazy.shot.run(self._program, _BIT_CODES, ops, values, deterministic, draw, stock_getrandbits(draw))
+        if bits is _UNREAD:
+            bits = stock_getrandbits(draw)
+        lazy.shot.run(self._program, _BIT_CODES, ops, values, deterministic, draw, bits)
 
-    def run_lazy_results(self, lazy, cls, fast, results, *, defer_rounds=False):
+    def run_lazy_results(self, lazy, cls, fast, results, *, defer_rounds=False, bits=_UNREAD):
         """
         `run_lazy_shot`, then Program's _fill_results of its records (`cls` and `fast` as there),
         in one call of sdim._native: returns the flat list of results.  The records before a draw
@@ -861,7 +899,8 @@ class TableauRunner:
                 table[op] = qudit
             self._measured_table = table
         draw = measurement_outcome
-        bits = stock_getrandbits(draw)
+        if bits is _UNREAD:
+            bits = stock_getrandbits(draw)
         if defer_rounds and fast and bits is not None:
             groups = [[] for _ in range(self.num_qudits)]
             flat = lazy.shot.run_results(self._program, _BIT_CODES, draw, bits, cls, fast,
