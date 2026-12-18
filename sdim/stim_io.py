@@ -54,8 +54,9 @@ blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUD
 control on anything but a Pauli feedback gate, and an `ELSE_CORRELATED_ERROR` chain on more than two
 qubits.
 
-Malformed text is refused with its line: a `REPEAT` block that is not closed, an unmatched `}`, a noise
-instruction without its probability, a probability outside [0, 1], and noise above full mixing.
+Malformed text is refused with its line: a zero-count or unclosed `REPEAT` block, an unmatched `}`,
+numeric arguments on argument-free Stim gates, a noise instruction without its probability, a
+probability outside [0, 1], and noise above full mixing.
 
 At an odd prime q, `from_stim(text, dimension=q)` reads the instructions that have a qudit meaning in
 sdim: `H`, `S` / `S_DAG` (sdim's `P`, `P_INV`), `CX` / `CNOT`, `CZ`, `SWAP`, `X`, `Z`, `I`, `M`, `MX`, `R`,
@@ -156,6 +157,8 @@ _REFUSED = {
 }
 _PAULI_FACTOR = re.compile(r"(!?)([XYZ])(\d+)$")
 _REC = re.compile(r"rec\[(-\d+)\]$")
+_NO_ARGUMENTS = (ONE_QUBIT.keys() | TWO_QUBIT.keys() | _MAGIC_ONE.keys() | _MAGIC_TWO.keys()
+                 | {"R", "RX", "RY", "CCZ", "TPP", "TPP_INV", "SPP", "SPP_INV", "TICK", "OUTPUT_QUBITS"})
 _ONE_PROBABILITY = {"X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2"}
 _MEASUREMENTS = {"M", "MX", "MY", "MR", "MRX", "MRY", "MPP", "MXX", "MYY", "MZZ", "MPAD"}
 _INSTRUCTION = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\(([^)]*)\))?\s*(.*)$")
@@ -432,6 +435,8 @@ class _Reader:
         if d != 2 and name not in _QUDIT_OK:
             self.fail(line_no, f"{name} is a qubit instruction: at d = {d} sdim reads only the instructions "
                                "with a qudit meaning (see sdim.stim_io)")
+        if args and name in _NO_ARGUMENTS:
+            self.fail(line_no, f"{name} takes no arguments")
         if name == "TICK":
             self.emit("TICK")
             return
@@ -694,11 +699,12 @@ def _expression(terms: dict, d: int) -> str:
     return " + ".join(parts) if parts else "0"
 
 
-def _parse_args(text: str, line_no: int):
-    if text is None or not text.strip():
+def _parse_args(text: str | None, line_no: int):
+    if text is None:
         return []
     try:
-        return [float(x) for x in text.split(",")]
+        # Stim treats empty fields in parentheses as zero, including the one in ().
+        return [float(x) if x.strip() else 0.0 for x in text.split(",")]
     except ValueError:
         raise ValueError(f"line {line_no}: bad arguments ({text})") from None
 
@@ -722,8 +728,11 @@ def _lines(text: str):
                 return out, i + 1
             m = re.match(r"REPEAT\s+(\d+)\s*\{$", s)
             if m:
+                count = int(m.group(1))
+                if count == 0:
+                    raise ValueError(f"line {no}: REPEAT count must be positive")
                 body, i = block(i + 1, no)
-                out.append(("REPEAT", int(m.group(1)), body, no))
+                out.append(("REPEAT", count, body, no))
                 continue
             if s.startswith("IF") and s.endswith("{"):
                 raise ValueError(f"line {no}: IF blocks are refused: sdim circuits have no IF blocks")

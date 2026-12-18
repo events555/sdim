@@ -48,7 +48,7 @@ class _Data:
     def __init__(self, op: MagicOperatorModel):
         from .magic import _expand
         model = op.model
-        an = model.analysis
+        an = model._axes
         d = int(an.dimension)
         self.op = op
         self.d = d
