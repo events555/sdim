@@ -1,6 +1,6 @@
 # Speed lead status
 
-Last updated 2026-12-18 05:20 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
+Last updated 2026-12-18 06:05 UTC by the speed lead (session_012n4FDwfsNpUfhrCiZeE2ST).
 
 ## Goal
 
@@ -124,12 +124,16 @@ p = 0.001 / 0.01, against mid1 (ad7b7f0):
 First calls (warm process), mid2: build 16 / 15, dem 22 / 19, frame_compile 35 / 35, frame_sample
 default 0 / 25, dem_compile 19 / 27, dem_sample default 29 / 36.
 
-| Worker | Session | Branch | State at 05:05 |
+Merged since 05:20: assist-whole-workload (a4a09f7) and the output pool (cc50082; independent memory
+review found no blocker, its five items fixed in 3a26748; native 6506, numba-only 5995,
+fingerprints 994 equal in 5 modes here).
+
+| Worker | Session | Branch | State at 06:05 |
 |---|---|---|---|
-| DEM sampler | session_012n4FDvMEggK4YmMgADyJE1 | speed-dem-sampler | e944125 (native fired lists, narrow packed and dense q = 2 rows, exact-skip and thinning tests). Next: a minimal magic bridge (axis-free models through ChainWalk, rotating models on the old walk), `_draw_blocks` with axes kept on the old stream natively and in numba, dense p = 0.001 with the pool, Stim dem_compile cells, docs/dem.md fast=True. |
-| Frame sampler | session_012n4FDv9QY65agRQkdcHfvG | speed-frame-sampler | b8421fb: chain stream with native ChainRunnerQ for q > 2 and native measurement draws. To carry into a clean line cut from speed-xtim: NoiseModel.table_probs in the written-out methods and the native _TableRows route, assist-chain-dispatch 44d5af9, assist-frame-cdf d11f068 and 981de55 (by cherry-pick), the UBSan guard in chain_split_tables, and a decision on the fused q > 2 route (assist-fused-qudit-benchmark fd8f6d3). |
-| First calls | session_012n4FDvbWfHYniEzpRfUpgh | speed-first-calls-2 | de61a7b: the two review fixes, equal consecutive tables reuse a native row, sdim.program import 21 -> 10 ms, json and _class_math tables cheaper at import. Merges next. |
-| Output pool | session_012n4FDxbzk82fgWrU5XGqjJ | speed-output-pool | 3a26748 fixes the five items of the independent memory review (configure hang, unlocked Api state, OverflowError vs ValueError between native and fallback, bad_alloc in a capsule destructor, error state in numpy_output). Merges after its done report. |
+| DEM sampler | session_012n4FDvMEggK4YmMgADyJE1 | speed-dem-sampler | 57ff4b4: MagicSampler restored to its stream; interim test commit (row tests against the old walk plus an exact-law test against compile_sampler). Next: pool adoption in the walk (dense p = 0.001), method="dem" without the redundant clear, dem_fast import tables, Stim dem_compile cells, docs/dem.md. |
+| Frame sampler | session_012n4FDv9QY65agRQkdcHfvG | chain-line (local), via speed-frame-sampler | Clean line cut from 42f578d, tip 6a55153: chain stream on by default, fingerprints regenerated alone (179 frame keys, listed in benchmarks/fingerprints-changes-frame-chain.txt), CHANGELOG entry. q > 2: ChainRunnerQ kept with the tester's reciprocal and digit ideas, faster than speed-xtim's EventRunnerQ in 60/60 and 120/120 holdout cells (median 0.65x / 0.70x). Running suites, statistics, CI and the q = 2 grid before handing over. |
+| First calls, then frame setup | session_012n4FDvbWfHYniEzpRfUpgh | speed-first-calls-2 (27fd787, ready), speed-frame-setup | 27fd787: fresh interpreter build 46 -> 11.6 ms, other steps about 10 ms faster; warm frame_compile 38/38 estimated. Merge after the high-q baseline grid finishes. Next: frame setup against Stim (0/24, median 20x). Profile: reference shot 1.2 ms (Stim takes none), seven or eight passes over 65k rows, string expressions; items a, b, c, e approved; reference-shot contract and a content cache declined, so those cells stay lost. |
+| Tableau | session_012n4FDxbzk82fgWrU5XGqjJ | speed-tableau | Noiseless tableau against Stim. A (validation cache with a dict watcher) done: array 16/24 (was 12), default 0/24. C (results without __init__) and B (lean single shot, array path only) approved. The default column can't win: each record is a Python object at 125-215 ns. __slots__ is out for 2.0 (planner). |
 
 ## Next steps, in order
 
