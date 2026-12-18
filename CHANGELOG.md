@@ -189,10 +189,37 @@ Each entry below compares its change with the build before it, so "unchanged" or
 same" in one entry can be undone by a later one. In particular, the seeded rows of the DEM samplers
 and of `sdim.magic`'s sampler change (see "Seeded outputs change"), the last bit of merged
 probabilities and of some rank >= 2 line probabilities changes (see "Merging independent
-mechanisms"), and seeded results on Windows change once (see "Draw random Pauli exponents").
+mechanisms"), seeded results on Windows change once (see "Draw random Pauli exponents"), and the
+frame samplers' seeded rows change (see "The frame samplers draw a chain stream").
 
 - `sdim.wide.compile_sampler` samples Clifford detector shifts from signed circuit templates at arbitrary integer dimensions with Python integers. The fixed-width circuit and DEM APIs keep their existing dimension checks. As with `sdim.dem`'s compiled sampler, calls from several threads take turns, a sampler cannot be copied or pickled, and N1 and N2 probabilities above full mixing are refused. `iter_sparse` checks its shot count when it is called, not at the first `next()`.
 - `CompiledDemSampler.sample_into(detectors, observables)` reuses dense output buffers across batches without changing the seeded stream.
+- The frame samplers draw a chain stream (`sdim.frame_chain`), so their seeded rows change:
+  `Program.sample_detectors` and `iter_detectors`, `sample_measurements` and `iter_measurements`,
+  dense and `bit_packed=True`, and the frame shots of `simulate`, at q = 2 and q > 2. The law of
+  the rows is unchanged, and `sample_detectors(shots)` still gives the frame values of
+  `simulate(shots + 1)`. Each block of frame shots draws from xoshiro256** generators keyed by the
+  stream's seed (still one draw from NumPy's global generator) and the block: one fill generator
+  for the frame's random rows, and four skip lanes and an aux generator for each group of noise
+  mechanisms with equal noise. Groups go by the content of their tables and distributions, not by
+  where they are held. No group's draws depend on another's, so the detector samplers walk only
+  the groups whose mechanisms reach a detector or observable, and never draw a fill. The skips
+  keep the precision rule of `sdim._geometric`. At q = 2 the vector of a mechanism on two or four
+  coordinates takes the 11 low bits of its skip draw first, which the skip does not read. A
+  one-qudit `pauli_probs` table (class keys at any q, X, Y and Z at q = 2) that fires by geometric
+  skipping is split into independent subgroup mechanisms on X, Z and the full group when it has
+  such a split. Their rates are computed exactly from the table's float probabilities, with
+  Fractions, and each is rounded once to the nearest float. A rate of exactly 0 drops its
+  mechanism (the X mechanism of a channel with equal X and Y weight at q = 2), and a negative rate
+  or a non-positive Fourier coefficient keeps the table as one categorical mechanism.
+  `NoiseModel.table_probs` carries the probabilities; a noise model without them keeps its tables
+  whole. In the biased repetition memories, the Z-only mechanism reaches no detector, so it is
+  never walked. Native and numba kernels give the same bytes on every instruction set, and
+  `SDIM_FRAME_CHAIN=0`, or a shot count beyond int64, keeps the previous stream. The new native
+  runners are `ChainRunner` (q = 2) and `ChainRunnerQ` (q > 2), and `PackedDraw2.set_chain` makes
+  the packed draw pass draw the chain stream. The 179 changed fingerprint keys, all frame-sampler
+  outputs, are listed in `benchmarks/fingerprints-changes-frame-chain.txt`, and
+  `benchmarks/compare/frame_stream_check.py` compares the two streams' detector statistics.
 - Documentation notation: q is now the qudit dimension and d the code distance
   (previously d and L). Parameter names, CLI options, error messages, benchmark and
   fingerprint keys and earlier changelog entries are unchanged. Python docstrings and
