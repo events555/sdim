@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 18:03 UTC.
+Last updated 2026-12-18 18:11 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,20 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 18:11 UTC, NERSC, for the frame worker:
+  [assist-raw-q2](https://github.com/events555/sdim/commit/67f669d80fa842d791488cb698151deb88489b98)
+  on `8257b8b3` batches the logarithms of the four local skip lanes and
+  precomputes packed outcomes. No detector endpoint shortcuts. Native 374
+  passed, Numba 358/16, four fingerprint modes matched. Original 42-case
+  raw timings had 19 losses over 5%, reversed order had 2, warm had 1,
+  with no such loss common to all three. Even an identical-binary control
+  lost 2x on one cell (0 vs 8,192 median minor faults).
+  Repeating with the real output pool on `aab1451f`, CPU 68, AVX2, two
+  warm-ups and eight timed pairs per cell, the candidate improved 40/42
+  (34/36 auto, 6/6 int64), geomean 1.081x, worst 0.985x. All 16,126,840
+  seeded rows per side matched including reset columns. 425 native tests
+  passed, and cherry-picking this commit reproduced `b88af3e0` exactly.
+  This is a shared-host review, not a release gate.
 - 2026-12-18 18:03 UTC, NERSC: `speed-xtim` `a3daa109` passed task 2
   (Linux x86_64, EPYC 7713, Python 3.12.15, GCC 13). Excluding tomography,
   AVX2 6,489 passed / 37 skipped, Numba 5,979/547. Committed fingerprints
