@@ -51,9 +51,8 @@ def checkout(tmp_path, version="1.1.0", changelog=RELEASED):
 
 
 def check(root):
-    if shutil.which("git"):
-        subprocess.run(["git", "init", "-q", str(root)], check=True)
-        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
     result = subprocess.run(["bash", str(root / ".github" / "scripts" / "bump_version.sh"), "--check"],
                             capture_output=True, text=True)
     return result.returncode, result.stdout + result.stderr

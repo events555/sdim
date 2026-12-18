@@ -52,6 +52,20 @@ that refuse large dense tables are exclusions, never wins. Repeat close
 results to check timing noise. Check first calls with `speed_grid_report.py --first`,
 and run the full native, Numba and cross-platform fingerprint checks separately.
 
+Add `--all-steps` to the same command to require warm wins beyond sampling:
+
+- xtim: build, DEM extraction, frame and DEM sampler setup against the fastest
+  of the three builds on both grids. Keep all six steps in those grid runs.
+- Stim: the same setup steps plus default decoder setup and decoding. The
+  timing uses each tool's own graph; the shared-graph checks establish correctness.
+- QuickQudits: build, noiseless tableau execution and frame setup where supported.
+  A noisy table memory exclusion does not exempt noiseless tableau execution.
+
+Setup uses fresh inputs, not the cached-object timings. The flag does not
+change the sampling-only high-q baseline check or any timed call. First calls,
+the separate Stim tableau supplement and non-Clifford comparisons are not
+included in this check; report them separately.
+
 ### Fresh-process first calls
 
 `python benchmarks/compare/first_process.py > first.jsonl` replays the comparable
