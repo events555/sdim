@@ -7,13 +7,15 @@ the offset with its half-weight solution. `block_laws` does this for every shot 
 bit sets of 64-bit words, with the same algorithm as `XdemModel._law_bits`, and returns the
 coin space in reduced row echelon form (pivot the lowest set bit) and the offset reduced by it.
 Both are unique, so the result is that of `_law_bits`, word for word. `apply_coins` adds to each
-offset the coins whose bits the caller drew.
+offset the coins whose bits the caller drew. For up to 64 odd axes and 64 gauge columns the
+half-weight solve shares the qubit sampler's single-word elimination and reuses space per block.
 """
 
 from __future__ import annotations
 
 import numpy as np
 from ._lazy_jit import _kernel, njit
+from .dem import _odd_word_mask
 
 
 @njit(inline="always")
@@ -198,6 +200,8 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     odd = np.empty(n_axes, dtype=np.int64)
     rows = np.zeros((gw * 64, words), dtype=np.uint64)
     used = np.zeros(gw * 64, dtype=np.bool_)
+    word = np.empty((11, 64), dtype=np.uint64)
+    short_y = np.empty(1, dtype=np.uint64)
     for s in range(m):
         F = offsets[s]
         n_touched = 0
@@ -227,7 +231,8 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                     n_flipped += 1
         # the odd axes in increasing order, and the even ones with exponent 2
         order[:n_touched] = touched[:n_touched]
-        order[:n_touched].sort()
+        if n_touched > 1:
+            order[:n_touched].sort()
         n_odd = 0
         for i in range(n_touched):
             a = order[i]
@@ -270,10 +275,16 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                     n_rows += 1
             basis, pivots = _rref(rows, n_rows)
             rows[:n_rows] = 0
-            kappa = np.empty((n_odd, gw), dtype=np.uint64)
-            for i in range(n_odd):
-                kappa[i] = gauge[odd[i]]
-            y = _half_weight(kappa, n_odd)
+            if gw == 1 and n_odd <= 64:
+                for i in range(n_odd):
+                    word[9, i] = gauge[odd[i], 0]
+                short_y[0] = _odd_word_mask(word, n_odd, 64)
+                y = short_y
+            else:
+                kappa = np.empty((n_odd, gw), dtype=np.uint64)
+                for i in range(n_odd):
+                    kappa[i] = gauge[odd[i]]
+                y = _half_weight(kappa, n_odd)
             for i in range(n_odd):
                 a = odd[i]
                 h = ((-eta[a]) % 4) >> 1

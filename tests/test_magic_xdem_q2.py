@@ -279,6 +279,13 @@ def test_compiled_laws_are_the_python_laws(name):
                                    for _ in range(200)])
 
 
+def test_compiled_laws_cross_the_single_word_boundary_in_one_block():
+    axes = [mx.XdemAxis(i % 2, frozenset([i]), frozenset([i % 64]), frozenset()) for i in range(65)]
+    lines = [mx.XdemLine(0.1, frozenset(), frozenset([i]), {i: 1}, {}) for i in range(65)]
+    model = mx.XdemModel(65, 0, 64, 0, 65, axes, lines, extended=True)
+    _kernel_matches_python(model, [tuple(range(64)), tuple(range(65)), (0, 64), (63,), (0, 1, 64)])
+
+
 def test_compiled_laws_with_many_odd_axes():
     """The compiled law on a random model whose shots rotate more than 64 axes, 70 gauge qubits and 130 readout bits."""
     rng = random.Random(23)

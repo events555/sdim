@@ -8437,7 +8437,7 @@ def _odd_term_flips_small(runs, n_odd, kap_ptr, kap_col):
     if n_odd > 64:
         return False, zero
     word = np.empty((11, 64), dtype=np.uint64)
-    rows, cols, keep = word[9], word[10], word[8]
+    rows, cols = word[9], word[10]
     m = 0
     for i in range(n_odd):
         r = runs[i]
@@ -8454,6 +8454,15 @@ def _odd_term_flips_small(runs, n_odd, kap_ptr, kap_col):
                 m += 1
             v ^= one << np.uint64(c)
         rows[i] = v
+    return True, _odd_word_mask(word, n_odd, m)
+
+
+@njit(inline="always")
+def _odd_word_mask(word, n_odd, m):
+    """Half-weight solution for up to 64 rows packed in word[9], on m <= 64 columns."""
+    one = np.uint64(1)
+    zero = np.uint64(0)
+    rows, keep = word[9], word[8]
     alive = ~zero if n_odd == 64 else (one << np.uint64(n_odd)) - one
     while True:
         seen1 = zero
@@ -8479,7 +8488,7 @@ def _odd_term_flips_small(runs, n_odd, kap_ptr, kap_col):
             n += 1
     mask = zero
     if n < 2:
-        return True, mask
+        return mask
     r_rows, combo, null, gram, gcombo, rad = word[0], word[1], word[2], word[3], word[4], word[5]
     pivot_row, gpivot = word[6], word[7]
     for c in range(m):
@@ -8503,7 +8512,7 @@ def _odd_term_flips_small(runs, n_odd, kap_ptr, kap_col):
             r_rows[a] ^= r_rows[pr]
             combo[a] ^= combo[pr]
     if n_null == 0:
-        return True, mask
+        return mask
     # 2. The radical of L.
     for a in range(n_null):
         g = zero
@@ -8566,7 +8575,7 @@ def _odd_term_flips_small(runs, n_odd, kap_ptr, kap_col):
             weight += 1
         if (weight >> 1) & 1:
             mask |= one << keep[rpiv[bb]]
-    return True, mask
+    return mask
 
 
 @_kernel()
