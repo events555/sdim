@@ -593,9 +593,6 @@ class _Sweep:
                                         "sdim.magic yet.", gates=(index,))
             ir_index += 1
             if g == _FEEDBACK:
-                if d == 2:
-                    raise MagicCircuitError("UNSUPPORTED_GATE", f"{instr.name} (instruction {index}) is not "
-                                            "supported by sdim.magic at q = 2 yet.", gates=(index,))
                 ops = _feedback_ops(instr, records_before, n_qudits, d)
                 feedback.append((len(kept) + len(t_before), index, ops))
                 feedback_ops += len(ops)
