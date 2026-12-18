@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 17:25 UTC.
+Last updated 2026-12-18 17:40 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,50 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 17:40 UTC, NERSC: reapplying the published changes by
+  cherry-pick on the private bridge rehearsal reproduced tree `9bfee85a`
+  exactly. The native core selection passed 887/887. Magic and export
+  with live xtim passed 526/532 (6 known unsupported or enumeration skips).
+  All external expectations matched: AVX2 and Numba 2,120 each, SSE2
+  and scalar 1,268 each. These are the disjoint worker sets plus the
+  independent direct DEM and replay checks below, not release goldens.
+  No new upstream base yet. The release gate remains open.
+- 2026-12-18 17:38 UTC, NERSC, for the DEM worker:
+  [assist-dem-count](https://github.com/events555/sdim/commit/0995629df428a030f7477f168e711f37f0c15dd9)
+  on `c8cce4f3` fixes both `test_too_many_shots_raise_as_without_the_extension`
+  failures when combined with the pool. `compile_sampler(1).sample(2**63)`
+  got nanobind's `TypeError` instead of NumPy's `ValueError` on the worker
+  alone too. Only dispatch `draw_first` for 1 to 256 rows. 79 native passes
+  on that base; 887/887 on the combined selection with no seed advancement
+  after a refusal. The guarded frame `91e0f0cc` passed 18 chain tests plus
+  packed, unpacked and large-prime replay under ASan/UBSan, leaks off.
+- For the parity lead: take **both** commits of `assist-stim-flips`, now
+  [e63ffe24](https://github.com/events555/sdim/commit/e63ffe24db735210a44129f1e8e50c0598dee8bf).
+  The follow-up preserves a 1e-20 error between two certain flips before T
+  in extended files too. 329 passed / 4 skipped with live xtim, 324/9
+  with Numba. The unchanged `5f31503d` live xtim selection gave 228/2
+  and the gate selection gave 202 passes in each backend.
+- For the XDEM worker, two independent additional commits on `a16bf735`:
+  [assist-xdem-fired](https://github.com/events555/sdim/commit/8ade6855b86ec6fca69b012176a21d2a907358b6)
+  checks repeated draws in one pass for dense batches. 978 exact arrays
+  and RNG state comparisons, 193 passed / 8 skipped. The firing step sped
+  up 1.69x to 2.77x. End to end 8/9 improved, geomean 1.046x.
+  [assist-xdem-odd](https://github.com/events555/sdim/commit/907954649cdc1b2d6284fdcd66f24d9326532f9d)
+  shares the single-word half-weight solve with `sdim.dem` when at most
+  64 odd axes and 64 gauge columns are present. 216 passed / 8 skipped,
+  2 no-JIT checks. Paired whole samples improved on 12/15 rotating files,
+  geomean 1.119x, cultivation d5 488.5 to 341.8 ms. All four XDEM
+  changes together matched the original 248-line output and RNG transcript
+  plus 24 mixed-line trials. These are speedups over SDIM, not xtim.
+- **The XDEM gate still fails.** Private combined code `9bfee85a`, unchanged
+  `a16bf735` benchmark, CPU 68, best of 3 on a shared host, live xtim 4.4.0
+  engine 19. SDIM won 0/18 lean reads, 0/18 full reads and 1/18 samples.
+  Median SDIM/xtim times were 6.62, 5.41 and 15.23. Current SDIM sample
+  output is unpacked while xtim returns packed bits. No release or golden
+  changes. On this rehearsal, four-thread and single-thread streams agreed
+  with direct DEM across 393,267 rows including the fired layouts. Another
+  14,581 rows at all seven dimensions matched explicit N1/N2 table and
+  subgroup reconstruction in both modes.
 - 2026-12-18 17:25 UTC, NERSC, for the parity lead:
   [assist-stim-flips](https://github.com/events555/sdim/commit/fa202558d702920a1854b8faef0828e873eff77e)
   is one commit on `lead-fixes` `bcf90fdf`. Its three `test_io_review.py`
