@@ -235,3 +235,71 @@ def test_sampler_properties():
     assert s.num_axes == model.analysis.num_axes and s.num_lines == model.num_mechanisms
     assert s.num_gauge == model.analysis.num_gauge_columns
     assert 0 < s.num_rotating <= s.num_lines
+
+
+@pytest.mark.parametrize("d", (2, 3, 2147483629))
+def test_appended_observables_are_the_rows_joined(d):
+    """append_observables=True gives the detectors and then the observables of each row in one array."""
+    circ = dataclasses.replace(circuits.magic_protocol(5), d=d)
+    model = magic.model(with_observable(circ))
+    nd = model.analysis.num_detectors
+    det, obs = magic.compile_sampler(model, seed=3).sample(1500)
+    both = magic.compile_sampler(model, seed=3).sample(1500, append_observables=True)
+    assert len(both) == 1 and np.array_equal(both[0], np.concatenate((det, obs), axis=1))
+    # With post-selection, counts and fired lists, the other items follow the joined array.
+    joined, fired, tally = magic.compile_sampler(model, seed=3).sample(
+        1500, postselect=range(nd), counts=True, return_fired=True, append_observables=True)
+    keep = ~(det != 0).any(axis=1)
+    assert np.array_equal(joined, np.concatenate((det, obs), axis=1)[keep])
+    assert fired.num_shots == len(joined) and tally["passed"] == len(joined)
+    loop = magic.compile_loop(with_observable(circ), seed=3)
+    rows, status = loop.sample(500, append_observables=True)
+    assert np.array_equal(rows, np.concatenate((status.detectors, status.observables), axis=1))
+    if d == 2:
+        packed = magic.compile_sampler(model, seed=3).sample(1500, append_observables=True, bit_packed=True)[0]
+        assert np.array_equal(packed, np.packbits(np.concatenate((det, obs), axis=1).astype(np.uint8), axis=1,
+                                                  bitorder="little"))
+
+
+def test_appended_bit_packed_rows_have_stims_layout(tmp_path):
+    """
+    At q = 2 the joined and packed rows are stim's: stim writes the unpacked joined rows as its b8 shot
+    data, detectors then observables, and the bytes are the packed rows, row by row.
+    """
+    stim = pytest.importorskip("stim")
+    from sdim.stim_io import from_stim
+
+    # 10 detectors and 3 observables, so that a row takes two bytes, with T gates on the way.
+    text = ("RX " + " ".join(map(str, range(13))) + "\nT 0 5 11\nX_ERROR(0.3) " + " ".join(map(str, range(13)))
+            + "\nZ_ERROR(0.2) 0 5 11\nT_DAG 0 5 11\nMX " + " ".join(map(str, range(13))) + "\n"
+            + "".join(f"DETECTOR rec[{k - 13}]\n" for k in range(10))
+            + "".join(f"OBSERVABLE_INCLUDE({k}) rec[{k - 3}]\n" for k in range(3)))
+    model = magic.model(from_stim(text))
+    nd, no = model.analysis.num_detectors, model.analysis.num_observables
+    assert (nd, no) == (10, 3)
+    rows = magic.compile_sampler(model, seed=4).sample(300, append_observables=True)[0]
+    packed = magic.compile_sampler(model, seed=4).sample(300, append_observables=True, bit_packed=True)[0]
+    assert rows.any()
+    path = tmp_path / "shots.b8"
+    stim.write_shot_data_file(data=rows.astype(bool), path=str(path), format="b8", num_detectors=nd,
+                              num_observables=no)
+    assert path.read_bytes() == packed.tobytes()
+    back = stim.read_shot_data_file(path=str(path), format="b8", bit_packed=True, num_detectors=nd,
+                                    num_observables=no)
+    assert np.array_equal(back, packed)
+
+
+@pytest.mark.parametrize("d", (2, 3, 2147483629))
+def test_the_seed_repeats_the_stream(d):
+    """With seed=None the sampler reports the seed it drew, and a sampler compiled with it draws the same rows."""
+    model = magic.model(with_observable(dataclasses.replace(circuits.magic_protocol(5), d=d)))
+    first = magic.compile_sampler(model)
+    assert isinstance(first.seed, int) and first.seed >= 0
+    again = magic.compile_sampler(model, seed=first.seed)
+    for a, b in zip(first.sample(1000), again.sample(1000)):
+        assert np.array_equal(a, b)
+    assert magic.compile_sampler(model, seed=7).seed == 7
+    assert magic.compile_sampler(model, seed=[1, 2]).seed == [1, 2]
+    loop = magic.compile_loop(with_observable(dataclasses.replace(circuits.magic_protocol(5), d=d)))
+    repeat = magic.compile_loop(loop.operator_model, seed=loop.seed)
+    assert np.array_equal(loop.sample(300)[0], repeat.sample(300)[0])

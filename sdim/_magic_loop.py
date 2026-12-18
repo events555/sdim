@@ -425,15 +425,26 @@ class MagicLoop:
         return out
 
     # ------------------------------------------------------------------ sampling
-    def sample(self, shots: int, *, postselect=None, counts: bool = False, threads=None):
+    @property
+    def seed(self):
+        """The seed of the sampling stream, see `MagicSampler.seed`: compile_loop(source, seed) repeats it."""
+        return self._sampler.seed
+
+    def sample(self, shots: int, *, postselect=None, counts: bool = False, threads=None,
+               append_observables: bool = False):
         """
         Draws shots with their status.
 
         Returns:
             tuple: (detectors, observables, status), and with `postselect` a last item, the number
                 of discarded shots (or the counts dict with `counts`), as `MagicSampler.sample`.
+                With `append_observables` the first item is one array with the observables after
+                the detectors in each row, in place of the first two. The status holds both apart.
         """
-        return self._sample_from(self._sampler, shots, postselect, counts, threads)
+        result = self._sample_from(self._sampler, shots, postselect, counts, threads)
+        if append_observables:
+            return (np.concatenate((result[0], result[1]), axis=1),) + result[2:]
+        return result
 
     def _sample_from(self, sampler, shots, postselect, counts, threads):
         result = sampler.sample(shots, postselect=postselect, return_fired=True, counts=counts, threads=threads,
@@ -444,8 +455,10 @@ class MagicLoop:
 
     def _status(self, det, obs, fired, coins=None) -> MagicStatus:
         from ._magic_sample import fired_hypothesis
-        model = self.operator_model.model
-        faults = fired_hypothesis(model, fired)
+        return self._status_of(det, obs, fired_hypothesis(self.operator_model.model, fired), fired, coins)
+
+    def _status_of(self, det, obs, faults, fired=None, coins=None) -> MagicStatus:
+        """The status of shots whose fired faults are the `Hypothesis` `faults` (for tests and for shots from elsewhere)."""
         rotating = _shot_any(faults, self._rotates)
         base = self._exact.correct(det, faults)
         if base.outside.any():
