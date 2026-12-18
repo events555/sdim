@@ -5921,9 +5921,13 @@ class Program:
         # one per noise gate of the plan, of kinds 0 to 3, or 5 and 6 with tables that _TableRows
         # made from checked samplers (a table's slice of table_cdf is its conditional distribution,
         # ending at 1.0, and its exponents or support patterns are in range), so its checks pass.
+        memo = {}
+        probs = noise_model.table_probs
+        if probs is not None and probs.shape == noise_model.table_cdf.shape:
+            memo["table_probs"] = probs     # (as _make_noise keeps them, for sdim.frame_chain's split)
         noise = (noise_model.kind, noise_model.mode, noise_model.log_q, noise_model.cdf_offset,
                  noise_model.cdf_data, 0, noise_model.table_offset, noise_model.table_size,
-                 noise_model.table_cdf, noise_model.table_exponents, {})
+                 noise_model.table_cdf, noise_model.table_exponents, memo)
         return records, ir_array, detector_info, noise_model, plan, noise, reference
 
     def _new_frame_cache(self, size, state_before, state_after, ir_array, detector_info, noise_model, plan,
