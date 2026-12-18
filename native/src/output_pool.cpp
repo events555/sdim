@@ -4,6 +4,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdint>
@@ -204,35 +205,43 @@ void evict_locked(State& s, size_t limit, std::vector<Entry>& victims) {
 
 // Takes back the buffer `p` of size class `cls`: the pool keeps it, in place of the buffer of the
 // same class it may hold, and releases the oldest others until it holds at most the cap; a buffer
-// larger than the cap, or any buffer while the pool is not on, goes back to the system.
-void give(void* p, size_t cls) {
+// larger than the cap, or any buffer while the pool is not on, goes back to the system.  It runs in
+// a capsule's destructor, so it throws nothing: when the pool's lists cannot grow, `p` and the
+// buffers already taken out of the pool go back to the system (evict_locked removes an entry only
+// after it is listed as a victim, and push_back leaves the entries as they were when it throws).
+void give(void* p, size_t cls) noexcept {
     State& s = state();
     SDIM_POISON(p, cls);
     std::vector<Entry> victims;
-    {
+    bool kept = false;
+    try {
+        victims.reserve(4);
         std::lock_guard<std::mutex> lock(*s.mu);
         if (mode_locked(s) != kOn || cls > s.cap) {
             ++s.dropped;
-            victims.push_back(Entry{cls, p, 0});
         } else {
-            bool placed = false;
             for (auto& e : s.entries) {
                 if (e.bytes != cls) continue;
-                victims.push_back(e);
+                victims.push_back(e);   // within the reserved room
                 e.ptr = p;
                 e.stamp = ++s.clock;
-                placed = true;
+                kept = true;
                 ++s.replaced;
                 break;
             }
-            if (!placed) {
+            if (!kept) {
                 evict_locked(s, s.cap - cls, victims);
-                s.entries.push_back(Entry{cls, p, ++s.clock});
+                s.entries.push_back(Entry{cls, p, s.clock + 1});
+                ++s.clock;
                 s.retained += cls;
+                kept = true;
             }
             ++s.kept;
         }
+    } catch (...) {
+        // Out of memory for the lists: see above.
     }
+    if (!kept) unmap(p, cls);
     for (const auto& v : victims) unmap(v.ptr, v.bytes);
 }
 
@@ -285,11 +294,15 @@ struct Api {
     PyObject* s_itemsize = nullptr;
     PyObject* s_kind = nullptr;
     PyObject* s_base = nullptr;
-    bool tried = false;
+    // Set once, by init() when the module is imported (under Python's import lock), and only read
+    // after that.  Not std::call_once: a thread waiting in it while holding the GIL would block
+    // init(), which needs the GIL.
+    bool ready = false;      // numpy.dtype, empty and zeros are at hand
     bool pooled = false;     // the C API checked out: arrays on our buffers
 
     // The itemsize of the last dtypes seen, and whether they are numbers or bools (kind b, i, u,
-    // f or c), each dtype held so that its address names it.  Read with the GIL held.
+    // f or c), each dtype held so that its address names it.  seen_mu guards the slots; no Python
+    // code runs while it is held.
     struct Seen {
         PyObject* dtype = nullptr;
         size_t itemsize = 0;
@@ -298,13 +311,17 @@ struct Api {
     static constexpr int kSeen = 16;
     Seen seen[kSeen];
     int seen_next = 0;
+    std::mutex seen_mu;
 
     void dtype_info(PyObject* dtype, size_t& itemsize, bool& numeric) {
-        for (const Seen& e : seen) {
-            if (e.dtype == dtype) {
-                itemsize = e.itemsize;
-                numeric = e.numeric;
-                return;
+        {
+            std::lock_guard<std::mutex> lock(seen_mu);
+            for (const Seen& e : seen) {
+                if (e.dtype == dtype) {
+                    itemsize = e.itemsize;
+                    numeric = e.numeric;
+                    return;
+                }
             }
         }
         itemsize = 0;
@@ -324,13 +341,17 @@ struct Api {
         PyErr_Clear();
         numeric = k != nullptr && length == 1 && std::strchr("biufc", k[0]) != nullptr && n > 0;
         itemsize = n > 0 ? static_cast<size_t>(n) : 0;
-        Seen& slot = seen[seen_next];
-        seen_next = (seen_next + 1) % kSeen;
-        Py_XDECREF(slot.dtype);
         Py_INCREF(dtype);
-        slot = Seen{dtype, itemsize, numeric};
+        PyObject* replaced = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(seen_mu);
+            Seen& slot = seen[seen_next];
+            seen_next = (seen_next + 1) % kSeen;
+            replaced = slot.dtype;
+            slot = Seen{dtype, itemsize, numeric};
+        }
+        Py_XDECREF(replaced);   // after the slot holds the new dtype, and outside the lock
     }
-    bool ready = false;      // numpy.dtype, empty and zeros are at hand
 
     // NPY_ARRAY_C_CONTIGUOUS | NPY_ARRAY_ALIGNED | NPY_ARRAY_WRITEABLE.
     static constexpr int kFlags = 0x0001 | 0x0100 | 0x0400;
@@ -339,13 +360,14 @@ struct Api {
         return *reinterpret_cast<char**>(reinterpret_cast<char*>(array) + sizeof(PyObject));
     }
 
-    bool ok() {
-        if (tried) return ready;
-        tried = true;
+    bool ok() const { return ready; }
+
+    // Reads NumPy's functions and C API.  Called once, when the module is imported.
+    void init() {
         PyObject* numpy = PyImport_ImportModule("numpy");
         if (numpy == nullptr) {
             PyErr_Clear();
-            return false;
+            return;
         }
         dtype_fn = PyObject_GetAttrString(numpy, "dtype");
         empty_fn = PyObject_GetAttrString(numpy, "empty");
@@ -355,11 +377,10 @@ struct Api {
         s_itemsize = PyUnicode_InternFromString("itemsize");
         s_kind = PyUnicode_InternFromString("kind");
         s_base = PyUnicode_InternFromString("base");
-        ready = dtype_fn && empty_fn && zeros_fn && ndarray && s_itemsize && s_kind && s_base;
-        if (!ready) {
+        if (!(dtype_fn && empty_fn && zeros_fn && ndarray && s_itemsize && s_kind && s_base)) {
             Py_XDECREF(ndarray);
             PyErr_Clear();
-            return false;
+            return;
         }
         PyObject* module = PyImport_ImportModule("numpy._core._multiarray_umath");
         if (module == nullptr) {
@@ -376,13 +397,14 @@ struct Api {
         // The type lives as long as NumPy, which sdim holds.
         const bool same = api != nullptr && ndarray == static_cast<PyObject*>(api[2]);
         Py_DECREF(ndarray);
-        if (!same) return true;
-        array_type = static_cast<PyTypeObject*>(api[2]);
-        descr_type = static_cast<PyTypeObject*>(api[3]);
-        new_from_descr = reinterpret_cast<NewFromDescr>(api[94]);
-        set_base = reinterpret_cast<SetBase>(api[282]);
-        pooled = check();
-        return true;
+        if (same) {
+            array_type = static_cast<PyTypeObject*>(api[2]);
+            descr_type = static_cast<PyTypeObject*>(api[3]);
+            new_from_descr = reinterpret_cast<NewFromDescr>(api[94]);
+            set_base = reinterpret_cast<SetBase>(api[282]);
+            pooled = check();
+        }
+        ready = true;
     }
 
     // Whether an array made here on a buffer of ours is what new_array promises: an exact ndarray
@@ -458,7 +480,8 @@ PyObject* numpy_alloc(Api& np, PyObject* dtype, int nd, const Py_ssize_t* dims, 
     return array;
 }
 
-// The shape of numpy.empty's first argument: an integer or a sequence of integers.
+// The shape of numpy.empty's first argument: an integer or a sequence of at most 32 integers, none
+// negative.  False with a Python error set otherwise.
 bool read_shape(PyObject* shape, Py_ssize_t* dims, int& nd) {
     constexpr int kMaxDims = 32;
     if (PyLong_Check(shape) || !PySequence_Check(shape)) {
@@ -503,13 +526,21 @@ bool read_shape(PyObject* shape, Py_ssize_t* dims, int& nd) {
 }
 
 PyObject* new_array_from(PyObject* shape, PyObject* dtype, bool zeroed, bool* warm) {
-    Py_ssize_t dims[32];
-    int nd = 0;
-    if (!read_shape(shape, dims, nd)) return nullptr;
+    if (warm != nullptr) *warm = false;
     Api& np = api();
     if (!np.ok()) {
         PyErr_SetString(PyExc_ImportError, "sdim._native needs NumPy");
         return nullptr;
+    }
+    Py_ssize_t dims[32];
+    int nd = 0;
+    if (!read_shape(shape, dims, nd)) {
+        // A shape read_shape does not take (a dimension beyond Py_ssize_t, more than 32 of them, a
+        // negative one or no integer): numpy.empty or numpy.zeros itself, which raises its own
+        // error, the one the call raises without the extension.
+        PyErr_Clear();
+        PyObject* args[2] = {shape, dtype};
+        return PyObject_Vectorcall(zeroed ? np.zeros_fn : np.empty_fn, args, 2, nullptr);
     }
     PyObject* descr = nullptr;
     if (np.descr_type != nullptr && PyObject_TypeCheck(dtype, np.descr_type)) {
@@ -563,7 +594,8 @@ PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed
     size_t cls = 0;
     bool reused = false;
     void* p = take(bytes, cls, reused);
-    if (p == nullptr) return PyErr_NoMemory();
+    // No memory from the system: NumPy tries, and raises its own MemoryError if it fails too.
+    if (p == nullptr) return numpy_alloc(np, dtype, nd, dims, zeroed);
     if (zeroed && reused) {
         std::memset(p, 0, bytes);
     } else if (!zeroed) {
@@ -595,6 +627,7 @@ PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed
 }
 
 void bind_output_pool_impl(nb::module_& m) {
+    api().init();
     m.def("output_array", [](nb::handle shape, nb::handle dtype, bool zeroed) {
         PyObject* array = new_array_from(shape.ptr(), dtype.ptr(), zeroed, nullptr);
         if (array == nullptr) throw nb::python_error();
@@ -611,20 +644,34 @@ void bind_output_pool_impl(nb::module_& m) {
     }, "shape"_a, "dtype"_a, "zeroed"_a,
        "output_array, and whether every page of its buffer was touched before (a buffer from the pool).");
 
+    // These two copy the state under the lock and make Python objects only after it is released:
+    // making one can run the garbage collector, which can free a pooled array, whose capsule then
+    // takes the lock in give().
     m.def("_output_pool_stats", [] {
         State& s = state();
+        int mode = 0;
+        size_t cap = 0, retained = 0, buffers = 0;
+        uint64_t counts[6] = {};
+        {
+            std::lock_guard<std::mutex> lock(*s.mu);
+            mode = mode_locked(s);
+            cap = s.cap;
+            retained = s.retained;
+            buffers = s.entries.size();
+            const uint64_t now[6] = {s.hits, s.misses, s.kept, s.replaced, s.evicted, s.dropped};
+            std::copy(now, now + 6, counts);
+        }
         nb::dict out;
-        std::lock_guard<std::mutex> lock(*s.mu);
-        out["mode"] = mode_name(mode_locked(s));
-        out["cap"] = s.cap;
-        out["retained_bytes"] = s.retained;
-        out["retained_buffers"] = s.entries.size();
-        out["hits"] = s.hits;
-        out["misses"] = s.misses;
-        out["kept"] = s.kept;
-        out["replaced"] = s.replaced;
-        out["evicted"] = s.evicted;
-        out["dropped"] = s.dropped;
+        out["mode"] = mode_name(mode);
+        out["cap"] = cap;
+        out["retained_bytes"] = retained;
+        out["retained_buffers"] = buffers;
+        out["hits"] = counts[0];
+        out["misses"] = counts[1];
+        out["kept"] = counts[2];
+        out["replaced"] = counts[3];
+        out["evicted"] = counts[4];
+        out["dropped"] = counts[5];
         out["min_bytes"] = kMinBytes;
         out["zeroed_max_bytes"] = kZeroedMaxBytes;
         return out;
@@ -635,23 +682,26 @@ void bind_output_pool_impl(nb::module_& m) {
 
     m.def("_output_pool_configure", [](nb::handle mode, nb::handle cap) {
         State& s = state();
-        nb::tuple before;
-        size_t limit = 0;
         int chosen = -1;
         if (!mode.is_none()) {
             const std::string name = nb::cast<std::string>(mode);
             chosen = name == "on" ? kOn : name == "off" ? kOff : name == "fresh" ? kFresh : -1;
             if (chosen < 0) throw nb::value_error("mode must be \"on\", \"off\" or \"fresh\"");
         }
+        const bool new_cap = !cap.is_none();
+        const size_t cap_bytes = new_cap ? nb::cast<size_t>(cap) : 0;
+        int mode_before = 0;
+        size_t cap_before = 0, limit = 0;
         {
             std::lock_guard<std::mutex> lock(*s.mu);
-            before = nb::make_tuple(mode_name(mode_locked(s)), s.cap);
+            mode_before = mode_locked(s);
+            cap_before = s.cap;
             if (chosen >= 0) s.mode = chosen;
-            if (!cap.is_none()) s.cap = nb::cast<size_t>(cap);
+            if (new_cap) s.cap = cap_bytes;
             limit = s.mode == kOn ? s.cap : 0;
         }
         trim(limit);
-        return before;
+        return nb::make_tuple(mode_name(mode_before), cap_before);
     }, "mode"_a = nb::none(), "cap"_a = nb::none(),
        "For tests: sets the mode (\"on\", \"off\" or \"fresh\", as SDIM_OUTPUT_POOL picks) and the cap in bytes "
        "(None keeps either), releasing what no longer fits; returns the (mode, cap) before.");

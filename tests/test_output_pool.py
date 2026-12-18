@@ -451,3 +451,96 @@ def test_forked_child_starts_with_an_empty_pool(pool):
     _, code = os.waitpid(pid, 0)
     assert answer == b"\x00" and os.WEXITSTATUS(code) == 0
     assert (kept == 9).all() and pool._output_pool_stats()["retained_bytes"] > 0
+
+
+@pytest.mark.parametrize("zeroed", [False, True])
+@pytest.mark.parametrize("shape", [(2 ** 63, 3), 2 ** 63, (3, 2 ** 64), (-1,), (2.5,), "3", (2 ** 62, 8),
+                                   (1,) * 40, (1,) * 70])
+def test_shapes_numpy_refuses_raise_as_numpy(pool, shape, zeroed):
+    def outcome(make):
+        try:
+            array = make(shape, np.uint8)
+        except Exception as error:
+            return type(error), str(error)
+        return array.shape, array.dtype
+
+    helper = _backend.output_zeros if zeroed else _backend.output_empty
+    assert outcome(helper) == outcome(np.zeros if zeroed else np.empty)
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_too_many_shots_raise_as_without_the_extension(pool, fast):
+    from sdim.dem import DetectorErrorModel
+    dem = DetectorErrorModel.from_circuit(_circuit(3))
+
+    def outcomes():
+        out = []
+        for draw in (lambda: dem.sample(2 ** 63, seed=1, fast=fast),
+                     lambda: dem.compile_sampler(1, fast=fast).sample(2 ** 63)):
+            with pytest.raises(Exception) as error:
+                draw()
+            out.append((error.type, str(error.value)))
+        return out
+
+    native = outcomes()
+    with _backend._without_native():
+        assert outcomes() == native
+    assert native[0][0] is ValueError
+
+
+def test_dtypes_from_many_threads(pool):
+    """More dtypes than the native dtype cache holds, from four threads: every array has its size."""
+    dtypes = [np.dtype(c) for c in ("u1", "u2", "u4", "u8", "i1", "i2", "i4", "i8", "f2", "f4", "f8", "c8", "c16",
+                                    "?", ">i4", "<u2", ">f8", ">u8", "<i2", ">c8", "b", "H")]
+    errors = []
+    start = threading.Barrier(4)
+
+    def work(k):
+        rng = random.Random(k)
+        start.wait()
+        for _ in range(200):
+            dtype = rng.choice(dtypes)
+            n = MIN // dtype.itemsize + rng.randrange(1, 5000)
+            array = _backend.output_empty((n,), dtype)
+            if array.dtype != dtype or array.nbytes != n * dtype.itemsize or not array.flags.c_contiguous:
+                errors.append((k, dtype, n))
+            array.view(np.uint8)[:] = 1   # the whole buffer is there to write
+            if array.view(np.uint8)[-1] != 1:
+                errors.append((k, dtype, n, "last byte"))
+
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+
+
+_CONFIGURE_FREES = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import numpy as np
+from sdim import _backend
+native = _backend._native()
+holder = [_backend.output_empty(1 << 20, np.uint8)]
+
+class Cap:
+    def __index__(self):
+        holder.clear()   # the array's buffer goes back to the pool while the cap is read
+        return 1 << 29
+
+assert native._output_pool_configure(cap=Cap())[1] == 512 << 20
+holder = [_backend.output_empty(1 << 20, np.uint8)]
+assert native._output_pool_configure(mode="on", cap=Cap())[0] == "on"
+print("done")
+"""
+
+
+def test_configure_reads_its_arguments_outside_the_lock(pool):
+    import sdim
+    package_root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    environ = {k: v for k, v in os.environ.items() if k != "SDIM_OUTPUT_POOL"}
+    # Run apart, with a timeout: a lock held across the Python call would hang the process.
+    run = subprocess.run([sys.executable, "-P", "-c", _CONFIGURE_FREES, package_root], env=environ,
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0 and run.stdout.split() == ["done"], run.stderr

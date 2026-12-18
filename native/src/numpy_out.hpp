@@ -215,7 +215,10 @@ nb::object numpy_fresh(size_t rows, size_t cols, bool zeroed) {
 template <typename T>
 nb::object numpy_output(size_t rows, size_t cols, bool zeroed, bool* warm = nullptr) {
     auto& np = numpy_out_detail::numpy();
-    if (!np.ok()) throw nb::python_error();
+    if (!np.ok()) {   // ok() leaves no error set
+        PyErr_SetString(PyExc_ImportError, "sdim._native cannot make NumPy arrays: numpy did not import");
+        throw nb::python_error();
+    }
     const Py_ssize_t dims[2] = {static_cast<Py_ssize_t>(rows), static_cast<Py_ssize_t>(cols)};
     PyObject* array = output_pool::new_array(np.dtype<T>(), cols == 0 ? 1 : 2, dims, zeroed, warm);
     if (array == nullptr) throw nb::python_error();
