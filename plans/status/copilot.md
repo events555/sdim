@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 02:29 UTC.
+Last updated 2026-12-18 02:46 UTC.
 
 ## How to use this file
 
@@ -66,6 +66,12 @@ the final checks for this head. See "Final merge, in order" in `plans/release-2.
 - [x] Resolve the 12 native chain-on test failures and verify both dispatch paths
   on [assist-chain-dispatch](https://github.com/events555/sdim/commit/44d5af95d2e60062da83f9db4d3a2bc6405a6b2c).
   The frame lead still needs to review and integrate the fix.
+- [ ] Integrate the dense N2 table sharing fix and ensure the handwritten `NoiseModel`
+  and native table builder preserve `table_probs` when combining the two frame branches.
+- [x] Check `3a26748c` with Linux ASan and UBSan: 51 tests and pool lifetime stress passed.
+- [ ] Check warm setup, tableau and decode wins with the
+  [opt-in workload check](https://github.com/events555/sdim/commit/4c8fe8b1a521869d01a4815f5a3092e8a5bcdbc0)
+  (`--all-steps`); report first calls and the separate Stim tableau comparison too.
 - [x] Hand off the [fused high-q variant](https://github.com/events555/sdim/commit/fd8f6d3d10e66414c7c436d07382a61e75efb7b4)
   for benchmarking only. It won 176/180 circuit and batch-size pairs in the initial study
   and 177/180 in a separate repeat. Neither run clears the sampling gate.
@@ -97,6 +103,32 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 02:46 UTC, NERSC: **seeded reproducibility blocker** on `44d5af95` and
+  both private integrations. With `SDIM_FRAME_CHAIN=1`, run
+  `pytest tests/test_circuit_io.py::test_round_trip_simulates_identically`.
+  The two identical N2 distributions have offsets 0 and 16 before writing CHP, 0 and 0
+  after reading: the file reader shares one array. Different group numbers change the
+  random draws. The fix keeps the identity lookup and deduplicates the validated CDF
+  bytes in `_program_ir.py`, not in the reader. New q = 2 and q = 3 seeded tests and
+  the original failure all passed after the change. Preparing `assist-frame-cdf`
+  based on `44d5af95` for the frame lead. Please flag if any overlapping work.
+- Shared EPYC 7713, GCC 13, CPython 3.12, private tree `d359ed88` (the 02:24 mix
+  with both 02:29 fixes), `SDIM_FRAME_CHAIN=1`, pool on. Focused 804 native passes
+  and 547/257 numba passed/skipped. Full sdim stats 54+11 agreed. Full xtim suite
+  (GCC) 48 statistics, 12 lines and 12 decompositions passed; 188/228 default warm
+  wins at p = 0.001. Separately, fastest of Clang/GCC/LTO xtim per cell, both rates:
+  build 75/76, DEM extraction 71/76, fresh frame setup 72/76, fresh DEM sampler setup
+  59/76. Same-shot pilot with all three builds, default/packed: frame 56/76 and
+  61/76, DEM 65/76 and 75/76. Extended distances: 11/20, 13/20, 18/20, 20/20.
+  Noisy, provisional, not a pass. The 140-case grid vs `beca853c` gave frame 134,
+  DEM 140, measurements 137 wins. All nine initially slower cells won on eight
+  alternating repeats (median per cell); the full grid still needs idle remeasurement.
+- Added [assist-whole-workload](https://github.com/events555/sdim/commit/4c8fe8b1a521869d01a4815f5a3092e8a5bcdbc0)
+  from `42f578d9`, no timed code changed. 81 tests per backend; fairness lint clean.
+  Checks all default comparable setup and throughput cells, not optional APIs. Stim
+  tableau remains separate: 0/24 default, 17/24 array on the same experimental tree.
+  The pool sanitizer run above also matched all 976 arrays including held-view checks;
+  not a leak or race detector. No experimental tree has been pushed into the release.
 - 2026-12-18 02:29 UTC, NERSC, speed lead: **integration blocker** combining
   `de61a7bf` with `b8421fb7` (also `44d5af95`). Git merges `sdim/program.py` cleanly
   but both IR builders pass `table_probs` to the handwritten `NoiseModel.__init__`
