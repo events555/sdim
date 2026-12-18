@@ -1,6 +1,6 @@
 # Ship lead status
 
-Last updated 2026-12-18 05:00 UTC. Release branch head: `beca853`, CI fully green (tests, wheels, canary, publish dry run). PR actions are on hold by the owner's request: no new PR, no merge of #6, no push to main, and #6 stays open.
+Last updated 2026-12-18 06:06 UTC. Release branch head: `beca853`, CI fully green (tests, wheels, canary, publish dry run). PR actions are on hold by the owner's request: no new PR, no merge of #6, no push to main, and #6 stays open.
 
 ## What the ship lead owns
 
@@ -84,11 +84,25 @@ All of this is repeated on the release head after the speed-xtim merge.
 
 ## In progress
 
-| Who | What |
-|---|---|
-| ship lead | watching PR #6 and CI on the release branch; reviews of merges into it and of `assist-*` branches the planner routes to the ship lead |
+Landing order (planner): `magic-parity` into `wp7-release-2.0` first, then `speed-xtim`; `parity-xdem-speed`
+(decoder model, xdem sampler and reader against xtim) after `magic-parity`, before or after `speed-xtim`,
+whichever is ready first. Each needs the ship lead's review and merge.
 
-Done: the speed comparison and the recheck, the QuickQudits win counts.
+Independent review of `magic-parity` f0a38c3..5f31503d, report-only, failing tests pushed to their own branches for the parity lead:
+
+| Session | Branch | Area |
+|---|---|---|
+| session_012n4FDxsC3E8g5zHkrbbSF2 | `review-magic-sampling` | magic.py; sampling, law, operator, decision, expectation, qubit, gate, loop, feedback modules; unitary.py, gatedata.py; MAGIC.md proofs; statevector checks at q = 2, 3, 5, 7 |
+| session_012n4FDycMbdxx6vvq2f3rmG | `review-magic-xdem` | xdem, lines, output, merge, reject, correct, branches modules; dem.py changes; tests/testdata/xtim; fingerprints unchanged |
+| session_012n4FDvF3Mf853jQ52AcZGh | `review-magic-io` | __main__, stim_io, port, reports, attempts, circuit, circuit_io, examples; shepherd changes; docs, README, CHANGELOG; packaging |
+
+Waiting for: the three reports (each finding goes to the parity lead), then the parity lead's final head
+(it already merged `beca853` into its batch). The merge check on that head: review of the commits after
+5f31503d, sdim and shepherd suites with the extension, with SDIM_NO_NATIVE=1 and without git on PATH,
+tomography in both modes, `fingerprints.py --check --all-modes`, and green CI on the branch. Then a
+merge into `wp7-release-2.0` with a plain message, and CI on the release head.
+
+Done: the speed comparison and recheck for 27bff77 (no regression), the win counts on this machine.
 
 ## PR #6 review state
 
