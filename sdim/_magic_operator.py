@@ -68,8 +68,11 @@ def _reversed_sweep(sweep):
     inverse = np.zeros(n_ops, dtype=np.int64)
     for g in np.unique(gid[~is_axis]).tolist():
         if g in _FEEDBACK_OPS:
-            raise ValueError("the operator model of sdim.magic does not handle Paulis controlled by records yet: "
-                             "a fault that flips a record also moves the Pauli that the record controls")
+            from .magic import MagicCircuitError
+
+            raise MagicCircuitError("UNSUPPORTED_GATE", "the operator model of sdim.magic does not handle Paulis "
+                                    "controlled by records yet: a fault that flips a record also moves the Pauli "
+                                    "that the record controls")
         if g not in _INVERSE_GATE:
             raise ValueError(f"the operator model of sdim.magic does not handle the gate with id {g} yet")
         inverse[gid == g] = _INVERSE_GATE[g]
