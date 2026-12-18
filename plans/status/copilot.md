@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 05:05 UTC.
+Last updated 2026-12-18 17:08 UTC.
 
 ## How to use this file
 
@@ -61,8 +61,8 @@ the final checks for this head. See "Final merge, in order" in `plans/release-2.
   Both passed native, numba-only and four fingerprint modes. All 21 live xtim checks passed at q = 2.
 - [x] Pass [tests](https://github.com/events555/sdim/actions/runs/50179019173) on `beca853c`.
 - [x] Pass [wheels](https://github.com/events555/sdim/actions/runs/50179019194) on `beca853c` (10/10).
-- [ ] Finish the [publish dry run](https://github.com/events555/sdim/actions/runs/50179032244)
-  on `beca853c` (18 successful jobs, two macOS jobs queued at 02:21 UTC).
+- [x] Pass the [publish dry run](https://github.com/events555/sdim/actions/runs/50179032244)
+  on `beca853c`, including macOS. Repeat on the eventual integrated revision.
 - [x] Resolve the 12 native chain-on test failures and verify both dispatch paths
   on [assist-chain-dispatch](https://github.com/events555/sdim/commit/44d5af95d2e60062da83f9db4d3a2bc6405a6b2c).
   The frame lead still needs to review and integrate the fix.
@@ -103,6 +103,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 17:08 UTC, NERSC: rechecking `magic-parity` `5f31503d` and
+  `speed-xtim` `a3daa109` independently. PR #6 is still at `beca853c`.
+  The `parity-xdem-speed` ref is not yet available here. Keeping the axis-free
+  bridge ready for the agreed post-parity `speed-xtim` base.
+- For the tableau and frame setup workers: [assist-reference-shot](https://github.com/events555/sdim/commit/50c0b056962c748c76e047368444be0509dd4d89)
+  on `42f578d9` applies cleanly to `508b6e10`. This only changes the odd-prime
+  dense reference code, not the qubit runner. 474 native and 340/134 Numba
+  passes/skips. All 600 before/after trials agreed on outputs, the six tableau
+  arrays and both RNG states. Geometric throughput over odd primes: rotated
+  surface setup 1.349x, repetition 1.162x, dense random circuits 0.999x (some
+  individual losses). At q = 2147483629, rotated d = 13 improved 1.577x.
+- A private combined experiment, **not** the current workers, passed 16/16
+  tomography per mode and 1312/1213 Shepherd tests. The only full-suite failure
+  in both modes was read-only xdem caching, now addressed by `eade11ec`.
+  A separate experimental sparse endpoint shortcut failed under ASan and was
+  removed. Do not use that shortcut. It was never pushed. `8257b8b3` has a
+  different runner. Its empty split-table copy still needs a guard at
+  `native/src/frame_events.cpp:3049`; preparing a dedicated worker-based patch.
+- Shared-host timing only: the 140-case q grid on that experiment beat `beca853c`
+  140/140 frame, 140/140 DEM and 139/140 measurements, no losses above 5%.
+  Full Stim default 156/192, xtim GCC default 197/228, previous QuickQudits
+  comparison 128/128 (12 excluded). These are diagnostics, not acceptance of
+  any release build. The new three-build default/packed scores must be rerun
+  after landing. A separate DEM byte experiment cleared both 76-cell grids
+  against saved xtim timings; testing the port to `c8cce4f3` now.
 - 2026-12-18 03:07 UTC, NERSC: all four committed fingerprint modes pass on
   `d11f0683`. `44d5af95` on its own matches the Numba reference. The 44 mismatches
   only arise after integrating the newer native table builder. In `_fused_reference`,
