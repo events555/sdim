@@ -579,3 +579,17 @@ def test_live_xtim_reads_sdims_files():
             got = _xtim.xtim_law(text, lines)
             law = model.law(lines)
             assert canonical(law.offset, law.coins) == canonical(got["offset"], got["coins"]), (name, lines)
+
+
+def test_sampler_only_plain_batches(tmp_path):
+    path = tmp_path / "plain.xdem"
+    header = "xdem 1 detectors 3 observables 1 gauge 0 hidden 0 tc 1\n"
+    prefix = header + "error(6.66978e-05) D0 D2 L0\n" * 40000
+    path.write_text(prefix + "error(0.25) D2 D1 D2")
+    lines = mx.XdemModel.from_file(path, sampler_only=True).lines
+    assert len(lines) == 40001
+    assert lines[-2] == mx.XdemLine(6.66978e-05, frozenset({0, 2, 3}))
+    assert lines[-1] == mx.XdemLine(0.25, frozenset({1}))
+    path.write_text(prefix + "error(0.25) D01\n")
+    with pytest.raises(mx.XdemError, match="line 40002: non-canonical integer '01'"):
+        mx.XdemModel.from_file(path, sampler_only=True)

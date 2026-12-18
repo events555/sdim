@@ -1523,8 +1523,24 @@ def read_xdem(text) -> XdemModel:
 
 def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
     """The `sampler_only` read of an xdem file whose header is (first_no, first_body), from the open file `fh`."""
+    from ._backend import _native
+
     reader = _Reader(compact=True)
     reader.start(first_no, first_body)
+    parse = getattr(_native(), "plain_xdem", None)
+    if parse is not None:
+        # Only a prefix of plain errors: no shifts, axes or other state to replay.
+        while batch := fh.readlines(1 << 20):
+            buffers = parse(tuple(batch), reader.nd, reader.no, len(reader.idx))
+            if buffers is None:
+                fh = itertools.chain(batch, fh)
+                break
+            reader.p.frombytes(buffers[0])
+            reader.ptr.frombytes(buffers[1])
+            reader.idx.frombytes(buffers[2])
+            reader.seen_error = True
+            reader.n_lines += len(batch)
+            first_no += len(batch)
     for no, raw in enumerate(fh, start=first_no + 1):
         body = _body(raw)
         if not body:

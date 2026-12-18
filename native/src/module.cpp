@@ -7,11 +7,13 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <charconv>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "axpy_mod.hpp"
@@ -362,11 +364,57 @@ nb::object flat_generators(nb::handle mechanisms) {
                           sdim_native::numpy_wrap<int64_t>(val_data, n_entries, 0, own_val));
 }
 
+// A batch of plain XDEM errors with strictly increasing columns. Decline the
+// entire batch on other spellings, including targets needing parity reduction.
+nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
+    if (nd < 0 || no < 0 || no > INT32_MAX - nd || offset < 0 || !lines.size()) return nb::none();
+    std::vector<double> prob;
+    std::vector<int64_t> ptr, idx;
+    for (nb::handle line : lines) {
+        if (!PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return nb::none();
+        Py_ssize_t size;
+        const char* data = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
+        if (!data) throw nb::python_error();
+        std::string_view text(data, static_cast<size_t>(size));
+        if (!text.starts_with("error(") || !text.ends_with('\n') || text[6] < '0' || text[6] > '9')
+            return nb::none();
+        const char* end = data + size - 1;
+        char* stop;
+        // Python's float conversion, including its rounding of long decimals.
+        double p = PyOS_string_to_double(data + 6, &stop, nullptr);
+        if (PyErr_Occurred()) throw nb::python_error();
+        if (!(p >= 0 && p <= 1) || stop >= end || *stop != ')') return nb::none();
+        int prev = -1;
+        const char* at = stop + 1;
+        do {
+            if (end - at < 3 || *at != ' ' || (at[1] != 'D' && at[1] != 'L')) return nb::none();
+            bool det = at[1] == 'D';
+            at += 2;
+            if (*at < '0' || *at > '9') return nb::none();
+            int j;
+            auto [next, ec] = std::from_chars(at, end, j);
+            if (ec != std::errc{} || (*at == '0' && next != at + 1) || j >= (det ? nd : no))
+                return nb::none();
+            int col = det ? j : nd + j;
+            if (col <= prev || offset == INT64_MAX) return nb::none();
+            idx.push_back(col);
+            ++offset;
+            prev = col;
+            at = next;
+        } while (at != end);
+        prob.push_back(p);
+        ptr.push_back(offset);
+    }
+    auto bytes = [](const auto& v) { return nb::bytes(v.data(), v.size() * sizeof(v[0])); };
+    return nb::make_tuple(bytes(prob), bytes(ptr), bytes(idx));
+}
+
 }  // namespace
 
 NB_MODULE(_native, m) {
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
+    m.def("plain_xdem", &plain_xdem);
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_compile(m);
     sdim_native::bind_dem_build(m);
