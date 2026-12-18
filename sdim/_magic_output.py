@@ -14,7 +14,8 @@ into a Pauli correction on the output.
 The names follow xtim's (`OUTPUT_QUBITS`, `RecordFidelity`, `output_state`, ...) where they fit, and
 every refusal is a `MagicCircuitError` whose code is xtim's name (`RF_NO_OUTPUT`,
 `RF_RECORD_ON_OUTPUT`, `RF_OUTPUT_NOT_STRICT`, `RF_OUTPUT_MEASURED`, `RF_OUTPUT_UNDECIDED`,
-`RF_OUTPUT_NOT_DETERMINISTIC`, `RF_CORRECTION_OFF_OUTPUT`), or `RF_NO_FRAME` for `extract_frame`.
+`RF_OUTPUT_NOT_DETERMINISTIC`, `RF_CORRECTION_OFF_OUTPUT`), or sdim's own `RF_NO_FRAME`,
+`RF_BORN_RECORD` and `RF_CORRECTION_ROTATES_OUTPUT`.
 
 How it works. Two backward sweeps of `sdim.magic` read the Paulis Z and X**-1 of every output qudit
 at the end of the circuit as extra targets, in two copies of the circuit with an `M` or an `M_X`
@@ -1134,11 +1135,15 @@ class OutputShots(NamedTuple):
         observables (np.ndarray): (shots, num_observables) observable values.
         faults: The fired faults of each shot, as a `sdim.magic.Hypothesis` on the rows of the
             fault table of `OutputFidelity.model`.
+        outputs (np.ndarray or None): (shots, n_O) shifts of the Paulis V_k of the undone output
+            from their noiseless values, as the shot drew them (section 22.6). `RecordFidelity`
+            reads them, `OutputFidelity.evaluate` does not. None for shots built by hand.
     """
 
     detectors: np.ndarray
     observables: np.ndarray
     faults: object
+    outputs: np.ndarray = None
 
 
 class OutputFidelity:
@@ -1234,7 +1239,7 @@ class OutputFidelity:
         n_cols = dem.num_gauge_columns
         ptr = [0]
         rows_out, coefs_out = [], []
-        det = np.zeros((shots, dem.num_detectors), dtype=np.int64)
+        det = np.zeros((shots, dem.num_detectors + dem.num_observables), dtype=np.int64)
         prob = np.asarray(dem.probability[:n_mech], dtype=np.float64)
         # Shots in chunks of at most about 2**21 draws. A shot without a fired fault reads the
         # noiseless values, 0, and needs no walk.
@@ -1265,13 +1270,14 @@ class OutputFidelity:
                     coins = ({k2: int(v) for k2, v in enumerate(rng.integers(0, d, size=n_cols).tolist())}
                              if n_cols else None)
                     x, _ = sampler._shot(faults, coins)
-                    det[s] = x[:dem.num_detectors]
+                    det[s] = x[:dem.num_detectors + dem.num_observables]
         hyp = m.Hypothesis(np.array(ptr, dtype=np.int64), np.array(rows_out, dtype=np.int64),
                            np.array(coefs_out, dtype=np.int64))
         n_det = self.num_detectors
-        values = np.empty_like(det)
-        values[:, self._order] = det
-        return OutputShots(values[:, :n_det], values[:, n_det:], hyp)
+        n_ext = dem.num_detectors
+        values = np.empty((shots, n_ext), dtype=np.int64)
+        values[:, self._order] = det[:, :n_ext]
+        return OutputShots(values[:, :n_det], values[:, n_det:], hyp, det[:, n_ext:])
 
     def evaluate(self, shots: OutputShots, shot_index=None, *, correction=None):
         """
@@ -1536,9 +1542,10 @@ def _decide(circuit: Circuit, qudits: list) -> tuple:
     # reduced state of a stabilizer state, and it is mixed when it has fewer than n_O stabilizers.
     lam = rows.lam
     if all((lam * ax.weight) % d == 0 for ax in out.circuit_axes):
-        msg = (f"RF_OUTPUT_NOT_DETERMINISTIC: the output on qudits {rows.output} is a stabilizer state with "
-               f"{len(out.stabilizers)} of {rows.n_o} stabilizers: it is entangled with the rest of the circuit or "
-               "depends on measurement outcomes.")
+        msg = (f"RF_OUTPUT_NOT_DETERMINISTIC: no rotation acts on the output on qudits {rows.output}, so it is the "
+               f"reduced state of a stabilizer state, and only {len(out.stabilizers)} of its {rows.n_o} directions are "
+               "fixed: it is entangled with the rest of the circuit or depends on measurement outcomes (Pauli "
+               "feedback closes such a frame, see extract_frame).")
         return False, msg, out
     # Certificate 3: every axis that acts on the output is its output part times stabilizers of the
     # T-free state, so the rotations are local, and the output is pure exactly when the T-free output is.
@@ -1766,43 +1773,304 @@ def correction_from_observables(fidelity: OutputFidelity, predictions, duals) ->
     return out.reshape(-1, 2, n_o)
 
 
+class _RecordLaw:
+    """
+    The law of the records and the V_k given a shot's faults (section 22.6 of `MAGIC.md`).
+
+    Given the faults, the joint law of the records and the shifts of the V_k is uniform on an
+    affine space (Proposition 22.4, and Proposition 22.7 at q = 2), whose directions are the
+    annihilator of Lambda_F, the combinations J of records and V_k that the faults leave
+    deterministic. Lambda_F depends on the faults only through the rotation totals T_g of the axes,
+    so it is computed once per pattern of totals. A shot that drew the shifts x_V of the V_k then has
+    the fidelity given every record
+
+        F = q**-(n_O - rank pi_V Lambda_F)   if J_V . x_V = 0 for every J in Lambda_F, else 0,
+
+    whatever the records were (Theorem 22.8).
+    """
+
+    def __init__(self, fidelity):
+        out = fidelity._out
+        d = out.dimension
+        self.d = d
+        rows = _Rows(out.undone if d == 2 else out.circuit, out.rows.output, records=True)
+        n_r, n_v = rows.n_rec_t, len(out.generators)
+        self.n_r, self.n_v = n_r, n_v
+        vs = [list(c) for c in out.generators]
+        # The axes of the model, in its order: weight, phase, kappa, img over the targets (records, then V_k).
+        axes = []
+        for g in range(rows.n_axes):
+            img = dict(rows.img_rec[g])
+            for k, c in enumerate(vs):
+                v = sum(int(c[a]) * x for a, x in rows.img_gen[g].items()) % d
+                if v:
+                    img[n_r + k] = v
+            axes.append((int(rows.weight[g]), int(rows.phase[g]) % d, rows.kappa(g), img))
+        if d != 2:
+            for ax in _undo_axes(rows, out.undo):
+                img = {}
+                for k, c in enumerate(vs):
+                    v = (-sum(int(c[a]) * x for a, x in ax.s.items())) % d
+                    if v:
+                        img[n_r + k] = v
+                axes.append((int(ax.weight), int(ax.phase) % d, ax.kappa, img))
+        if len(axes) != len(fidelity.model.axis_sign):
+            raise RuntimeError("the record law and the model disagree on the axes")
+        self.axes = axes
+
+        zeta = [dict(rows.rec_zeta[j]) for j in range(n_r)] + [_combine(rows.gen_zeta, c, d) for c in vs]
+        # K': the combinations whose gauge row is a combination of the rows kappa_g.
+        span = _Echelon(d)
+        for ax in axes:
+            span.insert({k: v % d for k, v in ax[2].items() if v % d})
+        columns = []
+        for z in zeta:
+            rest, _ = span.reduce({k: v % d for k, v in z.items() if v % d})
+            columns.append(rest)
+        self.basis = _kernel(columns, d)            # dicts over targets
+        # (D1) on K': otherwise a record has a law that is not uniform on a coset (a Born record).
+        for vec in self.basis:
+            if self._d1(vec):
+                raise _error("RF_BORN_RECORD", "a combination of records has a law that is not uniform on a coset given "
+                             "the faults ((D1) fails on it, section 22.6 of MAGIC.md), as an M_X of a qudit in a T "
+                             "state does. RecordFidelity conditions on records with such laws only in xtim. "
+                             "OutputFidelity.evaluate conditions on the detectors and observables and accepts the "
+                             "circuit.")
+        self.zeta = zeta
+        self.base = [self._linear(vec, {}) for vec in self.basis]
+        # A rotation total T_g adds c_g (J . img_g) kappa_g to the map of J (Proposition 22.4, and
+        # Proposition 22.7 at q = 2, where only the axes of odd weight count). The axes that no
+        # combination of K' sees do not change Lambda_F and are left out.
+        self.seen: dict = {}
+        for g, ax in enumerate(axes):
+            if d == 2 and not ax[0] % 2:
+                continue
+            col = {i: s for i, vec in enumerate(self.basis) if (s := self._img(ax, vec))}
+            if col:
+                self.seen[g] = col
+        lam = 2 if d == 3 else 1
+        self.scale = {g: 1 if d == 2 else lam * (axes[g][0] % d) % d for g in self.seen}
+        self.cache: dict = {}
+
+    def _img(self, ax, vec):
+        return sum(c * ax[3].get(j, 0) for j, c in vec.items()) % self.d
+
+    def _d1(self, vec) -> bool:
+        d = self.d
+        mat: dict = {}
+        for w, _, kap, img in self.axes:
+            s = self._img((w, 0, kap, img), vec)
+            f = (w % 2) * s % 2 if d == 2 else w * s % d
+            if not f:
+                continue
+            items = sorted((k, v % d) for k, v in kap.items() if v % d)
+            for i, (k1, v1) in enumerate(items):
+                for k2, v2 in items[i:]:
+                    _add(mat, {(k1, k2): v1 * v2 % d}, f, d)
+        return bool(mat)
+
+    def _linear(self, vec, rotated) -> dict:
+        """
+        The coefficient of the gauge values u in J . x(u) for J = vec, given the rotation totals
+        `rotated` {axis: T_g}: zero exactly when J is deterministic given the faults.
+        """
+        d = self.d
+        out: dict = {}
+        for j, c in vec.items():
+            _add(out, self.zeta[j], c, d)
+        if d == 2:
+            half: dict = {}
+            for g, (w, b, kap, img) in enumerate(self.axes):
+                if not self._img((w, b, kap, img), vec):
+                    continue
+                w %= 8
+                bits = {k: 1 for k, v in kap.items() if v % 2}
+                if w % 4 == 2:
+                    _add(out, bits, 1, 2)
+                elif w % 2:
+                    if b % 2:
+                        _add(out, bits, 1, 2)
+                    if rotated.get(g, 0) % 2:
+                        _add(out, bits, 1, 2)
+                    step = 1 if w % 4 == 1 else -1
+                    for k in bits:
+                        half[k] = half.get(k, 0) + step
+            for k, v in half.items():
+                if (v // 2) % 2:
+                    _add(out, {k: 1}, 1, 2)
+            return out
+        lam = 2 if d == 3 else 1
+        for g, (w, b, kap, img) in enumerate(self.axes):
+            s = self._img((w, b, kap, img), vec)
+            if s:
+                _add(out, kap, lam * (w % d) % d * s % d * ((b + rotated.get(g, 0)) % d) % d, d)
+        return out
+
+    def pattern(self, rotated: dict):
+        """(rows of pi_V Lambda_F in echelon form as an array, F when they all vanish) for the totals."""
+        d = self.d
+        seen = self.seen
+        key = tuple(sorted((g, v % d) for g, v in rotated.items() if v % d and g in seen))
+        hit = self.cache.get(key)
+        if hit is not None:
+            return hit
+        cols = [dict(c) for c in self.base]
+        for g, total in key:
+            kap = self.axes[g][2]
+            c = self.scale[g] * total % d
+            for i, s in seen[g].items():
+                _add(cols[i], kap, c * s % d, d)
+        lam_f = []
+        for comb in _kernel(cols, d):
+            total: dict = {}
+            for i, c in comb.items():
+                _add(total, self.basis[i], c, d)
+            lam_f.append(total)
+        ech = _Echelon(d)
+        for vec in lam_f:
+            ech.insert({j - self.n_r: v for j, v in vec.items() if j >= self.n_r})
+        rows = np.zeros((len(ech.rows), self.n_v), dtype=np.int64)
+        for i, row in enumerate(ech.rows.values()):
+            for k, v in row.items():
+                rows[i, k] = v
+        hit = (rows, float(d) ** -(self.n_v - len(ech.rows)))
+        self.cache[key] = hit
+        return hit
+
+
 class RecordFidelity:
     """
-    xtim's name for the fidelity evaluator: `RecordFidelity(fidelity).evaluate(shots, shot_index,
-    correction=, threads=)`.
+    The exact fidelity of the output given every record of the shot, as xtim's `RecordFidelity`.
 
-    It conditions on the faults, detectors and observables of each shot (Theorem 22.3 of
-    `MAGIC.md`), as `OutputFidelity.evaluate` does. xtim's `RecordFidelity` conditions on every
-    record, so the values of single shots differ where a record outside the detectors and
-    observables tells about the output. Their means over any post-selection on the detectors and
-    observables are equal (Proposition 22.5), provided the correction reads the detectors and
-    observables only: a correction built from another record (one that `extract_frame` names, for
-    example) gives a different quantity.
+    `RecordFidelity(fidelity).evaluate(shots, shot_index, correction=, threads=)` gives, for each
+    shot of `OutputFidelity.sample`, the fidelity of the output with its noiseless state given the
+    shot's faults and the values of all its records (Theorem 22.8 of `MAGIC.md`), where
+    `OutputFidelity.evaluate` conditions on the detectors and observables only. The two have the
+    same mean under any post-selection on the detectors and observables, when the correction reads
+    the detectors and observables only (Proposition 22.5). The shot's records need not be known:
+    its shifts of the V_k (`OutputShots.outputs`) carry what they say about the output.
 
     Args:
         fidelity (OutputFidelity or Circuit): The evaluator, or a circuit to compile one from.
+
+    Raises:
+        MagicCircuitError: `RF_BORN_RECORD` (at the first `evaluate`) when a combination of records
+            has a law that is not uniform on a coset given the faults.
     """
 
     def __init__(self, fidelity):
         self._fidelity = fidelity if isinstance(fidelity, OutputFidelity) else compile_fidelity(fidelity)
+        self._law = None
+        self._tau: dict = {}
 
     def evaluate(self, shots, shot_index=None, *, correction=None, keep_memo: bool = False, threads=1):
         """
-        `OutputFidelity.evaluate`, with xtim's keyword arguments.
+        The exact fidelity of each shot given its faults and every record.
 
         Args:
-            shots, shot_index, correction: As for `OutputFidelity.evaluate`.
-            keep_memo (bool): Accepted for xtim's signature. sdim keeps no memo between calls.
+            shots (OutputShots): Shots from `OutputFidelity.sample`, with their `outputs`.
+            shot_index (optional): None for every shot, an index (a float is returned), or a
+                sequence of indices.
+            correction (optional): As for `OutputFidelity.evaluate`. A correction that rotates an
+                axis of the undo needs the shot's gauge coins and is refused.
+            keep_memo (bool): Accepted for xtim's signature. The patterns of rotation totals stay
+                cached in this object.
             threads: An int >= 1 or "auto", as in xtim. The values do not depend on it, and the
                 evaluation runs on one thread.
 
         Returns:
-            np.ndarray or float: F per shot, as `OutputFidelity.evaluate` returns it.
+            np.ndarray or float: F per shot, float64.
+
+        Raises:
+            ValueError: If `shots` has no `outputs`, or threads is not valid.
+            MagicCircuitError: `RF_BORN_RECORD` (see the class), `RF_CORRECTION_OFF_OUTPUT` for a
+                correction of the wrong shape, and `RF_CORRECTION_ROTATES_OUTPUT` for a correction
+                that rotates an axis of the undo.
         """
         if not (threads == "auto" or (isinstance(threads, (int, np.integer)) and not isinstance(threads, bool)
                                       and threads >= 1)):
             raise ValueError(f"threads must be an int >= 1 or 'auto', not {threads!r}")
-        return self._fidelity.evaluate(shots, shot_index, correction=correction)
+        fid = self._fidelity
+        if getattr(shots, "outputs", None) is None:
+            raise ValueError("RecordFidelity needs the shifts of the V_k that each shot drew (OutputShots.outputs): "
+                             "draw the shots with OutputFidelity.sample")
+        if self._law is None:
+            self._law = _RecordLaw(fid)
+        law = self._law
+        d = fid.dimension
+        model = fid.model
+        n_o = len(fid.output)
+        x_v = np.asarray(shots.outputs, dtype=np.int64) % d
+        total = x_v.shape[0]
+        ptr, row, coef = (np.asarray(a, dtype=np.int64) for a in shots.faults)
+        if correction is not None:
+            corr = np.asarray(correction)
+            if corr.ndim != 3 or corr.shape != (total, 2, n_o):
+                raise _error("RF_CORRECTION_OFF_OUTPUT", f"a correction must have the shape (shots, 2, {n_o}) = "
+                             f"({total}, 2, {n_o}): an X row and a Z row over the output qudits; got {corr.shape}")
+            corr = corr.astype(np.int64) % d
+            # A correction that rotates no axis shifts the V_k by its row f.
+            n_det = model.num_detectors
+            shift = np.zeros((n_o, 2, n_o), dtype=np.int64)
+            for i in range(n_o):
+                for kind in range(2):
+                    r = int(fid._correction_rows[i, kind])
+                    if r < 0:
+                        continue
+                    if model.tau(r):
+                        rotating = corr[:, kind, i] != 0
+                        if rotating.any():
+                            raise _error("RF_CORRECTION_ROTATES_OUTPUT", "the correction anticommutes with a rotation "
+                                         "of the undo, so its effect given the records depends on the gauge values of "
+                                         "the shot, which OutputShots does not hold. OutputFidelity.evaluate accepts it.")
+                    for k, v in model.f(r).items():
+                        if k >= n_det:
+                            shift[i, kind, k - n_det] = v % d
+            x_v = (x_v + np.einsum("sci,ick->sk", corr, shift)) % d
+        scalar = shot_index is not None and np.ndim(shot_index) == 0
+        index = np.arange(total) if shot_index is None else np.atleast_1d(np.asarray(shot_index, dtype=np.int64))
+        n = len(index)
+        # The rotation totals of the axes that change Lambda_F, one row per shot.
+        axes = list(law.seen)
+        column = {g: i for i, g in enumerate(axes)}
+        totals = np.zeros((n, len(axes)), dtype=np.int64)
+        if axes:
+            counts = ptr[index + 1] - ptr[index]
+            first = np.concatenate(([0], np.cumsum(counts)[:-1])) if n else np.zeros(0, dtype=np.int64)
+            gather = np.repeat(ptr[index] - first, counts) + np.arange(int(counts.sum()), dtype=np.int64)
+            shot_of = np.repeat(np.arange(n, dtype=np.int64), counts)
+            rows_used, coefs = row[gather], coef[gather] % d
+            tau = self._tau
+            for r in np.unique(rows_used).tolist():
+                if r not in tau:
+                    tau[r] = [(column[g], v % d) for g, v in model.tau(r).items() if g in column and v % d]
+            lens = np.array([len(tau[r]) for r in rows_used.tolist()], dtype=np.int64)
+            ent_ax = np.array([a for r in rows_used.tolist() for a, _ in tau[r]], dtype=np.int64)
+            ent_val = np.array([v for r in rows_used.tolist() for _, v in tau[r]], dtype=np.int64)
+            np.add.at(totals, (np.repeat(shot_of, lens), ent_ax), np.repeat(coefs, lens) * ent_val % d)
+            totals %= d
+        # Group the shots by their totals: shots without a rotation first, then by an exact integer key
+        # when the totals fit in 62 bits, else by the rows themselves.
+        bits = max(1, (d - 1).bit_length())
+        if len(axes) * bits <= 62:
+            shift = np.arange(len(axes), dtype=np.int64) * bits
+            keys = (totals << shift).sum(axis=1) if len(axes) else np.zeros(n, dtype=np.int64)
+            uniq, first_of, which = np.unique(keys, return_index=True, return_inverse=True)
+            patterns = totals[first_of]
+        else:
+            patterns, which = np.unique(totals, axis=0, return_inverse=True)
+        which = np.asarray(which).reshape(-1)
+        out = np.empty(n, dtype=np.float64)
+        x_sel = x_v[index]
+        order = np.argsort(which, kind="stable")
+        bounds = np.concatenate(([0], np.cumsum(np.bincount(which, minlength=len(patterns)))))
+        for u in range(len(patterns)):
+            members = order[bounds[u]:bounds[u + 1]]
+            rotated = {axes[i]: int(v) for i, v in enumerate(patterns[u].tolist()) if v}
+            rows_v, value = law.pattern(rotated)
+            ok = ~((x_sel[members] @ rows_v.T) % d).any(axis=1) if len(rows_v) else np.ones(len(members), dtype=bool)
+            out[members] = np.where(ok, value, 0.0)
+        return float(out[0]) if scalar else out
 
 
 __all__ = ["OutputFidelity", "OutputShots", "OutputState", "RecordFidelity", "compile_fidelity",

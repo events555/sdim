@@ -2079,7 +2079,27 @@ with $x^0_j = r_j + F_j + \lambda\sum_gw_gT_g(T_g/2 + b_g)\,\mathrm{img}_{gj}$ a
 
 *Proof.* We follow section 6.5. The characteristic function at $J$ is $\omega^{[o_J,P] - \sum_g\eta_gs_g^2/2}\langle\Psi\rvert O^JQ^{-e}\lvert\Psi\rangle$ with $s_g = [v_g, o_J]$ and $e_g = \eta_gs_g$. If $o_J$ is not a stabilizer of $\lvert S\rangle$ times axes, which is $\zeta_J \notin \mathrm{span}\{\kappa_g\}$, the expectation is 0, and so is the average of $\omega^{J\cdot x(u)}$, whose coefficient of $u$ is $\zeta_J$ plus a combination of the $\kappa_g$. Otherwise the proof of section 7 writes the expectation as an average over $u$ of $\omega^{\Phi_J(u)}$ with $\Phi_J$ of degree at most two. Its quadratic part is the matrix of (D1) for $J$, which vanishes. Its coefficient of $u$ is $\zeta_J - \lambda\sum_gw_gs_g(T_g + b_g + s_g/2)\kappa_g$, where $\sum_gw_gs_g^2\kappa_g$ vanishes by (D1) as in the proof of Proposition 22.1. With $s_g = -\sum_jJ_j\mathrm{img}_{gj}$ this is $\sum_jJ_j$ times the coefficient of $u$ in (22.2). A law whose characteristic function is $\omega^{\text{linear}}$ times the average of $\omega^{\text{linear}(u)}$ is the image of the uniform law under an affine map, and its constant is fixed on the support. For the deterministic targets it is the offset (6.1). $\square$
 
-Given the faults and the values of all records, the $V_k$ are then uniform on an affine space, whose dimension and point follow from (22.2) by linear algebra in the gauge values of the rotated axes, and the fidelity is again $q^{-\rho}$ or 0. This needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it, and conditioning on such a record would need sums of cubic phases.
+At $q = 2$ the law of section 19 takes the place of section 6.
+
+**Proposition 22.7.** At $q = 2$ let some targets be commuting Paulis at the end, deterministic or not, and suppose that (D1) of Theorem 19.2 holds for every combination $J$ of them whose gauge row $\zeta_J$ is a combination of the rows $\kappa_g$. Then for every fault set with totals $(F, T)$ their joint law is uniform on an affine space, the coset of the annihilator of
+
+$$\Lambda_F = \Big\{J : \zeta_J \in \mathrm{span}\{\kappa_g\},\ \ \ell_F(J) = 0\Big\}, \qquad \ell_F(J) = D_2(J) + \sum_{g:\ w_g,\ T_g\ \text{odd}}(J\cdot\mathrm{img}_g)\,\kappa_g, \tag{22.3}$$
+
+where $D_2(J) = \zeta_J + \sum_{g\in A_J,\ w_g\equiv 2}\kappa_g + \sum_{g\in A_J\ \text{odd}}b_g\kappa_g + \frac12\sum_{g\in A_J\ \text{odd}}w_g\kappa_g$ is the vector of (D2) for $J$, with $A_J = \{g : J\cdot\mathrm{img}_g = 1\}$.
+
+*Proof.* As in the proof of Theorem 19.1, $\mathbb{E}(-1)^{J\cdot x}$ is a phase times $\langle\Psi\rvert O^JQ^{B_J}\lvert\Psi\rangle$, where $B_J$ holds the axes of $A_J$ with odd $\eta_g$, that is with $w_g$ and $T_g$ odd. If $\zeta_J$ is not a combination of the rows $\kappa_g$, this is 0. Otherwise the proof of Theorem 19.2, with $O^JQ^{B_J}$ in place of $O_j$, writes it as a phase times $\mathbb{E}_u\,i^{\Phi(u)}$, where $\Phi$ is the exponent of that proof plus $2\sum_{g\in B_J}(b_g + \kappa_g\cdot u)$. By (D1) its quadratic part vanishes and its coefficients of $u$ are even, and the halved coefficients are the entries of $\ell_F(J)$. So the characteristic function has modulus 1 on $\Lambda_F$ and vanishes elsewhere. $\Lambda_F$ is a subspace: the combinations with $\zeta_J$ in the span form a subspace on which (D1) holds, $D_2$ is linear there by the proof of Proposition 22.6, and the second term of $\ell_F$ is linear. On $\Lambda_F$ each variable $(-1)^{J\cdot x}$ is constant almost surely, so the characteristic function is a character there, and the law with it is uniform on a coset of $\Lambda_F^{\perp}$. $\square$
+
+At odd $q$, (22.2) says the same with $\Lambda_F$ the kernel of $J \mapsto \sum_jJ_j\big(\zeta_j + \lambda\sum_gw_g(b_g + T_g)\,\mathrm{img}_{gj}\,\kappa_g\big)$, the coefficient of $u$ in $J\cdot x(u)$. In both cases $\Lambda_F$ is the space of combinations whose value the faults fix, and it depends on the faults only through the rotation totals $T_g$.
+
+**Theorem 22.8.** Suppose that the records and the $V_k$ of the extended circuit satisfy the hypothesis of Proposition 22.4 (Proposition 22.7 at $q = 2$). Let a shot have the faults $\mathcal F$, the records $m$, and the shifts $x_V$ of the $V_k$ from their noiseless values, drawn together. Then its fidelity given $\mathcal F$ and $m$ is
+
+$$F = q^{-(n_O - \mathrm{rank}\,\pi_V\Lambda_F)}\ \ \text{if } J_V\cdot x_V = 0 \text{ for every } J \in \Lambda_F, \qquad F = 0 \ \ \text{otherwise},$$
+
+where $J_V$ is the part of $J$ on the $V_k$ and $\pi_V$ takes it.
+
+*Proof.* Given $\mathcal F$, the pair $(x_R, x_V)$ is uniform on $a + \Lambda_F^{\perp}$ for some point $a$. Given $x_R = m$, the shifts are uniform on $x_V + W$, where $x_V$ is the drawn point and $W = \{w : (0, w) \in \Lambda_F^{\perp}\} = (\pi_V\Lambda_F)^{\perp}$, of dimension $n_O - \mathrm{rank}\,\pi_V\Lambda_F$. By the proof of Theorem 22.3, $F$ is the probability that every $V_k$ reads its noiseless value, the shift 0. It lies in $x_V + W$ exactly when $x_V \in W$, that is when $J_V\cdot x_V = 0$ for every $J \in \Lambda_F$, and then it has probability $q^{-\dim W}$. $\square$
+
+The records themselves are not needed: the drawn shifts $x_V$ carry what they say about the output. `RecordFidelity` evaluates the theorem with $\Lambda_F$ computed once per pattern of rotation totals. A correction that rotates no axis of the undo adds its row $f$ to $x_V$. A correction that rotates one changes $x_V$ by a term in the gauge values of the shot, which a shot does not hold, and is refused as `RF_CORRECTION_ROTATES_OUTPUT`. The hypothesis needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it and is refused as `RF_BORN_RECORD`. Conditioning on such a record needs sums of cubic phases, which xtim evaluates and sdim does not.
 
 **Proposition 22.5.** Let the correction $P_c$ be a function of $x_D$, and let $A$ be an event that reads only $x_D$. Then the fidelity of Definition 22.2 and the fidelity given every record have the same mean given $A$.
 
@@ -2091,7 +2111,7 @@ over the record values compatible with $x_D$. The fidelity $\langle\varphi\rvert
 
 $$\mathbb{E}[F_{\text{records}}\mid A] = \mathbb{E}\big[\mathbb{E}[F_{\text{records}}\mid\mathcal F, x_D]\mid A\big] = \mathbb{E}[F\mid A]. \qquad\square$$
 
-The proof uses only that both fidelities are evaluated on shots drawn from the same joint law of faults and records, with the same correction. A correction that reads a record outside the detectors and observables breaks it, because then $P_c$ differs between the terms of the mixture. The two fidelities differ shot by shot when a random record carries information about the gauge value of a rotated axis that the output sees. The reference code `tests/_magic_output_reference.py` evaluates the version of this section and checks it against the statevector per record outcome.
+The proof uses only that both fidelities are evaluated on shots drawn from the same joint law of faults and records, with the same correction. A correction that reads a record outside the detectors and observables breaks it, because then $P_c$ differs between the terms of the mixture. The two fidelities differ shot by shot when a random record carries information about the gauge value of a rotated axis that the output sees. The reference code `tests/_magic_output_reference.py` evaluates Proposition 22.4 separately, and the tests check Theorem 22.8 against the statevector per record outcome at $q = 2, 3$ and 5.
 
 #### 22.7 The output state
 
@@ -2162,7 +2182,8 @@ The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statev
 | A checked T state: $F = 1$ exactly when the check reads 0 | `test_a_checked_magic_state_at_large_q` | 65537, 1000003, 2147483629 |
 | The correction from observables and xtim's names | `test_correction_from_observables_and_the_xtim_names` | 5 |
 | `output_state` against xtim's on `cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`: the same Pauli stabilizers with the same signs, and the same state $R\lvert S\rangle$ | `test_output_state_matches_xtim_on_its_examples` | 2 |
-| Proposition 22.5: the mean of $1 - F$ and the acceptance against xtim's `RecordFidelity` on `cultivation_d3_faithful` at noise 0.01, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
+| Theorem 22.8 per record outcome and per drawn shift of the $V_k$, against the statevector, with Born records refused | `test_record_fidelity_matches_the_statevector_given_every_record` | 2, 3, 5 |
+| Proposition 22.5 and Theorem 22.8: the mean of $1 - F$, the acceptance and the fraction of shots with each value of $F$ given every record against xtim's `RecordFidelity` on `cultivation_d3_faithful` at noise 0.01, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
 | The same against xtim itself, where `SDIM_XTIM_PYTHON` is set | `test_output_state_matches_live_xtim` | 2 |
 
 ### 20. Clifford corrections and the decoder in the loop
