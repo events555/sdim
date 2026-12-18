@@ -4231,8 +4231,9 @@ class MagicSampler:
     on the number of threads or on how the shots are split between calls. On a model in which no
     fault rotates an axis with a non-empty row img (a circuit without T gates, say) the sampler
     draws exactly what `CompiledDemSampler` draws from the detector error model of the rows f
-    with the same seed, row for row. A shot with a rotated axis draws its coins from the same
-    stream after its faults.
+    with the same seed, row for row, and the default call of `sample` then runs that walk itself
+    (natively when sdim's extension is built). A shot with a rotated axis draws its coins from the
+    same stream after its faults.
 
     Cost. Compiling is linear in the rows, entries and mechanisms of the model and in the
     entries of img and kappa, plus the entries of the rows kappa' that it writes. A shot costs
@@ -4282,6 +4283,11 @@ class MagicSampler:
         self._num_detectors = an.num_detectors
         self._num_observables = an.num_observables
         self._arrays = _sampler_arrays(model, self._keep_rows(model))
+        # No row reaches a chain position: no fault rotates an axis with a non-empty row img, and the
+        # blocks are those of the walk of sdim.dem, which `_draw` then runs (natively when it can), with
+        # its plan kept here.
+        self._axis_free = not bool((self._arrays.row_tgt >= self._arrays.axes[0]).any())
+        self._walk_plan = [None]
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -4620,6 +4626,9 @@ class MagicSampler:
                 block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
                 return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
             if threads is None:
+                if self._axis_free:
+                    return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs,
+                                        walk=self._walk_plan), None
                 return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes), None
             return draw(a, self._stream, first, rows_det, rows_obs, threads), None
 
