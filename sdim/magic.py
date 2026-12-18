@@ -593,9 +593,6 @@ class _Sweep:
                                         "sdim.magic yet.", gates=(index,))
             ir_index += 1
             if g == _FEEDBACK:
-                if d == 2:
-                    raise MagicCircuitError("UNSUPPORTED_GATE", f"{instr.name} (instruction {index}) is not "
-                                            "supported by sdim.magic at q = 2 yet.", gates=(index,))
                 ops = _feedback_ops(instr, records_before, n_qudits, d)
                 feedback.append((len(kept) + len(t_before), index, ops))
                 feedback_ops += len(ops)
@@ -5651,3 +5648,26 @@ __all__ += ["CliffordRecord", "DemWithReject", "LineForm", "PostselectFault", "a
             "detector_error_model", "detector_error_model_text", "detector_error_model_with_reject",
             "erasure_lines", "pattern_lines", "XdemLaw", "XdemModel", "read_provenance", "read_xdem",
             "xdem_from_circuit"]
+# Decisions, Pauli expectations, IF-partitioned circuits and carried states (section 24 of MAGIC.md).
+# Their modules import from this one when they load, so their names are bound on first use (PEP 562).
+_SECTION_24 = {
+    "._magic_decisions": ("DecisionModel", "DecisionSampler", "compile_decision_sampler", "decision_model"),
+    "._magic_expectations": ("ExpectationModel", "ExpectationValue", "expectation_model", "parse_pauli"),
+    "._magic_branches": ("BranchedCircuit", "CarriedState", "PartitionedSampler", "bare_state_of", "carried_model",
+                         "compile_partitioned_sampler", "compile_sampler_from_carried_state", "input_state_of"),
+}
+_LAZY = {name: module for module, names in _SECTION_24.items() for name in names}
+
+
+def __getattr__(name):
+    module = _LAZY.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    value = getattr(importlib.import_module(module, __package__), name)
+    globals()[name] = value
+    return value
+
+
+__all__ += sorted(_LAZY)

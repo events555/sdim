@@ -617,6 +617,144 @@ def test_correction_from_observables_and_the_xtim_names():
     assert np.allclose(fid.evaluate(shots, [1, 2]), f[[1, 2]])
 
 
+# ------------------------------------------------------------------------- Theorem 22.8 (records)
+def _dense_rotation(d, text, weight, qudits):
+    n = len(qudits)
+    w = _weyl_dense(d, _label_of(text, qudits, d), n)
+    evals, evecs = np.linalg.eig(w)
+    js = np.rint(np.angle(evals) / (2 * np.pi / d)).astype(int) % d
+    return evecs @ np.diag(np.diag(sv.t_matrix(d))[js] ** weight) @ np.linalg.inv(evecs)
+
+
+def _check_records_against_statevector(noisy, out, rng):
+    """RecordFidelity against the statevector, per record outcome and per value of the shifts of the V_k."""
+    d, n = noisy.dimension, noisy.num_qudits
+    fid = compile_fidelity(noisy, output=out, merge=False)
+    rf = RecordFidelity(fid)
+    o = fid._out
+    qudits = list(out)
+    undo = np.eye(d ** len(out), dtype=complex)
+    for label, w in o.undo:
+        undo = _dense_rotation(d, o.text(o.rows.coefficients(label)), -w, qudits) @ undo
+    vs = [(_weyl_dense(d, _label_of(o.text(c), qudits, d), len(out)), int(r))
+          for c, r in zip(o.generators, o.generator_values)]
+    phi = ref.noiseless_output(noisy, out)
+    model = fid._magic_model
+    gates = [g for g in range(len(model.noise_instruction)) if model.noise_instruction[g] < len(noisy.operations)]
+    singles = [((g, x, z),) for g in gates for x in range(d) for z in range(d) if x or z]
+    checked = 0
+    for faults in [()] + singles:
+        rows, coefs, sv_faults = [], [], []
+        for g, x, z in faults:
+            r, cf = _rows_of(fid, g, x, z)
+            rows += r
+            coefs += cf
+            sv_faults.append(sv.Fault(int(model.noise_instruction[g]), int(model.noise_qudits[g][0]), x, z))
+        hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows, dtype=np.int64), np.array(coefs, dtype=np.int64))
+        for w, rec, psi in sv.branches(noisy, faults=sv_faults, with_noise=False):
+            rho = ref.partial_trace_keep(psi, out, n, d)
+            f_sv = float(np.real(np.vdot(phi, rho @ phi)))
+            undone = undo @ rho @ undo.conj().T
+            for v in itertools.product(range(d), repeat=len(vs)):
+                proj = np.eye(d ** len(out), dtype=complex)
+                for (op, r), x in zip(vs, v):
+                    proj = proj @ sum(np.exp(-2j * np.pi * e * (r + x) / d) * np.linalg.matrix_power(op, e)
+                                      for e in range(d)) / d
+                if np.real(np.trace(proj @ undone)) < 1e-9:
+                    continue
+                shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp,
+                                    np.array([v], dtype=np.int64))
+                got = rf.evaluate(shots, 0)
+                assert abs(got - f_sv) < 1e-9, (faults, rec, v, got, f_sv)
+                checked += 1
+    return checked
+
+
+@pytest.mark.parametrize("d,seed,count", [(2, 71, 12), (3, 72, 6), (5, 73, 4)])
+def test_record_fidelity_matches_the_statevector_given_every_record(d, seed, count):
+    checked = born = random_records = 0
+    for c, out, rng in _strict_circuits(d, seed, count):
+        parities = _deterministic_parities(c)
+        n_rec = sum(op.name in ("M", "M_X") for op in c.operations)
+        random_records += n_rec > len(parities)
+        places = sorted(rng.sample([(t, q) for t in range(-1, len(c.operations)) for q in range(c.num_qudits)], 2))
+        noisy = _noisy(c, places, parities, 0)
+        try:
+            checked += _check_records_against_statevector(noisy, out, rng)
+        except MagicCircuitError as e:
+            assert e.code == "RF_BORN_RECORD"
+            born += 1
+    assert checked > 50 and random_records >= 2 and born < count
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_a_record_that_tells_about_the_output(d):
+    # T and T_INV about Z0 Z1 (CNOT; T 1; CNOT_INV) with a fault on the output between them: the fault leaves a
+    # rotation about Z0 Z1, which ties the output |+> to the random record of M_X 1. Given the detectors F is
+    # 1/q, given the record it is 0 or 1 (Theorem 22.8), with the same mean (Proposition 22.5).
+    gates = [("H", 0), ("H", 1), ("CNOT", 0, 1), ("T", 1), ("CNOT_INV", 0, 1), ("N1", 0),
+             ("CNOT", 0, 1), ("T_INV", 1), ("CNOT_INV", 0, 1), ("M_X", 1)]
+    c = _gates(d, 2, gates)
+    assert _check_records_against_statevector(c, [0], random.Random(d)) > 0
+    for op in c.operations:
+        if op.name == "N1":
+            op.params["prob"] = 0.3
+    fid = compile_fidelity(c, output=[0])
+    shots = fid.sample(4000, seed=1)
+    given_detectors, given_records = fid.evaluate(shots), RecordFidelity(fid).evaluate(shots)
+    assert (given_detectors != given_records).any()
+    assert set(np.unique(given_records).tolist()) == {0.0, 1.0}
+    assert abs(given_detectors.mean() - given_records.mean()) < 5 * math.sqrt(given_records.var() / 4000)
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_a_correction_that_rotates_the_undo_is_replayed_with_the_coins(d):
+    # No records: the fidelity given every record is the fidelity given the detectors and observables, shot by
+    # shot, also when the correction (X^a Z^b on a T state) rotates the axis of the undo.
+    c = _gates(d, 1, [("H", 0), ("T", 0)])
+    c.add_gate("N1", 0, prob=0.3)
+    fid = compile_fidelity(c, output=[0])
+    shots = fid.sample(2000, seed=1)
+    corr = np.random.default_rng(2).integers(0, d, size=(2000, 2, 1))
+    assert np.array_equal(RecordFidelity(fid).evaluate(shots, correction=corr, seed=3),
+                          fid.evaluate(shots, correction=corr))
+    bare = OutputShots(shots.detectors, shots.observables, shots.faults, shots.outputs)
+    with pytest.raises(MagicCircuitError) as e:
+        RecordFidelity(fid).evaluate(bare, correction=corr)
+    assert e.value.code == "RF_CORRECTION_ROTATES_OUTPUT"
+
+
+@pytest.mark.parametrize("d,seed", [(2, 91), (3, 92)])
+def test_the_two_fidelities_have_one_mean_under_a_fixed_correction(d, seed):
+    # Proposition 22.5 with records that the detectors do not hold, and a fixed correction that rotates the undo.
+    found = 0
+    for c, out, rng in _strict_circuits(d, seed, 40):
+        parities = _deterministic_parities(c)
+        if sum(op.name in ("M", "M_X") for op in c.operations) <= len(parities):
+            continue
+        places = sorted(rng.sample([(t, q) for t in range(-1, len(c.operations)) for q in range(c.num_qudits)], 2))
+        noisy = _noisy(c, places, parities, 0)
+        for op in noisy.operations:
+            if op.name == "N1":
+                op.params["prob"] = 0.3
+        fid = compile_fidelity(noisy, output=out)
+        try:
+            rf = RecordFidelity(fid)
+            shots = fid.sample(4000, seed=seed)
+            corr = np.zeros((4000, 2, len(out)), dtype=np.int64)
+            corr[:, 0, 0] = 1
+            a, b = fid.evaluate(shots, correction=corr), rf.evaluate(shots, correction=corr, seed=seed)
+        except MagicCircuitError as e:
+            assert e.code == "RF_BORN_RECORD"
+            continue
+        sigma = math.sqrt((a.var() + b.var()) / 4000) + 1e-12
+        assert abs(a.mean() - b.mean()) < 5 * sigma + 1e-12, (a.mean(), b.mean())
+        found += 1
+        if found == 4:
+            break
+    assert found == 4
+
+
 # ----------------------------------------------------------------------------------- regressions
 def _gates(d, n, gates):
     c = Circuit(n, d)
@@ -656,10 +794,16 @@ def test_a_t_inv_state_at_q_2():
         shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp)
         assert fid.evaluate(shots, 0) == expected
         assert fid.evaluate(shots, 0, correction=np.array([[[x], [z]]])) == 1.0
+    # No records: the fidelity given every record is the fidelity given the detectors and observables, for
+    # each shift of the V_k that the shot can draw.
     f = RecordFidelity(fid)
-    assert f.evaluate(shots, 0, threads="auto") == fid.evaluate(shots, 0)
+    for v in range(2):
+        drawn = OutputShots(shots.detectors, shots.observables, shots.faults, np.array([[v]]))
+        assert f.evaluate(drawn, 0, threads="auto") == fid.evaluate(shots, 0)
     with pytest.raises(ValueError, match="threads"):
-        f.evaluate(shots, 0, threads=0)
+        f.evaluate(drawn, 0, threads=0)
+    with pytest.raises(ValueError, match="outputs"):
+        f.evaluate(shots, 0)
 
 
 def test_a_frame_that_reads_a_record_after_a_t_gate():
@@ -669,6 +813,31 @@ def test_a_frame_that_reads_a_record_after_a_t_gate():
     with pytest.raises(MagicCircuitError) as e:
         extract_frame(c, "X0")
     assert e.value.code == "RF_NO_FRAME"
+
+
+@pytest.mark.parametrize("d", [3, 5])
+def test_a_t_state_teleported_with_pauli_feedback(d):
+    # Without feedback the output depends on the outcomes. The record-controlled Paulis close the frame.
+    c = _gates(d, 3, [("H", 0), ("T", 0), ("H", 1), ("CNOT", 1, 2), ("CNOT", 0, 1), ("H", 0), ("M", 1), ("M", 0)])
+    verdict, why = output_is_deterministic(c, [2], explain=True)
+    assert not verdict and "Pauli feedback" in why
+    c.add_gate("CNOT_INV", "rec[-2]", 2)
+    c.add_gate("CZ", "rec[-1]", 2)
+    truth, phi = _truth(c, [2])
+    assert truth and output_is_deterministic(c, [2])
+    assert abs(abs(np.vdot(_state_from(output_state(c, [2]), d), phi)) - 1) < 1e-9
+    # A Z fault on the input before the teleportation reaches the output as a Z: F = 0. An X fault before
+    # the T gate leaves |+> unchanged: F = 1.
+    noisy = _gates(d, 3, [("H", 0), ("N1", 0), ("T", 0), ("N1", 0), ("H", 1), ("CNOT", 1, 2), ("CNOT", 0, 1),
+                          ("H", 0), ("M", 1), ("M", 0)])
+    noisy.add_gate("CNOT_INV", "rec[-2]", 2)
+    noisy.add_gate("CZ", "rec[-1]", 2)
+    fid = compile_fidelity(noisy, output=[2], merge=False)
+    for gate, x, z, expected in [(0, 1, 0, 1.0), (1, 0, 1, 0.0), (1, 1, 0, 1.0 / d)]:
+        rows, coefs = _rows_of(fid, gate, x, z)
+        hyp = Hypothesis(np.array([0, len(rows)]), np.array(rows), np.array(coefs))
+        shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 0), dtype=np.int64), hyp)
+        assert abs(fid.evaluate(shots, 0) - expected) < 1e-12, (gate, x, z)
 
 
 # --------------------------------------------------------------------------------- xtim at q = 2
@@ -730,6 +899,12 @@ def test_mean_output_infidelity_matches_xtim():
     accepted, accepted_x = float((~shots.detectors.any(axis=1)).mean()), stats["accepted"] / nx
     assert abs(accepted - accepted_x) < 5 * math.sqrt(accepted_x * (1 - accepted_x) * (1 / n + 1 / nx))
     assert set(np.unique(f).tolist()) <= {0.0, 0.5, 1.0}
+    # Theorem 22.8: given every record, as xtim's RecordFidelity. The fraction of shots with each value of F.
+    g = RecordFidelity(fid).evaluate(shots)
+    assert abs(float(g.mean()) - float(f.mean())) < 5 * math.sqrt(var / n)
+    for value, count in stats["histogram"]:
+        p, p_x = float((np.abs(g - value) < 1e-9).mean()), count / nx
+        assert abs(p - p_x) < 5 * math.sqrt(max(p_x * (1 - p_x), 1 / nx) * (1 / n + 1 / nx)), (value, p, p_x)
 
 
 def test_output_state_matches_live_xtim():

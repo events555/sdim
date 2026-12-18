@@ -1,0 +1,21 @@
+{
+ "circuits": {
+  "active_reset": {
+   "law": {
+    "0": 0.9293333333333332,
+    "1": 0.07066666666666667
+   },
+   "lines": 2,
+   "stim": "R 0 1\nH 0 1\nM 0\nCX rec[-1] 0\nDEPOLARIZE1(0.05) 0\nT 0\nH 0\nX_ERROR(0.03) 1\nM 1\nCZ rec[-1] 0\nZ_ERROR(0.04) 0\nMX 0\nDETECTOR rec[-1] rec[-2]\n"
+  },
+  "teleport": {
+   "law": {
+    "0": 0.9035733333333332,
+    "1": 0.09642666666666665
+   },
+   "lines": 3,
+   "stim": "R 0 1 2\nH 0\nT 0\nH 1\nCX 1 2\nCX 0 1\nH 0\nX_ERROR(0.03) 0\nM 0 1\nCX rec[-1] 2\nDEPOLARIZE1(0.05) 2\nCZ rec[-2] 2\nZ_ERROR(0.04) 2\nT_DAG 2\nMX 2\nDETECTOR rec[-1]\n"
+  }
+ },
+ "xtim": "4.4.0 xtim-engine-19"
+}
