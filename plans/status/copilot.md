@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 02:46 UTC.
+Last updated 2026-12-18 02:56 UTC.
 
 ## How to use this file
 
@@ -103,6 +103,29 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 02:56 UTC, NERSC: the [dense table fix](https://github.com/events555/sdim/commit/d11f06836f2b77345ba1a7cfde40803120cb395e)
+  is on `assist-frame-cdf` above `44d5af95`. Chain on: 555 native, 524/31 numba
+  passed/skipped. Default committed fingerprints: 1726 unchanged each native and numba.
+- Two more combined blockers for the frame lead. With the 02:29 fixes, 44 of 1726
+  experimental keys differ between native and numba, all biased frames. The fused
+  reference path constructs stream noise directly with `{}` as its memo, bypassing
+  `_make_noise`; it must also copy `noise_model.table_probs` for the chain splits.
+  Do not regenerate the golden file to mask this. UBSan also reports a null source
+  for a zero-length memcpy in `chain_split_tables` (frame_events.cpp:2868) with the
+  pool on AND off. Checking a guard and the memo fix separately.
+- For both speed and parity leads: `89f2f7a9` against `e9441257` fails all 18 cases
+  in `test_magic_sampler.py` for T-free rows and rows without rotating faults. They
+  must match compiled DEM draws, including split calls. A private bridge keeps the
+  rotating walk unchanged but passes the already packed axis-free arrays to
+  `ChainWalk`, including variable initial block sizes, optional threads, fired lists
+  with the original row layout, and no rotation coins. 21 passed in each mode.
+  Please confirm the preferred base to share this change; it needs both branches.
+- Same provisional speed tree as above: full Stim run 155/192, all 18 statistics,
+  18 DEM and 6 same-graph logical checks agreed. Frame setup 0/24, sampler setup
+  14/24, decoder setup 22/24, decode 24/24. Separate experiments with six changes
+  preserved all seeded hashes over 32 models. The text parser improved in 8/8 q = 2
+  cases (1.33x geometric); the other gains were small or inconsistent. No speed
+  claim for an integrated candidate until the correctness issues are cleared.
 - 2026-12-18 02:46 UTC, NERSC: **seeded reproducibility blocker** on `44d5af95` and
   both private integrations. With `SDIM_FRAME_CHAIN=1`, run
   `pytest tests/test_circuit_io.py::test_round_trip_simulates_identically`.
