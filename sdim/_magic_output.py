@@ -402,7 +402,7 @@ class _Axis(NamedTuple):
     s: dict
 
 
-def _circuit_axes(rows: _Rows, records: bool = False) -> list:
+def _circuit_axes(rows: _Rows, records: bool = False, every: bool = False) -> list:
     """
     The axes that act on the output, merged: axes with equal kappa, b and img over the output
     generators add their weights (they act on the output as one rotation, section 15.2). Only axes
@@ -415,7 +415,7 @@ def _circuit_axes(rows: _Rows, records: bool = False) -> list:
         gen = dict(rows.img_gen[g])
         if records:
             gen.update({("r", j): v for j, v in rows.img_rec[g].items()})
-        if not gen:
+        if not gen and not every:
             continue
         kap = rows.kappa(g)
         key = (tuple(sorted(kap.items())), int(rows.phase[g]), tuple(sorted(gen.items(), key=repr)))
@@ -639,10 +639,11 @@ def _rref_labels(rows: _Rows, vectors: list) -> list:
 
 
 # ------------------------------------------------------------------------------------- the undo
-def _find_undo(rows: _Rows, axes: list) -> list:
+def _find_undo(rows: _Rows, axes: list, project_nc: bool = True) -> list:
     """
     An undo (section 22.3, and section 22.9 at q = 2): output labels commuting with every axis,
-    with the weights of the groups of projected axes that they reproduce. Returns a list of
+    with the weights of the groups of projected axes that they reproduce. With `project_nc` False
+    the rows are grouped as they are, without the projection along N_C. Returns a list of
     (label, weight).
     """
     d, lam = rows.d, rows.lam
@@ -667,7 +668,7 @@ def _find_undo(rows: _Rows, axes: list) -> list:
         for i, (k1, v1) in enumerate(items):
             for k2, v2 in items[i:]:
                 _add(eqs.setdefault((k1, k2), {}), ax.kappa, w * v1 % d * v2 % d, d)
-    null = _null_space([e for e in eqs.values() if e], cols, d)
+    null = _null_space([e for e in eqs.values() if e], cols, d) if project_nc else []
     seen = set()
     for z in rows.gen_zeta:
         seen.update(z)
@@ -933,9 +934,22 @@ class _Output:
             self.generators = self.stabilizers
             self.verdict = "strict"
         else:
-            undo = _find_undo(rows, axes)
-            commuting = all(_symplectic(u1, u2, d) == 0 for i, (u1, _) in enumerate(undo) for u2, _ in undo[i + 1:])
-            if undo and commuting:
+            # The undo is searched on the cubic form of the axes that act on the output. If that undo
+            # fails the check of item 4 of section 22.3, it is searched on the form of every axis, which
+            # holds the rotations of the rest that combine with them (a transversal T before a code
+            # switch), and then on the rows without the projection along N_C, which can merge axes
+            # that the output tells apart (a transversal CCZ).
+            every = _circuit_axes(rows, every=True)
+            tried = []
+            for search, project_nc in ((axes, True), (every, True), (axes, False), (every, False)):
+                undo = _find_undo(rows, search, project_nc)
+                if undo in tried:
+                    continue
+                tried.append(undo)
+                commuting = all(_symplectic(u1, u2, d) == 0 for i, (u1, _) in enumerate(undo)
+                                for u2, _ in undo[i + 1:])
+                if not (undo and commuting):
+                    continue
                 found = []
                 if d == 2:
                     undone = copy.deepcopy(circuit)
@@ -954,6 +968,7 @@ class _Output:
                         self.undone = undone
                     self.generators = _rref_labels(rows, [[v.get(a, 0) for a in range(2 * rows.n_o)] for v in found])
                     self.verdict = "strict"
+                    break
             if self.verdict != "strict":
                 self.generators = self.stabilizers
         if d == 2:

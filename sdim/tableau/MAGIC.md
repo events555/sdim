@@ -1986,6 +1986,8 @@ The proposition holds for any undo, however it was found. `sdim.magic` builds on
 
 The projection of item 2 is where an undo can differ from the rotations as the circuit writes them. In a cultivation circuit the `T_INV` layer before a check and the `T` layer after it have different gauge rows in the normal form, which differ in the gauge columns of the check. When these columns lie in $N_C$, the two layers project to the same rows with opposite weights, and the undo keeps only the rotation that the injection left on the output. This is the T-count reduction that xtim performs before it localizes its axes. The construction is a search, and only the check of item 4 decides whether an undo is accepted.
 
+When the undo of items 2 and 3 fails the check of item 4, we search again, first with the axes that do not act on the output added to the cubic form of item 2, and then with the rows grouped as they are, without the projection along $N_C$. The first search finds the undo of a code switch, where some axes of a transversal T have no image on the output and still enter the cubic form. The second finds the undo of a transversal CCZ on the $[[8,3,2]]$ cube code. There every gauge column is read by the output, $N_C$ holds a translation that the output tells apart, and the projection sends the row of one of the eight T gates to zero. Each undo is checked by item 4, so the order of the searches changes only which undo is returned, never whether the output is accepted wrongly.
+
 #### 22.4 The strict contract
 
 A circuit and an output register are accepted for fidelity when the following hold:
@@ -2128,12 +2130,14 @@ The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statev
 | The closed forms of a T state: $F = 1/q$ for $X$ after the gate, 0 for $Z$, 1 for $X$ before it | `test_closed_forms_at_large_q` | 65537, 1000003, 2147483629 |
 | A checked T state: $F = 1$ exactly when the check reads 0 | `test_a_checked_magic_state_at_large_q` | 65537, 1000003, 2147483629 |
 | The correction from observables and xtim's names | `test_correction_from_observables_and_the_xtim_names` | 5 |
-| `output_state` against xtim's on `cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`: the same Pauli stabilizers with the same signs, and the same state $R\lvert S\rangle$ | `test_output_state_matches_xtim_on_its_examples` | 2 |
+| `output_state` against xtim's on its ten examples with an output register, seven of them with Pauli feedback: the same Pauli stabilizers with the same signs, and the same state $R\lvert S\rangle$, built from Paulis on up to 19 qubits | `test_output_state_matches_xtim_on_its_examples` | 2 |
 | Theorem 22.8 per record outcome and per drawn shift of the $V_k$, against the statevector, with Born records refused | `test_record_fidelity_matches_the_statevector_given_every_record` | 2, 3, 5 |
 | Theorem 22.8 where a record tells about the output (a rotation about $Z_0Z_1$ left by a fault and a random `M_X 1`): $F$ is $1/q$ given the detectors and 0 or 1 given the record, per record outcome against the statevector | `test_a_record_that_tells_about_the_output` | 2, 3, 5 |
 | Decisions drawn with the output by the decision model: the fidelity given every record is a function of the faults and the decision, and the statevector's for one unit fault | `test_decisions_are_drawn_with_the_output` | 2, 3, 5 |
 | The replay of a correction that rotates the undo with the shot's coins, and Proposition 22.5 under a fixed correction | `test_a_correction_that_rotates_the_undo_is_replayed_with_the_coins`, `test_the_two_fidelities_have_one_mean_under_a_fixed_correction` | 2, 3, 5 |
-| Proposition 22.5 and Theorem 22.8: the mean of $1 - F$, the acceptance and the fraction of shots with each value of $F$ given every record against xtim's `RecordFidelity` on `cultivation_d3_faithful` at noise 0.01, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
+| Proposition 22.5 and Theorem 22.8: the mean of $1 - F$, the acceptance and the fraction of shots with each value of $F$ given every record against xtim's `RecordFidelity` on `cultivation_d3_faithful`, `miniature_oracle`, `distillation_15_1_3` and the two code switching examples at noise 0.01, and on the two cultivations at $d = 5$ at noise 0.001, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
+| An observable that is random without noise is refused by name (`NONDETERMINISTIC_DETECTOR`), and the noiseless CCZ state has $F = 1$ | `test_a_random_observable_is_refused_by_name`, `test_a_noiseless_ccz_state_has_fidelity_one` | 2 |
+| The vector of $R\lvert S\rangle$ built from Paulis is the dense one | `test_the_qubit_state_builder_matches_the_dense_one` | 2 |
 | The same against xtim itself, where `SDIM_XTIM_PYTHON` is set | `test_output_state_matches_live_xtim` | 2 |
 
 ### 23. xtim's xdem files at q = 2
