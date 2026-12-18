@@ -147,3 +147,16 @@ def test_a_bit_format_at_odd_q_leaves_no_output_file(tmp_path, capsys):
                             "--out", str(out)])
     assert code == 1
     assert not out.exists()
+
+
+# --- load_example at a dimension that is not prime -----------------------------------------------
+
+@pytest.mark.parametrize("name", ["magic_state_verification_clifford", "encoded_magic_state_clifford",
+                                  "surface_memory_t_layer_clifford"])
+def test_load_example_refuses_a_dimension_that_is_not_prime(name):
+    # The docstring says ValueError "if the dimension is not a prime". The magic forms are refused at
+    # q = 4 by their T gates, but the Clifford twins load as circuits of dimension 4.
+    from sdim.examples import load_example
+
+    with pytest.raises(ValueError, match="prime"):
+        load_example(name, dimension=4)
