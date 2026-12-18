@@ -455,8 +455,10 @@ class MagicLoop:
 
     def _status(self, det, obs, fired, coins=None) -> MagicStatus:
         from ._magic_sample import fired_hypothesis
-        model = self.operator_model.model
-        faults = fired_hypothesis(model, fired)
+        return self._status_of(det, obs, fired_hypothesis(self.operator_model.model, fired), fired, coins)
+
+    def _status_of(self, det, obs, faults, fired=None, coins=None) -> MagicStatus:
+        """The status of shots whose fired faults are the `Hypothesis` `faults` (for tests and for shots from elsewhere)."""
         rotating = _shot_any(faults, self._rotates)
         base = self._exact.correct(det, faults)
         if base.outside.any():

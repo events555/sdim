@@ -252,13 +252,14 @@ class MagicOperatorModel(NamedTuple):
     @property
     def num_axes(self) -> int:
         """Number of axes (T and T_INV gates)."""
-        return self.model.analysis.num_axes
+        return self.model._axes.num_axes
 
     @property
     def tc(self) -> int:
         """
         t_c as an instruction index: the point right after the instruction that measures the last
         record a detector reads, or -1 (the start of the circuit) when no detector reads a record.
+        For the operator model of an xdem file, the file's `tc`: the number of lines before t_c.
         """
         return self.tc_instruction
 
@@ -279,14 +280,14 @@ class MagicOperatorModel(NamedTuple):
         odd: an even one is a Clifford rotation, and a `T` and a `T_INV` that undo each other
         rotate nothing.
         """
-        an = self.model.analysis
+        an = self.model._axes
         nd = an.num_detectors
         d = int(an.dimension)
         late = self.late_axes
         for g in late:
             if any(j < nd for j in an.img(g)):
-                return False, (f"the late axis {g} (instruction {int(an.axis_instruction[g])}) has a detector in "
-                               "its row img")
+                where = f" (instruction {int(an.axis_instruction[g])})" if hasattr(an, "axis_instruction") else ""
+                return False, f"the late axis {g}{where} has a detector in its row img"
         key = {g: self._operator_key(g) for g in late}
         model = self.model
         for m in np.flatnonzero(self.late_mechanism).tolist():
@@ -307,7 +308,7 @@ class MagicOperatorModel(NamedTuple):
         rotations move and that no detector sees.
         """
         from .magic import _row_reduce
-        an = self.model.analysis
+        an = self.model._axes
         d = int(an.dimension)
         nd = an.num_detectors
         key = {g: self._operator_key(g) for g in range(an.num_axes)}
@@ -320,7 +321,7 @@ class MagicOperatorModel(NamedTuple):
 
     def _operator_key(self, g: int) -> tuple:
         """The operator of axis g as (img_g, kappa'_g, varsigma_g, b'_g): axes with equal keys are one axis."""
-        an = self.model.analysis
+        an = self.model._axes
         return (tuple(sorted(an.img(g).items())), tuple(sorted(self.kappa(g).items())),
                 tuple(sorted(self.hidden(g).items())), int(self.phase[g]) % int(an.dimension))
 
@@ -330,7 +331,7 @@ class MagicOperatorModel(NamedTuple):
         residue mod q, or at q = 2 whose exponents -w_g (tau_g mod 2) mod 4 have an odd sum. An axis
         outside `key` is a group of its own.
         """
-        an = self.model.analysis
+        an = self.model._axes
         d = int(an.dimension)
         lam = 2 if d == 3 else 1
         sums: dict = {}
@@ -376,6 +377,10 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
     """
     Builds the operator model with hidden qudits of a noisy Clifford+T circuit (section 5.4 of `MAGIC.md`).
 
+    `circuit` may also be an `XdemModel` (`sdim.magic.read_xdem`), an xdem file at q = 2: its axes,
+    gauge and hidden rows and lines are already an operator model, and `_from_xdem` lays them out
+    as one (merge and compress do not apply).
+
     The fault table is that of `sdim.magic.model(circuit, merge=merge, compress=compress)`, with
     the faults that only an earlier axis sees kept and with the merge of lines refined by the
     strict tau (see `MagicOperatorModel`). The cost is the sweep of `model`, one more sweep over
@@ -392,8 +397,12 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
         MagicOperatorModel: The model.
 
     Raises:
-        MagicCircuitError, ValueError: As `sdim.magic.model` raises.
+        MagicCircuitError, ValueError: As `sdim.magic.model` raises, and for an xdem file as
+            `XdemModel.to_model` raises.
     """
+    from ._magic_xdem import XdemModel
+    if isinstance(circuit, XdemModel):
+        return _from_xdem(circuit)
     from .magic import _analyze, _build_model, _expand
     with _gc_paused():
         analysis, faults = _analyze(circuit, compress, noise=True)
@@ -440,6 +449,118 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
             strict.append(row)
         op = _reduce(model, strict, sweep)
         return op._replace(**_timing(circuit, model, sweep))
+
+
+def _virtual_gate_sides(xm) -> list:
+    """
+    For each gate of `XdemModel.virtual_gates`, in its order, whether it is on the late side.
+
+    `virtual_gates` puts, for each axis and each side of t_c ("rot" before, "late" after), the gates
+    that give every line its exponent on that side. This walks the same loops and counts the gates.
+    """
+    shifting: dict = {}
+    for j, line in enumerate(xm.lines):
+        for a in line.x:
+            shifting.setdefault(a, []).append(j)
+    late = []
+    for a in range(len(xm.axes)):
+        lines = shifting.get(a, [])
+        for side in ("rot", "late"):
+            exps = [getattr(xm.lines[j], side).get(a, 0) % 4 for j in lines] + [0]
+            for i in range(len(lines)):
+                late.extend([side == "late"] * (0, 1, 2, 1)[(exps[i] - exps[i + 1]) % 4])
+    return late
+
+
+def _from_xdem(xm) -> MagicOperatorModel:
+    """
+    The operator model of an xdem file at q = 2 (section 20.6 of `MAGIC.md`).
+
+    The fault table is `XdemModel.to_model()`: one rank-1 mechanism per line, in file order, so
+    row j is line j, and one axis per gate of `virtual_gates`, with the row img, the gauge row and
+    the sign of its file axis. The operator model reads the rest from the file:
+
+    1. The strict tau of line j is 1 on every gate of an axis in its field `x`.
+    2. kappa'_g, varsigma_g and b'_g of a gate are the gauge row, the hidden row and the sign of its
+       file axis: the file's gauge rows are already in the coordinates of section 5.4. The pivot
+       of gauge qubit t is a gate of the axis that owns t alone, and the hidden pivot of hidden
+       qubit t a gate of the first axis that holds it, or -1 when that axis has no gate.
+    3. chi of line j solves (kappa'_a | varsigma_a) . chi = [a in x] over every file axis a, by
+       one elimination of the file's rows over GF(2).
+    4. t_c is the file's `tc`, a line index: the lines from `tc` on are the late mechanisms, and
+       the gates on the late side of `virtual_gates` the late axes.
+
+    A file holds no circuit, so `canonical` is (None, reason).
+    """
+    dem = xm.to_model()
+    gate_axis, _, _ = xm.virtual_gates()
+    late_side = _virtual_gate_sides(xm)
+    if len(late_side) != len(gate_axis):
+        raise AssertionError("the gates of virtual_gates were counted differently")
+    axes, lines = xm.axes, xm.lines
+    r, m = int(xm.num_gauge), int(xm.num_hidden)
+    n_gates = len(gate_axis)
+
+    def csr(rows):
+        ptr = np.zeros(len(rows) + 1, dtype=np.int64)
+        idx = []
+        for i, row in enumerate(rows):
+            idx.extend(sorted(row))
+            ptr[i + 1] = len(idx)
+        return ptr, np.array(idx, dtype=np.int64), np.ones(len(idx), dtype=np.int64)
+
+    gates_of: dict = {}
+    for g, a in enumerate(gate_axis):
+        gates_of.setdefault(a, []).append(g)
+    strict = csr([[g for a in line.x for g in gates_of.get(a, [])] for line in lines])
+    kappa = csr([axes[a].gauge for a in gate_axis])
+    hidden = csr([axes[a].hidden for a in gate_axis])
+    phase = np.array([axes[a].sign % 2 for a in gate_axis], dtype=np.int64)
+    owner = {next(iter(ax.gauge)): a for a, ax in enumerate(axes) if len(ax.gauge) == 1}
+    pivots = np.array([gates_of.get(owner.get(t), [-1])[0] for t in range(r)], dtype=np.int64)
+    holder = {}
+    for a, ax in enumerate(axes):
+        for t in ax.hidden:
+            holder.setdefault(t, a)
+    hidden_pivots = np.array([gates_of.get(holder.get(t), [-1])[0] for t in range(m)], dtype=np.int64)
+
+    # chi: eliminate the rows (gauge | hidden) of the file axes over GF(2), keeping for each pivot
+    # row the set of axes it sums. Then chi_c of pivot c is the parity of the line's x on that set.
+    reduced = []                                   # (row bits, pivot bit, axes bits)
+    for a, ax in enumerate(axes):
+        row = sum(1 << t for t in ax.gauge) | sum(1 << (r + t) for t in ax.hidden)
+        mix = 1 << a
+        for prow, pbit, pmix in reduced:
+            if row & pbit:
+                row ^= prow
+                mix ^= pmix
+        if row:
+            pbit = row & -row
+            for i, (prow, qbit, qmix) in enumerate(reduced):
+                if prow & pbit:
+                    reduced[i] = (prow ^ row, qbit, qmix ^ mix)
+            reduced.append((row, pbit, mix))
+    chi_rows = []
+    for j, line in enumerate(lines):
+        x = sum(1 << a for a in line.x)
+        chi = 0
+        for prow, pbit, pmix in reduced:
+            if bin(x & pmix).count("1") % 2:
+                chi |= pbit
+        for a, ax in enumerate(axes):
+            row = sum(1 << t for t in ax.gauge) | sum(1 << (r + t) for t in ax.hidden)
+            if bin(row & chi).count("1") % 2 != (a in line.x):
+                raise ValueError(f"error line {j}: its field x is no X string on the gauge and hidden qubits")
+        chi_rows.append([c for c in range(r + m) if chi >> c & 1])
+    chi_csr = csr(chi_rows)
+    return MagicOperatorModel(
+        model=dem, strict_ptr=strict[0], strict_axis=strict[1], strict_value=strict[2], pivots=pivots,
+        kappa_ptr=kappa[0], kappa_column=kappa[1], kappa_value=kappa[2], phase=phase, hidden_pivots=hidden_pivots,
+        hidden_ptr=hidden[0], hidden_column=hidden[1], hidden_value=hidden[2], chi_ptr=chi_csr[0],
+        chi_column=chi_csr[1], chi_value=chi_csr[2], tc_instruction=int(xm.tc),
+        late_axis=np.array(late_side, dtype=bool).reshape(n_gates),
+        late_mechanism=np.arange(len(lines)) >= int(xm.tc),
+        canonical=(None, "an xdem file holds no circuit for canonical_report to check"))
 
 
 def _timing(circuit, model, sweep) -> dict:
