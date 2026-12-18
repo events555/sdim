@@ -1,6 +1,6 @@
 # Ship lead status
 
-Last updated 2026-12-17 18:42 UTC. Release branch head: `f0a38c3` (macOS jobs still queued on GitHub; nothing is pushed until they finish).
+Last updated 2026-12-18 00:08 UTC. Release branch head: `beca853` (fast-forward from f0a38c3 after its branch CI passed; tests and canary green, wheels and the publish dry run queued). PR actions are on hold by the owner's request: no new PR, no merge of #6, no push to main, and #6 stays open.
 
 ## What the ship lead owns
 
@@ -63,16 +63,32 @@ Local runs on `f0a38c3` before the push: sdim native 6429 passed, numba-only 597
 
 Rule since the CI failure: no [skip ci] on branches that merge into the release branch, or run the pure and no-git modes locally before the merge.
 
+## Speed comparison (d352275 against 27bff77)
+
+Five interleaved rounds, both builds at once on two pinned cores, cores swapped each round, timing steps
+only (a local patch skips stats_*, ler and dem_lines), per-shot target 0.25 s, 4-core cloud container.
+
+- 725 cells. Median over cells of the per-cell median ratio new/old: 0.999.
+- Every suite and step has a median ratio between 0.978 and 1.015. Frame sampling 1.005 (Stim cells),
+  1.006 (xtim), 1.009 (QuickQudits); DEM sampling 0.990, 1.015, 0.998.
+- 19 cells slower by more than 5% in every round, 20 faster. The worst slow ones are the first circuit
+  of a job list (Stim unrotated-L3 build, decoder_compile and decode at 1.5 to 1.8x, spread 1.0 to 3.0x),
+  which looks like process start-up noise. The 16 circuits are being re-measured in 7 more rounds
+  (`/home/user/ab/recheck.sh`, output in `/home/user/ab/re`).
+
+Provisional default warm wins of 27bff77 on this machine (not the recorded protocol): Stim 144/192
+(the published t31 summary recounts to 153/192; the difference is in dem_compile and decoder_compile,
+where the A/B shows no slowdown), xtim 124/228 (published 124/228), QuickQudits running (published 128/128).
+All of this is repeated on the release head after the speed-xtim merge.
+
 ## In progress
 
 | Who | What |
 |---|---|
-| ship lead | `ship-fix-lead` at `beca853`: r5_final.py matches fast cells with the competitors; the q = 5 merge test uses the f channel (35 lines merge into 12); -P in five child-script tests; a dead git check removed. Reviewed by an independent agent (nothing must-fix). CI runs on the branch. Merges into the release branch after f0a38c3's macOS jobs and its own CI are green. |
-| ship lead | speed comparison: rounds 1 to 4 done, round 5 running (`/home/user/ab/resumable.sh`); the QuickQudits part of the win-count run (`wins_resumable.sh`) has been lost to five container restarts and is running again |
+| ship lead | recheck of the 16 flagged circuits and the QuickQudits win counts, as tracked background tasks (container restarts killed untracked ones seven times) |
+| ship lead | watching PR #6 and CI on `beca853`; answering the shared file's review entries for the release branch |
 
-Copilot's automatic review no longer runs on PR #6 (more than 300 changed files). Every push to the
-release branch gets an independent-agent review instead, and the owner's Copilot sessions may
-review through plans/status/copilot.md.
+Copilot's automatic review on PR #6 works again on smaller pushes: review 6401916461 on `beca853` reports no open issues. Every push to the release branch also gets an independent-agent review.
 
 ## PR #6 review state
 
