@@ -346,6 +346,24 @@ def test_plain_flips_on_shots_with_and_without_rotations():
     assert obs.all()
 
 
+def test_sparse_blocks_keep_their_own_coins_across_empty_blocks(monkeypatch):
+    model = mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 2\n"
+                         "axis Q0 img D0 gauge g0\nerror(.5) x Q0 rot -Q0\nerror(.5) D0 x Q0\n")
+
+    # Blocks 0, 2 and 4 draw coins. Block 1 has a fixed shift and block 3 has no hits.
+    def fired(rng, shots, p):
+        return np.array([0, 7, 512, 1025, 260]), np.array([0, 0, 0, 0, 1])
+
+    monkeypatch.setattr(mx, "_fired", fired)
+    expected = np.zeros(1026, dtype=np.uint8)
+    expected[260] = 1
+    for block, rows in [(0, [0, 7]), (2, [512]), (4, [1025])]:
+        rng = np.random.default_rng(np.random.SeedSequence(43, spawn_key=(1, block)))
+        expected[rows] = rng.integers(0, 2, size=len(rows), dtype=np.uint8)
+    dets, _ = model.sample(len(expected), seed=43, threads=2)
+    np.testing.assert_array_equal(dets[:, 0], expected)
+
+
 def test_live_laws_are_xtims():
     """With SDIM_XTIM_PYTHON set: xtim writes the file of each stored circuit again, and the laws of new random sets agree."""
     from . import _xtim

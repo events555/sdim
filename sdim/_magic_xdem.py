@@ -613,10 +613,10 @@ class XdemModel:
 
         Seeding and threads: the fired lines of all shots are drawn from the first child of the
         seed's `SeedSequence`, and the coins of shots 256 b to 256 b + 255 from a generator that
-        depends on the seed and b alone. The blocks of 256 shots run on `threads` threads, so the
-        rows do not depend on the number of threads. The laws of a block are computed by the numba
-        kernel `_magic_xdem_kernel.block_laws`, which releases the interpreter lock and gives the
-        law of `law` word for word.
+        depends on the seed and b alone. Sparse blocks share a kernel call, but never a coin
+        stream. The numba kernel `_magic_xdem_kernel.block_laws` runs on `threads` threads,
+        releases the interpreter lock and gives the law of `law` word for word. The rows do
+        not depend on the number of threads.
 
         Args:
             shots (int): Number of shots. With `postselect`, the attempted shots.
@@ -660,18 +660,32 @@ class XdemModel:
             edges = np.flatnonzero(np.r_[True, blocks[1:] != blocks[:-1], True]).tolist()
             tables = self._kernel_tables()
 
+            # Group sparse blocks for the law kernel, never for the random streams.
+            groups = [0]
+            for k in range(1, len(edges) - 1):
+                if edges[k + 1] - edges[groups[-1]] > 256:
+                    groups.append(k)
+            groups.append(len(edges) - 1)
+
             def draw(k: int) -> np.ndarray:
-                a, b = edges[k], edges[k + 1]
-                block = int(blocks[a])
+                first, stop = groups[k], groups[k + 1]
+                a, b = edges[first], edges[stop]
                 shot_ptr = cuts[a:b + 1] - cuts[a]
                 shot_lines = sl[cuts[a]:cuts[b]]
                 offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
-                coin_rng = np.random.default_rng(
-                    np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
-                pool = coin_rng.integers(0, 2, size=int(coin_ptr[-1]), dtype=np.uint8)
-                return apply_coins(offsets, coin_ptr, coins, pool)
+                if not len(coins):
+                    return offsets
+                pools = []
+                for i in range(first, stop):
+                    count = int(coin_ptr[edges[i + 1] - a] - coin_ptr[edges[i] - a])
+                    if count:
+                        block = int(blocks[edges[i]])
+                        coin_rng = np.random.default_rng(
+                            np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
+                        pools.append(coin_rng.integers(0, 2, size=count, dtype=np.uint8))
+                return apply_coins(offsets, coin_ptr, coins, pools[0] if len(pools) == 1 else np.concatenate(pools))
 
-            keys = range(len(edges) - 1)
+            keys = range(len(groups) - 1)
             if threads is None or threads == 1 or len(keys) < 2:
                 done = [draw(k) for k in keys]
             else:
