@@ -241,6 +241,9 @@ def _line_params(tokens: list, filename, line: str, cache: dict):
             raise ValueError("Extra parameter doesn't have the correct format.")
         if params_dict is None:
             params_dict = dict()
+        if key in params_dict:
+            # A second value would silently replace the first (SPP pauli=X0 pauli=Z1 read as SPP Z1).
+            raise ValueError(f"{filename}: gate line {line.strip()!r}: the parameter {key} is given twice")
         try:
             params_dict[key] = _parse_param(key, value, quoted, cache)
         except ValueError as error:
@@ -341,18 +344,7 @@ def read_circuit(filename):
         if len(gate_qubits) > 2 and not (gate_name == "CCZ" and len(gate_qubits) % 3 == 0
                                          and all(type(q) is int for q in gate_qubits)):
             raise ValueError(f"Unexpected number of arguments for gate {gate_name}")
-        params_dict = None
-        for key, value, quoted in tokens[1:]:
-            if value is None:
-                continue
-            if not key:
-                raise ValueError("Extra parameter doesn't have the correct format.")
-            if params_dict is None:
-                params_dict = dict()
-            try:
-                params_dict[key] = _parse_param(key, value, quoted, prob_dist_cache)
-            except ValueError as error:
-                raise ValueError(f"{filename}: gate line {line.strip()!r}: {error}") from error
+        params_dict = _line_params(tokens, filename, line, prob_dist_cache)
         gates.append((gate_name, gate_qubits, params_dict, line.strip()))
 
     # Negative indices count back from the end, so they leave a declared count as it is; without one, -k needs k qudits.
@@ -360,7 +352,10 @@ def read_circuit(filename):
     num_qudits = max([declared_qudits, 1] + [q + 1 if q >= 0 else 0 if declared_qudits else -q
                                              for _, qubits, _, _ in gates for q in qubits if type(q) is int]
                      + [qudit + 1 for _, qubits, _, line in gates for q in qubits if type(q) is _PauliText
-                        for qudit in _pauli_qudits(q)])
+                        for qudit in _pauli_qudits(q)]
+                     + [qudit + 1 for name, _, params, _ in gates
+                        if name in _PAULI_PRODUCT_NAMES and params and isinstance(params.get("pauli"), str)
+                        for qudit in _pauli_qudits(params["pauli"])])
     circuit = Circuit(num_qudits, dimension)
 
     # Append the gates to the circuit.  The gates whose pauli_probs have the same text share one
@@ -370,8 +365,15 @@ def read_circuit(filename):
     for gate_name, gate_qubits, params_dict, line in gates:
         try:
             if gate_name in _PAULI_PRODUCT_NAMES:
+                params = dict(params_dict or {})
+                if gate_qubits and "pauli" in params:
+                    raise ValueError("give the Pauli product once, as a target (TPP X0*Z1) or as pauli=")
+                if not gate_qubits:
+                    if "pauli" not in params:
+                        raise ValueError(f"{gate_name} needs a Pauli product, such as {gate_name} X0*Z1")
+                    circuit.add_gate(gate_name, **params)
                 for product in gate_qubits:
-                    circuit.add_gate(gate_name, pauli=str(product), **(params_dict or {}))
+                    circuit.add_gate(gate_name, pauli=str(product), **params)
             elif gate_name == "CCZ" and len(gate_qubits) > 2:
                 circuit.add_gate(gate_name, gate_qubits, **(params_dict or {}))
             elif params_dict is not None:

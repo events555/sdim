@@ -259,3 +259,31 @@ def test_decomposed_gates_in_the_operator_model(d, gate):
                  if any(rows.get(i, 0) for i in model.rows(m))]
         want = model.law(pairs)
         assert (mine.offset, mine.basis) == (dict(want.offset), [dict(r) for r in want.basis]), (gate, rows)
+
+
+@pytest.mark.parametrize("d", (5, 7, 65537, 2147483629))
+def test_the_reversed_sweep_inverts_the_clifford_of_a_merged_run(d):
+    """
+    At q >= 5 the merge pass turns the run T; X; T_INV about Z and w^-1 Z into P^-1 Z^-1 before the X
+    (one DIAG op of the sweep, see tests/test_magic_merge.py). The reversed sweep of the operator model
+    inverts it. The same circuit with the run written as P_INV; Z_INV; X needs no merge and has no
+    DIAG op, and the two operator models agree row by row, with the strict tau of the earlier axes.
+    """
+    from ._magic_circuits import lam
+    from .test_magic_merge import build
+
+    tail = [("X_INV", 0)] + [("Z", 0)] * lam(d) + [("P", 0)] * lam(d) + [("H_INV", 0), ("T_INV", 0), ("H_INV", 0),
+                                                                         ("M", 0)]
+    merged = [("H", 0), ("T", 0), ("H", 0), ("T", 0), ("X", 0), ("T_INV", 0)] + tail
+    written = [("H", 0), ("T", 0), ("H", 0), ("P_INV", 0), ("Z_INV", 0), ("X", 0)] + tail
+    circuits_ = [build(d, 1, ops, [{0: 1}], set(range(-1, len(ops))) - {3, 4}) for ops in (merged, written)]
+    assert [magic._DIAG in magic.analyze(c)._sweep.gid.tolist() for c in circuits_] == [True, False]
+    a, b = (magic.operator_model(c, merge=False) for c in circuits_)
+    assert a.model.num_rows == b.model.num_rows
+    early = 0
+    for r in range(a.model.num_rows):
+        assert a.strict_tau(r) == b.strict_tau(r) and a.chi(r) == b.chi(r), r
+        early += sum(1 for g in a.strict_tau(r) if g not in a.model.tau(r))
+    assert early > 0
+    assert (a.num_gauge, a.num_hidden, a.late_axes, a.r2b_available[0]) == (
+        b.num_gauge, b.num_hidden, b.late_axes, b.r2b_available[0])

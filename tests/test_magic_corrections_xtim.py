@@ -56,7 +56,8 @@ def sdim_values(text: str, seed: int) -> dict:
         after = loop.counters()
         genie[theirs] = (float(p.mean()), float(p.std(ddof=1) / math.sqrt(len(p))))
         counters[theirs] = {k: after[k] - before[k] for k in COUNTERS}
-    return {"r2b_available": loop.r2b_available, "zero": (zero.mean, zero.stderr),
+    return {"r2b_available": loop.r2b_available, "invisible_residues": loop.invisible_residues,
+            "zero": (zero.mean, zero.stderr),
             "zero_postselected": (kept.mean, kept.stderr), "genie": genie, "genie_counters": counters}
 
 
@@ -73,6 +74,7 @@ def test_the_loop_agrees_with_stored_xtim(name):
     stored = DATA["circuits"][name]
     mine = sdim_values(stored["text"], seed=3)
     assert mine["r2b_available"][0] == stored["r2b_available"]
+    assert mine["invisible_residues"] == stored["invisible_residues"]
     assert agree(mine["zero"], stored["zero"]), (mine["zero"], stored["zero"])
     assert agree(mine["zero_postselected"], stored["zero_postselected"][:2])
     for rule, value in stored["genie"].items():
@@ -172,6 +174,7 @@ def test_lossy_optimal_matches_xtim_shot_by_shot():
 
     op = magic.operator_model(stim_io.from_stim(LOSSY["text"]), merge=False)
     assert tuple(LOSSY["r2b"]) == tuple(op.r2b_available)
+    assert op.invisible_residues == LOSSY["invisible_residues"] == 1
     data = mc._Data(op)
     rows_of = rows_of_lines(LOSSY["text"], op, LOSSY["prov"])
     late = set(op.late_axes)

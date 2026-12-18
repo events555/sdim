@@ -61,7 +61,8 @@ for k in range(len(dets)):
     hyps.append(sorted(h))
 un = lambda a, n: np.unpackbits(np.asarray(a, dtype=np.uint8), axis=1, bitorder='little')[:, :n].astype(int).tolist()
 out = {'dets': un(dets, s.num_detectors), 'obs': un(status.obs, s.num_observables), 'fired': fired, 'hyps': hyps,
-       'prov': {str(k): v for k, v in prov.items()}, 'r2b': list(s.r2b_available), 'scores': {}, 'lossy': {}}
+       'prov': {str(k): v for k, v in prov.items()}, 'r2b': list(s.r2b_available), 'scores': {}, 'lossy': {},
+       'invisible_residues': int(s.invisible_residues)}
 for corr in ('none', 'r2b', 'optimal'):
     for name, L in (('genie', fired), ('hyp', hyps)):
         before = s.counters()['lines_lossy']

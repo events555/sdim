@@ -23,7 +23,8 @@ The checks:
     get the fired faults of the magic sampler and predict from their exact law; a Clifford task
     keeps both, with its DEM as its decoder model,
   * a task with SPP, a Clifford gate that only `sdim.magic` runs, builds the magic model too, and
-    samples the law of the same circuit written with the P gate.
+    samples the law of the same circuit written with the P gate, and a task with a Pauli fed back
+    from a record samples the law of the same circuit with the measurement deferred.
 """
 
 from __future__ import annotations
@@ -188,6 +189,42 @@ def test_a_task_with_spp_runs_on_the_magic_model(q):
                        (a.errors, b.errors, a.shots - a.discards, b.shots - b.discards)):
         pooled = (x + y) / (n + m)
         assert abs(x / n - y / m) < 5 * np.sqrt(pooled * (1 - pooled) * (1 / n + 1 / m)) + 1e-4
+
+
+def feedback_check(q: int, feedback: bool) -> Circuit:
+    """
+    Qudit 0 in |+> is read, and the read value moves qudit 1 from |0> by X^r, by feedback on the
+    record or by a CNOT before the readout. The detector compares the two readouts. Both get the
+    same noise: before the readout of qudit 0 on both qudits, and on qudit 1 after the move.
+    """
+    c = Circuit(2, q)
+    c.add_gate("H", 0)
+    c.add_gate("N1", [0, 1], noise_channel="d", prob=0.02)
+    if feedback:
+        c.add_gate("M", 0)
+        c.add_gate("CNOT", "rec[-1]", 1)
+    else:
+        c.add_gate("CNOT", 0, 1)
+        c.add_gate("M", 0)
+    c.add_gate("N1", 1, noise_channel="d", prob=0.02)
+    c.add_gate("M", 1)
+    c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    return c
+
+
+@pytest.mark.parametrize("q", [3, 1000003])
+def test_a_task_with_feedback_runs_on_the_magic_model(q):
+    fed, coherent = feedback_check(q, True), feedback_check(q, False)
+    assert has_t_gates(fed) and not has_t_gates(coherent)
+    tasks = [Task(c, "none", {"q": q, "feedback": f}, postselection=[0]) for c, f in ((fed, True), (coherent, False))]
+    assert isinstance(tasks[0].dem(), magic.MagicDetectorErrorModel)
+    assert type(tasks[1].dem()) is DetectorErrorModel
+    results = {s.json_metadata["feedback"]: s for s in collect(tasks=tasks, num_workers=0, max_shots=40_000)}
+    a, b = results[True], results[False]
+    assert a.shots == b.shots == 40_000 and a.discards > 0
+    # Deferring the measurement does not change the law, so the two discard the same share of shots.
+    pooled = (a.discards + b.discards) / (a.shots + b.shots)
+    assert abs(a.discards / a.shots - b.discards / b.shots) < 5 * np.sqrt(pooled * (1 - pooled) * 2 / a.shots)
 
 
 @pytest.mark.parametrize("q", [3, 5, 65537, 1000003])
