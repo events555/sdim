@@ -682,7 +682,7 @@ op = operator_model(protocol)
 print(op.num_gauge, op.num_hidden, op.late_axes, op.r2b_available)  # 2 1 [6, 7] (True, None)
 ```
 
-`CliffordCorrector.correct(syndromes, hypothesis)` returns the correction of each shot for a physical implementation: the predictions, which observables are lossy, whether a Clifford or the late Pauli is applied, and per shot with a rotation the matrix of the Clifford, its frame, the pivots and the exponents of the axes (xtim's `XdemSampler.correction`).
+`CliffordCorrector.correct(syndromes, hypothesis)` returns the correction of each shot for a physical implementation: the predictions, which observables are lossy, whether a Clifford or the late Pauli is applied, and per shot with a rotation the matrix of the Clifford, its frame, the pivots, the exponents `e_g` of the axes and the phase `c_k` of each corrected readout (xtim's `XdemSampler.correction`). At odd q, measuring `O_L prod_g Q_g^(-e_g)` gives `w^a` with `a = r_L - c_k - frame_k`, where `r_L` is the noiseless value of the observable. At q = 2 the phase counts powers of `i`, and measuring `O_L prod_g Q_g^(e_g)` gives `i^a` with `a = 2 r_L - c_k - 2 frame_k` (section 20.4 of `MAGIC.md`). xtim exports the same axes, S gates and frames, but its documentation reads them as a Pauli with `i` where the state needs `-i` (section 20.6).
 
 ## Decoding in the loop
 

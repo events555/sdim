@@ -369,9 +369,10 @@ class Optimal(NamedTuple):
         weights (list): Per observable, P_k as {detector: coefficient}, or None when lossy.
         axes (list): Per observable, the exponents {axis: e} of the axes in the corrected readout
             X_L prod_g Zhat_g^(-e_g) ... (see `MAGIC.md` section 20), or None when lossy.
-        phase (list): Per observable at odd q, the phase c_k of the corrected readout
-            w^(c_k) X_L^-1 prod_g Zhat_g^(-e_g) that K reads, c_k = sum_g b'_g e_g - Gamma_kk / 2
-            (section 20.4), or None when lossy. None at q = 2.
+        phase (list): Per observable, the phase c_k of the corrected readout that K reads, or None
+            when lossy (section 20.4). At odd q the readout is w^(c_k) X_L^-1 prod_g Zhat_g^(-e_g)
+            with c_k = sum_g b'_g e_g - Gamma_kk / 2 mod q. At q = 2 it is i^(c_k) X_L prod_g
+            Zhat_g^(e_g) with c_k = 2 sum_g b'_g e_g - Gamma_kk mod 4.
     """
 
     K: Correction
@@ -505,11 +506,13 @@ def optimal(data: _Data, hyp: Composite, syndrome) -> Optimal:
                 if point[k]:
                     frame[nd + k] = -point[k] % d
     phase = [None] * no
-    if d != 2:
-        for k in range(no):
-            if axes[k] is not None:
-                diag = gamma.get(nd + k, {}).get(nd + k, 0)
-                phase[k] = (sum(data.phase[g] * e for g, e in axes[k].items()) - diag * data.inv2) % d
+    for k in range(no):
+        if axes[k] is not None:
+            diag = gamma.get(nd + k, {}).get(nd + k, 0)
+            signs = sum(data.phase[g] * e for g, e in axes[k].items())
+            # At q = 2 the phase is in units of i (section 20.4): S^dag X S = -i X Z gives -Gamma_kk,
+            # and each sign b'_g of an odd axis gives 2.
+            phase[k] = (2 * (signs % 2) - diag) % 4 if d == 2 else (signs - diag * data.inv2) % d
     return Optimal(Correction(gamma, frame), lossy, list(piv.pivots), weights, axes, phase)
 
 
