@@ -1774,7 +1774,7 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
         table_offset = cdf_offset.copy()
         cdf_data, table_size = np.zeros(0, dtype=np.float64), np.zeros(count, dtype=np.int64)
         table_cdf, table_exponents = np.zeros(0, dtype=np.float64), np.zeros((0, 4), dtype=np.int64)
-    table_probs = None
+    table_probs = np.zeros(0, dtype=np.float64)
     if len(fast) == 10 and tables is not None and tables.entries:
         # The rows of the pauli_probs gates point into the tables that `tables` gathered.
         table_offset, table_size = fast[7], fast[8]

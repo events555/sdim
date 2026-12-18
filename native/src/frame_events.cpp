@@ -2877,7 +2877,9 @@ nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset
                              CI64 table_size, int64_t n, int64_t d,
                              nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> split_tables,
                              nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> split_rows,
-                             CI64 split_start) {
+                             CI64 split_start, CF64 table_cdf,
+                             nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> table_exponents,
+                             CF64 cdf_data, int64_t cdf_len) {
     if (n < 0 || static_cast<int64_t>(kinds.shape(0)) < n || static_cast<int64_t>(modes.shape(0)) < n ||
         static_cast<int64_t>(log_q.shape(0)) < n || static_cast<int64_t>(cdf_offset.shape(0)) < n ||
         static_cast<int64_t>(table_offset.shape(0)) < n || static_cast<int64_t>(table_size.shape(0)) < n ||
@@ -2889,6 +2891,40 @@ nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset
     for (size_t t = 0; t < split_tables.shape(0); ++t) {
         if (split_start.data()[t] > split_start.data()[t + 1]) throw nb::value_error("chain_groups_noise: inconsistent arguments");
     }
+    if (table_exponents.shape(1) != 4 || table_exponents.shape(0) != table_cdf.shape(0) || cdf_len < 0) {
+        throw nb::value_error("chain_groups_noise: inconsistent arguments");
+    }
+    // A table or distribution goes by its content, not its offset: the first offset of the same
+    // content (two gates may hold equal tables at two offsets).
+    std::unordered_map<std::string, int64_t> contents;
+    std::unordered_map<int64_t, int64_t> table_canon, cdf_canon;
+    auto canon_table = [&](int64_t kind, int64_t toff, int64_t tsize) -> int64_t {
+        auto it = table_canon.find(toff * 8 + kind);
+        if (it != table_canon.end()) return it->second;
+        int64_t out = toff;
+        if (toff >= 0 && tsize >= 0 && toff <= static_cast<int64_t>(table_cdf.shape(0)) - tsize) {
+            std::string key = "t";
+            key.append(reinterpret_cast<const char*>(&kind), 8);
+            key.append(reinterpret_cast<const char*>(&tsize), 8);
+            key.append(reinterpret_cast<const char*>(table_cdf.data() + toff), static_cast<size_t>(tsize) * 8);
+            key.append(reinterpret_cast<const char*>(table_exponents.data() + 4 * toff), static_cast<size_t>(tsize) * 32);
+            out = contents.try_emplace(std::move(key), toff).first->second;
+        }
+        table_canon.emplace(toff * 8 + kind, out);
+        return out;
+    };
+    auto canon_cdf = [&](int64_t coff) -> int64_t {
+        auto it = cdf_canon.find(coff);
+        if (it != cdf_canon.end()) return it->second;
+        int64_t out = coff;
+        if (coff >= 0 && coff <= static_cast<int64_t>(cdf_data.shape(0)) - cdf_len) {
+            std::string key = "c";
+            key.append(reinterpret_cast<const char*>(cdf_data.data() + coff), static_cast<size_t>(cdf_len) * 8);
+            out = contents.try_emplace(std::move(key), coff).first->second;
+        }
+        cdf_canon.emplace(coff, out);
+        return out;
+    };
     std::vector<int64_t> keys(static_cast<size_t>(8 * n));
     std::vector<int64_t> split(static_cast<size_t>(n), -1);
     std::unordered_map<uint64_t, std::vector<size_t>> tables;  // offset -> split tables with it
@@ -2906,13 +2942,13 @@ nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset
             key[4] = 0;
             key[5] = -1;
             key[6] = 0;
-            key[7] = cdf_offset.data()[k];
+            key[7] = canon_cdf(cdf_offset.data()[k]);
         } else if (kind == kPauliTable || kind == kPauliClass) {
             key[1] = 1;
             key[2] = 15;
             key[3] = kind;
             key[4] = bits;
-            key[5] = table_offset.data()[k];
+            key[5] = canon_table(kind, table_offset.data()[k], table_size.data()[k]);
             key[6] = table_size.data()[k];
             key[7] = -1;
             auto it = tables.find(static_cast<uint64_t>(key[5]));
@@ -2946,7 +2982,8 @@ void bind_frame_events(nb::module_& m) {
     m.def("chain_groups_noise", &chain_groups_noise, "kinds"_a.noconvert(), "modes"_a.noconvert(),
           "log_q"_a.noconvert(), "cdf_offset"_a.noconvert(), "table_offset"_a.noconvert(),
           "table_size"_a.noconvert(), "n"_a, "d"_a, "split_tables"_a.noconvert(), "split_rows"_a.noconvert(),
-          "split_start"_a.noconvert(),
+          "split_start"_a.noconvert(), "table_cdf"_a.noconvert(), "table_exponents"_a.noconvert(),
+          "cdf_data"_a.noconvert(), "cdf_len"_a,
           "sdim.frame_chain.Groups straight from the noise arrays: (start, gate, head).");
     m.def("chain_groups", &chain_groups, "keys"_a.noconvert(), "split"_a.noconvert(), "split_rows"_a.noconvert(),
           "split_start"_a.noconvert(),
