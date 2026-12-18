@@ -5616,14 +5616,25 @@ __all__ += ["CliffordRecord", "DemWithReject", "LineForm", "PostselectFault", "a
             "erasure_lines", "pattern_lines", "XdemLaw", "XdemModel", "read_provenance", "read_xdem",
             "xdem_from_circuit"]
 # Decisions, Pauli expectations, IF-partitioned circuits and carried states (section 24 of MAGIC.md).
-from ._magic_decisions import (DecisionModel, DecisionSampler, compile_decision_sampler,  # noqa: E402
-                               decision_model)
-from ._magic_expectations import ExpectationModel, ExpectationValue, expectation_model, parse_pauli  # noqa: E402
-from ._magic_branches import (BranchedCircuit, CarriedState, PartitionedSampler, bare_state_of,  # noqa: E402
-                              carried_model, compile_partitioned_sampler, compile_sampler_from_carried_state,
-                              input_state_of)
+# Their modules import from this one when they load, so their names are bound on first use (PEP 562).
+_SECTION_24 = {
+    "._magic_decisions": ("DecisionModel", "DecisionSampler", "compile_decision_sampler", "decision_model"),
+    "._magic_expectations": ("ExpectationModel", "ExpectationValue", "expectation_model", "parse_pauli"),
+    "._magic_branches": ("BranchedCircuit", "CarriedState", "PartitionedSampler", "bare_state_of", "carried_model",
+                         "compile_partitioned_sampler", "compile_sampler_from_carried_state", "input_state_of"),
+}
+_LAZY = {name: module for module, names in _SECTION_24.items() for name in names}
 
-__all__ += ["BranchedCircuit", "CarriedState", "DecisionModel", "DecisionSampler", "ExpectationModel",
-            "ExpectationValue", "PartitionedSampler", "bare_state_of", "carried_model", "compile_decision_sampler",
-            "compile_partitioned_sampler", "compile_sampler_from_carried_state", "decision_model",
-            "expectation_model", "input_state_of", "parse_pauli"]
+
+def __getattr__(name):
+    module = _LAZY.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    value = getattr(importlib.import_module(module, __package__), name)
+    globals()[name] = value
+    return value
+
+
+__all__ += sorted(_LAZY)
