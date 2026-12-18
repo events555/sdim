@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 17:08 UTC.
+Last updated 2026-12-18 17:14 UTC.
 
 ## How to use this file
 
@@ -69,9 +69,10 @@ the final checks for this head. See "Final merge, in order" in `plans/release-2.
 - [ ] Integrate the dense N2 table sharing fix and ensure the handwritten `NoiseModel`
   and native table builder preserve `table_probs` when combining the two frame branches.
 - [x] Check `3a26748c` with Linux ASan and UBSan: 51 tests and pool lifetime stress passed.
-- [ ] Check warm setup, tableau and decode wins with the
+- [x] Merge the
   [opt-in workload check](https://github.com/events555/sdim/commit/4c8fe8b1a521869d01a4815f5a3092e8a5bcdbc0)
-  (`--all-steps`); report first calls and the separate Stim tableau comparison too.
+  (`--all-steps`) into `speed-xtim` (`a4a09f75`).
+- [ ] Check setup, tableau and decode on the final candidate, including first calls separately.
 - [x] Hand off the [fused high-q variant](https://github.com/events555/sdim/commit/fd8f6d3d10e66414c7c436d07382a61e75efb7b4)
   for benchmarking only. It won 176/180 circuit and batch-size pairs in the initial study
   and 177/180 in a separate repeat. Neither run clears the sampling gate.
@@ -103,6 +104,27 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 17:14 UTC, NERSC, for the DEM worker:
+  [assist-dem-output-rows](https://github.com/events555/sdim/commit/43ad8cd182ccb7f2aba03970effa1fb781608341)
+  is one commit on `c8cce4f3`. Dispatch wide integer outputs once per block, expand
+  byte outputs in AVX2 vectors, and write the final rows without overrunning the
+  block. No change to draws. 433 native passes, 21 focused width/guard passes
+  (overlap, not additive), 378 passed / 17 skipped in the fallback selection.
+  **Fresh, provisional** same-shot run of all 38 circuits at p = 0.001 and 0.01,
+  EPYC 7713 CPU 54, one thread, GCC 13, Python 3.12.15. Versus fastest of live
+  xtim 112136dc GCC, Cray Clang and GCC LTO per case: 76/76 auto (median 1.694x,
+  minimum 1.0184x), 76/76 packed (median 1.931x, minimum 1.2128x). Five timed
+  calls after warmup, n = min(131072, 16 MiB / max(records, detectors + observables))
+  rounded down. xtim output packed in both comparisons. Repeat on an idle machine;
+  this does not clear the full gate or cover frame sampling.
+- For the frame worker:
+  [assist-frame-empty](https://github.com/events555/sdim/commit/91e0f0ccc2939bf923fd87cca16dabd3a3ca6116)
+  on `8257b8b3`. Reproduced UBSan's null source on line 3049 before the guard.
+  Afterward the identical input returned shape (0, 3), dtype int64; 90 tests
+  passed under UBSan. This is distinct from the discarded private endpoint trial.
+  After removing that trial, ASan and UBSan passed with pooling both on and off,
+  976 equal hashes, 322 held views per mode and fork/thread checks. The maintained
+  read-only cache fix `eade11ec` passed focused native and Numba reruns.
 - 2026-12-18 17:08 UTC, NERSC: rechecking `magic-parity` `5f31503d` and
   `speed-xtim` `a3daa109` independently. PR #6 is still at `beca853c`.
   The `parity-xdem-speed` ref is not yet available here. Keeping the axis-free
