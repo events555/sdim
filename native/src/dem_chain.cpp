@@ -1577,12 +1577,12 @@ bool c_contiguous(const AnyRows& a) {
 // exist), from the states states[c]: bit-packed uint8 rows at q = 2 with `packed`, one value per
 // entry otherwise. False, with nothing written, for outputs it does not take (not C-contiguous,
 // not of an integer dtype, or rows that do not fit the model).
-bool chain_walk(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo, int64_t c_hi, CU64_2 states, AnyRows det,
-                AnyRows obs, bool packed, const std::string& isa, bool warm) {
+// chain_walk with the states of the blocks at `st`, c_hi of them at least.
+bool chain_walk_raw(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo, int64_t c_hi, const uint64_t* st,
+                    AnyRows& det, AnyRows& obs, bool packed, const std::string& isa, bool warm) {
     const Plan& P = plan.p;
     if (!g_tables_set.load(std::memory_order_acquire)) return false;
-    if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<size_t>(c_hi) > states.shape(0)) return false;
-    if (b0 < 0 || b0 > (int64_t{1} << 52)) return false;
+    if (c_lo < 0 || c_hi < c_lo || b0 < 0 || b0 > (int64_t{1} << 52)) return false;
     if (det.shape(0) != obs.shape(0) || !c_contiguous(det) || !c_contiguous(obs)) return false;
     if (!(det.dtype() == obs.dtype()) || !int_dtype(det.dtype())) return false;
     if (packed) {
@@ -1602,12 +1602,17 @@ bool chain_walk(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo, int64_t c_h
     o.itemsize = det.dtype().bits / 8;
     o.packed = packed;
     const WalkFn walk = walk_of(isa);
-    const uint64_t* st = states.data();
     {
         nb::gil_scoped_release release;
         walk(P, c_lo, c_hi, st, rows, o);
     }
     return true;
+}
+
+bool chain_walk(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo, int64_t c_hi, CU64_2 states, AnyRows det,
+                AnyRows obs, bool packed, const std::string& isa, bool warm) {
+    if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<size_t>(c_hi) > states.shape(0)) return false;
+    return chain_walk_raw(plan, b0, c_lo, c_hi, states.data(), det, obs, packed, isa, warm);
 }
 
 using FiredFn = void (*)(const Plan&, int64_t, int64_t, const uint64_t*, int64_t, const Out&, const FiredIn&,
@@ -1931,6 +1936,19 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
     std::stable_sort(by_mech.begin(), by_mech.end(), [&](int64_t a, int64_t b) { return order[a] < order[b]; });
     for (const int64_t i : by_mech) put(static_cast<size_t>(i));
     return true;
+}
+
+bool walk_block(nb::handle plan, int64_t b, uint64_t start, uint64_t gamma, nb::handle det, nb::handle obs, bool packed,
+                const std::string& isa) {
+    if (b < 0 || b > (int64_t{1} << 52) || !nb::isinstance<ChainWalkPlan>(plan)) return false;
+    AnyRows d, o;
+    if (!nb::try_cast<AnyRows>(det, d) || !nb::try_cast<AnyRows>(obs, o)) return false;
+    // The state of block b of the stream (start, gamma): words 4 b + j, j < 4, of SplitMix64
+    // (sdim.dem._block_states).
+    uint64_t state[4];
+    const uint64_t base = start + (4 * static_cast<uint64_t>(b) + 1) * gamma;
+    for (int k = 0; k < 4; ++k) state[k] = mix(base + static_cast<uint64_t>(k) * gamma);
+    return chain_walk_raw(nb::cast<const ChainWalkPlan&>(plan), b, 0, 1, state, d, o, packed, isa, false);
 }
 
 nb::object walk_plan_of(int64_t q, int64_t nd, int64_t no, const ChainArrays& a, const void* pack, bool int32_pack,

@@ -609,6 +609,13 @@ struct DemSamplerCore {
     // The ChainWalkPlan of the model, or None.
     nb::object chain() const { return chain_plan; }
 
+    // The chain walk of block b of the core's stream into det and obs (sdim_chain::walk_block):
+    // whether it drew.
+    bool draw_block(int64_t b, nb::handle det, nb::handle obs, bool packed, const std::string& isa) const {
+        return has_key && !chain_plan.is_none()
+               && sdim_chain::walk_block(chain_plan, b, start, gamma, det, obs, packed, isa);
+    }
+
     // build_chains of the model into out (full or not, as build_chains): whether the chain walk takes it.
     bool chain_build(sdim_chain::ChainArrays& out, bool full = true) const;
 
@@ -798,6 +805,7 @@ void bind_dem_sampler(nb::module_& m) {
         .def("arrays", &DemSamplerCore::arrays)
         .def("flat", &DemSamplerCore::flat)
         .def("chain", &DemSamplerCore::chain)
+        .def("draw_block", &DemSamplerCore::draw_block, "b"_a, "det"_a, "obs"_a, "packed"_a, "isa"_a)
         .def("chain_arrays", &DemSamplerCore::chain_arrays);
     m.def("dem_sampler_core", &dem_sampler_core, "mechanisms"_a, "mechanism_type"_a, "d"_a, "num_detectors"_a,
           "num_observables"_a, "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a, "constants"_a, "no_tables"_a,

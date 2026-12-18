@@ -520,12 +520,6 @@ class _gc_paused:
         return False
 
 
-def _chain_native():
-    """`sdim.dem_chain._native()`: sdim._native ready for the chain walk, or None."""
-    from .dem_chain import _native
-    return _native()
-
-
 def _output_empty(shape, dtype) -> tuple:
     """
     (np.empty(shape, dtype), False) for rows a sampler returns and writes in full, or, when
@@ -3186,12 +3180,9 @@ class CompiledDemSampler:
         core = self._core
         if core is not None and block < _SMALL_BLOCKS and det.shape[0] <= block_rows(block):
             # One block of the first 256 shots (a small call at the start of the stream, as most
-            # samplers that draw once make): the walk of the sampler's plan, without making the
-            # ChainWalk object, which draws the same rows.
-            plan = core.chain()
-            native = _chain_native() if plan is not None else None
-            if native is not None and native.chain_walk(plan, block, 0, 1, self._stream.states(block, 1), det, obs,
-                                                        packed is not None, _backend.native_isa()):
+            # samplers that draw once make): the core walks it from its own key, without the
+            # stream's states or the ChainWalk object, and draws the same rows.
+            if core.draw_block(block, det, obs, packed is not None, _backend.native_isa() or ""):
                 return block + 1
         return self._chain().draw(self._stream, block, det, obs, packed is not None, warm)
 
