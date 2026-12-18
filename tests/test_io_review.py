@@ -91,3 +91,22 @@ def test_cli_reports_feedback_on_a_missing_record_without_a_traceback(tmp_path, 
     code, err = _run(capsys, ["analyze_errors", "--in", str(path)])
     assert code in (2, 3)
     assert "rec[-1]" in err
+
+
+# --- a flip probability above 1/2 at q = 2 ------------------------------------------------------
+
+@pytest.mark.parametrize("text", ["R 0\nX_ERROR(0.7) 0\nM 0\nDETECTOR rec[-1]\n",
+                                  "R 0\nM(0.6) 0\nDETECTOR rec[-1]\n",
+                                  "R 0 1 2\nE(0.6) X0 X1 X2\nM 0 1 2\nDETECTOR rec[-1]\nDETECTOR rec[-2]\n"])
+def test_analyze_errors_reads_a_flip_above_one_half_as_stim_does(tmp_path, capsys, text):
+    # from_stim keeps such a flip as a one-entry Pauli table, which `detect` samples with Stim's rate,
+    # but analyze_errors exits 4 and asks for approximate_disjoint_errors=True, which the command line
+    # cannot pass. Stim writes error(0.7) D0 for the first circuit.
+    stim = pytest.importorskip("stim")
+    path = tmp_path / "c.stim"
+    path.write_text(text)
+    out = tmp_path / "c.dem"
+    code, err = _run(capsys, ["analyze_errors", "--in", str(path), "--out", str(out)])
+    assert code == 0, err
+    assert stim.DetectorErrorModel(out.read_text()).approx_equals(stim.Circuit(text).detector_error_model(),
+                                                                   atol=1e-9)
