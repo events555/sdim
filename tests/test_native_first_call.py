@@ -704,6 +704,7 @@ def test_native_packed_setup_matches_the_python_setup(q, monkeypatch):
     assert any(made)
 
 
+@pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_packed_run_matches_the_python_loop(monkeypatch):
     from sdim import frame_packed
@@ -765,6 +766,7 @@ def _forked_runs(packed, drawer, state, python=True, **plan):
     return done, out[0], out[-1]
 
 
+@pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_packed_run_keeps_compact_ops_only_for_the_same_arrays(monkeypatch):
     from sdim import frame_packed
@@ -1897,3 +1899,11 @@ def test_kept_scratch_does_not_change_results():
             assert got == expected[i][0]
     for i in order:
         assert _frame_run(circuits[i], 11, 40)[0] == expected[i][1]
+
+
+@pytest.fixture
+def previous_stream(monkeypatch):
+    """The stream before sdim.frame_chain's (SDIM_FRAME_CHAIN=0), which PackedDraw2's own draw pass
+    and the Python loop of _run_native draw: the tests of that loop run on it."""
+    from sdim import frame_chain
+    monkeypatch.setattr(frame_chain, "ENABLED", False)
