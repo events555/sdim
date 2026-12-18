@@ -204,3 +204,31 @@ def test_copy_is_independent():
     assert [op.name for op in c.operations] == ["H"] and [op.name for op in d.operations] == ["H", "CNOT"]
     assert (d.dimension, d.num_qudits) == (3, 2)
 
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_compile_sampler_p_factor(d):
+    from sdim.magic import compile_sampler, model
+
+    c = Circuit(2, d)
+    c.add_gate("H", [0, 1])
+    c.add_gate("T", 0)
+    c.add_gate("N1", 0, prob=0.01)
+    c.add_gate("T_INV", 0)
+    c.add_gate("CNOT", 1, 0)
+    c.add_gate("N1", 1, pauli_probs={"X": 0.002, "Z": 0.001})
+    c.add_gate("M_X", [1, 0])
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("DETECTOR", expr="rec[1]")
+    scaled = compile_sampler(c, seed=7, p_factor=3.0).sample(2000)
+    by_hand = compile_sampler(scale_noise(c, 3.0, 1.0), seed=7).sample(2000)
+    for a, b in zip(scaled, by_hand):
+        assert np.array_equal(a, b)
+    same = compile_sampler(c, seed=7, p_factor=1.0).sample(2000)
+    plain = compile_sampler(c, seed=7).sample(2000)
+    for a, b in zip(same, plain):
+        assert np.array_equal(a, b)
+    with pytest.raises(TypeError, match="p_factor"):
+        compile_sampler(model(c), p_factor=2.0)
+    with pytest.raises(ValueError):
+        compile_sampler(c, p_factor=-1.0)

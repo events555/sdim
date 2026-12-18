@@ -1,6 +1,6 @@
-## Qudit T gates: the extended detector error model for odd prime dimensions
+## Qudit T gates: the extended detector error model for prime dimensions
 
-This note is the theory behind `sdim.magic`. It gives the qudit version of the extended detector error model of I. H. Kim, "Extended detector error model" (arXiv 2612.09313, equations (5), (6), (9), (10), (11), Theorem 1 and appendix A) and of the model definition in xtim (`docs/xdem.md`, sections 1 to 3). It covers every prime $q \ge 3$. The qutrit case $q = 3$ is included from the start, and section 9 lists every place where it differs from $q \ge 5$. Section 19 gives the qubit case $q = 2$, with xtim's T gate, and shows where it agrees with xtim's model.
+This note is the theory behind `sdim.magic`. It gives the qudit version of the extended detector error model of I. H. Kim, "Extended detector error model" (arXiv 2612.09313, equations (5), (6), (9), (10), (11), Theorem 1 and appendix A) and of the model definition in xtim (`docs/xdem.md`, sections 1 to 3). It covers every prime $q$. Sections 1 to 18 take $q \ge 3$. The qutrit case $q = 3$ is included from the start, and section 9 lists every place where it differs from $q \ge 5$. Section 19 gives the qubit case $q = 2$, with xtim's T gate, and shows where it agrees with xtim's model. Sections 20 to 25 treat $q = 2$ together with the odd primes and give its formulas where they differ.
 
 Every formula below is in integers mod $q$, with one sum mod 9 at $q = 3$. No formula needs a $q \times q$ matrix, a loop over residues or a stabilizer tableau. Section 11 gives the cost of every object. Every formula is implemented as plain reference code in `tests/_magic_sparse.py` and `tests/_magic_reference.py` and checked in `tests/test_magic_theory.py` against a dense statevector at $q = 3, 5, 7$. Section 12 maps formulas to tests.
 
@@ -408,8 +408,8 @@ xtim refuses circuits under the classes of its `XtimTwirlRefusal`. They map to `
 | `OUTSIDE_T_DEPTH_1` | the axes do not commute after the merge without faults | refused, `NONCOMMUTING_T_GATES` |
 | `NONCOMMUTING_MAGIC` | the axes commute after the merge without faults, but not after the merge with the faults of the circuit | refused, `FAULT_BETWEEN_MERGED_GATES` |
 | `LAW_LIMITATION_PROPAGATION` | the merge rule accepts the circuit, and xtim's gate-by-gate propagation table meets a fault before two gates merge | accepted with the exact law (section 17.4) |
-| `LAW_LIMITATION_CARRIED_AXIS` | a carried producer state | not offered: sdim has no carried states |
-| `EXPECTATIONS_NOT_SERVED`, `RAW_RECORDS_NOT_SERVED` | expectations or raw records asked of the sampler | not offered: the sampler returns detectors and observables |
+| `LAW_LIMITATION_CARRIED_AXIS` | a carried producer state | accepted: the producer and the consumer are sampled as one circuit (section 24.8), refused with `NONCOMMUTING_T_GATES` only where its axes do not commute |
+| `EXPECTATIONS_NOT_SERVED`, `RAW_RECORDS_NOT_SERVED` | expectations or raw records asked of the sampler | served: exact expectations (section 24.6) and the raw values of records declared decisions (sections 24.1 to 24.5) |
 
 xtim's twirl sampler samples a detector that is random without noise as a gauge detector, and its detector error model refuses it (`XtimDemError`). `sdim.magic` refuses it everywhere (`NONDETERMINISTIC_DETECTOR`).
 
@@ -1606,6 +1606,169 @@ A Pauli controlled by a record is a CNOT or a CZ from $f$ in the normal form, so
 
 Tests. The tests write these ops into the sweep directly. In `test_record_controlled_paulis_have_the_statevector_law` a CNOT or CZ right after an `M` of its control, or between two `H` of its control right after an `M_X` of it, becomes the record-controlled Pauli, and all records share one slot. sdim must give the statevector law of the circuit for every unit fault and for random sets of faults, except the faults on the control between the record and the gate that tell the two forms apart. The circuit is refused exactly when the axes clash with each record written as a qubit $f$, and some of the cases need the phase of the slot at an `M` record or at an `M_X` record. In `test_diag_ops_are_the_gates_they_lift` every `P`, `P_INV` and `Z` becomes $P^aZ^b$ with $a$ and $b$ drawn among its lifts, and the laws do not change. Both tests are in `tests/test_magic_qubit.py`.
 
+### 20. Clifford corrections and the decoder in the loop
+
+Section 14 turns a decoder's hypothesis into a Pauli frame: a prediction of the observables. xtim offers two more corrections (`docs/xdem.md` of [2], section 4). They act on the state before the observables are read. `"r2b"` applies one Pauli at the point after the last detector record, and `"optimal"` applies a diagonal Clifford built from the hypothesis' rotation. This section defines both for qudits on the operator model of section 5.4, proves what they do, and defines the per-shot score of a decoder. `sdim.magic.compile_corrector(..., correction=...)` and `sdim.magic.compile_loop` implement it, in `sdim/_magic_correct.py` and `sdim/_magic_loop.py`.
+
+#### 20.1 The model with a correction
+
+We number the model qudits as follows: readout $j$ (detector $j$, or observable $j - D$) is $j$, gauge qudit $t$ is $n + t$ and hidden qudit $t$ is $n + r + t$. Axis $g$ is $\widehat Z_g = \omega^{b'_g}Z[\phi_g]$ with $\phi_g = (\mathrm{img}_g\,\vert\,\kappa'_g\,\vert\,\varsigma_g)$. A fault set with the totals $F$, $T$ and $\chi = \sum_i\chi_i$ acts as
+
+$$E = X[\chi]\,Z[F]\prod_g\widehat Z_g^{M_g}S_{\widehat Z_g}(\eta_g), \qquad \eta_g = \lambda\sigma_gT_g, \quad M_g = \eta_gT_g/2, \tag{20.1}$$
+
+up to a phase. The proof of section 4 carries over to the model: the X string of fault $i'$ shifts $\widehat Z_g$ by $\phi_g\cdot\chi_{i'} = \tau^{\mathrm{strict}}_{i'g}$, and only gates $g$ after fault $i$ carry a rotation $E_{ig}$, so only the shifts of gates after both faults enter the cross terms. There the strict and the plain $\tau$ agree. So the composite has the same $(F, T)$ as in section 4 and the X string $\chi$.
+
+A correction is a Clifford $K = Z[\nu]\,D_\Gamma$ that acts after every fault, with
+
+$$D_\Gamma\lvert y\rangle = \omega^{y^{\mathsf T}\Gamma y/2}\lvert y\rangle$$
+
+on the computational basis of the model qudits, $\Gamma$ symmetric over $\mathbb{F}_q$ with no entry on a detector readout, and $\nu$ on the readouts. $K$ commutes with every detector readout, so it can act after the detectors are read, which is how it is applied.
+
+**Proposition 20.1.** The readouts of $K E$ on the model state are uniform on $L_R + \mathrm{colspan}\,A_{R, R\cup G}$, where $A$ and $L$ are the quadratic and the linear part of the phase of the state on the readout and gauge qudits:
+
+$$A = \sum_g\eta_g\,\bar\phi_g\bar\phi_g^{\mathsf T} + \Gamma_{RG,RG}, \qquad L = (F, 0) + \sum_g(M_g + \eta_gb'_g)\,\bar\phi_g + \Gamma_{RG,GH}\,\chi + (\nu, 0),$$
+
+with $\bar\phi_g = (\mathrm{img}_g\,\vert\,\kappa'_g)$ and $R$, $G$, $H$ the readout, gauge and hidden qudits.
+
+*Proof.* The model state is $q^{-(n+r)/2}\sum_{y_R, y_G}\lvert y_R, y_G, 0_H\rangle$. The rotations of (20.1) act on it first, and $\widehat Z_g$ has the value $b'_g + \bar\phi_g\cdot y$ there, since $y_H = 0$. So $D_E$, $Z[F]$ and then $X[\chi]$ give $\sum_y\omega^{\Phi_E(y)}\lvert y_R, y_G + \chi_G, \chi_H\rangle$ with $\Phi_E$ quadratic. $K$ evaluates its phase at the shifted state, $y + \chi$, which adds $y^{\mathsf T}\Gamma\chi$ to the linear part, $\nu\cdot y_R$, and terms without $y_R$. The gauge and hidden qudits end in computational basis states, so tracing them out gives the mixture over $y_G$ of the readout states $\sum_{y_R}\omega^{\Phi(y_R, y_G)}\lvert y_R\rangle$. Measuring $X^{-1}$ on the readouts gives $x$ with the amplitude $q^{-n}\sum_{y_R}\omega^{\Phi(y_R, y_G) - x\cdot y_R}$. For odd $q$ and symmetric $A_{RR}$, $\lvert\sum_y\omega^{y^{\mathsf T}A_{RR}y/2 + c\cdot y}\rvert^2$ is $q^{n + \dim\ker A_{RR}}$ when $c$ lies in the image of $A_{RR}$ and 0 otherwise. Here $c = A_{RG}y_G + L_R - x$. So $\Pr(x)$ is proportional to the number of $y_G$ with $x \in L_R + A_{RG}y_G + \mathrm{im}\,A_{RR}$, which is the same for every $x$ of the coset. $\square$
+
+With $K = 1$ this is the law of section 6: the coin rows of (6.2) are the columns of $A_{RG}$, and the columns of $A_{RR}$ lie in their span by the theorem of section 8. With $K \ne 1$ the readout columns can add directions, and the code reads them. Every term of (20.1) and of $K$ is a residue below $q$, and the column space is found by elimination over $\mathbb{F}_q$, as for the law of section 6.
+
+#### 20.2 Scores
+
+Let a shot have the detectors $s$, the faults $E$ that fired and the correction $K$ of the decoder's hypothesis $\widehat E$, with the prediction $c$ of the observables. Its **pass** is
+
+$$\mathrm{pass} = \Pr(x_L = c \mid x_D = s, E, K).$$
+
+By Proposition 14.1 applied to the law of Proposition 20.1, the observables given $s$ are uniform on a coset of dimension $k$, so the pass is $q^{-k}$ when $c$ lies in it and 0 otherwise. The infidelity of a decoder is one minus the mean pass over the kept shots. A score is exact per shot, so its mean has the variance of the pass and not of a 0 or 1 outcome.
+
+The status of a shot keeps what a decoder's flips need: the sampled observables and the reduced basis of their coset given $s$ under $E$ (`MagicStatus`). For flips $c$ the pass is $q^{-k}$ when $c$ minus the sampled observables lies in the span of that basis.
+
+#### 20.3 The frame rule
+
+The rule `"frame"` is the correction of section 14: $K = 1$ and $c$ is the prediction of `ExactCorrector`. It is xtim's `"none"`, with one difference. When the hypothesis leaves an observable open, xtim predicts the hypothesis' observable flips $\widehat F_L$, and sdim predicts the point of the support whose difference from $\widehat F_L$ is lexicographically least. The two agree whenever $\widehat F_L$ is in the support. Otherwise, with the true hypothesis, xtim's pass is 0 and sdim's is $q^{-k}$. With another hypothesis the support of the hypothesis' law is not the true one, and either prediction can be the one that passes.
+
+#### 20.4 The rule "optimal"
+
+Let the hypothesis have the exponents $\hat\eta_g$ and let $\iota_g$ be the detector part of $\mathrm{img}_g$. We define
+
+$$\Omega = \sum_g\hat\eta_g\,\iota_g\iota_g^{\mathsf T}, \qquad \beta_k = \sum_g\hat\eta_g\,\mathrm{img}_g(L_k)\,\iota_g,$$
+
+over the detectors. The pivot columns of $\Omega$ are taken greedily in detector order. Observable $k$ is **lossy** when $-\beta_k$ is not in their span. Otherwise $P_k$, supported on the pivots, solves $\Omega P_k = -\beta_k$, and $J_k = e_{L_k} + P_k$. With $w_{kg} = \mathrm{img}_g\cdot J_k$ we set, for every model qudit $c$ that is not a detector,
+
+$$\Gamma_{L_k, c} = \Gamma_{c, L_k} = -\sum_g\hat\eta_g\,w_{kg}\,\phi_g(c). \tag{20.2}$$
+
+A lossy observable gets no row of its own, only the entries that (20.2) gives it from the other observables. The frame of observable $k$ that is not lossy is $\nu_{L_k} = P_k\cdot s - J_k\cdot\widehat L_R$, with $\widehat L$ the linear part of Proposition 20.1 for the hypothesis and $K = D_\Gamma$. The frame of a lossy observable is minus the point that the rule of section 14.3 picks in the support of the law of $[\widehat E, D_\Gamma, \nu]$ given $s$, on the lossy observables, with the reference $\widehat F_L$ (xtim's rule, spec erratum E4 of [2]). When $s$ is outside that law the frame there is 0. The prediction is $c = 0$ on every observable.
+
+**Proposition 20.2.**
+
+1. $\Gamma$ is symmetric and has no entry on a detector readout, so $K$ commutes with the detector readouts.
+2. Under the hypothesis' own law, $J_k\cdot x$ is fixed for every observable $k$ that is not lossy, for every syndrome.
+3. With the true hypothesis, $\widehat E = E$, every observable that is not lossy has pass 1. With no lossy observable every shot passes with probability 1.
+4. With the true hypothesis, the pass of `"optimal"` is at least the pass of the frame rule on every shot.
+
+*Proof.* 1. The entries on a detector $j$ are $-\sum_g\hat\eta_gw_{kg}\iota_g(j) = -(\beta_k + \Omega P_k)_j = 0$. The entries between two observables $k$, $k'$ that are not lossy differ by $\sum_g\hat\eta_g\big((\iota_g\cdot P_k)\,\mathrm{img}_g(L_{k'}) - (\iota_g\cdot P_{k'})\,\mathrm{img}_g(L_k)\big) = P_k^{\mathsf T}\beta_{k'} - P_{k'}^{\mathsf T}\beta_k = -P_k^{\mathsf T}\Omega P_{k'} + P_{k'}^{\mathsf T}\Omega P_k = 0$, since $\Omega$ is symmetric. An entry between an observable and a lossy one is written to both places.
+
+2. A coin column $c$ of Proposition 20.1 for the hypothesis is $A_{R,c} = \sum_g\hat\eta_g\,\mathrm{img}_g\,\bar\phi_g(c) + \Gamma_{R,c}$. Its product with $J_k$ is $\sum_g\hat\eta_gw_{kg}\bar\phi_g(c) + \Gamma_{L_k,c}$, because $\Gamma$ has no detector row. By (20.2) this is 0. So $J_k\cdot x = J_k\cdot\widehat L_R$ on the whole support.
+
+3. With $\widehat E = E$ the law is the hypothesis' law. By part 2 the observable $x_{L_k} = J_k\cdot x - P_k\cdot s$ is fixed given $s$, and with the frame its value is $J_k\cdot\widehat L_R + \nu_{L_k} - P_k\cdot s = 0$.
+
+4. With $\widehat E = E$ both laws contain $s$. The frame rule predicts a point of the support, so its pass is $q^{-k_0}$, with $k_0$ the dimension of the open observables given $s$ under $E$. The prediction 0 of `"optimal"` is in the support of $[E, K]$ by part 3 on the observables that are not lossy, and by the frame of the lossy ones, which moves a point of the support to 0. So its pass is $q^{-k_1}$, and we show $k_1 \le k_0$. For a law let $U$ be the space of the parts $J_L$ of the parities $J$ of the readouts that it fixes, so that $k = \lvert L\rvert - \dim U$. Let $N$ be the set of the observables that are not lossy. By part 2, $U_K$ contains $e_{L_k}$ for every $k \in N$. Now let $J$ be fixed under $E$ with $J_{L_k} = 0$ for every $k \in N$. Its product with a coin column $c$ of $[E, K]$ is its product with the column under $E$, which is 0, plus $\sum_tJ_t\Gamma_{t,c}$. $\Gamma$ has no detector row, and a lossy observable $t$ has entries only in the columns $L_k$ with $k \in N$. There
+
+$$\sum_tJ_t\Gamma_{t,L_k} = -\sum_g\hat\eta_g\,w_{kg}\,(J\cdot\mathrm{img}_g - J_D\cdot\iota_g).$$
+
+The first part is the product of the row $J\cdot A$ under $E$ with $J_k$, since $w_{kg} = \bar\phi_g\cdot J_k$, and that row is 0. The second part is $J_D\cdot(\beta_k + \Omega P_k) = 0$. So $J$ is fixed under $[E, K]$ as well, and $U_K$ contains the space $W$ of the $J_L$ in $U_0$ that vanish on $N$. $W$ is the kernel of the projection of $U_0$ to the coordinates $N$, so $\dim U_0 \le \dim W + \lvert N\rvert \le \dim U_K$, and $k_1 \le k_0$. $\square$
+
+The proof reads only which parities a law fixes, so at $q = 2$ it holds with the matrix $M$ of Proposition 20.3 in place of $A$. With another hypothesis the two rules can order either way.
+
+What the correction does physically. By the formula $D_\Gamma^{\dagger}X_tD_\Gamma = \omega^{-\Gamma_{tt}/2}X_tZ[-\Gamma_t]$, reading $X^{-1}$ on observable $k$ after $K$ is reading $X^{-1}_{L_k}Z[\Gamma_{L_k}]$ before it, up to its phase and frame. By (20.2) this is $X^{-1}_{L_k}\prod_g\widehat Z_g^{-\hat\eta_gw_{kg}}$ up to a phase. In the circuit $X^{-1}_{L_k}$ is the observable $O_{L_k}$ and $\widehat Z_g$ the axis $Q_g$, so the correction measures
+
+$$O_{L_k}\prod_gQ_g^{-e_{kg}}, \qquad e_{kg} = \hat\eta_g\,w_{kg}, \tag{20.3}$$
+
+in place of $O_{L_k}$. These commute with the detectors by part 1. The phase is as follows. Inverting the formula above gives $D_\Gamma^{\dagger}X^{-1}_tD_\Gamma = \omega^{-\Gamma_{tt}/2}X^{-1}_tZ[\Gamma_t]$, since $Z_t^aX^{-1}_t = \omega^{-a}X^{-1}_tZ_t^a$. With $Z[\phi_g] = \omega^{-b'_g}\widehat Z_g$ the readout that $K = D_\Gamma$ reads is
+
+$$\omega^{c_k}\,X^{-1}_{L_k}\prod_g\widehat Z_g^{-e_{kg}}, \qquad c_k = \sum_gb'_g\,e_{kg} - \Gamma_{L_kL_k}/2,$$
+
+and the frame $Z[\nu]$ adds $\nu_{L_k}$ to its value. In the circuit the readout $X^{-1}_{L_k}$ is $\omega^{-r_{L_k}}O_{L_k}$, with $r_{L_k}$ the noiseless value of the observable (`MagicAnalysis.reference`), and $\widehat Z_g$ is the axis $Q_g$. The prediction 0 then says that measuring the Pauli $O_{L_k}\prod_gQ_g^{-e_{kg}}$ gives $\omega^a$ with
+
+$$a = r_{L_k} - c_k - \nu_{L_k}. \tag{20.4}$$
+
+At $q = 2$ we count the phase in units of $i$, with the labels of section 19, and $e_{kg} \in \{0, 1\}$. $D_\Gamma$ is $S^{\Gamma_{tt}}$ on each qubit $t$ and $CZ^{\Gamma_{tc}}$ on each pair. With $S^{\dagger}XS = -iXZ$ (section 19.2) and $CZ^{\dagger}X_tCZ = X_tZ_c$ we get $D_\Gamma^{\dagger}X_tD_\Gamma = (-i)^{\Gamma_{tt}}X_tZ[\Gamma_t]$. Z strings multiply without a sign, so $Z[\Gamma_{L_k}] = \prod_gZ[\phi_g]^{e_{kg}}$ by (20.2) and part 1, and $Z[\phi_g] = (-1)^{b'_g}\widehat Z_g$. So the readout that $K$ reads at $q = 2$ is
+
+$$i^{c_k}\,X_{L_k}\prod_g\widehat Z_g^{e_{kg}}, \qquad c_k = 2\sum_gb'_g\,e_{kg} - \Gamma_{L_kL_k} \pmod 4,$$
+
+and the frame $Z[\nu]$ multiplies its value by $(-1)^{\nu_{L_k}}$. The axes in the product commute, and $X_{L_k}$ anticommutes with their product exactly when $\Gamma_{L_kL_k} = 1$, so this readout is Hermitian. In the circuit $X_{L_k} = (-1)^{r_{L_k}}O_{L_k}$ and $\widehat Z_g = Q_g$. The prediction 0 then says that measuring $O_{L_k}\prod_gQ_g^{e_{kg}}$ gives $i^a$ with
+
+$$a = 2r_{L_k} - c_k - 2\nu_{L_k} \pmod 4,$$
+
+which is (20.4) with $\omega = i^2$ and $c_k$ counted in units of $i$.
+
+`CliffordCorrection` exports $e_{kg}$ (the field `axes`), $c_k$ (the field `phase`, in units of $\omega$ at odd $q$ and of $i$ at $q = 2$), $P_k$, the pivots, $\Gamma$ and the frame. The test `test_optimal_correction_is_the_measurement_of_the_corrected_observable` measures (20.3) on the statevector of circuits in normal form at $q = 3$, one of them with a non-zero $r_{L}$, and finds the law of Proposition 20.1 with the observable moved by $c_k - r_{L_k}$. At $q = 2$ the test `test_optimal_phase_at_q2_is_the_measurement_of_the_corrected_observable` does the same on five circuits, one with $r_L = 1$ and one with $b'_g = 1$ on three axes. It finds the joint law of the detectors and $a$ to be the law of $[\widehat E, D_\Gamma]$ with $a = 2(x_{L_k} + r_{L_k}) - c_k$, and with $\widehat E = E$ it finds $a = 2r_{L_k} - c_k - 2\nu_{L_k}$ on every syndrome. Changing the sign of $\Gamma_{L_kL_k}$ in $c_k$, or dropping the $b'_g$, fails it. A product $\prod_gQ_g^{-e_{kg}}$ that does not commute with a record that no detector reads is not a measurement of the circuit as it runs, only of its normal form. The score is defined on the model, as xtim defines it.
+
+Why this definition. The hypothesis rotates the readout $X^{-1}_{L_k}$ into $X^{-1}_{L_k}\prod_g\widehat Z_g^{\hat\eta_g\,\mathrm{img}_g(L_k)}$, and the gauge and hidden parts of that Z string make it random. Multiplying by detector readouts $J_k$ moves the string to $\sum_g\hat\eta_gw_{kg}\phi_g$, and $\Omega P_k = -\beta_k$ asks exactly that this string has no detector part, so that a diagonal Clifford that does not touch the detectors can remove it. The greedy pivots make $P_k$ unique and give xtim's choice at $q = 2$.
+
+#### 20.5 The rule "r2b"
+
+Let $t_c$ be the point right after the instruction that measures the last record a detector reads (the start of the circuit when no detector reads one). The late axes are those of the T gates after $t_c$. We group the late axes by their operator: two late axes are in one group when they have the same row $\phi_g$ and the same $b'_g$. A fault rotates the late axes when for some group the sum of its exponents $\eta_g = \lambda w_g\tau_g$ is not 0 mod $q$. At $q = 2$ the exponents are $-w_g(\tau_g \bmod 2) \bmod 4$, and a group counts when its sum is odd, since an even sum is a Clifford rotation. The rule is defined when no mechanism after $t_c$ shifts a detector or rotates the late axes, and no late axis has a detector in its row $\mathrm{img}$ (`MagicOperatorModel.r2b_available`, xtim's `r2b_available`). A late fault can still shift late axes whose rotations cancel, such as a `T` and a `T_INV` with nothing between them on the qudit. We define $K$ as a Pauli at $t_c$ with the shifts $\tau_{K,g} = -\widehat T_g$ on the late axes and no shift of a readout. It is a fault of section 4: it acts after every fault before $t_c$ and before every late gate, so the law of $[E, K]$ is the law of section 6 at the totals $(F_E, T_E + \tau_K)$. With $E = \widehat E$ the late totals vanish, and so do the late rotations.
+
+$K$ acts when the hypothesis rotates the late axes: for some group the sum of its exponents $\hat\eta_g$ is not 0 (mod 4 at $q = 2$), as in xtim, where such a group is one axis and the sum is its late exponent $\eta^>$. It is then applied when the dimension $k_1$ of the open observables given $s$ under $[\widehat E, K]$ is at most the dimension $k_0$ under $\widehat E$ (xtim's guard), and withheld otherwise. A shot whose hypothesis has no late rotation is neither applied nor withheld (xtim's action "none"), and its correction is the frame of $\widehat E$. The prediction is xtim's: the value of the observables that the chosen law fixes given $s$, and the hypothesis' observable flips $\widehat F_L$ when it fixes none or when $s$ is outside it. The guard reads $k_0$ and $k_1$ only, which depend on the coin spaces and not on $s$. A physical Pauli at $t_c$ with the exported late shifts also has a Z part, which can shift an observable. The model's $K$ shifts no readout, so a physical implementation must add that shift to the prediction.
+
+`canonical_report` of [2] (sdim: `sdim.magic.canonical_report`, which `MagicOperatorModel.canonical` holds) checks (C1') every observable reads a record after $t_c$ and (C2') no noise gate with a non-zero probability sits between $t_c$ and the last T gate after $t_c$. On a canonical circuit `"r2b"` is defined.
+
+#### 20.6 Reduction to xtim at q = 2
+
+At $q = 2$ a rotation is $e^{i\pi\eta\widehat Z/4}$ with $\eta \in \mathbb{Z}_4$, and conjugating a readout $X_t$ that anticommutes with $\widehat Z$ multiplies it by $\widehat Z$ exactly when $\eta$ is odd. So the linear coefficient $\hat\eta_g$ of the formulas above is $\hat\eta_g \bmod 2$, the set $O_d$ of the odd axes, and $\Omega = \sum_{g\in O_d}\iota_g\iota_g^{\mathsf T}$ over GF(2) with greedy pivots in detector order. This is xtim's `k_optimal`: $P_k$ is the set of pivots that solves $\Omega P_k = \beta_k$ (signs do not matter mod 2), $S_k = \{g \in O_d : w_{kg} = 1\}$ is the field `S` (xtim's `axes`), the entries of (20.2) mod 2 are the edges of its CZ gates to the gauge, hidden and other observable qubits, and the diagonal entry is its S gate on the readout (the field `y`). The frame is the readout bit that makes the corrected readout predict 0, and the lossy rule is the same. For `"r2b"` the Pauli at $t_c$ with the late shifts $\widehat T_g \bmod 2$ is xtim's $K_{\mathrm{R2b}} = X[\chi_K]\prod_ae^{i\pi\eta^>_a\widehat Z_a/4}$, and the guard and the prediction are the same.
+
+xtim multiplies the diagonal gates that follow each other on a qubit before it makes its axes, also across gates and noise on other qubits, so a product such as `T T_DAG` or `T S_DAG T` gives it no axis. sdim keeps one axis per `T` gate, and the groups of section 20.5 play the part of xtim's axes: the rotations of such a product cancel within its group, so a fault in front of it rotates nothing in either. So the availability of `"r2b"`, whether $K$ acts, the scores and the counters `lines_applied` and `lines_withheld` agree. `tests/test_magic_corrections_xtim.py` compares the infidelity of the zero decoder, the pass of the genie under each rule and its counters with xtim's on five qubit circuits, from Stim text that both read, and `tests/test_review_section20.py` compares the three rules shot by shot with xtim for the genie and for hypotheses with a line added or dropped.
+
+An xdem file of xtim is an operator model, and `operator_model(read_xdem(text))` lays it out as one, so the loop runs on a file as on a circuit. The fault table is `XdemModel.to_model()`: one rank-1 mechanism per line, in file order, and one axis per gate of `virtual_gates`, which carries the row img, the gauge row and the sign of its file axis. The strict $\tau$ of a line is 1 on the gates of the axes in its field `x`. The file's gauge and hidden rows are already the rows $\kappa'_g$ and $\varsigma_g$ of section 5.4, and its signs the $b'_g$. The X string $\chi$ of a line solves $(\kappa'_a\,\vert\,\varsigma_a)\cdot\chi = [a \in x]$ over every file axis $a$, by one elimination over GF(2), and the reader of the file has checked that a solution exists. $t_c$ is the file's `tc`, so the late mechanisms are the lines from `tc` on, and the late axes are the gates that `virtual_gates` puts on the late side. A file holds no circuit, so `canonical` is `(None, reason)`. A line that rotates an axis it does not shift (a CZ residue between two CCZ gates) has no such form, as for `to_model`.
+
+xtim exports the correction of `"optimal"` per shot with `XdemSampler.correction`: per observable the axes $S_k$, the bit $y$ of the S gate, a frame bit and the lossy flag. On the files `toy2obs`, `rm15rep` and `ex422_obs`, 1000 shots each with the fired lines as the hypothesis, sdim's lossy flags, its odd axes (taken to their file axes), $\Gamma_{L_kL_k}$ and $\nu_{L_k}$ equal xtim's lossy flags, $S_k$, $y$ and frame on every shot and observable, and $c_k = 2\sum_{a\in S_k}\hat b_a - y$ (`test_optimal_export_at_q2_is_xtims_on_its_files`, 231 of them with $y = 1$). xtim's `docs/xdem.md` reads this export as the Hermitian Pauli $(-1)^{\mathrm{frame}}\,\iota\,X_{L_k}\prod_{a\in S_k}Q_a$ with $\iota = i$ when $y = 1$. By 20.4 the readout is $(-1)^{\nu_{L_k}}(-i)^{y}X_{L_k}\prod_{a\in S_k}Q_a$, with the signed axes $Q_a = \widehat Z_a$, so the two differ by $(-1)^y$. One qubit shows which sign is right. We prepare $\lvert +\rangle$ and apply `T`, an X fault and `T_DAG`. The output state is $T^{\dagger}XT\lvert +\rangle$, the eigenstate of $Y = iXZ$ with eigenvalue $-1$. xtim and sdim both export the axis of `T_DAG`, $y = 1$ and frame 0, and the pass is 1. The readout $-iXZ$ of sdim's $c = 3$ gives $+1$ on that state, as predicted, and $iXZ$ gives $-1$. With `T_DAG` first the state is the other eigenstate and the frame is 1, and again sdim's readout gives $+1$ and xtim's gives $-1$. `test_the_phase_of_the_corrected_readout_on_one_qubit` checks both circuits from xtim's export of the same Stim text. So the data agree and only xtim's sentence carries the wrong sign of $\iota$. xtim's scores do not depend on it, since the score reads the law of the model, not the Pauli.
+
+The law of Proposition 20.1 at $q = 2$. There is no $1/2$, so the proof by Gauss sums does not apply. The state is $\sum_y i^{\Phi(y)}\lvert y\rangle$ on the readout and gauge qubits (the hidden qubits and the gauge shift $\chi$ enter $\Phi$ as constants), with $S_{\widehat Z_g}(\eta_g)$ contributing $\eta_g\,j_g(y)$, $j_g(y) = b'_g \oplus \bar\phi_g\cdot y$ the bit of the axis, $Z[F]$ and the frame contributing $2F\cdot y$, an S gate of $K$ contributing $y_t$ and a CZ $2y'_ay'_b$ at the shifted bits $y' = y \oplus \chi$. For bits, $[a_0 \oplus \cdots \oplus a_m] \equiv \sum a_i + 2\sum_{i<i'}a_ia_{i'} \pmod 4$, so $\Phi(y) = \sum_k\alpha_ky_k + 2\sum_{k<l}M_{kl}y_ky_l + \text{const} \pmod 4$ with $M_{kk} = \alpha_k \bmod 2$, and $M = \sum_g(\eta_g \bmod 2)\,\bar\phi_g\bar\phi_g^{\mathsf T}$ plus the S and CZ gates of $K$.
+
+**Proposition 20.3.** At $q = 2$ a parity $J$ of the readouts is fixed exactly when $M(J, 0) = 0$, and then its value is $(\Phi(J, 0) - \Phi(0))/2$. So the readouts are uniform on a coset whose coins are the column space of $M$ on the readouts, as at odd $q$.
+
+*Proof.* With $D\lvert y\rangle = i^{\Phi(y)}\lvert y\rangle$ the state is $D\lvert +\rangle^{\otimes}$ on the readout and gauge qubits, and $DX[c]D^{\dagger}$ maps $\lvert y\rangle$ to $i^{\Phi(y \oplus c) - \Phi(y)}\lvert y \oplus c\rangle$. With $(y \oplus c)_k = y_k + c_k - 2y_kc_k$, the difference is a constant plus $2\sum_ky_k(Mc)_k \bmod 4$. It is constant in $y$ exactly when $Mc = 0$, and then $DX[c]D^{\dagger} = i^{\Phi(c) - \Phi(0)}X[c]$ is a stabilizer of the state. A parity $J$ of the X readouts, with the gauge qubits traced out, is fixed exactly when $X[(J, 0)]$ is $\pm$ a stabilizer, and its value is the sign. $\square$
+
+`sdim._magic_correct` evaluates $\Phi(J, 0) - \Phi(0)$ term by term, without expanding the products of the axes. Without $K$ it agrees with Theorem 19.1 on every fault set of the test circuits at $q = 2$, and with $K$ it agrees with a dense simulation of the qubit model.
+
+#### 20.7 The decoder in the loop
+
+`compile_loop(circuit, seed)` builds the operator model of section 5.4 and samples it with the fired faults of each shot (`MagicSampler.sample(return_fired=True)`). A fault whose rows change no outcome but whose X part an earlier axis sees still fires, through one more chain position whose run has no row $\mathrm{img}$: its X string enters the score of `"optimal"` through $\Gamma\chi$ in Proposition 20.1. The fired faults of a shot are its genie hypothesis. `score` takes a decoder's flips, its hypothesis or the lines it fired, and a rule. `infidelity(shots, decoder, seed, postselect, correction)` samples, decodes and scores in batches and returns the mean, its standard error, the accepted shots, the fraction of shots the decoder gave up on, and xtim's counters: `lines_applied` and `lines_withheld` (`"r2b"`), `lines_coin_after` (an observable left open after the correction), `lines_lossy` (`"optimal"`) and `lines_outside` (a syndrome with probability 0 under the hypothesis). shepherd's `Task(correction="r2b" or "optimal")` runs the same loop in its workers and draws each kept shot's failure from its pass.
+
+A shot in which neither the fired faults nor the hypothesis rotate an axis with a non-empty row $\mathrm{img}$ has the plain law $F_E$. Its pass under every rule is read off the arrays: the corrections reduce to the frame $-\widehat F_L$ there. Only the other shots run the per-shot code.
+
+#### 20.8 Cost
+
+Building the operator model costs the sweep of `model`, one sweep over the reversed circuit (the pairs of faults and earlier axes that meet), and the elimination over the $N$ gauge rows of section 5.4. A plain shot costs its share of the array operations. A shot with a rotation costs, for the hypothesis and the fired faults, their per-axis totals, the rows $\phi_g$ of the rotated axes, the column space of Proposition 20.1 (an elimination of the columns of the rotated axes over the readouts they touch) and, for `"optimal"`, the pivots of $\Omega$ over the detectors the rotated axes touch. Nothing depends on $q$: every number is a residue below $q < 2^{31}$, products are reduced at once, and inverses are modular powers. Shots that share their hypothesis, their fired faults and their syndrome get the same score, so `MagicLoop` keeps each result under these inputs, as xtim keeps its laws, and computes it once.
+
+#### 20.9 Tests
+
+| What | Test | Dimensions |
+|---|---|---|
+| The strict $\tau$, the pivots, $\kappa'$, $b'$ and the hidden qudits of 5.4 against the dense reference | `test_strict_tau_and_reduced_model_match_the_dense_reference` | 3, 5, 7 |
+| The operator model of the decomposed gates (`CH`, `CS`, `CCZ`, `TPP`, `SPP`): the law of its rows is the law of the model, and the annotations `OUTPUT_QUBITS` and `DECISION` change nothing | `test_decomposed_gates_in_the_operator_model`, `test_annotations_change_nothing` | 2, 3, 5, 2147483629 |
+| The dense reduced model, fault by fault in time order, has the law of the model | `test_dense_reduced_model_has_the_law_of_the_model` | 3, 5 |
+| Proposition 20.1 for the correction of `"optimal"`, every syndrome, against the dense model | `test_optimal_correction_law_matches_the_dense_model` | 3, 5 |
+| (20.3): the corrected readout measured on the statevector | `test_optimal_correction_is_the_measurement_of_the_corrected_observable` | 3 |
+| Proposition 20.2, part 3, and the genie | `test_scores_agree_with_the_reference_shot_by_shot` | 3, 5, 7, 2147483629 |
+| Proposition 20.2, part 4, on circuits with lossy readouts | `test_optimal_never_scores_below_the_frame_rule_with_the_true_hypothesis` | 2, 3, 5 |
+| (20.3) with hidden qudits: the corrected readout measured on the statevector, which fails if the hidden columns of $\Gamma$ are dropped | `test_optimal_reads_the_hidden_qudits` | 3, 5 |
+| The scores of `MagicLoop` against the definitions shot by shot, every rule | `test_scores_agree_with_the_reference_shot_by_shot`, `test_r2b_scores_agree_with_the_reference` | 3, 5, 7, 2147483629 |
+| The frame rule is `ExactCorrector` | `test_frame_rule_is_the_exact_corrector` | 5 |
+| `infidelity`, its batches, post-selection and give-up flags | `test_infidelity_*`, `test_postselected_infidelity_counts_only_accepted_shots` | 3, 5 |
+| shepherd's tasks with `"r2b"` and `"optimal"`: the drawn failures follow the exact pass (z-test) | `shepherd/tests/test_magic_loop_tasks.py` | 3, 5 |
+| The fired faults and the coins of a shot give its values | `test_fired_faults_and_coins_give_each_shot`, `test_the_status_gives_each_shot_from_its_faults_and_coins` | 3, 5, 7, 2147483629 |
+| Late gates that undo each other do not count for `"r2b"` | `test_late_gates_that_undo_each_other_do_not_count_for_r2b` | 3, 5 |
+| Proposition 20.3: the law at $q = 2$ without a correction is the law of section 19, and with a correction $K$ the law of a dense simulation of the reduced model | `tests/test_magic_corrections_q2.py` | 2 |
+| Section 20.6, lossy readouts (xtim's errata E2 and E4): the three rules shot by shot against xtim's stored scores, for the genie and for hypotheses with a line added or dropped | `test_lossy_optimal_matches_xtim_shot_by_shot` with `tests/testdata/xtim/lossy_scores.json` | 2 |
+| Section 20.6, shot by shot against live xtim on the magic protocol, the stabilizer faults included | `test_q2_scores_match_xtim_shot_by_shot` | 2 |
+| Section 20.6, the operator model of an xdem file: its properties, and per shot the status, the scores of the three rules and the counters of every call against xtim on six stored files, and against the operator model of the file's circuit on the same shots | `tests/test_magic_xdem_loop.py` with `tests/testdata/xtim/xdem_loop.json` | 2 |
+| Section 20.4 at $q = 2$: the corrected readout measured on the statevector gives the exported phase $c_k$, with $r_L = 1$ and with $b'_g = 1$ | `test_optimal_phase_at_q2_is_the_measurement_of_the_corrected_observable` | 2 |
+| Section 20.6: the export of `"optimal"` against xtim's `XdemSampler.correction` per shot on three stored files, and the sign of $\iota$ on one qubit | `test_optimal_export_at_q2_is_xtims_on_its_files`, `test_the_phase_of_the_corrected_readout_on_one_qubit` with `tests/testdata/xtim/correction_export.json` | 2 |
+| Section 20.6: the zero decoder (with and without post-selection) and the genie under each rule against xtim's `XdemSampler`, within 5 standard errors, and the availability of `"r2b"` | `tests/test_magic_corrections_xtim.py` with `tests/testdata/xtim/corrections.json` | 2 |
+
 ### 21. Line forms for decoders
 
 A decoder that reads independent lines needs each mechanism as lines. Section 6.6 gives the first-order generator lines, which hold the support of each mechanism but not its law. This section gives the two forms of xtim for faults with a Clifford residue (`docs/usage.md` of [2], "Clifford faults in the DEM" and "Erasure output"), at every prime $q$: the pattern lines, independent lines that hold the law of a fault exactly when it has no offset and hold a spread form of it to first order when it has one, and the erasure lines, which write the law itself. It also gives the exact split of the Pauli part of a channel, and the cost of each form. `sdim._magic_lines` implements it.
@@ -1764,6 +1927,215 @@ The pattern form and the erasure form both read every alternative of a rotating 
 
 All tests are in `tests/test_magic_dem_lines.py`. Laws are compared as exact arrays over the span of the record, not by sampling. The tests from circuits at $q = 2$ (`test_circuit_text_is_xtims_at_q2`, 26 cases) need the $q = 2$ model of section 19, which came from the branch `parity-qubit-t`. The xdem writer of section 23.2 also needs the operator model of section 5.4 (`magic.operator_model`, from the branch `parity-corrections`). The tests against a live xtim run when `SDIM_XTIM_PYTHON` names xtim's Python, and they compare with the stored files otherwise.
 
+### 22. The output register and exact output fidelity
+
+This section defines the output register of a circuit and the exact fidelity of its state with the noiseless output, shot by shot. It is the qudit version of xtim's `OUTPUT_QUBITS`, `RecordFidelity` and output-state helpers (`docs/usage.md`, sections "Post-selection and output fidelity", "Output state" and "Decoded fidelity", of [2]). The main result is that a noisy shot of an accepted circuit leaves an output whose fidelity with the noiseless output is $q^{-\rho}$ or 0, and that the extended model of a slightly larger circuit computes $\rho$ and the case by Proposition 14.1. No dense register enters, and no sum over residues.
+
+We treat odd $q$ first. Section 22.9 gives $q = 2$.
+
+#### 22.1 The output register
+
+The output register is a list $O$ of distinct qudits, declared with `OUTPUT_QUBITS` (an annotation that every simulator skips) or passed by hand. We write $n_O$ for its size and $R$ for every other qudit of the normal form of section 1.4, the fresh qudits of the records and resets included. An output qudit is never measured. It may be reset, and then the output holds the last fresh qudit of its index. Let
+
+$$\lvert\Psi\rangle = U\lvert 0\cdots 0\rangle$$
+
+be the noiseless state at the end of the normal form, before the deferred measurements. The records are Paulis on $R$.
+
+**Definition 22.1.** The noiseless output is pure and fixed when $\lvert\Psi\rangle = \lvert\varphi\rangle_O\otimes\lvert\chi\rangle_R$. Then the output is $\lvert\varphi\rangle$ for every record outcome of non-zero probability, because the records act on $R$.
+
+**Definition 22.2.** A shot is a set of fired faults together with the values $x_D$ of the detectors and observables that it gave. Let $\rho_O$ be the state of the output given the faults and $x_D$, and let $P_c = \prod_{\nu\in O}X_\nu^{x_\nu}Z_\nu^{z_\nu}$ be a Pauli correction on the output, applied after the circuit. The fidelity of the shot is
+
+$$F = \langle\varphi\rvert\,P_c\,\rho_O\,P_c^{\dagger}\,\lvert\varphi\rangle .$$
+
+At $q = 2$ this is xtim's register fidelity, with one difference. xtim conditions on every measurement record, and we condition on the faults, the detectors and the observables. Section 22.6 gives the version that conditions on every record, and Proposition 22.5 shows that the two have the same mean under any post-selection on the detectors and observables.
+
+#### 22.2 The Pauli stabilizers of the output
+
+An output Pauli is $\widehat W(\mu)$ with a label $\mu$ supported on $O$ at the end. The backward sweep of section 5.1 reads it as a target: its shift $s_g(\mu) = [v_g, \mu]$ of each axis, its gauge row $\zeta_\mu$ and its phase $c_\mu$. All three are linear in $\mu$, so the sweep needs the $2n_O$ targets $Z_\nu$ and $X_\nu^{-1}$, $\nu\in O$, only. We read them as the records of an `M` and of an `M_X` of each output qudit appended after the last instruction, in two copies of the circuit. The columns of the two sweeps are matched by their gauge events.
+
+**Proposition 22.1.** The labels $\mu$ on $O$ such that $\widehat W(\mu)$ has $\lvert\Psi\rangle$ as an eigenvector form the kernel of the linear map
+
+$$\mu \mapsto \Big(\sum_g w_g\,s_g(\mu)\,\kappa_g\kappa_g^{\mathsf T},\ \ \zeta_\mu - \lambda\sum_g w_g\,s_g(\mu)\,b_g\,\kappa_g\Big). \tag{22.1}$$
+
+On this kernel the eigenvalue of $\widehat W(\mu)$ is $\omega^{r(\mu)}$ with $r$ linear, and for $q \ge 5$ it is $r(\mu) = c_\mu - \sum_g w_g\,s_g(\mu)\,b_g^2/2$.
+
+*Proof.* By section 7 with the weights of section 16, $\widehat W(\mu)$ has $\lvert\Psi\rangle$ as an eigenvector exactly when (D1) and (D2) hold. (D1) is the first component of (22.1). (D2) reads $\zeta_\mu = \lambda\sum_gw_gs_g(b_g + s_g/2)\kappa_g$, which is the second component plus the quadratic term $\frac{\lambda}{2}\sum_gw_gs_g^2\kappa_g$. Suppose (D1) holds and either form of (D2) holds. Then $\zeta_\mu$ is a combination of the rows $\kappa_g$, so $\widehat W(\mu)$ times a product of axes commutes with every stabilizer of $\lvert S\rangle$ and is a stabilizer up to a phase. Write that stabilizer as a product of the gauge generators of section 5.2 with exponents $\delta$. The axes commute with each other, so $s_g(\mu) = \kappa_g\cdot\delta$, and the quadratic term is $\frac{\lambda}{2}\big(\sum_gw_gs_g\kappa_g\kappa_g^{\mathsf T}\big)\delta$, which vanishes by (D1). So under (D1) the two forms of (D2) are equivalent, and the set is the kernel of (22.1). For two labels of the kernel the Paulis commute, since both have $\lvert\Psi\rangle$ as an eigenvector, so their Weyl operators multiply without a phase (section 1.3) and the eigenvalue exponents add. The value is the one of section 7, and its cubic term is $\sum_gw_gs_g^3/12 = \delta^{\mathsf T}\big(\sum_gw_gs_g\kappa_g\kappa_g^{\mathsf T}\big)\delta/12 = 0$. $\square$
+
+The kernel is the Pauli stabilizer group of the output when the output is pure and fixed, since then $\widehat W(\mu)\otimes 1$ has $\lvert\varphi\rangle\otimes\lvert\chi\rangle$ as an eigenvector exactly when $\widehat W(\mu)$ has $\lvert\varphi\rangle$ as one. We write $s_O$ for its dimension. When $s_O = n_O$ the output is a stabilizer state.
+
+#### 22.3 Undoing the rotations of the output
+
+**Definition 22.3.** An undo is a list of output labels $v'_k$ with weights $w'_k$ such that every $\widehat W(v'_k)$ commutes with every axis and with every other $\widehat W(v'_l)$. The extended circuit appends, after the last instruction, the rotations $T_{\widehat W(v'_k)}^{-w'_k}$. They commute, so their order does not matter.
+
+The extended circuit is in the commuting class whenever the circuit is. Its new axes are at the end, so the sweep reads them from the output targets of section 22.2: the axis of $\widehat W(v'_k)$ has the gauge row $\zeta_{v'_k}$, the phase $b = c_{v'_k}$, the row $\mathrm{img}$ given by $[o_j, v'_k]$ on each target $j$, and a fault $p$ shifts it by $[v'_k, p]$, which is the response of the target $\widehat W(v'_k)$ to the fault. A detector or an observable is an operator on $R$, so it does not see a new axis, and its determinism test and its value do not change.
+
+**Proposition 22.2.** If the extended circuit has $n_O$ independent output labels $\mu_1, \dots, \mu_{n_O}$ in the kernel (22.1), with the axes of the circuit and of the undo, then the noiseless output is pure and fixed, and
+
+$$\lvert\varphi\rangle = \prod_k T_{\widehat W(v'_k)}^{\,w'_k}\,\lvert S_O\rangle,$$
+
+where $\lvert S_O\rangle$ is the stabilizer state on $O$ of the Paulis $V_k = \widehat W(\mu_k)$ with their noiseless values $r_k$.
+
+*Proof.* Let $R_O = \prod_kT_{\widehat W(v'_k)}^{w'_k}$, an operator on $O$. The extended circuit ends in $\lvert\Psi'\rangle = R_O^{-1}\lvert\Psi\rangle$. Its rotations commute, so Proposition 22.1 applies to it, and every $V_k$ has $\lvert\Psi'\rangle$ as an eigenvector with eigenvalue $\omega^{r_k}$. The projector on that joint eigenspace is $\lvert S_O\rangle\langle S_O\rvert\otimes 1_R$, since $n_O$ independent commuting Paulis on $n_O$ qudits fix one state. So $\lvert\Psi'\rangle = \lvert S_O\rangle\otimes\lvert\chi\rangle$ for some $\lvert\chi\rangle$, and $\lvert\Psi\rangle = R_O\lvert S_O\rangle\otimes\lvert\chi\rangle$. $\square$
+
+The proposition holds for any undo, however it was found. `sdim.magic` builds one as follows, and checks the hypothesis of the proposition afterwards.
+
+1. If the circuit alone has $s_O = n_O$, the undo is empty.
+2. Otherwise we take the rotations through their action on $\lvert S\rangle$. By section 5.2 they multiply the component of $\lvert S\rangle$ with gauge values $u$ by $\prod_gt(b_g + \kappa_g\cdot u)^{w_g}$, whose cubic part is $C(u) = \frac{\lambda}{6}\sum_gw_g(\kappa_g\cdot u)^3$. The difference $C(u + n) - C(u)$ is affine in $u$ exactly when $\sum_gw_g(\kappa_g\cdot n)\kappa_g\kappa_g^{\mathsf T} = 0$, and we call the space of these translations $N_C$. We project every row $\kappa_g$ along $N_C$, with pivots first on the columns that no output target reads, group the axes by their projected rows and add up their weights within each group.
+3. A group whose weight $w$ has $\lambda w \equiv 0 \pmod q$ adds no cubic phase and needs no undo. For each other group we look for an output label that commutes with every axis and whose projected gauge row is the projected row of the group. It becomes an undo axis with the weight of the group. A group without such a label is left alone: its rotation may act on the rest only.
+4. We check that the undo axes commute with each other and that the extended circuit has $s_O = n_O$.
+
+The projection of item 2 is where an undo can differ from the rotations as the circuit writes them. In a cultivation circuit the `T_INV` layer before a check and the `T` layer after it have different gauge rows in the normal form, which differ in the gauge columns of the check. When these columns lie in $N_C$, the two layers project to the same rows with opposite weights, and the undo keeps only the rotation that the injection left on the output. This is the T-count reduction that xtim performs before it localizes its axes. The construction is a search, and only the check of item 4 decides whether an undo is accepted.
+
+#### 22.4 The strict contract
+
+A circuit and an output register are accepted for fidelity when the following hold:
+
+1. no `M` and no `M_X` acts on an output qudit (refused as `RF_RECORD_ON_OUTPUT`),
+2. the circuit is accepted by `sdim.magic` (section 8),
+3. the construction of section 22.3 finds an undo for which the extended circuit has $s_O = n_O$ (refused as `RF_OUTPUT_NOT_STRICT`, with the directions on the output that stay open).
+
+By Proposition 22.2 the noiseless output of an accepted circuit is pure and fixed. A circuit without an output register is refused as `RF_NO_OUTPUT`. The contract asks nothing of the rest. Magic on the rest is allowed, because the fidelity of section 22.5 conditions on detectors and observables, which are deterministic. xtim's strict contract asks that one side be a stabilizer state ($s_O = n_O$ or $s_R = n_R$ in its Theorem 1), and its fidelity conditions on every record (section 22.6).
+
+#### 22.5 The exact fidelity of a shot
+
+**Theorem 22.3.** Take an accepted circuit with its undo and the Paulis $V_k$ of Proposition 22.2. In the extended circuit, let the detectors of section 14 be the detectors and observables of the circuit, and let its observables be the $V_k$, read as shifts from their noiseless values $r_k$. Let a shot have the fault set $\mathcal F$, the values $x_D$ and the correction $P_c$. Let $\mathcal F_c$ be $\mathcal F$ together with the fault $P_c$ after the last instruction of the circuit, before the undo. By Proposition 14.1, given $\mathcal F_c$ and $x_D$ the shifts of the $V_k$ are uniform on a coset $\ell + \pi_LK^0$ of dimension $\rho$. Then
+
+$$F = q^{-\rho}\ \ \text{if } 0 \in \ell + \pi_LK^0, \qquad F = 0 \ \ \text{otherwise}.$$
+
+*Proof.* The correction is a Pauli on the output applied after the circuit, so the state $P_c\rho_OP_c^{\dagger}$ is the output of the circuit with the fault $P_c$ after its last instruction, given the same $x_D$: that fault commutes with the records, which act on $R$, and changes no detector or observable. The undo rotations come after every fault, and they act on $O$ alone. So the output of the extended circuit with the faults $\mathcal F_c$, given $x_D$, is $R_O^{-1}P_c\rho_OP_c^{\dagger}R_O$, and by Proposition 22.2
+
+$$F = \langle S_O\rvert R_O^{-1}P_c\rho_OP_c^{\dagger}R_O\lvert S_O\rangle = \mathrm{Tr}\Big(\prod_k\Pi^{V_k}_{r_k}\;R_O^{-1}P_c\rho_OP_c^{\dagger}R_O\Big),$$
+
+the probability that every $V_k$ reads its noiseless value. The extended circuit is accepted: its axes commute, its detectors and observables are deterministic as in the circuit, and the $V_k$ are deterministic by construction. So the theorem of section 8 gives the joint law of the detectors, the observables and the $V_k$ under $\mathcal F_c$, and Proposition 14.1 its conditional law given $x_D$: every point of $\ell + \pi_LK^0$ has probability $q^{-\rho}$ and every other point probability 0. The shift 0 is the event that every $V_k$ reads $r_k$. $\square$
+
+The fidelity is therefore $q^{-\rho}$ or 0, as for a stabilizer state, even when the output carries magic: after the undo the noisy output is a Clifford error on a stabilizer state. The hypothesis of Proposition 14.1 is the fault set itself, not a decoder's guess, and the correction enters as one more fault. `sdim.magic` evaluates the theorem with `ExactCorrector` on the extended model, with the reference prediction $p_0 = 0$: the prediction is $p_0$ exactly when $0$ lies in the support, and its rank is $\rho$.
+
+The rows of the extended model are rows of the sweep of section 22.2. The axis of an undo rotation has the rows of the target $\widehat W(v'_k)$, and its entries $\tau$ are the responses of that target to the unit faults. The fault $P_c$ is a combination of the unit faults $X_\nu$ and $Z_\nu$ after the last instruction, whose rows are the responses of the output targets: $[o_j, p]$ for the $V_k$ and $[v'_k, p]$ for the undo axes, and nothing else.
+
+#### 22.6 Conditioning on every record
+
+xtim's `RecordFidelity` conditions on the outcome of every record, not only on the detectors and observables. The records that are not combinations of detectors and observables are random without noise. Their law needs the following extension of section 6.
+
+**Proposition 22.4.** Let some targets be commuting Paulis at the end, deterministic or not, and suppose that (D1) holds for every combination $J$ of them whose gauge row $\zeta_J$ is a combination of the rows $\kappa_g$. Then for every fault set with totals $(F, T)$ their joint law is the image of the uniform law of the gauge values $u$ under
+
+$$x_j(u) = x^0_j + \zeta'_j\cdot u + \lambda\sum_gw_gT_g\,\mathrm{img}_{gj}\,(\kappa_g\cdot u), \qquad \zeta'_j = \zeta_j + \lambda\sum_gw_g\,b_g\,\mathrm{img}_{gj}\,\kappa_g, \tag{22.2}$$
+
+with $x^0_j = r_j + F_j + \lambda\sum_gw_gT_g(T_g/2 + b_g)\,\mathrm{img}_{gj}$ and constants $r_j$ that do not depend on the faults. For a deterministic target $\zeta'_j = 0$ and (22.2) is (6.4).
+
+*Proof.* We follow section 6.5. The characteristic function at $J$ is $\omega^{[o_J,P] - \sum_g\eta_gs_g^2/2}\langle\Psi\rvert O^JQ^{-e}\lvert\Psi\rangle$ with $s_g = [v_g, o_J]$ and $e_g = \eta_gs_g$. If $o_J$ is not a stabilizer of $\lvert S\rangle$ times axes, which is $\zeta_J \notin \mathrm{span}\{\kappa_g\}$, the expectation is 0, and so is the average of $\omega^{J\cdot x(u)}$, whose coefficient of $u$ is $\zeta_J$ plus a combination of the $\kappa_g$. Otherwise the proof of section 7 writes the expectation as an average over $u$ of $\omega^{\Phi_J(u)}$ with $\Phi_J$ of degree at most two. Its quadratic part is the matrix of (D1) for $J$, which vanishes. Its coefficient of $u$ is $\zeta_J - \lambda\sum_gw_gs_g(T_g + b_g + s_g/2)\kappa_g$, where $\sum_gw_gs_g^2\kappa_g$ vanishes by (D1) as in the proof of Proposition 22.1. With $s_g = -\sum_jJ_j\mathrm{img}_{gj}$ this is $\sum_jJ_j$ times the coefficient of $u$ in (22.2). A law whose characteristic function is $\omega^{\text{linear}}$ times the average of $\omega^{\text{linear}(u)}$ is the image of the uniform law under an affine map, and its constant is fixed on the support. For the deterministic targets it is the offset (6.1). $\square$
+
+At $q = 2$ the law of section 19 takes the place of section 6.
+
+**Proposition 22.7.** At $q = 2$ let some targets be commuting Paulis at the end, deterministic or not, and suppose that (D1) of Theorem 19.2 holds for every combination $J$ of them whose gauge row $\zeta_J$ is a combination of the rows $\kappa_g$. Then for every fault set with totals $(F, T)$ their joint law is uniform on an affine space, the coset of the annihilator of
+
+$$\Lambda_F = \Big\{J : \zeta_J \in \mathrm{span}\{\kappa_g\},\ \ \ell_F(J) = 0\Big\}, \qquad \ell_F(J) = D_2(J) + \sum_{g:\ w_g,\ T_g\ \text{odd}}(J\cdot\mathrm{img}_g)\,\kappa_g, \tag{22.3}$$
+
+where $D_2(J) = \zeta_J + \sum_{g\in A_J,\ w_g\equiv 2}\kappa_g + \sum_{g\in A_J\ \text{odd}}b_g\kappa_g + \frac12\sum_{g\in A_J\ \text{odd}}w_g\kappa_g$ is the vector of (D2) for $J$, with $A_J = \{g : J\cdot\mathrm{img}_g = 1\}$.
+
+*Proof.* As in the proof of Theorem 19.1, $\mathbb{E}(-1)^{J\cdot x}$ is a phase times $\langle\Psi\rvert O^JQ^{B_J}\lvert\Psi\rangle$, where $B_J$ holds the axes of $A_J$ with odd $\eta_g$, that is with $w_g$ and $T_g$ odd. If $\zeta_J$ is not a combination of the rows $\kappa_g$, this is 0. Otherwise the proof of Theorem 19.2, with $O^JQ^{B_J}$ in place of $O_j$, writes it as a phase times $\mathbb{E}_u\,i^{\Phi(u)}$, where $\Phi$ is the exponent of that proof plus $2\sum_{g\in B_J}(b_g + \kappa_g\cdot u)$. By (D1) its quadratic part vanishes and its coefficients of $u$ are even, and the halved coefficients are the entries of $\ell_F(J)$. So the characteristic function has modulus 1 on $\Lambda_F$ and vanishes elsewhere. $\Lambda_F$ is a subspace: the combinations with $\zeta_J$ in the span form a subspace on which (D1) holds, $D_2$ is linear there by the proof of Proposition 22.6, and the second term of $\ell_F$ is linear. On $\Lambda_F$ each variable $(-1)^{J\cdot x}$ is constant almost surely, so the characteristic function is a character there, and the law with it is uniform on a coset of $\Lambda_F^{\perp}$. $\square$
+
+At odd $q$, (22.2) says the same with $\Lambda_F$ the kernel of $J \mapsto \sum_jJ_j\big(\zeta_j + \lambda\sum_gw_g(b_g + T_g)\,\mathrm{img}_{gj}\,\kappa_g\big)$, the coefficient of $u$ in $J\cdot x(u)$. In both cases $\Lambda_F$ is the space of combinations whose value the faults fix, and it depends on the faults only through the rotation totals $T_g$.
+
+**Theorem 22.8.** Suppose that the records and the $V_k$ of the extended circuit satisfy the hypothesis of Proposition 22.4 (Proposition 22.7 at $q = 2$). Let a shot have the faults $\mathcal F$, the records $m$, and the shifts $x_V$ of the $V_k$ from their noiseless values, drawn together. Then its fidelity given $\mathcal F$ and $m$ is
+
+$$F = q^{-(n_O - \mathrm{rank}\,\pi_V\Lambda_F)}\ \ \text{if } J_V\cdot x_V = 0 \text{ for every } J \in \Lambda_F, \qquad F = 0 \ \ \text{otherwise},$$
+
+where $J_V$ is the part of $J$ on the $V_k$ and $\pi_V$ takes it.
+
+*Proof.* Given $\mathcal F$, the pair $(x_R, x_V)$ is uniform on $a + \Lambda_F^{\perp}$ for some point $a$. Given $x_R = m$, the shifts are uniform on $x_V + W$, where $x_V$ is the drawn point and $W = \{w : (0, w) \in \Lambda_F^{\perp}\} = (\pi_V\Lambda_F)^{\perp}$, of dimension $n_O - \mathrm{rank}\,\pi_V\Lambda_F$. By the proof of Theorem 22.3, $F$ is the probability that every $V_k$ reads its noiseless value, the shift 0. It lies in $x_V + W$ exactly when $x_V \in W$, that is when $J_V\cdot x_V = 0$ for every $J \in \Lambda_F$, and then it has probability $q^{-\dim W}$. $\square$
+
+The records themselves are not needed: the drawn shifts $x_V$ carry what they say about the output. `RecordFidelity` evaluates the theorem with $\Lambda_F$ computed once per pattern of rotation totals. A correction that rotates no axis of the undo adds its row $f$ to $x_V$. A correction that rotates one changes $x_V$ by a term in the gauge values of the shot. The sampler keeps the coins that each shot drew (`MagicSampler.sample` with `return_coins`), so `RecordFidelity` replays the shot with its faults, the correction and those coins, and draws fresh coins for the gauge columns that only the correction reads. Those columns enter no value of the shot, so they are uniform and independent of it, and the replay draws the shifts of the corrected shot from their law given the shot. Shots without coins are refused as `RF_CORRECTION_ROTATES_OUTPUT`. The hypothesis needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it and is refused as `RF_BORN_RECORD`. Conditioning on such a record needs sums of cubic phases, which xtim evaluates and sdim does not.
+
+Decisions. A `DECISION` record is a combination of records that may be random without noise. `OutputFidelity.sample` draws the decisions of a circuit with the rest of each shot: the decision model of section 24 runs on the extended circuit without its correction channels, with the circuit's detectors and observables as detectors and the $V_k$ as observables, so one draw gives the detectors, the shifts $x_V$ and the decisions from their joint law, with the fired faults. The faults are mapped onto the rows of the model of section 22.5 by their unit fault (noise gate, qudit, kind), and a fault that changes only decisions has no row there. Both models are built unmerged for this, so that each row is one unit fault. Theorem 22.8 then reads the drawn $x_V$, and on a circuit whose only random record is a decision, the fidelity given every record is a function of the faults and the decision value, which the tests check against the statevector. A decision whose law is not uniform on a coset is refused by the decision model (`BORN_DECISION`, and `QUBIT_ROTATED_DECISION` at $q = 2$ for a random decision that reads a T axis).
+
+**Proposition 22.5.** Let the correction $P_c$ be a function of $x_D$, and let $A$ be an event that reads only $x_D$. Then the fidelity of Definition 22.2 and the fidelity given every record have the same mean given $A$.
+
+*Proof.* Write $m$ for the values of all records and $F_{\text{records}}(\mathcal F, m)$ for the fidelity of the output state given the faults and $m$, with the same $P_c$. Given $\mathcal F$, the records determine $x_D$, so the state of the output given $\mathcal F$ and $x_D$ is the mixture
+
+$$\rho_O = \sum_m p(m\mid\mathcal F, x_D)\,\rho_O(\mathcal F, m)$$
+
+over the record values compatible with $x_D$. The fidelity $\langle\varphi\rvert P_c\,\rho\,P_c^{\dagger}\lvert\varphi\rangle$ is linear in $\rho$ and $P_c$ is the same for every term, so $F = \sum_mp(m\mid\mathcal F, x_D)\,F_{\text{records}}(\mathcal F, m) = \mathbb{E}[F_{\text{records}}\mid\mathcal F, x_D]$. The event $A$ is a function of $x_D$, so the tower property gives
+
+$$\mathbb{E}[F_{\text{records}}\mid A] = \mathbb{E}\big[\mathbb{E}[F_{\text{records}}\mid\mathcal F, x_D]\mid A\big] = \mathbb{E}[F\mid A]. \qquad\square$$
+
+The proof uses only that both fidelities are evaluated on shots drawn from the same joint law of faults and records, with the same correction. A correction that reads a record outside the detectors and observables breaks it, because then $P_c$ differs between the terms of the mixture. The two fidelities differ shot by shot when a random record carries information about the gauge value of a rotated axis that the output sees. The reference code `tests/_magic_output_reference.py` evaluates Proposition 22.4 separately, and the tests check Theorem 22.8 against the statevector per record outcome at $q = 2, 3$ and 5.
+
+#### 22.7 The output state
+
+The helpers describe the noiseless output on qudits that the caller names, as xtim's do.
+
+1. `output_candidates(circuit)` lists the qudits that some gate acts on and that no `M`, `M_X` or `RESET` acts on after their last gate, in increasing order.
+2. `output_state(circuit, qudits)` returns `rotations`, the undo of section 22.3 as pairs (Pauli product, weight) with $\lvert\varphi\rangle = \prod_kT_{\widehat W(v'_k)}^{w'_k}\lvert S_O\rangle$, `pauli_stabilizers`, a basis of the kernel (22.1) of the circuit, which is the Pauli stabilizer group of $\lvert\varphi\rangle$, and `clifford_paulis`, output Paulis that complete it to the stabilizer group of $\lvert S_O\rangle$. Every Pauli comes with the exponent $r$ of its eigenvalue $\omega^r$. The stabilizers are in reduced row echelon form on the matrix of their labels, X parts before Z parts and qudits in increasing order.
+3. `output_is_deterministic(circuit, qudits)` answers True when the construction of section 22.3 succeeds. It answers False when an output Pauli is fixed by the records but not by the state alone: its value then depends on the record outcomes, so the output is not fixed. Otherwise it refuses with `RF_OUTPUT_UNDECIDED`.
+
+The split of $\lvert\varphi\rangle$ into rotations and a stabilizer state is not unique, as in xtim: $T^{-1}\lvert+\rangle$ is also a rotation about another axis of another stabilizer state.
+
+#### 22.8 Frames
+
+The frame of a Pauli $\widehat W(\mu)$ at the end is a combination $\sum_i\alpha_im_i$ of records such that $\widehat W(\mu)$ times the product of the records with exponents $-\alpha_i$ is deterministic. Its value is then a known function of the records. `extract_frame(circuit, operator)` returns $\alpha$. The frame exists exactly when the linear map (22.1), extended by the record targets with unknown coefficients $\alpha$, has a solution with coefficient 1 on $\widehat W(\mu)$, and it is unique up to deterministic record combinations. We return the solution reduced by these, so that it reads the earliest records. An output Pauli with a frame and without a deterministic value is the certificate of item 3 of section 22.7. Adding the Pauli feedback $X^{-\alpha}$ or $Z^{-\alpha}$ that undoes it closes the frame, as in xtim.
+
+xtim's `extract_frame` is defined on its bare-state model and differs from this in three ways. It returns an empty frame for a Pauli whose expectation no record controls, a magic direction included, such as $Z$, $X$ or $Y$ on $T\lvert+\rangle$, where we refuse because no records fix the value. On `H 0; T 0; CX 0 1; M 1` it returns an empty frame for $Z_0$, although $Z_0$ equals $(-1)^m$ for the record $m$ on every branch, which our frame says. Its minimal frame is the reduction in its own echelon basis of records, and ours reduces toward the earliest records. Neither has the fewest records in general.
+
+#### 22.9 The qubit case
+
+At $q = 2$ the definitions are xtim's. Definition 22.2 is the register fidelity of `RecordFidelity` with the conditioning of section 22.6 replaced by the faults, detectors and observables. The rotations $T_P$ of `output_state` are xtim's $\exp(-i\pi/8\,P)$ up to a global phase, with the eigenspace $-1$ of the Hermitian Weyl operator $P$ receiving $e^{i\pi/4}$ (section 16.2). Propositions 22.2 and Theorem 22.3 use only that the extended circuit is accepted, that its law is uniform on a coset and Proposition 14.1, so they hold at $q = 2$ with the determinism test and the law of section 19 in place of sections 7 and 6.
+
+The kernel (22.1) changes. At $q = 2$ a label $\mu$ is read mod 2, and we write $A_\mu = \{g : \mathrm{img}_g(\mu) = 1\}$ for the axes that $\widehat W(\mu)$ does not commute with. By Theorem 19.2, $\widehat W(\mu)$ has $\lvert\Psi\rangle$ as an eigenvector exactly when (D1) and (D2) of that theorem hold for $\mu$. (D1) is linear in $\mu$, because $A_{\mu + \mu'}$ is the symmetric difference of $A_\mu$ and $A_{\mu'}$ and the matrix is counted mod 2. (D2) is not linear on all labels. Its term $\frac12\sum_{g\in A_\mu\ \text{odd}}w_g\kappa_g$ is taken over the integers, and under the symmetric difference it changes by the cross term $\sum_{g\in A_\mu\cap A_{\mu'},\ w_g\ \text{odd}}\kappa_g$ mod 2.
+
+**Proposition 22.6.** At $q = 2$ let $K'$ be the labels $\mu$ on $O$ for which (D1) holds and $\zeta_\mu$ is a combination of the rows $\kappa_g$. $K'$ is a subspace, (D2) is linear on it, and the Pauli stabilizers of $\lvert\Psi\rangle$ on $O$ are the kernel of (D2) on $K'$.
+
+*Proof.* $K'$ is the intersection of the kernel of (D1) with the preimage of a subspace under the linear map $\mu \mapsto \zeta_\mu$. Take $\mu, \mu' \in K'$. As in the proof of Proposition 22.1, $\widehat W(\mu')$ times a product of axes is a stabilizer of $\lvert S\rangle$ up to a phase, with exponents $\delta'$ over the gauge generators, and the axes commute, so $\mathrm{img}_g(\mu') = \kappa_g\cdot\delta'$. The cross term is then
+
+$$\sum_{g\ \text{odd}}\mathrm{img}_g(\mu)\,\mathrm{img}_g(\mu')\,\kappa_g = \Big(\sum_{g\in A_\mu\ \text{odd}}\kappa_g\kappa_g^{\mathsf T}\Big)\delta' = 0$$
+
+by (D1) for $\mu$. The other terms of (D2) are linear in $\mu$. Every label with $\lvert\Psi\rangle$ as an eigenvector satisfies (D1) and (D2), and (D2) puts $\zeta_\mu$ in the span of the rows, so it lies in $K'$. $\square$
+
+So we compute a basis of $K'$ by elimination, evaluate (D2) on each basis vector and take the kernel of the resulting matrix. The values (19.14) are not linear in the label, since $c'_\mu$ is a residue mod 4 and products of commuting qubit Paulis carry signs (19.1). We read the value of each generator as the noiseless value of an observable that measures it at the end of the extended circuit. At $q = 2$ the signs of the axes form one sign function over all of them (section 19.4), so we do not write the rows of the undo axes by hand as in section 22.5. We append the undo to the circuit as `TPP` and `SPP` gates, measure each $V_k$ with a fresh ancilla, add a depolarizing channel on each output qubit before the undo for the correction (its probability is set to 0 in the model), and let the sweep of section 19 build the extended model. A correction fault that commutes with every $V_k$ and every undo axis changes nothing, and the model keeps no row for it.
+
+The undo of section 22.3 groups the axes by their rows modulo $N_C$, the translations of the gauge values that change the phases of the rotations by the phase of a Pauli only. At odd $q$ this is the condition of item 2, since the derivative of the quadratic part of the phases is affine. At $q = 2$ the rotations multiply the component of $\lvert S\rangle$ with gauge values $u$ by $\zeta^{f(u)}$ with $f(u) = \sum_gw_g[b_g\oplus\kappa_g\cdot u] \bmod 8$, and every degree of $f$ can be non-Clifford ($T\lvert+\rangle$ has $f(u) = u$). Translating by $n$ gives
+
+$$f(u\oplus n) - f(u) = \sum_{g:\ \kappa_g\cdot n = 1}w_g\big(1 - 2[b_g\oplus\kappa_g\cdot u]\big).$$
+
+With $[a_1\oplus\cdots\oplus a_m] = \sum_ia_i - 2\sum_{i<i'}a_ia_{i'} + 4\sum_{i<i'<i''}a_ia_{i'}a_{i''} \bmod 8$ for bits, its coefficient of $u_k$ is $-2\sum w_g(1 - 2b_g)\kappa_{gk}$, its coefficient of $u_ku_l$ is $4\sum w_g(1 - 2b_g)\kappa_{gk}\kappa_{gl}$, both over the axes with $\kappa_g\cdot n = 1$, and its cubic terms vanish mod 8. It is a constant plus $4$ times a linear form, the phase of a Pauli, exactly when the first coefficients are multiples of 4 and the second multiples of 8, that is when
+
+$$\sum_{g:\ w_g\ \text{odd}}(\kappa_g\cdot n)\,\kappa_g\kappa_g^{\mathsf T} = 0 \quad\text{over } \mathbb{F}_2,$$
+
+diagonal included. This is the condition of item 2 with the weights read mod 2. The groups add their weights mod 8, and a group of even weight is a Clifford rotation and needs no undo. The check of item 4 decides as before.
+
+#### 22.10 Cost
+
+1. Rows. Two sweeps of section 5.1 with the $2n_O$ output targets added. An output target lives from the end back to the preparations it reaches, so it costs the pairs it meets, as a detector does.
+2. Stabilizers and undo. The kernel (22.1) is an elimination on $2n_O$ columns over the gauge columns of the axes that the output sees, with (D1) written on pairs of columns as in section 11. $N_C$ is a null space over the gauge columns of the runs with a net weight. Nothing depends on $q$.
+3. Per shot. The cost of section 14.5 for the extended model, with the faults of the shot as the hypothesis and at most $2n_O$ more entries for the correction. A shot without faults, without a correction and with the noiseless detector values has $F = 1$ and costs nothing.
+4. At $q = 2$. Two more sweeps: one of the circuit with the undo appended, for the check of item 4 of section 22.3, and one of the extended circuit, which has $n_O$ more ancillas, one per $V_k$.
+
+Every number is a residue below $q < 2^{31}$, and every inverse is a modular inverse.
+
+#### 22.11 Tests
+
+The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statevector.py`, and `tests/_magic_output_reference.py` is a second implementation of sections 22.3 and 22.6 written with dictionaries, which the tests read only.
+
+| Formula | Test | Dimensions |
+|---|---|---|
+| Theorem 22.3 for every single fault of random strict circuits, each Pauli of each noise gate, against the statevector per detector and observable outcome, with a random Pauli correction on half of them | `test_fidelity_matches_the_statevector_for_every_single_fault` | 2, 3, 5, 7 |
+| Theorem 22.3 for pairs of faults | `test_fidelity_matches_the_statevector_for_pairs_of_faults` | 2, 3, 5 |
+| Theorem 22.3 with a Pauli correction, which undoes a Pauli fault after a T gate | `test_a_correction_undoes_a_pauli_on_a_magic_output` | 5 |
+| Proposition 22.4 and the fidelity given every record, by the reference code, for a fault before and after a T gate | `test_reference_t_state_with_faults_before_and_after_the_gate` | 5 |
+| Proposition 22.4 per record outcome against the statevector | `test_reference_conditioned_on_every_record_matches_the_statevector` | 3, 5, 7 |
+| Proposition 22.1, Proposition 22.2 and section 22.7: the state built from `output_state` equals the noiseless output, and `output_is_deterministic` agrees with the statevector, and Proposition 22.6 at $q = 2$ | `test_helpers_match_the_statevector` | 2, 3, 5, 7 |
+| Section 22.8: the frame of `extract_frame` fixes the Pauli on every branch | `test_extract_frame_matches_the_statevector` | 2, 3, 5 |
+| Every refusal of section 22.4 and of the helpers | `test_every_named_refusal` | 5 |
+| The closed forms of a T state: $F = 1/q$ for $X$ after the gate, 0 for $Z$, 1 for $X$ before it | `test_closed_forms_at_large_q` | 65537, 1000003, 2147483629 |
+| A checked T state: $F = 1$ exactly when the check reads 0 | `test_a_checked_magic_state_at_large_q` | 65537, 1000003, 2147483629 |
+| The correction from observables and xtim's names | `test_correction_from_observables_and_the_xtim_names` | 5 |
+| `output_state` against xtim's on `cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`: the same Pauli stabilizers with the same signs, and the same state $R\lvert S\rangle$ | `test_output_state_matches_xtim_on_its_examples` | 2 |
+| Theorem 22.8 per record outcome and per drawn shift of the $V_k$, against the statevector, with Born records refused | `test_record_fidelity_matches_the_statevector_given_every_record` | 2, 3, 5 |
+| Theorem 22.8 where a record tells about the output (a rotation about $Z_0Z_1$ left by a fault and a random `M_X 1`): $F$ is $1/q$ given the detectors and 0 or 1 given the record, per record outcome against the statevector | `test_a_record_that_tells_about_the_output` | 2, 3, 5 |
+| Decisions drawn with the output by the decision model: the fidelity given every record is a function of the faults and the decision, and the statevector's for one unit fault | `test_decisions_are_drawn_with_the_output` | 2, 3, 5 |
+| The replay of a correction that rotates the undo with the shot's coins, and Proposition 22.5 under a fixed correction | `test_a_correction_that_rotates_the_undo_is_replayed_with_the_coins`, `test_the_two_fidelities_have_one_mean_under_a_fixed_correction` | 2, 3, 5 |
+| Proposition 22.5 and Theorem 22.8: the mean of $1 - F$, the acceptance and the fraction of shots with each value of $F$ given every record against xtim's `RecordFidelity` on `cultivation_d3_faithful` at noise 0.01, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
+| The same against xtim itself, where `SDIM_XTIM_PYTHON` is set | `test_output_state_matches_live_xtim` | 2 |
+
 ### 23. xtim's xdem files at q = 2
 
 xtim writes its extended detector error model as an xdem file (`docs/xdem.md` of [2], sections 1 and 2), and its `XdemSampler` samples, decodes and scores from the file alone. This section maps the file to sdim's model at $q = 2$ (section 19) and its operator form (section 5.4), and back, and proves that the two have the same law. `sdim._magic_xdem` implements it: `read_xdem` and `XdemModel.from_file` read a file, and `detector_error_model_text(circuit, format="xdem")` writes one. At odd $q$ sdim writes its own text (`MagicDetectorErrorModel`, qxdem), which holds the same objects with residues mod $q$.
@@ -1886,457 +2258,6 @@ We timed both loaders and samplers against xtim 4.4.0 on one core of an otherwis
 | `cultivation_d5` | `law` of 5 random lines | 137 to 161 µs | 13 µs |
 
 sdim's reader runs in Python and is 15 to 30 times slower than xtim's. The sampler runs the laws of its shots in the numba kernel and the rest in numpy. On one thread it is about 12 times slower than xtim on plain lines and about 38 times slower on rotating ones, and on 4 threads about 15 times slower on rotating ones. `law` computes one law in Python, 10 to 12 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
-
-### 25. Sampling until accept, and the segment port
-
-A protocol that prepares a magic state is run again and again until one run passes all its checks. xtim samples this with `xtim.attempts.sample_until_accept`, and serves one downstream consumer through `xtim.port`, which computes only the outputs that the consumer declares. This section gives the qudit definitions behind `sdim.attempts` and `sdim.port`, the proof that a run passes with positive probability, and the statistics of the sampler. It holds at every prime $q$. At $q = 2$ it is the rule of xtim.
-
-#### 25.1 Attempts and stages
-
-An attempt is one shot of a noisy circuit. We write $x_j \in \mathbb{Z}_q$ for the value of detector $j$ in the shot, relative to its noiseless value, as every sdim sampler reports it. A stage map gives every detector a stage $s(j) \in \{0, \dots, S - 1\}$ or $s(j) = -1$. A detector with $s(j) \ge 0$ is checked. We define the following:
-
-1. Stage $k$ rejects the attempt when $x_j \ne 0$ for some checked detector $j$ with $s(j) = k$.
-2. The attempt aborts at the smallest stage that rejects it.
-3. The attempt is accepted when no stage rejects it, that is when $x_j = 0$ for every checked detector.
-
-At $q = 2$ the value $x_j$ is xtim's detection event and $x_j \ne 0$ means that detector $j$ fired, so the rule is xtim's. It is the natural rule at odd $q$ for two reasons. First, $x_j = 0$ is exactly the event that detector $j$ reads its noiseless value, so an accepted attempt is one in which no check saw an error. Second, the rule does not depend on how the residues are labelled: the gates `MUL` $a$ and the inverse gates change a non-zero value of a detector into another non-zero value, and a rule that rejected only some non-zero residues would change with them.
-
-#### 25.2 The acceptance proof
-
-The theorem of section 8 makes every detector deterministic without noise, and the samplers refuse any other circuit. So with no fault every $x_j$ is 0, and the attempt is accepted. A mechanism that fires with probability 1 can still leave the checks alone. We use the following notion.
-
-We say that axis $g$ sees a checked detector when $\mathrm{img}_{gj} \ne 0$ for some checked detector $j$. A fault with rows $(f, \tau)$ is harmless when $f_j = 0$ for every checked detector $j$ and $\tau_g = 0$ for every axis $g$ that sees a checked detector. For a model without T gates there are no axes, and a fault is harmless when its shift is zero on the checked detectors. Let $h_m$ be the probability that mechanism $m$ gives a harmless fault, the case that it does not fire included.
-
-**Proposition 25.1.** $P(\text{accept}) \ge \prod_m h_m$.
-
-*Proof.* The mechanisms fire independently, so the event $H$ that every mechanism gives a harmless fault has probability $\prod_m h_m$. On $H$ the totals of section 4 are sums of harmless rows, so $F_j = 0$ on every checked detector, and $T_g = 0$ on every axis that sees a checked detector. The offset (6.1) and the coin rows (6.2) are $F$ plus sums over the axes with $T_g \ne 0$ of multiples of $\mathrm{img}_g$. Every such axis has $\mathrm{img}_{gj} = 0$ on the checked detectors. So on the checked detectors the offset is $F$, which is zero there, and every coin row is zero there. Every checked detector reads 0. $\square$
-
-The probabilities $h_m$ have closed forms:
-
-1. A subgroup mechanism with probability $p$ and rows $r_1, \dots, r_n$ adds $\sum_i c_ir_i$ with $c$ uniform on $\mathbb{Z}_q^n$ when it fires. Let $L$ be the linear map $c \mapsto \sum_ic_ir_i$ restricted to the checked detectors and the axes that see them, and $k$ its rank. The harmless coefficients are the kernel of $L$, which has $q^{n-k}$ elements. So
-$$h = 1 - p + p\,q^{-k} .$$
-Since $q^{-k} > 0$, we get $h > 0$ for every $p \le 1$. A subgroup mechanism adds the zero vector with probability at least $p\,q^{-n}$.
-2. A table mechanism fires with probability $p$ and then draws row $k$ of its table with probability $p_k/P$, where $P = \sum_kp_k$. Row $k$ is harmless when $\sum_jc_{kj}r_j$ is. So
-$$h = 1 - p + p\sum_{k\ \text{harmless}}\frac{p_k}{P}.$$
-This is 0 only for a table with $p = 1$ whose every row of positive probability is harmful.
-
-`sdim.attempts.compile_attempts` computes every $h_m$ as an exact fraction from the floats that the sampler reads, with $P$ the exact sum of those floats, and refuses with `ATTEMPT_ACCEPT_NOT_PROVABLE`, naming the mechanism, when one is 0. Otherwise the product is a proof that $P(\text{accept}) > 0$, and the program keeps it, rounded down to a float so that the float is never above the exact bound. The rank $k$ is an elimination with modular inverses on the $n$ rows over the coordinates they touch. Its cost does not depend on $q$, and nothing loops over residues. The tests on the axes read $\tau$ per axis, the prefix sums of the chain rows of section 15.1.
-
-The refusal is not a proof that $P(\text{accept}) = 0$. A forced mechanism can still have a harmful fault that another mechanism cancels. We refuse such circuits because deciding whether faults of several mechanisms cancel on the checked detectors is a search over their outcomes, and the proof would then cost more than the sampler.
-
-At $q = 2$ xtim proves $P(\text{accept}) > 0$ with $h_m$ replaced by the probability $1 - p_m$ that mechanism $m$ does not fire, and refuses when some $p_m$ is 1. Since $h_m \ge 1 - p_m$, our bound is at least xtim's, and every circuit that xtim accepts is accepted here. The argument of Proposition 25.1 needs only one fact of the law: a fault set that rotates no axis that sees a checked detector leaves every checked detector at its shift $F_j$. This holds at $q = 2$ for a circuit without T gates, where `sdim.dem` samples it. It also holds at $q = 2$ with T gates, because a harmless fault commutes with every axis that sees a checked detector and so passes the T gates of those axes unchanged, while a rotation about an axis that commutes with every checked detector operator does not change the law of the checked detectors.
-
-#### 25.3 The round rule and its law
-
-`sample_until_accept(program, rows, seed, min_round)` returns, for every row, the attempts up to its first accept and its aborts by stage. The rule is xtim's. The pending rows $L_0$ are all rows in increasing order. Round $j$ proceeds as follows:
-
-1. With `min_round` an integer, $m_j$ is that integer. With `"auto"`, $m_j = \min(4096, \lceil 24(D_j + 2)/(A_j + 1)\rceil)$ in integer arithmetic, where $D_j$ is the number of shots drawn before round $j$ and $A_j$ the number of rows that accepted before round $j$.
-2. Let $n_j = \max(1, \lceil m_j/\lvert L_j\rvert\rceil)$. The round draws the next $\lvert L_j\rvert\,n_j$ shots of the stream. Row $L_j[i]$ owns the shots $D_j + i\,n_j$ to $D_j + (i+1)\,n_j - 1$.
-3. Each row reads its shots in order up to and including its first accept. Its later shots are discarded. A row with an accept leaves $L$. The call ends when $L$ is empty.
-
-**Proposition 25.2.** Let $a = P(\text{accept})$ and let $\pi_k$ be the probability that an attempt aborts at stage $k$. For every seed rule that makes the shots of the stream independent with the law of one attempt, the rows are independent, the attempts of each row are geometric, $P(\text{attempts} = t) = (1 - a)^{t-1}a$, and given its attempts the aborts of a row are multinomial with $t - 1$ trials and the probabilities $\pi_k/(1 - a)$.
-
-*Proof.* The shots that a row owns in round $j$ are fixed by $L_j$, $n_j$ and $D_j$, and these depend only on the shots read in earlier rounds. Within a round the rows own disjoint shots. So, given the history up to round $j$, each pending row reads fresh independent attempts, and it stops at its first accept, a stopping time. The shots it discards are never read by any row. Joining the rounds, each row reads one sequence of independent attempts and stops at its first accept, and two rows never read the same shot. The law of the attempts and of the aborts given the attempts is that of independent trials stopped at the first success. $\square$
-
-The rule does not change the law, only the number of shots drawn and discarded. `min_round=1` draws no shot that is not read.
-
-#### 25.4 The stream
-
-A call opens one stream: the exact sampler of the program compiled with the seed (`MagicSampler` for a circuit with a non-Clifford gate, `CompiledDemSampler` otherwise). Shot $x$ of the call is shot $x$ of that sampler. Both samplers draw blocks of 256 shots from a state that depends on the seed and the block index alone, so the values of a sampler do not depend on how its shots are split into calls, nor on the number of threads. A round is drawn in calls of at most 65536 shots. So the result of a call is a function of (program, seed, rows, `min_round`) alone. The constants 24 and 4096, the two formulas of 25.3, the order of ownership and the stream are frozen. A different rule gets a new value of `min_round`.
-
-xtim splits its stream into segments of $2^{40}$ shots with derived seeds, because its engine allows $2^{44}$ shots per seed. sdim's stream has no such limit: the first $2^{62}$ blocks of a seed have distinct states. So sdim uses one stream per call and has no segment seeds.
-
-#### 25.5 The segment port
-
-`sdim.port.compile_segment(circuit, consume)` compiles a circuit for the outputs that a `Consume` declares, and `Segment.run(shots, seed)` returns a `Result` with those outputs and no others. This is `xtim.port`. The declarations are as follows:
-
-| Declaration | Output | Route |
-|---|---|---|
-| `detectors`, `observables` | the values per shot | the exact sampler of the circuit, as in 25.4 |
-| `groups` | per shot its group, per group its key, first shot, totals and law | the record route below |
-| `model` | the model of the circuit on the segment: axes, rows, gauge columns | none, it is read once at compile |
-
-The record route draws the fired mechanisms of each shot with the walk of `sdim.dem` (`return_fired`), adds their rows into the totals $(F, \tilde R)$ of the shot, with $\tilde R$ the chain totals of section 15.3, and groups the shots by their totals. By section 4 the law of a shot depends on its fault set only through its totals. So all shots of a group have one law, the coset law of section 6, and the route computes it once per group. It then draws each shot of the group uniformly on offset plus coins, with its coins from the same seed. This is a second exact stream of the same law, as in xtim, where the bare and the record surface are different byte streams of one distribution. The group key is the canonical byte string of the totals: the entries of $F$ and of $\tilde R$ in increasing index order, each an index and a residue as little-endian 64-bit integers.
-
-xtim's group-indexed record surface has parts that belong to its engine and have no sdim meaning:
-
-1. Plan contents (kind 0, a diagonal plan $S^a\cdot CZ$, and kind 2, a term-route plan) and their 128-bit digests describe the Clifford that xtim's engine applies to its stored output state for the shot. sdim keeps no output state on this route. The sdim equivalent is the law of the group, given by its totals: the rotation exponents $\eta_g = \lambda\sigma_gT_g$ of (4.1), the offset (6.1) and the coin space (6.2).
-2. Layout-3 record keys (kind, length, content, $P_{\mathrm{rec}}$ words, $y$ words) are a byte layout of the engine, versioned by `RECORD_KEY_LAYOUT`. The sdim key is the totals as above. Two shots have equal keys exactly when they have equal totals, and then equal laws.
-3. `group_prefix` ($P_{\mathrm{rec}}$, the Pauli frame of the record in X and Z words) is the Pauli part of xtim's residual. sdim reports its readout part, the shift $F$, which is what the law reads. The Pauli $P$ of (4.1) on the qudits is not formed.
-4. `group_outcomes` ($u \Vert z$) are the coin and Born outcomes of the engine. The sdim equivalent is the coin draw of the shot on the basis of the group's coin space.
-5. `signs(paulis)`, `born_dec`, `plan_structure`, `record_layout` and `output_wires` read xtim's output state and its `DECISION` and `OUTPUT_QUBITS` declarations. They need the output state of section 4 of the inventory and are not offered by the port.
-
-#### 25.6 Cost
-
-Compiling attempts costs the model, plus per mechanism with $n$ rows an elimination of $n$ vectors over the checked detectors and the axes that see them. A call of `sample_until_accept` costs about $\text{rows}/P(\text{accept})$ shots of the sampler, plus per shot a scan of its checked detectors in stage order. The record route of the port costs per shot the walk, the entries of the fired rows and a sort of them, and per group one law (section 11). Nothing depends on $q$: every value is a residue below $q < 2^{31}$, products are reduced at once, inverses come from `pow`, and the bound of 25.2 is a product of fractions whose denominators are powers of $q$ and of 2.
-
-#### 25.7 Tests
-
-| What | Test | Dimensions |
-|---|---|---|
-| The stage rule and `classify` against a direct scan | `test_classify_is_the_first_rejecting_stage` | 2, 3, 5, 7 |
-| Proposition 25.1: $h_m$ in closed form against an enumeration of every outcome of the mechanism | `test_harmless_probability_matches_enumeration` | 2, 3, 5, 7 |
-| The bound is at most the exact $P(\text{accept})$ of the statevector law, and positive | `test_bound_is_below_the_exact_acceptance` | 2, 3, 5, 7 |
-| Refusal of a forced harmful table, and no refusal of a forced subgroup mechanism | `test_forced_table_is_refused`, `test_forced_subgroup_is_accepted` | 2, 3, 5 |
-| Proposition 25.2: attempts and aborts against the exact law, z-tests | `test_attempts_follow_the_exact_law` | 2, 3, 5, 7 |
-| The result does not depend on the round split, and min_round=1 reads every shot | `test_round_rule_contract`, `test_rows_read_the_stream_in_order` | 3, 2147483629 |
-| Agreement with xtim's `sample_until_accept` at $q = 2$ (stored data, and a live run with `SDIM_XTIM_PYTHON`) | `test_agrees_with_xtim_statistics` | 2 |
-| The record route of the port: equal keys give equal laws, the shots follow the exact law | `tests/test_port.py` | 2, 3, 5, 7 and the three large primes |
-
-### 22. The output register and exact output fidelity
-
-This section defines the output register of a circuit and the exact fidelity of its state with the noiseless output, shot by shot. It is the qudit version of xtim's `OUTPUT_QUBITS`, `RecordFidelity` and output-state helpers (`docs/usage.md`, sections "Post-selection and output fidelity", "Output state" and "Decoded fidelity", of [2]). The main result is that a noisy shot of an accepted circuit leaves an output whose fidelity with the noiseless output is $q^{-\rho}$ or 0, and that the extended model of a slightly larger circuit computes $\rho$ and the case by Proposition 14.1. No dense register enters, and no sum over residues.
-
-We treat odd $q$ first. Section 22.9 gives $q = 2$.
-
-#### 22.1 The output register
-
-The output register is a list $O$ of distinct qudits, declared with `OUTPUT_QUBITS` (an annotation that every simulator skips) or passed by hand. We write $n_O$ for its size and $R$ for every other qudit of the normal form of section 1.4, the fresh qudits of the records and resets included. An output qudit is never measured. It may be reset, and then the output holds the last fresh qudit of its index. Let
-
-$$\lvert\Psi\rangle = U\lvert 0\cdots 0\rangle$$
-
-be the noiseless state at the end of the normal form, before the deferred measurements. The records are Paulis on $R$.
-
-**Definition 22.1.** The noiseless output is pure and fixed when $\lvert\Psi\rangle = \lvert\varphi\rangle_O\otimes\lvert\chi\rangle_R$. Then the output is $\lvert\varphi\rangle$ for every record outcome of non-zero probability, because the records act on $R$.
-
-**Definition 22.2.** A shot is a set of fired faults together with the values $x_D$ of the detectors and observables that it gave. Let $\rho_O$ be the state of the output given the faults and $x_D$, and let $P_c = \prod_{\nu\in O}X_\nu^{x_\nu}Z_\nu^{z_\nu}$ be a Pauli correction on the output, applied after the circuit. The fidelity of the shot is
-
-$$F = \langle\varphi\rvert\,P_c\,\rho_O\,P_c^{\dagger}\,\lvert\varphi\rangle .$$
-
-At $q = 2$ this is xtim's register fidelity, with one difference. xtim conditions on every measurement record, and we condition on the faults, the detectors and the observables. Section 22.6 gives the version that conditions on every record, and Proposition 22.5 shows that the two have the same mean under any post-selection on the detectors and observables.
-
-#### 22.2 The Pauli stabilizers of the output
-
-An output Pauli is $\widehat W(\mu)$ with a label $\mu$ supported on $O$ at the end. The backward sweep of section 5.1 reads it as a target: its shift $s_g(\mu) = [v_g, \mu]$ of each axis, its gauge row $\zeta_\mu$ and its phase $c_\mu$. All three are linear in $\mu$, so the sweep needs the $2n_O$ targets $Z_\nu$ and $X_\nu^{-1}$, $\nu\in O$, only. We read them as the records of an `M` and of an `M_X` of each output qudit appended after the last instruction, in two copies of the circuit. The columns of the two sweeps are matched by their gauge events.
-
-**Proposition 22.1.** The labels $\mu$ on $O$ such that $\widehat W(\mu)$ has $\lvert\Psi\rangle$ as an eigenvector form the kernel of the linear map
-
-$$\mu \mapsto \Big(\sum_g w_g\,s_g(\mu)\,\kappa_g\kappa_g^{\mathsf T},\ \ \zeta_\mu - \lambda\sum_g w_g\,s_g(\mu)\,b_g\,\kappa_g\Big). \tag{22.1}$$
-
-On this kernel the eigenvalue of $\widehat W(\mu)$ is $\omega^{r(\mu)}$ with $r$ linear, and for $q \ge 5$ it is $r(\mu) = c_\mu - \sum_g w_g\,s_g(\mu)\,b_g^2/2$.
-
-*Proof.* By section 7 with the weights of section 16, $\widehat W(\mu)$ has $\lvert\Psi\rangle$ as an eigenvector exactly when (D1) and (D2) hold. (D1) is the first component of (22.1). (D2) reads $\zeta_\mu = \lambda\sum_gw_gs_g(b_g + s_g/2)\kappa_g$, which is the second component plus the quadratic term $\frac{\lambda}{2}\sum_gw_gs_g^2\kappa_g$. Suppose (D1) holds and either form of (D2) holds. Then $\zeta_\mu$ is a combination of the rows $\kappa_g$, so $\widehat W(\mu)$ times a product of axes commutes with every stabilizer of $\lvert S\rangle$ and is a stabilizer up to a phase. Write that stabilizer as a product of the gauge generators of section 5.2 with exponents $\delta$. The axes commute with each other, so $s_g(\mu) = \kappa_g\cdot\delta$, and the quadratic term is $\frac{\lambda}{2}\big(\sum_gw_gs_g\kappa_g\kappa_g^{\mathsf T}\big)\delta$, which vanishes by (D1). So under (D1) the two forms of (D2) are equivalent, and the set is the kernel of (22.1). For two labels of the kernel the Paulis commute, since both have $\lvert\Psi\rangle$ as an eigenvector, so their Weyl operators multiply without a phase (section 1.3) and the eigenvalue exponents add. The value is the one of section 7, and its cubic term is $\sum_gw_gs_g^3/12 = \delta^{\mathsf T}\big(\sum_gw_gs_g\kappa_g\kappa_g^{\mathsf T}\big)\delta/12 = 0$. $\square$
-
-The kernel is the Pauli stabilizer group of the output when the output is pure and fixed, since then $\widehat W(\mu)\otimes 1$ has $\lvert\varphi\rangle\otimes\lvert\chi\rangle$ as an eigenvector exactly when $\widehat W(\mu)$ has $\lvert\varphi\rangle$ as one. We write $s_O$ for its dimension. When $s_O = n_O$ the output is a stabilizer state.
-
-#### 22.3 Undoing the rotations of the output
-
-**Definition 22.3.** An undo is a list of output labels $v'_k$ with weights $w'_k$ such that every $\widehat W(v'_k)$ commutes with every axis and with every other $\widehat W(v'_l)$. The extended circuit appends, after the last instruction, the rotations $T_{\widehat W(v'_k)}^{-w'_k}$. They commute, so their order does not matter.
-
-The extended circuit is in the commuting class whenever the circuit is. Its new axes are at the end, so the sweep reads them from the output targets of section 22.2: the axis of $\widehat W(v'_k)$ has the gauge row $\zeta_{v'_k}$, the phase $b = c_{v'_k}$, the row $\mathrm{img}$ given by $[o_j, v'_k]$ on each target $j$, and a fault $p$ shifts it by $[v'_k, p]$, which is the response of the target $\widehat W(v'_k)$ to the fault. A detector or an observable is an operator on $R$, so it does not see a new axis, and its determinism test and its value do not change.
-
-**Proposition 22.2.** If the extended circuit has $n_O$ independent output labels $\mu_1, \dots, \mu_{n_O}$ in the kernel (22.1), with the axes of the circuit and of the undo, then the noiseless output is pure and fixed, and
-
-$$\lvert\varphi\rangle = \prod_k T_{\widehat W(v'_k)}^{\,w'_k}\,\lvert S_O\rangle,$$
-
-where $\lvert S_O\rangle$ is the stabilizer state on $O$ of the Paulis $V_k = \widehat W(\mu_k)$ with their noiseless values $r_k$.
-
-*Proof.* Let $R_O = \prod_kT_{\widehat W(v'_k)}^{w'_k}$, an operator on $O$. The extended circuit ends in $\lvert\Psi'\rangle = R_O^{-1}\lvert\Psi\rangle$. Its rotations commute, so Proposition 22.1 applies to it, and every $V_k$ has $\lvert\Psi'\rangle$ as an eigenvector with eigenvalue $\omega^{r_k}$. The projector on that joint eigenspace is $\lvert S_O\rangle\langle S_O\rvert\otimes 1_R$, since $n_O$ independent commuting Paulis on $n_O$ qudits fix one state. So $\lvert\Psi'\rangle = \lvert S_O\rangle\otimes\lvert\chi\rangle$ for some $\lvert\chi\rangle$, and $\lvert\Psi\rangle = R_O\lvert S_O\rangle\otimes\lvert\chi\rangle$. $\square$
-
-The proposition holds for any undo, however it was found. `sdim.magic` builds one as follows, and checks the hypothesis of the proposition afterwards.
-
-1. If the circuit alone has $s_O = n_O$, the undo is empty.
-2. Otherwise we take the rotations through their action on $\lvert S\rangle$. By section 5.2 they multiply the component of $\lvert S\rangle$ with gauge values $u$ by $\prod_gt(b_g + \kappa_g\cdot u)^{w_g}$, whose cubic part is $C(u) = \frac{\lambda}{6}\sum_gw_g(\kappa_g\cdot u)^3$. The difference $C(u + n) - C(u)$ is affine in $u$ exactly when $\sum_gw_g(\kappa_g\cdot n)\kappa_g\kappa_g^{\mathsf T} = 0$, and we call the space of these translations $N_C$. We project every row $\kappa_g$ along $N_C$, with pivots first on the columns that no output target reads, group the axes by their projected rows and add up their weights within each group.
-3. A group whose weight $w$ has $\lambda w \equiv 0 \pmod q$ adds no cubic phase and needs no undo. For each other group we look for an output label that commutes with every axis and whose projected gauge row is the projected row of the group. It becomes an undo axis with the weight of the group. A group without such a label is left alone: its rotation may act on the rest only.
-4. We check that the undo axes commute with each other and that the extended circuit has $s_O = n_O$.
-
-The projection of item 2 is where an undo can differ from the rotations as the circuit writes them. In a cultivation circuit the `T_INV` layer before a check and the `T` layer after it have different gauge rows in the normal form, which differ in the gauge columns of the check. When these columns lie in $N_C$, the two layers project to the same rows with opposite weights, and the undo keeps only the rotation that the injection left on the output. This is the T-count reduction that xtim performs before it localizes its axes. The construction is a search, and only the check of item 4 decides whether an undo is accepted.
-
-#### 22.4 The strict contract
-
-A circuit and an output register are accepted for fidelity when the following hold:
-
-1. no `M` and no `M_X` acts on an output qudit (refused as `RF_RECORD_ON_OUTPUT`),
-2. the circuit is accepted by `sdim.magic` (section 8),
-3. the construction of section 22.3 finds an undo for which the extended circuit has $s_O = n_O$ (refused as `RF_OUTPUT_NOT_STRICT`, with the directions on the output that stay open).
-
-By Proposition 22.2 the noiseless output of an accepted circuit is pure and fixed. A circuit without an output register is refused as `RF_NO_OUTPUT`. The contract asks nothing of the rest. Magic on the rest is allowed, because the fidelity of section 22.5 conditions on detectors and observables, which are deterministic. xtim's strict contract asks that one side be a stabilizer state ($s_O = n_O$ or $s_R = n_R$ in its Theorem 1), and its fidelity conditions on every record (section 22.6).
-
-#### 22.5 The exact fidelity of a shot
-
-**Theorem 22.3.** Take an accepted circuit with its undo and the Paulis $V_k$ of Proposition 22.2. In the extended circuit, let the detectors of section 14 be the detectors and observables of the circuit, and let its observables be the $V_k$, read as shifts from their noiseless values $r_k$. Let a shot have the fault set $\mathcal F$, the values $x_D$ and the correction $P_c$. Let $\mathcal F_c$ be $\mathcal F$ together with the fault $P_c$ after the last instruction of the circuit, before the undo. By Proposition 14.1, given $\mathcal F_c$ and $x_D$ the shifts of the $V_k$ are uniform on a coset $\ell + \pi_LK^0$ of dimension $\rho$. Then
-
-$$F = q^{-\rho}\ \ \text{if } 0 \in \ell + \pi_LK^0, \qquad F = 0 \ \ \text{otherwise}.$$
-
-*Proof.* The correction is a Pauli on the output applied after the circuit, so the state $P_c\rho_OP_c^{\dagger}$ is the output of the circuit with the fault $P_c$ after its last instruction, given the same $x_D$: that fault commutes with the records, which act on $R$, and changes no detector or observable. The undo rotations come after every fault, and they act on $O$ alone. So the output of the extended circuit with the faults $\mathcal F_c$, given $x_D$, is $R_O^{-1}P_c\rho_OP_c^{\dagger}R_O$, and by Proposition 22.2
-
-$$F = \langle S_O\rvert R_O^{-1}P_c\rho_OP_c^{\dagger}R_O\lvert S_O\rangle = \mathrm{Tr}\Big(\prod_k\Pi^{V_k}_{r_k}\;R_O^{-1}P_c\rho_OP_c^{\dagger}R_O\Big),$$
-
-the probability that every $V_k$ reads its noiseless value. The extended circuit is accepted: its axes commute, its detectors and observables are deterministic as in the circuit, and the $V_k$ are deterministic by construction. So the theorem of section 8 gives the joint law of the detectors, the observables and the $V_k$ under $\mathcal F_c$, and Proposition 14.1 its conditional law given $x_D$: every point of $\ell + \pi_LK^0$ has probability $q^{-\rho}$ and every other point probability 0. The shift 0 is the event that every $V_k$ reads $r_k$. $\square$
-
-The fidelity is therefore $q^{-\rho}$ or 0, as for a stabilizer state, even when the output carries magic: after the undo the noisy output is a Clifford error on a stabilizer state. The hypothesis of Proposition 14.1 is the fault set itself, not a decoder's guess, and the correction enters as one more fault. `sdim.magic` evaluates the theorem with `ExactCorrector` on the extended model, with the reference prediction $p_0 = 0$: the prediction is $p_0$ exactly when $0$ lies in the support, and its rank is $\rho$.
-
-The rows of the extended model are rows of the sweep of section 22.2. The axis of an undo rotation has the rows of the target $\widehat W(v'_k)$, and its entries $\tau$ are the responses of that target to the unit faults. The fault $P_c$ is a combination of the unit faults $X_\nu$ and $Z_\nu$ after the last instruction, whose rows are the responses of the output targets: $[o_j, p]$ for the $V_k$ and $[v'_k, p]$ for the undo axes, and nothing else.
-
-#### 22.6 Conditioning on every record
-
-xtim's `RecordFidelity` conditions on the outcome of every record, not only on the detectors and observables. The records that are not combinations of detectors and observables are random without noise. Their law needs the following extension of section 6.
-
-**Proposition 22.4.** Let some targets be commuting Paulis at the end, deterministic or not, and suppose that (D1) holds for every combination $J$ of them whose gauge row $\zeta_J$ is a combination of the rows $\kappa_g$. Then for every fault set with totals $(F, T)$ their joint law is the image of the uniform law of the gauge values $u$ under
-
-$$x_j(u) = x^0_j + \zeta'_j\cdot u + \lambda\sum_gw_gT_g\,\mathrm{img}_{gj}\,(\kappa_g\cdot u), \qquad \zeta'_j = \zeta_j + \lambda\sum_gw_g\,b_g\,\mathrm{img}_{gj}\,\kappa_g, \tag{22.2}$$
-
-with $x^0_j = r_j + F_j + \lambda\sum_gw_gT_g(T_g/2 + b_g)\,\mathrm{img}_{gj}$ and constants $r_j$ that do not depend on the faults. For a deterministic target $\zeta'_j = 0$ and (22.2) is (6.4).
-
-*Proof.* We follow section 6.5. The characteristic function at $J$ is $\omega^{[o_J,P] - \sum_g\eta_gs_g^2/2}\langle\Psi\rvert O^JQ^{-e}\lvert\Psi\rangle$ with $s_g = [v_g, o_J]$ and $e_g = \eta_gs_g$. If $o_J$ is not a stabilizer of $\lvert S\rangle$ times axes, which is $\zeta_J \notin \mathrm{span}\{\kappa_g\}$, the expectation is 0, and so is the average of $\omega^{J\cdot x(u)}$, whose coefficient of $u$ is $\zeta_J$ plus a combination of the $\kappa_g$. Otherwise the proof of section 7 writes the expectation as an average over $u$ of $\omega^{\Phi_J(u)}$ with $\Phi_J$ of degree at most two. Its quadratic part is the matrix of (D1) for $J$, which vanishes. Its coefficient of $u$ is $\zeta_J - \lambda\sum_gw_gs_g(T_g + b_g + s_g/2)\kappa_g$, where $\sum_gw_gs_g^2\kappa_g$ vanishes by (D1) as in the proof of Proposition 22.1. With $s_g = -\sum_jJ_j\mathrm{img}_{gj}$ this is $\sum_jJ_j$ times the coefficient of $u$ in (22.2). A law whose characteristic function is $\omega^{\text{linear}}$ times the average of $\omega^{\text{linear}(u)}$ is the image of the uniform law under an affine map, and its constant is fixed on the support. For the deterministic targets it is the offset (6.1). $\square$
-
-At $q = 2$ the law of section 19 takes the place of section 6.
-
-**Proposition 22.7.** At $q = 2$ let some targets be commuting Paulis at the end, deterministic or not, and suppose that (D1) of Theorem 19.2 holds for every combination $J$ of them whose gauge row $\zeta_J$ is a combination of the rows $\kappa_g$. Then for every fault set with totals $(F, T)$ their joint law is uniform on an affine space, the coset of the annihilator of
-
-$$\Lambda_F = \Big\{J : \zeta_J \in \mathrm{span}\{\kappa_g\},\ \ \ell_F(J) = 0\Big\}, \qquad \ell_F(J) = D_2(J) + \sum_{g:\ w_g,\ T_g\ \text{odd}}(J\cdot\mathrm{img}_g)\,\kappa_g, \tag{22.3}$$
-
-where $D_2(J) = \zeta_J + \sum_{g\in A_J,\ w_g\equiv 2}\kappa_g + \sum_{g\in A_J\ \text{odd}}b_g\kappa_g + \frac12\sum_{g\in A_J\ \text{odd}}w_g\kappa_g$ is the vector of (D2) for $J$, with $A_J = \{g : J\cdot\mathrm{img}_g = 1\}$.
-
-*Proof.* As in the proof of Theorem 19.1, $\mathbb{E}(-1)^{J\cdot x}$ is a phase times $\langle\Psi\rvert O^JQ^{B_J}\lvert\Psi\rangle$, where $B_J$ holds the axes of $A_J$ with odd $\eta_g$, that is with $w_g$ and $T_g$ odd. If $\zeta_J$ is not a combination of the rows $\kappa_g$, this is 0. Otherwise the proof of Theorem 19.2, with $O^JQ^{B_J}$ in place of $O_j$, writes it as a phase times $\mathbb{E}_u\,i^{\Phi(u)}$, where $\Phi$ is the exponent of that proof plus $2\sum_{g\in B_J}(b_g + \kappa_g\cdot u)$. By (D1) its quadratic part vanishes and its coefficients of $u$ are even, and the halved coefficients are the entries of $\ell_F(J)$. So the characteristic function has modulus 1 on $\Lambda_F$ and vanishes elsewhere. $\Lambda_F$ is a subspace: the combinations with $\zeta_J$ in the span form a subspace on which (D1) holds, $D_2$ is linear there by the proof of Proposition 22.6, and the second term of $\ell_F$ is linear. On $\Lambda_F$ each variable $(-1)^{J\cdot x}$ is constant almost surely, so the characteristic function is a character there, and the law with it is uniform on a coset of $\Lambda_F^{\perp}$. $\square$
-
-At odd $q$, (22.2) says the same with $\Lambda_F$ the kernel of $J \mapsto \sum_jJ_j\big(\zeta_j + \lambda\sum_gw_g(b_g + T_g)\,\mathrm{img}_{gj}\,\kappa_g\big)$, the coefficient of $u$ in $J\cdot x(u)$. In both cases $\Lambda_F$ is the space of combinations whose value the faults fix, and it depends on the faults only through the rotation totals $T_g$.
-
-**Theorem 22.8.** Suppose that the records and the $V_k$ of the extended circuit satisfy the hypothesis of Proposition 22.4 (Proposition 22.7 at $q = 2$). Let a shot have the faults $\mathcal F$, the records $m$, and the shifts $x_V$ of the $V_k$ from their noiseless values, drawn together. Then its fidelity given $\mathcal F$ and $m$ is
-
-$$F = q^{-(n_O - \mathrm{rank}\,\pi_V\Lambda_F)}\ \ \text{if } J_V\cdot x_V = 0 \text{ for every } J \in \Lambda_F, \qquad F = 0 \ \ \text{otherwise},$$
-
-where $J_V$ is the part of $J$ on the $V_k$ and $\pi_V$ takes it.
-
-*Proof.* Given $\mathcal F$, the pair $(x_R, x_V)$ is uniform on $a + \Lambda_F^{\perp}$ for some point $a$. Given $x_R = m$, the shifts are uniform on $x_V + W$, where $x_V$ is the drawn point and $W = \{w : (0, w) \in \Lambda_F^{\perp}\} = (\pi_V\Lambda_F)^{\perp}$, of dimension $n_O - \mathrm{rank}\,\pi_V\Lambda_F$. By the proof of Theorem 22.3, $F$ is the probability that every $V_k$ reads its noiseless value, the shift 0. It lies in $x_V + W$ exactly when $x_V \in W$, that is when $J_V\cdot x_V = 0$ for every $J \in \Lambda_F$, and then it has probability $q^{-\dim W}$. $\square$
-
-The records themselves are not needed: the drawn shifts $x_V$ carry what they say about the output. `RecordFidelity` evaluates the theorem with $\Lambda_F$ computed once per pattern of rotation totals. A correction that rotates no axis of the undo adds its row $f$ to $x_V$. A correction that rotates one changes $x_V$ by a term in the gauge values of the shot. The sampler keeps the coins that each shot drew (`MagicSampler.sample` with `return_coins`), so `RecordFidelity` replays the shot with its faults, the correction and those coins, and draws fresh coins for the gauge columns that only the correction reads. Those columns enter no value of the shot, so they are uniform and independent of it, and the replay draws the shifts of the corrected shot from their law given the shot. Shots without coins are refused as `RF_CORRECTION_ROTATES_OUTPUT`. The hypothesis needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it and is refused as `RF_BORN_RECORD`. Conditioning on such a record needs sums of cubic phases, which xtim evaluates and sdim does not.
-
-**Proposition 22.5.** Let the correction $P_c$ be a function of $x_D$, and let $A$ be an event that reads only $x_D$. Then the fidelity of Definition 22.2 and the fidelity given every record have the same mean given $A$.
-
-*Proof.* Write $m$ for the values of all records and $F_{\text{records}}(\mathcal F, m)$ for the fidelity of the output state given the faults and $m$, with the same $P_c$. Given $\mathcal F$, the records determine $x_D$, so the state of the output given $\mathcal F$ and $x_D$ is the mixture
-
-$$\rho_O = \sum_m p(m\mid\mathcal F, x_D)\,\rho_O(\mathcal F, m)$$
-
-over the record values compatible with $x_D$. The fidelity $\langle\varphi\rvert P_c\,\rho\,P_c^{\dagger}\lvert\varphi\rangle$ is linear in $\rho$ and $P_c$ is the same for every term, so $F = \sum_mp(m\mid\mathcal F, x_D)\,F_{\text{records}}(\mathcal F, m) = \mathbb{E}[F_{\text{records}}\mid\mathcal F, x_D]$. The event $A$ is a function of $x_D$, so the tower property gives
-
-$$\mathbb{E}[F_{\text{records}}\mid A] = \mathbb{E}\big[\mathbb{E}[F_{\text{records}}\mid\mathcal F, x_D]\mid A\big] = \mathbb{E}[F\mid A]. \qquad\square$$
-
-The proof uses only that both fidelities are evaluated on shots drawn from the same joint law of faults and records, with the same correction. A correction that reads a record outside the detectors and observables breaks it, because then $P_c$ differs between the terms of the mixture. The two fidelities differ shot by shot when a random record carries information about the gauge value of a rotated axis that the output sees. The reference code `tests/_magic_output_reference.py` evaluates Proposition 22.4 separately, and the tests check Theorem 22.8 against the statevector per record outcome at $q = 2, 3$ and 5.
-
-#### 22.7 The output state
-
-The helpers describe the noiseless output on qudits that the caller names, as xtim's do.
-
-1. `output_candidates(circuit)` lists the qudits that some gate acts on and that no `M`, `M_X` or `RESET` acts on after their last gate, in increasing order.
-2. `output_state(circuit, qudits)` returns `rotations`, the undo of section 22.3 as pairs (Pauli product, weight) with $\lvert\varphi\rangle = \prod_kT_{\widehat W(v'_k)}^{w'_k}\lvert S_O\rangle$, `pauli_stabilizers`, a basis of the kernel (22.1) of the circuit, which is the Pauli stabilizer group of $\lvert\varphi\rangle$, and `clifford_paulis`, output Paulis that complete it to the stabilizer group of $\lvert S_O\rangle$. Every Pauli comes with the exponent $r$ of its eigenvalue $\omega^r$. The stabilizers are in reduced row echelon form on the matrix of their labels, X parts before Z parts and qudits in increasing order.
-3. `output_is_deterministic(circuit, qudits)` answers True when the construction of section 22.3 succeeds. It answers False when an output Pauli is fixed by the records but not by the state alone: its value then depends on the record outcomes, so the output is not fixed. Otherwise it refuses with `RF_OUTPUT_UNDECIDED`.
-
-The split of $\lvert\varphi\rangle$ into rotations and a stabilizer state is not unique, as in xtim: $T^{-1}\lvert+\rangle$ is also a rotation about another axis of another stabilizer state.
-
-#### 22.8 Frames
-
-The frame of a Pauli $\widehat W(\mu)$ at the end is a combination $\sum_i\alpha_im_i$ of records such that $\widehat W(\mu)$ times the product of the records with exponents $-\alpha_i$ is deterministic. Its value is then a known function of the records. `extract_frame(circuit, operator)` returns $\alpha$. The frame exists exactly when the linear map (22.1), extended by the record targets with unknown coefficients $\alpha$, has a solution with coefficient 1 on $\widehat W(\mu)$, and it is unique up to deterministic record combinations. We return the solution reduced by these, so that it reads the earliest records. An output Pauli with a frame and without a deterministic value is the certificate of item 3 of section 22.7. Adding the Pauli feedback $X^{-\alpha}$ or $Z^{-\alpha}$ that undoes it closes the frame, as in xtim.
-
-xtim's `extract_frame` is defined on its bare-state model and differs from this in three ways. It returns an empty frame for a Pauli whose expectation no record controls, a magic direction included, such as $Z$, $X$ or $Y$ on $T\lvert+\rangle$, where we refuse because no records fix the value. On `H 0; T 0; CX 0 1; M 1` it returns an empty frame for $Z_0$, although $Z_0$ equals $(-1)^m$ for the record $m$ on every branch, which our frame says. Its minimal frame is the reduction in its own echelon basis of records, and ours reduces toward the earliest records. Neither has the fewest records in general.
-
-#### 22.9 The qubit case
-
-At $q = 2$ the definitions are xtim's. Definition 22.2 is the register fidelity of `RecordFidelity` with the conditioning of section 22.6 replaced by the faults, detectors and observables. The rotations $T_P$ of `output_state` are xtim's $\exp(-i\pi/8\,P)$ up to a global phase, with the eigenspace $-1$ of the Hermitian Weyl operator $P$ receiving $e^{i\pi/4}$ (section 16.2). Propositions 22.2 and Theorem 22.3 use only that the extended circuit is accepted, that its law is uniform on a coset and Proposition 14.1, so they hold at $q = 2$ with the determinism test and the law of section 19 in place of sections 7 and 6.
-
-The kernel (22.1) changes. At $q = 2$ a label $\mu$ is read mod 2, and we write $A_\mu = \{g : \mathrm{img}_g(\mu) = 1\}$ for the axes that $\widehat W(\mu)$ does not commute with. By Theorem 19.2, $\widehat W(\mu)$ has $\lvert\Psi\rangle$ as an eigenvector exactly when (D1) and (D2) of that theorem hold for $\mu$. (D1) is linear in $\mu$, because $A_{\mu + \mu'}$ is the symmetric difference of $A_\mu$ and $A_{\mu'}$ and the matrix is counted mod 2. (D2) is not linear on all labels. Its term $\frac12\sum_{g\in A_\mu\ \text{odd}}w_g\kappa_g$ is taken over the integers, and under the symmetric difference it changes by the cross term $\sum_{g\in A_\mu\cap A_{\mu'},\ w_g\ \text{odd}}\kappa_g$ mod 2.
-
-**Proposition 22.6.** At $q = 2$ let $K'$ be the labels $\mu$ on $O$ for which (D1) holds and $\zeta_\mu$ is a combination of the rows $\kappa_g$. $K'$ is a subspace, (D2) is linear on it, and the Pauli stabilizers of $\lvert\Psi\rangle$ on $O$ are the kernel of (D2) on $K'$.
-
-*Proof.* $K'$ is the intersection of the kernel of (D1) with the preimage of a subspace under the linear map $\mu \mapsto \zeta_\mu$. Take $\mu, \mu' \in K'$. As in the proof of Proposition 22.1, $\widehat W(\mu')$ times a product of axes is a stabilizer of $\lvert S\rangle$ up to a phase, with exponents $\delta'$ over the gauge generators, and the axes commute, so $\mathrm{img}_g(\mu') = \kappa_g\cdot\delta'$. The cross term is then
-
-$$\sum_{g\ \text{odd}}\mathrm{img}_g(\mu)\,\mathrm{img}_g(\mu')\,\kappa_g = \Big(\sum_{g\in A_\mu\ \text{odd}}\kappa_g\kappa_g^{\mathsf T}\Big)\delta' = 0$$
-
-by (D1) for $\mu$. The other terms of (D2) are linear in $\mu$. Every label with $\lvert\Psi\rangle$ as an eigenvector satisfies (D1) and (D2), and (D2) puts $\zeta_\mu$ in the span of the rows, so it lies in $K'$. $\square$
-
-So we compute a basis of $K'$ by elimination, evaluate (D2) on each basis vector and take the kernel of the resulting matrix. The values (19.14) are not linear in the label, since $c'_\mu$ is a residue mod 4 and products of commuting qubit Paulis carry signs (19.1). We read the value of each generator as the noiseless value of an observable that measures it at the end of the extended circuit. At $q = 2$ the signs of the axes form one sign function over all of them (section 19.4), so we do not write the rows of the undo axes by hand as in section 22.5. We append the undo to the circuit as `TPP` and `SPP` gates, measure each $V_k$ with a fresh ancilla, add a depolarizing channel on each output qubit before the undo for the correction (its probability is set to 0 in the model), and let the sweep of section 19 build the extended model. A correction fault that commutes with every $V_k$ and every undo axis changes nothing, and the model keeps no row for it.
-
-The undo of section 22.3 groups the axes by their rows modulo $N_C$, the translations of the gauge values that change the phases of the rotations by the phase of a Pauli only. At odd $q$ this is the condition of item 2, since the derivative of the quadratic part of the phases is affine. At $q = 2$ the rotations multiply the component of $\lvert S\rangle$ with gauge values $u$ by $\zeta^{f(u)}$ with $f(u) = \sum_gw_g[b_g\oplus\kappa_g\cdot u] \bmod 8$, and every degree of $f$ can be non-Clifford ($T\lvert+\rangle$ has $f(u) = u$). Translating by $n$ gives
-
-$$f(u\oplus n) - f(u) = \sum_{g:\ \kappa_g\cdot n = 1}w_g\big(1 - 2[b_g\oplus\kappa_g\cdot u]\big).$$
-
-With $[a_1\oplus\cdots\oplus a_m] = \sum_ia_i - 2\sum_{i<i'}a_ia_{i'} + 4\sum_{i<i'<i''}a_ia_{i'}a_{i''} \bmod 8$ for bits, its coefficient of $u_k$ is $-2\sum w_g(1 - 2b_g)\kappa_{gk}$, its coefficient of $u_ku_l$ is $4\sum w_g(1 - 2b_g)\kappa_{gk}\kappa_{gl}$, both over the axes with $\kappa_g\cdot n = 1$, and its cubic terms vanish mod 8. It is a constant plus $4$ times a linear form, the phase of a Pauli, exactly when the first coefficients are multiples of 4 and the second multiples of 8, that is when
-
-$$\sum_{g:\ w_g\ \text{odd}}(\kappa_g\cdot n)\,\kappa_g\kappa_g^{\mathsf T} = 0 \quad\text{over } \mathbb{F}_2,$$
-
-diagonal included. This is the condition of item 2 with the weights read mod 2. The groups add their weights mod 8, and a group of even weight is a Clifford rotation and needs no undo. The check of item 4 decides as before.
-
-#### 22.10 Cost
-
-1. Rows. Two sweeps of section 5.1 with the $2n_O$ output targets added. An output target lives from the end back to the preparations it reaches, so it costs the pairs it meets, as a detector does.
-2. Stabilizers and undo. The kernel (22.1) is an elimination on $2n_O$ columns over the gauge columns of the axes that the output sees, with (D1) written on pairs of columns as in section 11. $N_C$ is a null space over the gauge columns of the runs with a net weight. Nothing depends on $q$.
-3. Per shot. The cost of section 14.5 for the extended model, with the faults of the shot as the hypothesis and at most $2n_O$ more entries for the correction. A shot without faults, without a correction and with the noiseless detector values has $F = 1$ and costs nothing.
-4. At $q = 2$. Two more sweeps: one of the circuit with the undo appended, for the check of item 4 of section 22.3, and one of the extended circuit, which has $n_O$ more ancillas, one per $V_k$.
-
-Every number is a residue below $q < 2^{31}$, and every inverse is a modular inverse.
-
-#### 22.11 Tests
-
-The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statevector.py`, and `tests/_magic_output_reference.py` is a second implementation of sections 22.3 and 22.6 written with dictionaries, which the tests read only.
-
-| Formula | Test | Dimensions |
-|---|---|---|
-| Theorem 22.3 for every single fault of random strict circuits, each Pauli of each noise gate, against the statevector per detector and observable outcome, with a random Pauli correction on half of them | `test_fidelity_matches_the_statevector_for_every_single_fault` | 2, 3, 5, 7 |
-| Theorem 22.3 for pairs of faults | `test_fidelity_matches_the_statevector_for_pairs_of_faults` | 2, 3, 5 |
-| Theorem 22.3 with a Pauli correction, which undoes a Pauli fault after a T gate | `test_a_correction_undoes_a_pauli_on_a_magic_output` | 5 |
-| Proposition 22.4 and the fidelity given every record, by the reference code, for a fault before and after a T gate | `test_reference_t_state_with_faults_before_and_after_the_gate` | 5 |
-| Proposition 22.4 per record outcome against the statevector | `test_reference_conditioned_on_every_record_matches_the_statevector` | 3, 5, 7 |
-| Proposition 22.1, Proposition 22.2 and section 22.7: the state built from `output_state` equals the noiseless output, and `output_is_deterministic` agrees with the statevector, and Proposition 22.6 at $q = 2$ | `test_helpers_match_the_statevector` | 2, 3, 5, 7 |
-| Section 22.8: the frame of `extract_frame` fixes the Pauli on every branch | `test_extract_frame_matches_the_statevector` | 2, 3, 5 |
-| Every refusal of section 22.4 and of the helpers | `test_every_named_refusal` | 5 |
-| The closed forms of a T state: $F = 1/q$ for $X$ after the gate, 0 for $Z$, 1 for $X$ before it | `test_closed_forms_at_large_q` | 65537, 1000003, 2147483629 |
-| A checked T state: $F = 1$ exactly when the check reads 0 | `test_a_checked_magic_state_at_large_q` | 65537, 1000003, 2147483629 |
-| The correction from observables and xtim's names | `test_correction_from_observables_and_the_xtim_names` | 5 |
-| `output_state` against xtim's on `cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`: the same Pauli stabilizers with the same signs, and the same state $R\lvert S\rangle$ | `test_output_state_matches_xtim_on_its_examples` | 2 |
-| Theorem 22.8 per record outcome and per drawn shift of the $V_k$, against the statevector, with Born records refused | `test_record_fidelity_matches_the_statevector_given_every_record` | 2, 3, 5 |
-| Theorem 22.8 where a record tells about the output (a rotation about $Z_0Z_1$ left by a fault and a random `M_X 1`): $F$ is $1/q$ given the detectors and 0 or 1 given the record, per record outcome against the statevector | `test_a_record_that_tells_about_the_output` | 2, 3, 5 |
-| The replay of a correction that rotates the undo with the shot's coins, and Proposition 22.5 under a fixed correction | `test_a_correction_that_rotates_the_undo_is_replayed_with_the_coins`, `test_the_two_fidelities_have_one_mean_under_a_fixed_correction` | 2, 3, 5 |
-| Proposition 22.5 and Theorem 22.8: the mean of $1 - F$, the acceptance and the fraction of shots with each value of $F$ given every record against xtim's `RecordFidelity` on `cultivation_d3_faithful` at noise 0.01, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
-| The same against xtim itself, where `SDIM_XTIM_PYTHON` is set | `test_output_state_matches_live_xtim` | 2 |
-
-### 20. Clifford corrections and the decoder in the loop
-
-Section 14 turns a decoder's hypothesis into a Pauli frame: a prediction of the observables. xtim offers two more corrections (`docs/xdem.md` of [2], section 4). They act on the state before the observables are read. `"r2b"` applies one Pauli at the point after the last detector record, and `"optimal"` applies a diagonal Clifford built from the hypothesis' rotation. This section defines both for qudits on the operator model of section 5.4, proves what they do, and defines the per-shot score of a decoder. `sdim.magic.compile_corrector(..., correction=...)` and `sdim.magic.compile_loop` implement it, in `sdim/_magic_correct.py` and `sdim/_magic_loop.py`.
-
-#### 20.1 The model with a correction
-
-We number the model qudits as follows: readout $j$ (detector $j$, or observable $j - D$) is $j$, gauge qudit $t$ is $n + t$ and hidden qudit $t$ is $n + r + t$. Axis $g$ is $\widehat Z_g = \omega^{b'_g}Z[\phi_g]$ with $\phi_g = (\mathrm{img}_g\,\vert\,\kappa'_g\,\vert\,\varsigma_g)$. A fault set with the totals $F$, $T$ and $\chi = \sum_i\chi_i$ acts as
-
-$$E = X[\chi]\,Z[F]\prod_g\widehat Z_g^{M_g}S_{\widehat Z_g}(\eta_g), \qquad \eta_g = \lambda\sigma_gT_g, \quad M_g = \eta_gT_g/2, \tag{20.1}$$
-
-up to a phase. The proof of section 4 carries over to the model: the X string of fault $i'$ shifts $\widehat Z_g$ by $\phi_g\cdot\chi_{i'} = \tau^{\mathrm{strict}}_{i'g}$, and only gates $g$ after fault $i$ carry a rotation $E_{ig}$, so only the shifts of gates after both faults enter the cross terms. There the strict and the plain $\tau$ agree. So the composite has the same $(F, T)$ as in section 4 and the X string $\chi$.
-
-A correction is a Clifford $K = Z[\nu]\,D_\Gamma$ that acts after every fault, with
-
-$$D_\Gamma\lvert y\rangle = \omega^{y^{\mathsf T}\Gamma y/2}\lvert y\rangle$$
-
-on the computational basis of the model qudits, $\Gamma$ symmetric over $\mathbb{F}_q$ with no entry on a detector readout, and $\nu$ on the readouts. $K$ commutes with every detector readout, so it can act after the detectors are read, which is how it is applied.
-
-**Proposition 20.1.** The readouts of $K E$ on the model state are uniform on $L_R + \mathrm{colspan}\,A_{R, R\cup G}$, where $A$ and $L$ are the quadratic and the linear part of the phase of the state on the readout and gauge qudits:
-
-$$A = \sum_g\eta_g\,\bar\phi_g\bar\phi_g^{\mathsf T} + \Gamma_{RG,RG}, \qquad L = (F, 0) + \sum_g(M_g + \eta_gb'_g)\,\bar\phi_g + \Gamma_{RG,GH}\,\chi + (\nu, 0),$$
-
-with $\bar\phi_g = (\mathrm{img}_g\,\vert\,\kappa'_g)$ and $R$, $G$, $H$ the readout, gauge and hidden qudits.
-
-*Proof.* The model state is $q^{-(n+r)/2}\sum_{y_R, y_G}\lvert y_R, y_G, 0_H\rangle$. The rotations of (20.1) act on it first, and $\widehat Z_g$ has the value $b'_g + \bar\phi_g\cdot y$ there, since $y_H = 0$. So $D_E$, $Z[F]$ and then $X[\chi]$ give $\sum_y\omega^{\Phi_E(y)}\lvert y_R, y_G + \chi_G, \chi_H\rangle$ with $\Phi_E$ quadratic. $K$ evaluates its phase at the shifted state, $y + \chi$, which adds $y^{\mathsf T}\Gamma\chi$ to the linear part, $\nu\cdot y_R$, and terms without $y_R$. The gauge and hidden qudits end in computational basis states, so tracing them out gives the mixture over $y_G$ of the readout states $\sum_{y_R}\omega^{\Phi(y_R, y_G)}\lvert y_R\rangle$. Measuring $X^{-1}$ on the readouts gives $x$ with the amplitude $q^{-n}\sum_{y_R}\omega^{\Phi(y_R, y_G) - x\cdot y_R}$. For odd $q$ and symmetric $A_{RR}$, $\lvert\sum_y\omega^{y^{\mathsf T}A_{RR}y/2 + c\cdot y}\rvert^2$ is $q^{n + \dim\ker A_{RR}}$ when $c$ lies in the image of $A_{RR}$ and 0 otherwise. Here $c = A_{RG}y_G + L_R - x$. So $\Pr(x)$ is proportional to the number of $y_G$ with $x \in L_R + A_{RG}y_G + \mathrm{im}\,A_{RR}$, which is the same for every $x$ of the coset. $\square$
-
-With $K = 1$ this is the law of section 6: the coin rows of (6.2) are the columns of $A_{RG}$, and the columns of $A_{RR}$ lie in their span by the theorem of section 8. With $K \ne 1$ the readout columns can add directions, and the code reads them. Every term of (20.1) and of $K$ is a residue below $q$, and the column space is found by elimination over $\mathbb{F}_q$, as for the law of section 6.
-
-#### 20.2 Scores
-
-Let a shot have the detectors $s$, the faults $E$ that fired and the correction $K$ of the decoder's hypothesis $\widehat E$, with the prediction $c$ of the observables. Its **pass** is
-
-$$\mathrm{pass} = \Pr(x_L = c \mid x_D = s, E, K).$$
-
-By Proposition 14.1 applied to the law of Proposition 20.1, the observables given $s$ are uniform on a coset of dimension $k$, so the pass is $q^{-k}$ when $c$ lies in it and 0 otherwise. The infidelity of a decoder is one minus the mean pass over the kept shots. A score is exact per shot, so its mean has the variance of the pass and not of a 0 or 1 outcome.
-
-The status of a shot keeps what a decoder's flips need: the sampled observables and the reduced basis of their coset given $s$ under $E$ (`MagicStatus`). For flips $c$ the pass is $q^{-k}$ when $c$ minus the sampled observables lies in the span of that basis.
-
-#### 20.3 The frame rule
-
-The rule `"frame"` is the correction of section 14: $K = 1$ and $c$ is the prediction of `ExactCorrector`. It is xtim's `"none"`, with one difference. When the hypothesis leaves an observable open, xtim predicts the hypothesis' observable flips $\widehat F_L$, and sdim predicts the point of the support whose difference from $\widehat F_L$ is lexicographically least. The two agree whenever $\widehat F_L$ is in the support. Otherwise, with the true hypothesis, xtim's pass is 0 and sdim's is $q^{-k}$. With another hypothesis the support of the hypothesis' law is not the true one, and either prediction can be the one that passes.
-
-#### 20.4 The rule "optimal"
-
-Let the hypothesis have the exponents $\hat\eta_g$ and let $\iota_g$ be the detector part of $\mathrm{img}_g$. We define
-
-$$\Omega = \sum_g\hat\eta_g\,\iota_g\iota_g^{\mathsf T}, \qquad \beta_k = \sum_g\hat\eta_g\,\mathrm{img}_g(L_k)\,\iota_g,$$
-
-over the detectors. The pivot columns of $\Omega$ are taken greedily in detector order. Observable $k$ is **lossy** when $-\beta_k$ is not in their span. Otherwise $P_k$, supported on the pivots, solves $\Omega P_k = -\beta_k$, and $J_k = e_{L_k} + P_k$. With $w_{kg} = \mathrm{img}_g\cdot J_k$ we set, for every model qudit $c$ that is not a detector,
-
-$$\Gamma_{L_k, c} = \Gamma_{c, L_k} = -\sum_g\hat\eta_g\,w_{kg}\,\phi_g(c). \tag{20.2}$$
-
-A lossy observable gets no row of its own, only the entries that (20.2) gives it from the other observables. The frame of observable $k$ that is not lossy is $\nu_{L_k} = P_k\cdot s - J_k\cdot\widehat L_R$, with $\widehat L$ the linear part of Proposition 20.1 for the hypothesis and $K = D_\Gamma$. The frame of a lossy observable is minus the point that the rule of section 14.3 picks in the support of the law of $[\widehat E, D_\Gamma, \nu]$ given $s$, on the lossy observables, with the reference $\widehat F_L$ (xtim's rule, spec erratum E4 of [2]). When $s$ is outside that law the frame there is 0. The prediction is $c = 0$ on every observable.
-
-**Proposition 20.2.**
-
-1. $\Gamma$ is symmetric and has no entry on a detector readout, so $K$ commutes with the detector readouts.
-2. Under the hypothesis' own law, $J_k\cdot x$ is fixed for every observable $k$ that is not lossy, for every syndrome.
-3. With the true hypothesis, $\widehat E = E$, every observable that is not lossy has pass 1. With no lossy observable every shot passes with probability 1.
-4. With the true hypothesis, the pass of `"optimal"` is at least the pass of the frame rule on every shot.
-
-*Proof.* 1. The entries on a detector $j$ are $-\sum_g\hat\eta_gw_{kg}\iota_g(j) = -(\beta_k + \Omega P_k)_j = 0$. The entries between two observables $k$, $k'$ that are not lossy differ by $\sum_g\hat\eta_g\big((\iota_g\cdot P_k)\,\mathrm{img}_g(L_{k'}) - (\iota_g\cdot P_{k'})\,\mathrm{img}_g(L_k)\big) = P_k^{\mathsf T}\beta_{k'} - P_{k'}^{\mathsf T}\beta_k = -P_k^{\mathsf T}\Omega P_{k'} + P_{k'}^{\mathsf T}\Omega P_k = 0$, since $\Omega$ is symmetric. An entry between an observable and a lossy one is written to both places.
-
-2. A coin column $c$ of Proposition 20.1 for the hypothesis is $A_{R,c} = \sum_g\hat\eta_g\,\mathrm{img}_g\,\bar\phi_g(c) + \Gamma_{R,c}$. Its product with $J_k$ is $\sum_g\hat\eta_gw_{kg}\bar\phi_g(c) + \Gamma_{L_k,c}$, because $\Gamma$ has no detector row. By (20.2) this is 0. So $J_k\cdot x = J_k\cdot\widehat L_R$ on the whole support.
-
-3. With $\widehat E = E$ the law is the hypothesis' law. By part 2 the observable $x_{L_k} = J_k\cdot x - P_k\cdot s$ is fixed given $s$, and with the frame its value is $J_k\cdot\widehat L_R + \nu_{L_k} - P_k\cdot s = 0$.
-
-4. With $\widehat E = E$ both laws contain $s$. The frame rule predicts a point of the support, so its pass is $q^{-k_0}$, with $k_0$ the dimension of the open observables given $s$ under $E$. The prediction 0 of `"optimal"` is in the support of $[E, K]$ by part 3 on the observables that are not lossy, and by the frame of the lossy ones, which moves a point of the support to 0. So its pass is $q^{-k_1}$, and we show $k_1 \le k_0$. For a law let $U$ be the space of the parts $J_L$ of the parities $J$ of the readouts that it fixes, so that $k = \lvert L\rvert - \dim U$. Let $N$ be the set of the observables that are not lossy. By part 2, $U_K$ contains $e_{L_k}$ for every $k \in N$. Now let $J$ be fixed under $E$ with $J_{L_k} = 0$ for every $k \in N$. Its product with a coin column $c$ of $[E, K]$ is its product with the column under $E$, which is 0, plus $\sum_tJ_t\Gamma_{t,c}$. $\Gamma$ has no detector row, and a lossy observable $t$ has entries only in the columns $L_k$ with $k \in N$. There
-
-$$\sum_tJ_t\Gamma_{t,L_k} = -\sum_g\hat\eta_g\,w_{kg}\,(J\cdot\mathrm{img}_g - J_D\cdot\iota_g).$$
-
-The first part is the product of the row $J\cdot A$ under $E$ with $J_k$, since $w_{kg} = \bar\phi_g\cdot J_k$, and that row is 0. The second part is $J_D\cdot(\beta_k + \Omega P_k) = 0$. So $J$ is fixed under $[E, K]$ as well, and $U_K$ contains the space $W$ of the $J_L$ in $U_0$ that vanish on $N$. $W$ is the kernel of the projection of $U_0$ to the coordinates $N$, so $\dim U_0 \le \dim W + \lvert N\rvert \le \dim U_K$, and $k_1 \le k_0$. $\square$
-
-The proof reads only which parities a law fixes, so at $q = 2$ it holds with the matrix $M$ of Proposition 20.3 in place of $A$. With another hypothesis the two rules can order either way.
-
-What the correction does physically. By the formula $D_\Gamma^{\dagger}X_tD_\Gamma = \omega^{-\Gamma_{tt}/2}X_tZ[-\Gamma_t]$, reading $X^{-1}$ on observable $k$ after $K$ is reading $X^{-1}_{L_k}Z[\Gamma_{L_k}]$ before it, up to its phase and frame. By (20.2) this is $X^{-1}_{L_k}\prod_g\widehat Z_g^{-\hat\eta_gw_{kg}}$ up to a phase. In the circuit $X^{-1}_{L_k}$ is the observable $O_{L_k}$ and $\widehat Z_g$ the axis $Q_g$, so the correction measures
-
-$$O_{L_k}\prod_gQ_g^{-e_{kg}}, \qquad e_{kg} = \hat\eta_g\,w_{kg}, \tag{20.3}$$
-
-in place of $O_{L_k}$. These commute with the detectors by part 1. The phase is as follows. Inverting the formula above gives $D_\Gamma^{\dagger}X^{-1}_tD_\Gamma = \omega^{-\Gamma_{tt}/2}X^{-1}_tZ[\Gamma_t]$, since $Z_t^aX^{-1}_t = \omega^{-a}X^{-1}_tZ_t^a$. With $Z[\phi_g] = \omega^{-b'_g}\widehat Z_g$ the readout that $K = D_\Gamma$ reads is
-
-$$\omega^{c_k}\,X^{-1}_{L_k}\prod_g\widehat Z_g^{-e_{kg}}, \qquad c_k = \sum_gb'_g\,e_{kg} - \Gamma_{L_kL_k}/2,$$
-
-and the frame $Z[\nu]$ adds $\nu_{L_k}$ to its value. In the circuit the readout $X^{-1}_{L_k}$ is $\omega^{-r_{L_k}}O_{L_k}$, with $r_{L_k}$ the noiseless value of the observable (`MagicAnalysis.reference`), and $\widehat Z_g$ is the axis $Q_g$. The prediction 0 then says that measuring the Pauli $O_{L_k}\prod_gQ_g^{-e_{kg}}$ gives $\omega^a$ with
-
-$$a = r_{L_k} - c_k - \nu_{L_k}. \tag{20.4}$$
-
-`CliffordCorrection` exports $e_{kg}$ (the field `axes`), $c_k$ (the field `phase`, at odd $q$), $P_k$, the pivots, $\Gamma$ and the frame. The test `test_optimal_correction_is_the_measurement_of_the_corrected_observable` measures (20.3) on the statevector of circuits in normal form at $q = 3$, one of them with a non-zero $r_{L}$, and finds the law of Proposition 20.1 with the observable moved by $c_k - r_{L_k}$. At $q = 2$ the phase is a power of $i$, and sdim does not export it yet. A product $\prod_gQ_g^{-e_{kg}}$ that does not commute with a record that no detector reads is not a measurement of the circuit as it runs, only of its normal form. The score is defined on the model, as xtim defines it.
-
-Why this definition. The hypothesis rotates the readout $X^{-1}_{L_k}$ into $X^{-1}_{L_k}\prod_g\widehat Z_g^{\hat\eta_g\,\mathrm{img}_g(L_k)}$, and the gauge and hidden parts of that Z string make it random. Multiplying by detector readouts $J_k$ moves the string to $\sum_g\hat\eta_gw_{kg}\phi_g$, and $\Omega P_k = -\beta_k$ asks exactly that this string has no detector part, so that a diagonal Clifford that does not touch the detectors can remove it. The greedy pivots make $P_k$ unique and give xtim's choice at $q = 2$.
-
-#### 20.5 The rule "r2b"
-
-Let $t_c$ be the point right after the instruction that measures the last record a detector reads (the start of the circuit when no detector reads one). The late axes are those of the T gates after $t_c$. We group the late axes by their operator: two late axes are in one group when they have the same row $\phi_g$ and the same $b'_g$. A fault rotates the late axes when for some group the sum of its exponents $\eta_g = \lambda w_g\tau_g$ is not 0 mod $q$. At $q = 2$ the exponents are $-w_g(\tau_g \bmod 2) \bmod 4$, and a group counts when its sum is odd, since an even sum is a Clifford rotation. The rule is defined when no mechanism after $t_c$ shifts a detector or rotates the late axes, and no late axis has a detector in its row $\mathrm{img}$ (`MagicOperatorModel.r2b_available`, xtim's `r2b_available`). A late fault can still shift late axes whose rotations cancel, such as a `T` and a `T_INV` with nothing between them on the qudit. We define $K$ as a Pauli at $t_c$ with the shifts $\tau_{K,g} = -\widehat T_g$ on the late axes and no shift of a readout. It is a fault of section 4: it acts after every fault before $t_c$ and before every late gate, so the law of $[E, K]$ is the law of section 6 at the totals $(F_E, T_E + \tau_K)$. With $E = \widehat E$ the late totals vanish, and so do the late rotations.
-
-$K$ acts when the hypothesis rotates the late axes: for some group the sum of its exponents $\hat\eta_g$ is not 0 (mod 4 at $q = 2$), as in xtim, where such a group is one axis and the sum is its late exponent $\eta^>$. It is then applied when the dimension $k_1$ of the open observables given $s$ under $[\widehat E, K]$ is at most the dimension $k_0$ under $\widehat E$ (xtim's guard), and withheld otherwise. A shot whose hypothesis has no late rotation is neither applied nor withheld (xtim's action "none"), and its correction is the frame of $\widehat E$. The prediction is xtim's: the value of the observables that the chosen law fixes given $s$, and the hypothesis' observable flips $\widehat F_L$ when it fixes none or when $s$ is outside it. The guard reads $k_0$ and $k_1$ only, which depend on the coin spaces and not on $s$. A physical Pauli at $t_c$ with the exported late shifts also has a Z part, which can shift an observable. The model's $K$ shifts no readout, so a physical implementation must add that shift to the prediction.
-
-`canonical_report` of [2] (sdim: `sdim.magic.canonical_report`, which `MagicOperatorModel.canonical` holds) checks (C1') every observable reads a record after $t_c$ and (C2') no noise gate with a non-zero probability sits between $t_c$ and the last T gate after $t_c$. On a canonical circuit `"r2b"` is defined.
-
-#### 20.6 Reduction to xtim at q = 2
-
-At $q = 2$ a rotation is $e^{i\pi\eta\widehat Z/4}$ with $\eta \in \mathbb{Z}_4$, and conjugating a readout $X_t$ that anticommutes with $\widehat Z$ multiplies it by $\widehat Z$ exactly when $\eta$ is odd. So the linear coefficient $\hat\eta_g$ of the formulas above is $\hat\eta_g \bmod 2$, the set $O_d$ of the odd axes, and $\Omega = \sum_{g\in O_d}\iota_g\iota_g^{\mathsf T}$ over GF(2) with greedy pivots in detector order. This is xtim's `k_optimal`: $P_k$ is the set of pivots that solves $\Omega P_k = \beta_k$ (signs do not matter mod 2), $S_k = \{g \in O_d : w_{kg} = 1\}$ is the field `S` (xtim's `axes`), the entries of (20.2) mod 2 are the edges of its CZ gates to the gauge, hidden and other observable qubits, and the diagonal entry is its S gate on the readout (the field `y`). The frame is the readout bit that makes the corrected readout predict 0, and the lossy rule is the same. For `"r2b"` the Pauli at $t_c$ with the late shifts $\widehat T_g \bmod 2$ is xtim's $K_{\mathrm{R2b}} = X[\chi_K]\prod_ae^{i\pi\eta^>_a\widehat Z_a/4}$, and the guard and the prediction are the same.
-
-xtim multiplies the diagonal gates that follow each other on a qubit before it makes its axes, also across gates and noise on other qubits, so a product such as `T T_DAG` or `T S_DAG T` gives it no axis. sdim keeps one axis per `T` gate, and the groups of section 20.5 play the part of xtim's axes: the rotations of such a product cancel within its group, so a fault in front of it rotates nothing in either. So the availability of `"r2b"`, whether $K$ acts, the scores and the counters `lines_applied` and `lines_withheld` agree. `tests/test_magic_corrections_xtim.py` compares the infidelity of the zero decoder, the pass of the genie under each rule and its counters with xtim's on five qubit circuits, from Stim text that both read, and `tests/test_review_section20.py` compares the three rules shot by shot with xtim for the genie and for hypotheses with a line added or dropped.
-
-An xdem file of xtim is an operator model, and `operator_model(read_xdem(text))` lays it out as one, so the loop runs on a file as on a circuit. The fault table is `XdemModel.to_model()`: one rank-1 mechanism per line, in file order, and one axis per gate of `virtual_gates`, which carries the row img, the gauge row and the sign of its file axis. The strict $\tau$ of a line is 1 on the gates of the axes in its field `x`. The file's gauge and hidden rows are already the rows $\kappa'_g$ and $\varsigma_g$ of section 5.4, and its signs the $b'_g$. The X string $\chi$ of a line solves $(\kappa'_a\,\vert\,\varsigma_a)\cdot\chi = [a \in x]$ over every file axis $a$, by one elimination over GF(2), and the reader of the file has checked that a solution exists. $t_c$ is the file's `tc`, so the late mechanisms are the lines from `tc` on, and the late axes are the gates that `virtual_gates` puts on the late side. A file holds no circuit, so `canonical` is `(None, reason)`. A line that rotates an axis it does not shift (a CZ residue between two CCZ gates) has no such form, as for `to_model`.
-
-The law of Proposition 20.1 at $q = 2$. There is no $1/2$, so the proof by Gauss sums does not apply. The state is $\sum_y i^{\Phi(y)}\lvert y\rangle$ on the readout and gauge qubits (the hidden qubits and the gauge shift $\chi$ enter $\Phi$ as constants), with $S_{\widehat Z_g}(\eta_g)$ contributing $\eta_g\,j_g(y)$, $j_g(y) = b'_g \oplus \bar\phi_g\cdot y$ the bit of the axis, $Z[F]$ and the frame contributing $2F\cdot y$, an S gate of $K$ contributing $y_t$ and a CZ $2y'_ay'_b$ at the shifted bits $y' = y \oplus \chi$. For bits, $[a_0 \oplus \cdots \oplus a_m] \equiv \sum a_i + 2\sum_{i<i'}a_ia_{i'} \pmod 4$, so $\Phi(y) = \sum_k\alpha_ky_k + 2\sum_{k<l}M_{kl}y_ky_l + \text{const} \pmod 4$ with $M_{kk} = \alpha_k \bmod 2$, and $M = \sum_g(\eta_g \bmod 2)\,\bar\phi_g\bar\phi_g^{\mathsf T}$ plus the S and CZ gates of $K$.
-
-**Proposition 20.3.** At $q = 2$ a parity $J$ of the readouts is fixed exactly when $M(J, 0) = 0$, and then its value is $(\Phi(J, 0) - \Phi(0))/2$. So the readouts are uniform on a coset whose coins are the column space of $M$ on the readouts, as at odd $q$.
-
-*Proof.* With $D\lvert y\rangle = i^{\Phi(y)}\lvert y\rangle$ the state is $D\lvert +\rangle^{\otimes}$ on the readout and gauge qubits, and $DX[c]D^{\dagger}$ maps $\lvert y\rangle$ to $i^{\Phi(y \oplus c) - \Phi(y)}\lvert y \oplus c\rangle$. With $(y \oplus c)_k = y_k + c_k - 2y_kc_k$, the difference is a constant plus $2\sum_ky_k(Mc)_k \bmod 4$. It is constant in $y$ exactly when $Mc = 0$, and then $DX[c]D^{\dagger} = i^{\Phi(c) - \Phi(0)}X[c]$ is a stabilizer of the state. A parity $J$ of the X readouts, with the gauge qubits traced out, is fixed exactly when $X[(J, 0)]$ is $\pm$ a stabilizer, and its value is the sign. $\square$
-
-`sdim._magic_correct` evaluates $\Phi(J, 0) - \Phi(0)$ term by term, without expanding the products of the axes. Without $K$ it agrees with Theorem 19.1 on every fault set of the test circuits at $q = 2$, and with $K$ it agrees with a dense simulation of the qubit model.
-
-#### 20.7 The decoder in the loop
-
-`compile_loop(circuit, seed)` builds the operator model of section 5.4 and samples it with the fired faults of each shot (`MagicSampler.sample(return_fired=True)`). A fault whose rows change no outcome but whose X part an earlier axis sees still fires, through one more chain position whose run has no row $\mathrm{img}$: its X string enters the score of `"optimal"` through $\Gamma\chi$ in Proposition 20.1. The fired faults of a shot are its genie hypothesis. `score` takes a decoder's flips, its hypothesis or the lines it fired, and a rule. `infidelity(shots, decoder, seed, postselect, correction)` samples, decodes and scores in batches and returns the mean, its standard error, the accepted shots, the fraction of shots the decoder gave up on, and xtim's counters: `lines_applied` and `lines_withheld` (`"r2b"`), `lines_coin_after` (an observable left open after the correction), `lines_lossy` (`"optimal"`) and `lines_outside` (a syndrome with probability 0 under the hypothesis). shepherd's `Task(correction="r2b" or "optimal")` runs the same loop in its workers and draws each kept shot's failure from its pass.
-
-A shot in which neither the fired faults nor the hypothesis rotate an axis with a non-empty row $\mathrm{img}$ has the plain law $F_E$. Its pass under every rule is read off the arrays: the corrections reduce to the frame $-\widehat F_L$ there. Only the other shots run the per-shot code.
-
-#### 20.8 Cost
-
-Building the operator model costs the sweep of `model`, one sweep over the reversed circuit (the pairs of faults and earlier axes that meet), and the elimination over the $N$ gauge rows of section 5.4. A plain shot costs its share of the array operations. A shot with a rotation costs, for the hypothesis and the fired faults, their per-axis totals, the rows $\phi_g$ of the rotated axes, the column space of Proposition 20.1 (an elimination of the columns of the rotated axes over the readouts they touch) and, for `"optimal"`, the pivots of $\Omega$ over the detectors the rotated axes touch. Nothing depends on $q$: every number is a residue below $q < 2^{31}$, products are reduced at once, and inverses are modular powers. Shots that share their hypothesis, their fired faults and their syndrome get the same score, so `MagicLoop` keeps each result under these inputs, as xtim keeps its laws, and computes it once.
-
-#### 20.9 Tests
-
-| What | Test | Dimensions |
-|---|---|---|
-| The strict $\tau$, the pivots, $\kappa'$, $b'$ and the hidden qudits of 5.4 against the dense reference | `test_strict_tau_and_reduced_model_match_the_dense_reference` | 3, 5, 7 |
-| The operator model of the decomposed gates (`CH`, `CS`, `CCZ`, `TPP`, `SPP`): the law of its rows is the law of the model, and the annotations `OUTPUT_QUBITS` and `DECISION` change nothing | `test_decomposed_gates_in_the_operator_model`, `test_annotations_change_nothing` | 2, 3, 5, 2147483629 |
-| The dense reduced model, fault by fault in time order, has the law of the model | `test_dense_reduced_model_has_the_law_of_the_model` | 3, 5 |
-| Proposition 20.1 for the correction of `"optimal"`, every syndrome, against the dense model | `test_optimal_correction_law_matches_the_dense_model` | 3, 5 |
-| (20.3): the corrected readout measured on the statevector | `test_optimal_correction_is_the_measurement_of_the_corrected_observable` | 3 |
-| Proposition 20.2, part 3, and the genie | `test_scores_agree_with_the_reference_shot_by_shot` | 3, 5, 7, 2147483629 |
-| Proposition 20.2, part 4, on circuits with lossy readouts | `test_optimal_never_scores_below_the_frame_rule_with_the_true_hypothesis` | 2, 3, 5 |
-| (20.3) with hidden qudits: the corrected readout measured on the statevector, which fails if the hidden columns of $\Gamma$ are dropped | `test_optimal_reads_the_hidden_qudits` | 3, 5 |
-| The scores of `MagicLoop` against the definitions shot by shot, every rule | `test_scores_agree_with_the_reference_shot_by_shot`, `test_r2b_scores_agree_with_the_reference` | 3, 5, 7, 2147483629 |
-| The frame rule is `ExactCorrector` | `test_frame_rule_is_the_exact_corrector` | 5 |
-| `infidelity`, its batches, post-selection and give-up flags | `test_infidelity_*`, `test_postselected_infidelity_counts_only_accepted_shots` | 3, 5 |
-| shepherd's tasks with `"r2b"` and `"optimal"`: the drawn failures follow the exact pass (z-test) | `shepherd/tests/test_magic_loop_tasks.py` | 3, 5 |
-| The fired faults and the coins of a shot give its values | `test_fired_faults_and_coins_give_each_shot`, `test_the_status_gives_each_shot_from_its_faults_and_coins` | 3, 5, 7, 2147483629 |
-| Late gates that undo each other do not count for `"r2b"` | `test_late_gates_that_undo_each_other_do_not_count_for_r2b` | 3, 5 |
-| Proposition 20.3: the law at $q = 2$ without a correction is the law of section 19, and with a correction $K$ the law of a dense simulation of the reduced model | `tests/test_magic_corrections_q2.py` | 2 |
-| Section 20.6, lossy readouts (xtim's errata E2 and E4): the three rules shot by shot against xtim's stored scores, for the genie and for hypotheses with a line added or dropped | `test_lossy_optimal_matches_xtim_shot_by_shot` with `tests/testdata/xtim/lossy_scores.json` | 2 |
-| Section 20.6, shot by shot against live xtim on the magic protocol, the stabilizer faults included | `test_q2_scores_match_xtim_shot_by_shot` | 2 |
-| Section 20.6, the operator model of an xdem file: its properties, and per shot the status, the scores of the three rules and the counters of every call against xtim on six stored files, and against the operator model of the file's circuit on the same shots | `tests/test_magic_xdem_loop.py` with `tests/testdata/xtim/xdem_loop.json` | 2 |
-| Section 20.6: the zero decoder (with and without post-selection) and the genie under each rule against xtim's `XdemSampler`, within 5 standard errors, and the availability of `"r2b"` | `tests/test_magic_corrections_xtim.py` with `tests/testdata/xtim/corrections.json` | 2 |
 
 ### 24. Decisions, expectation columns and partitioned circuits
 
@@ -2528,6 +2449,101 @@ Pauli expectations at $q = 2$ use a qubit gadget: `H` on the ancilla, `CZ` and `
 3. The expectation of 24.6 averages over the outcomes. The value in one branch, given the detector outcomes, is a conditional law that is not worked out for gauge and Born declarations.
 4. At $q = 2$, random decisions on a T axis and random Pauli expectations that read a T axis are refused by name (section 24.9). Their characteristic values are $\mathbb{Z}_4$ Gauss sums with a closed form. The work left is the $q = 2$ form of Lemma 24.1 with the signs of section 19.4, and for Born decisions a law over their Born directions at a cost of $2^k$, as in xtim.
 
+### 25. Sampling until accept, and the segment port
+
+A protocol that prepares a magic state is run again and again until one run passes all its checks. xtim samples this with `xtim.attempts.sample_until_accept`, and serves one downstream consumer through `xtim.port`, which computes only the outputs that the consumer declares. This section gives the qudit definitions behind `sdim.attempts` and `sdim.port`, the proof that a run passes with positive probability, and the statistics of the sampler. It holds at every prime $q$. At $q = 2$ it is the rule of xtim.
+
+#### 25.1 Attempts and stages
+
+An attempt is one shot of a noisy circuit. We write $x_j \in \mathbb{Z}_q$ for the value of detector $j$ in the shot, relative to its noiseless value, as every sdim sampler reports it. A stage map gives every detector a stage $s(j) \in \{0, \dots, S - 1\}$ or $s(j) = -1$. A detector with $s(j) \ge 0$ is checked. We define the following:
+
+1. Stage $k$ rejects the attempt when $x_j \ne 0$ for some checked detector $j$ with $s(j) = k$.
+2. The attempt aborts at the smallest stage that rejects it.
+3. The attempt is accepted when no stage rejects it, that is when $x_j = 0$ for every checked detector.
+
+At $q = 2$ the value $x_j$ is xtim's detection event and $x_j \ne 0$ means that detector $j$ fired, so the rule is xtim's. It is the natural rule at odd $q$ for two reasons. First, $x_j = 0$ is exactly the event that detector $j$ reads its noiseless value, so an accepted attempt is one in which no check saw an error. Second, the rule does not depend on how the residues are labelled: the gates `MUL` $a$ and the inverse gates change a non-zero value of a detector into another non-zero value, and a rule that rejected only some non-zero residues would change with them.
+
+#### 25.2 The acceptance proof
+
+The theorem of section 8 makes every detector deterministic without noise, and the samplers refuse any other circuit. So with no fault every $x_j$ is 0, and the attempt is accepted. A mechanism that fires with probability 1 can still leave the checks alone. We use the following notion.
+
+We say that axis $g$ sees a checked detector when $\mathrm{img}_{gj} \ne 0$ for some checked detector $j$. A fault with rows $(f, \tau)$ is harmless when $f_j = 0$ for every checked detector $j$ and $\tau_g = 0$ for every axis $g$ that sees a checked detector. For a model without T gates there are no axes, and a fault is harmless when its shift is zero on the checked detectors. Let $h_m$ be the probability that mechanism $m$ gives a harmless fault, the case that it does not fire included.
+
+**Proposition 25.1.** $P(\text{accept}) \ge \prod_m h_m$.
+
+*Proof.* The mechanisms fire independently, so the event $H$ that every mechanism gives a harmless fault has probability $\prod_m h_m$. On $H$ the totals of section 4 are sums of harmless rows, so $F_j = 0$ on every checked detector, and $T_g = 0$ on every axis that sees a checked detector. The offset (6.1) and the coin rows (6.2) are $F$ plus sums over the axes with $T_g \ne 0$ of multiples of $\mathrm{img}_g$. Every such axis has $\mathrm{img}_{gj} = 0$ on the checked detectors. So on the checked detectors the offset is $F$, which is zero there, and every coin row is zero there. Every checked detector reads 0. $\square$
+
+The probabilities $h_m$ have closed forms:
+
+1. A subgroup mechanism with probability $p$ and rows $r_1, \dots, r_n$ adds $\sum_i c_ir_i$ with $c$ uniform on $\mathbb{Z}_q^n$ when it fires. Let $L$ be the linear map $c \mapsto \sum_ic_ir_i$ restricted to the checked detectors and the axes that see them, and $k$ its rank. The harmless coefficients are the kernel of $L$, which has $q^{n-k}$ elements. So
+$$h = 1 - p + p\,q^{-k} .$$
+Since $q^{-k} > 0$, we get $h > 0$ for every $p \le 1$. A subgroup mechanism adds the zero vector with probability at least $p\,q^{-n}$.
+2. A table mechanism fires with probability $p$ and then draws row $k$ of its table with probability $p_k/P$, where $P = \sum_kp_k$. Row $k$ is harmless when $\sum_jc_{kj}r_j$ is. So
+$$h = 1 - p + p\sum_{k\ \text{harmless}}\frac{p_k}{P}.$$
+This is 0 only for a table with $p = 1$ whose every row of positive probability is harmful.
+
+`sdim.attempts.compile_attempts` computes every $h_m$ as an exact fraction from the floats that the sampler reads, with $P$ the exact sum of those floats, and refuses with `ATTEMPT_ACCEPT_NOT_PROVABLE`, naming the mechanism, when one is 0. Otherwise the product is a proof that $P(\text{accept}) > 0$, and the program keeps it, rounded down to a float so that the float is never above the exact bound. The rank $k$ is an elimination with modular inverses on the $n$ rows over the coordinates they touch. Its cost does not depend on $q$, and nothing loops over residues. The tests on the axes read $\tau$ per axis, the prefix sums of the chain rows of section 15.1.
+
+The refusal is not a proof that $P(\text{accept}) = 0$. A forced mechanism can still have a harmful fault that another mechanism cancels. We refuse such circuits because deciding whether faults of several mechanisms cancel on the checked detectors is a search over their outcomes, and the proof would then cost more than the sampler.
+
+At $q = 2$ xtim proves $P(\text{accept}) > 0$ with $h_m$ replaced by the probability $1 - p_m$ that mechanism $m$ does not fire, and refuses when some $p_m$ is 1. Since $h_m \ge 1 - p_m$, our bound is at least xtim's, and every circuit that xtim accepts is accepted here. The argument of Proposition 25.1 needs only one fact of the law: a fault set that rotates no axis that sees a checked detector leaves every checked detector at its shift $F_j$. This holds at $q = 2$ for a circuit without T gates, where `sdim.dem` samples it. It also holds at $q = 2$ with T gates, because a harmless fault commutes with every axis that sees a checked detector and so passes the T gates of those axes unchanged, while a rotation about an axis that commutes with every checked detector operator does not change the law of the checked detectors.
+
+#### 25.3 The round rule and its law
+
+`sample_until_accept(program, rows, seed, min_round)` returns, for every row, the attempts up to its first accept and its aborts by stage. The rule is xtim's. The pending rows $L_0$ are all rows in increasing order. Round $j$ proceeds as follows:
+
+1. With `min_round` an integer, $m_j$ is that integer. With `"auto"`, $m_j = \min(4096, \lceil 24(D_j + 2)/(A_j + 1)\rceil)$ in integer arithmetic, where $D_j$ is the number of shots drawn before round $j$ and $A_j$ the number of rows that accepted before round $j$.
+2. Let $n_j = \max(1, \lceil m_j/\lvert L_j\rvert\rceil)$. The round draws the next $\lvert L_j\rvert\,n_j$ shots of the stream. Row $L_j[i]$ owns the shots $D_j + i\,n_j$ to $D_j + (i+1)\,n_j - 1$.
+3. Each row reads its shots in order up to and including its first accept. Its later shots are discarded. A row with an accept leaves $L$. The call ends when $L$ is empty.
+
+**Proposition 25.2.** Let $a = P(\text{accept})$ and let $\pi_k$ be the probability that an attempt aborts at stage $k$. For every seed rule that makes the shots of the stream independent with the law of one attempt, the rows are independent, the attempts of each row are geometric, $P(\text{attempts} = t) = (1 - a)^{t-1}a$, and given its attempts the aborts of a row are multinomial with $t - 1$ trials and the probabilities $\pi_k/(1 - a)$.
+
+*Proof.* The shots that a row owns in round $j$ are fixed by $L_j$, $n_j$ and $D_j$, and these depend only on the shots read in earlier rounds. Within a round the rows own disjoint shots. So, given the history up to round $j$, each pending row reads fresh independent attempts, and it stops at its first accept, a stopping time. The shots it discards are never read by any row. Joining the rounds, each row reads one sequence of independent attempts and stops at its first accept, and two rows never read the same shot. The law of the attempts and of the aborts given the attempts is that of independent trials stopped at the first success. $\square$
+
+The rule does not change the law, only the number of shots drawn and discarded. `min_round=1` draws no shot that is not read.
+
+#### 25.4 The stream
+
+A call opens one stream: the exact sampler of the program compiled with the seed (`MagicSampler` for a circuit with a non-Clifford gate, `CompiledDemSampler` otherwise). Shot $x$ of the call is shot $x$ of that sampler. Both samplers draw blocks of 256 shots from a state that depends on the seed and the block index alone, so the values of a sampler do not depend on how its shots are split into calls, nor on the number of threads. A round is drawn in calls of at most 65536 shots. So the result of a call is a function of (program, seed, rows, `min_round`) alone. The constants 24 and 4096, the two formulas of 25.3, the order of ownership and the stream are frozen. A different rule gets a new value of `min_round`.
+
+xtim splits its stream into segments of $2^{40}$ shots with derived seeds, because its engine allows $2^{44}$ shots per seed. sdim's stream has no such limit: the first $2^{62}$ blocks of a seed have distinct states. So sdim uses one stream per call and has no segment seeds.
+
+#### 25.5 The segment port
+
+`sdim.port.compile_segment(circuit, consume)` compiles a circuit for the outputs that a `Consume` declares, and `Segment.run(shots, seed)` returns a `Result` with those outputs and no others. This is `xtim.port`. The declarations are as follows:
+
+| Declaration | Output | Route |
+|---|---|---|
+| `detectors`, `observables` | the values per shot | the exact sampler of the circuit, as in 25.4 |
+| `groups` | per shot its group, per group its key, first shot, totals and law | the record route below |
+| `model` | the model of the circuit on the segment: axes, rows, gauge columns | none, it is read once at compile |
+
+The record route draws the fired mechanisms of each shot with the walk of `sdim.dem` (`return_fired`), adds their rows into the totals $(F, \tilde R)$ of the shot, with $\tilde R$ the chain totals of section 15.3, and groups the shots by their totals. By section 4 the law of a shot depends on its fault set only through its totals. So all shots of a group have one law, the coset law of section 6, and the route computes it once per group. It then draws each shot of the group uniformly on offset plus coins, with its coins from the same seed. This is a second exact stream of the same law, as in xtim, where the bare and the record surface are different byte streams of one distribution. The group key is the canonical byte string of the totals: the entries of $F$ and of $\tilde R$ in increasing index order, each an index and a residue as little-endian 64-bit integers.
+
+xtim's group-indexed record surface has parts that belong to its engine and have no sdim meaning:
+
+1. Plan contents (kind 0, a diagonal plan $S^a\cdot CZ$, and kind 2, a term-route plan) and their 128-bit digests describe the Clifford that xtim's engine applies to its stored output state for the shot. sdim keeps no output state on this route. The sdim equivalent is the law of the group, given by its totals: the rotation exponents $\eta_g = \lambda\sigma_gT_g$ of (4.1), the offset (6.1) and the coin space (6.2).
+2. Layout-3 record keys (kind, length, content, $P_{\mathrm{rec}}$ words, $y$ words) are a byte layout of the engine, versioned by `RECORD_KEY_LAYOUT`. The sdim key is the totals as above. Two shots have equal keys exactly when they have equal totals, and then equal laws.
+3. `group_prefix` ($P_{\mathrm{rec}}$, the Pauli frame of the record in X and Z words) is the Pauli part of xtim's residual. sdim reports its readout part, the shift $F$, which is what the law reads. The Pauli $P$ of (4.1) on the qudits is not formed.
+4. `group_outcomes` ($u \Vert z$) are the coin and Born outcomes of the engine. The sdim equivalent is the coin draw of the shot on the basis of the group's coin space.
+5. `signs(paulis)`, `born_dec`, `plan_structure`, `record_layout` and `output_wires` read xtim's output state and its `DECISION` and `OUTPUT_QUBITS` declarations. They need the output state of section 4 of the inventory and are not offered by the port.
+
+#### 25.6 Cost
+
+Compiling attempts costs the model, plus per mechanism with $n$ rows an elimination of $n$ vectors over the checked detectors and the axes that see them. A call of `sample_until_accept` costs about $\text{rows}/P(\text{accept})$ shots of the sampler, plus per shot a scan of its checked detectors in stage order. The record route of the port costs per shot the walk, the entries of the fired rows and a sort of them, and per group one law (section 11). Nothing depends on $q$: every value is a residue below $q < 2^{31}$, products are reduced at once, inverses come from `pow`, and the bound of 25.2 is a product of fractions whose denominators are powers of $q$ and of 2.
+
+#### 25.7 Tests
+
+| What | Test | Dimensions |
+|---|---|---|
+| The stage rule and `classify` against a direct scan | `test_classify_is_the_first_rejecting_stage` | 2, 3, 5, 7 |
+| Proposition 25.1: $h_m$ in closed form against an enumeration of every outcome of the mechanism | `test_harmless_probability_matches_enumeration` | 2, 3, 5, 7 |
+| The bound is at most the exact $P(\text{accept})$ of the statevector law, and positive | `test_bound_is_below_the_exact_acceptance` | 2, 3, 5, 7 |
+| Refusal of a forced harmful table, and no refusal of a forced subgroup mechanism | `test_forced_table_is_refused`, `test_forced_subgroup_is_accepted` | 2, 3, 5 |
+| Proposition 25.2: attempts and aborts against the exact law, z-tests | `test_attempts_follow_the_exact_law` | 2, 3, 5, 7 |
+| The result does not depend on the round split, and min_round=1 reads every shot | `test_round_rule_contract`, `test_rows_read_the_stream_in_order` | 3, 2147483629 |
+| Agreement with xtim's `sample_until_accept` at $q = 2$ (stored data, and a live run with `SDIM_XTIM_PYTHON`) | `test_agrees_with_xtim_statistics` | 2 |
+| The record route of the port: equal keys give equal laws, the shots follow the exact law | `tests/test_port.py` | 2, 3, 5, 7 and the three large primes |
 
 ### References
 

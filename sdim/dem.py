@@ -8417,6 +8417,159 @@ def _component_flips(keep, n_alive, term_ptr, local, col_new, flip, word):
 
 
 @_kernel()
+def _odd_term_flips_small(runs, n_odd, kap_ptr, kap_col):
+    """
+    `_odd_term_flips` for at most 64 terms whose rows kappa' have at most 64 columns in all.
+
+    Each row is one word over the columns, numbered in order of first appearance. The peeling
+    removes, round by round, every remaining row with a column that no other remaining row has,
+    which leaves the same terms as removing them one by one. The remaining terms, in increasing
+    order, get the three eliminations of `_small_component_flips` on single words. The reduced
+    basis of the radical is unique, so the flips are those of `_odd_term_flips`. One array is
+    allocated, which is what makes this cheaper for the few terms of a sampler's shot.
+
+    Returns:
+        tuple: (done, mask): done is False when the terms do not fit, and bit i of mask is set
+            for the terms of y.
+    """
+    one = np.uint64(1)
+    zero = np.uint64(0)
+    if n_odd > 64:
+        return False, zero
+    word = np.empty((11, 64), dtype=np.uint64)
+    rows, cols, keep = word[9], word[10], word[8]
+    m = 0
+    for i in range(n_odd):
+        r = runs[i]
+        v = zero
+        for e in range(kap_ptr[r], kap_ptr[r + 1]):
+            k = np.uint64(kap_col[e])
+            c = 0
+            while c < m and cols[c] != k:
+                c += 1
+            if c == m:
+                if m == 64:
+                    return False, zero
+                cols[m] = k
+                m += 1
+            v ^= one << np.uint64(c)
+        rows[i] = v
+    alive = ~zero if n_odd == 64 else (one << np.uint64(n_odd)) - one
+    while True:
+        seen1 = zero
+        seen2 = zero
+        for i in range(n_odd):
+            if (alive >> np.uint64(i)) & one:
+                seen2 |= seen1 & rows[i]
+                seen1 |= rows[i]
+        private = seen1 & ~seen2
+        changed = False
+        for i in range(n_odd):
+            if (alive >> np.uint64(i)) & one and rows[i] & private:
+                alive &= ~(one << np.uint64(i))
+                changed = True
+        if not changed:
+            break
+    n = 0
+    for i in range(n_odd):
+        if (alive >> np.uint64(i)) & one:
+            keep[n] = np.uint64(i)
+            word[0, n] = rows[i]
+            word[1, n] = one << np.uint64(n)
+            n += 1
+    mask = zero
+    if n < 2:
+        return True, mask
+    r_rows, combo, null, gram, gcombo, rad = word[0], word[1], word[2], word[3], word[4], word[5]
+    pivot_row, gpivot = word[6], word[7]
+    for c in range(m):
+        pivot_row[c] = np.uint64(64)
+    # 1. A basis of L.
+    n_null = 0
+    for a in range(n):
+        while True:
+            v = r_rows[a]
+            if v == 0:
+                null[n_null] = combo[a]
+                n_null += 1
+                break
+            low = 0
+            while (v >> np.uint64(low)) & one == 0:
+                low += 1
+            pr = pivot_row[low]
+            if pr == 64:
+                pivot_row[low] = np.uint64(a)
+                break
+            r_rows[a] ^= r_rows[pr]
+            combo[a] ^= combo[pr]
+    if n_null == 0:
+        return True, mask
+    # 2. The radical of L.
+    for a in range(n_null):
+        g = zero
+        for b2 in range(n_null):
+            v = null[a] & null[b2]
+            par = 0
+            while v != 0:
+                v &= v - one
+                par ^= 1
+            if par:
+                g |= one << np.uint64(b2)
+        gram[a] = g
+        gcombo[a] = one << np.uint64(a)
+        gpivot[a] = np.uint64(64)
+    n_rad = 0
+    for a in range(n_null):
+        while True:
+            v = gram[a]
+            if v == 0:
+                acc = zero
+                for b2 in range(n_null):
+                    if (gcombo[a] >> np.uint64(b2)) & one:
+                        acc ^= null[b2]
+                rad[n_rad] = acc
+                n_rad += 1
+                break
+            low = 0
+            while (v >> np.uint64(low)) & one == 0:
+                low += 1
+            pr = gpivot[low]
+            if pr == 64:
+                gpivot[low] = np.uint64(a)
+                break
+            gram[a] ^= gram[pr]
+            gcombo[a] ^= gcombo[pr]
+    # 3. The reduced basis of the radical (pivots in rpiv, the free words of pivot_row).
+    rpiv = pivot_row
+    n_basis = 0
+    for a in range(n_rad):
+        v = rad[a]
+        for bb in range(n_basis):
+            if (v >> rpiv[bb]) & one:
+                v ^= rad[bb]
+        if v == 0:
+            continue
+        low = 0
+        while (v >> np.uint64(low)) & one == 0:
+            low += 1
+        for bb in range(n_basis):
+            if (rad[bb] >> np.uint64(low)) & one:
+                rad[bb] ^= v
+        rad[n_basis] = v
+        rpiv[n_basis] = np.uint64(low)
+        n_basis += 1
+    for bb in range(n_basis):
+        v = rad[bb]
+        weight = 0
+        while v != 0:
+            v &= v - one
+            weight += 1
+        if (weight >> 1) & 1:
+            mask |= one << keep[rpiv[bb]]
+    return True, mask
+
+
+@_kernel()
 def _odd_term_flips(runs, n_odd, kap_ptr, kap_col):
     """
     The odd terms of a q = 2 shot whose row img the offset holds once more: the vector y of
@@ -8651,16 +8804,28 @@ def _rotate_qubit(det, obs, shot, nd, tlist, nt, tval, chain, term_run, term_w, 
                 else:
                     obs[shot, t - nd] ^= 1
     if n_odd >= 2 and not _all_private(term_run, n_odd, kap_ptr, kap_col):
-        flips = _odd_term_flips(term_run, n_odd, kap_ptr, kap_col)
-        for i in range(n_odd):
-            if flips[i]:
-                r = term_run[i]
-                for e in range(img_ptr[r], img_ptr[r + 1]):
-                    t = img_tgt[e]
-                    if t < nd:
-                        det[shot, t] ^= 1
-                    else:
-                        obs[shot, t - nd] ^= 1
+        done, mask = _odd_term_flips_small(term_run, n_odd, kap_ptr, kap_col)
+        if done:
+            for i in range(n_odd):
+                if (mask >> np.uint64(i)) & one:
+                    r = term_run[i]
+                    for e in range(img_ptr[r], img_ptr[r + 1]):
+                        t = img_tgt[e]
+                        if t < nd:
+                            det[shot, t] ^= 1
+                        else:
+                            obs[shot, t - nd] ^= 1
+        else:
+            flips = _odd_term_flips(term_run, n_odd, kap_ptr, kap_col)
+            for i in range(n_odd):
+                if flips[i]:
+                    r = term_run[i]
+                    for e in range(img_ptr[r], img_ptr[r + 1]):
+                        t = img_tgt[e]
+                        if t < nd:
+                            det[shot, t] ^= 1
+                        else:
+                            obs[shot, t - nd] ^= 1
     return s0, s1, s2, s3
 
 
