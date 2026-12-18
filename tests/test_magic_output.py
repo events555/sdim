@@ -687,6 +687,74 @@ def test_record_fidelity_matches_the_statevector_given_every_record(d, seed, cou
     assert checked > 50 and random_records >= 2 and born < count
 
 
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_a_record_that_tells_about_the_output(d):
+    # T and T_INV about Z0 Z1 (CNOT; T 1; CNOT_INV) with a fault on the output between them: the fault leaves a
+    # rotation about Z0 Z1, which ties the output |+> to the random record of M_X 1. Given the detectors F is
+    # 1/q, given the record it is 0 or 1 (Theorem 22.8), with the same mean (Proposition 22.5).
+    gates = [("H", 0), ("H", 1), ("CNOT", 0, 1), ("T", 1), ("CNOT_INV", 0, 1), ("N1", 0),
+             ("CNOT", 0, 1), ("T_INV", 1), ("CNOT_INV", 0, 1), ("M_X", 1)]
+    c = _gates(d, 2, gates)
+    assert _check_records_against_statevector(c, [0], random.Random(d)) > 0
+    for op in c.operations:
+        if op.name == "N1":
+            op.params["prob"] = 0.3
+    fid = compile_fidelity(c, output=[0])
+    shots = fid.sample(4000, seed=1)
+    given_detectors, given_records = fid.evaluate(shots), RecordFidelity(fid).evaluate(shots)
+    assert (given_detectors != given_records).any()
+    assert set(np.unique(given_records).tolist()) == {0.0, 1.0}
+    assert abs(given_detectors.mean() - given_records.mean()) < 5 * math.sqrt(given_records.var() / 4000)
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_a_correction_that_rotates_the_undo_is_replayed_with_the_coins(d):
+    # No records: the fidelity given every record is the fidelity given the detectors and observables, shot by
+    # shot, also when the correction (X^a Z^b on a T state) rotates the axis of the undo.
+    c = _gates(d, 1, [("H", 0), ("T", 0)])
+    c.add_gate("N1", 0, prob=0.3)
+    fid = compile_fidelity(c, output=[0])
+    shots = fid.sample(2000, seed=1)
+    corr = np.random.default_rng(2).integers(0, d, size=(2000, 2, 1))
+    assert np.array_equal(RecordFidelity(fid).evaluate(shots, correction=corr, seed=3),
+                          fid.evaluate(shots, correction=corr))
+    bare = OutputShots(shots.detectors, shots.observables, shots.faults, shots.outputs)
+    with pytest.raises(MagicCircuitError) as e:
+        RecordFidelity(fid).evaluate(bare, correction=corr)
+    assert e.value.code == "RF_CORRECTION_ROTATES_OUTPUT"
+
+
+@pytest.mark.parametrize("d,seed", [(2, 91), (3, 92)])
+def test_the_two_fidelities_have_one_mean_under_a_fixed_correction(d, seed):
+    # Proposition 22.5 with records that the detectors do not hold, and a fixed correction that rotates the undo.
+    found = 0
+    for c, out, rng in _strict_circuits(d, seed, 40):
+        parities = _deterministic_parities(c)
+        if sum(op.name in ("M", "M_X") for op in c.operations) <= len(parities):
+            continue
+        places = sorted(rng.sample([(t, q) for t in range(-1, len(c.operations)) for q in range(c.num_qudits)], 2))
+        noisy = _noisy(c, places, parities, 0)
+        for op in noisy.operations:
+            if op.name == "N1":
+                op.params["prob"] = 0.3
+        fid = compile_fidelity(noisy, output=out)
+        try:
+            rf = RecordFidelity(fid)
+            shots = fid.sample(4000, seed=seed)
+            corr = np.zeros((4000, 2, len(out)), dtype=np.int64)
+            corr[:, 0, 0] = 1
+            a, b = fid.evaluate(shots, correction=corr), rf.evaluate(shots, correction=corr, seed=seed)
+        except MagicCircuitError as e:
+            assert e.code == "RF_BORN_RECORD"
+            continue
+        sigma = math.sqrt((a.var() + b.var()) / 4000) + 1e-12
+        assert abs(a.mean() - b.mean()) < 5 * sigma + 1e-12, (a.mean(), b.mean())
+        found += 1
+        if found == 4:
+            break
+    assert found == 4
+
+
 # ----------------------------------------------------------------------------------- regressions
 def _gates(d, n, gates):
     c = Circuit(n, d)
