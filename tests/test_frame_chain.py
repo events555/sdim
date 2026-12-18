@@ -475,3 +475,23 @@ def test_native_kernels_give_the_same_bytes_on_every_isa(q, chain, monkeypatch):
     for isa, out in results.items():
         for a, b in zip(first, out):
             np.testing.assert_array_equal(a, b, err_msg=isa)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_the_native_and_python_builds_split_the_same_tables(q, chain):
+    from sdim import _backend
+    circuit = _biased(q, 0.03)
+    arrays = []
+    for native in (True, False):
+        random.seed(1)
+        np.random.seed(1)
+        if native:
+            stream = _stream(Program(circuit), 100)
+        else:
+            with _backend._without_native():
+                stream = _stream(Program(circuit), 100)
+        arrays.append(frame_chain.groups_of(stream).arrays)
+    for a, b in zip(*arrays):
+        np.testing.assert_array_equal(a, b)
+    # Split: subgroup mechanisms only.
+    assert (arrays[0][3] == frame_chain.SUBGROUP).all()

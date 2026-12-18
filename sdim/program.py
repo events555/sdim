@@ -1483,13 +1483,14 @@ class _TableRows:
     error in its order.
     """
 
-    __slots__ = ("dimension", "offsets", "cdf_parts", "exponent_parts", "entries", "rows")
+    __slots__ = ("dimension", "offsets", "cdf_parts", "exponent_parts", "prob_parts", "entries", "rows")
 
     def __init__(self, dimension: int):
         self.dimension = dimension
         self.offsets = {}           # (num_qudits, sampler key) -> offset in the table arrays
         self.cdf_parts = []
         self.exponent_parts = []
+        self.prob_parts = []
         self.entries = 0
         self.rows = {}              # (id(table), num_qudits) -> (table, row), the table held for its id
 
@@ -1510,6 +1511,7 @@ class _TableRows:
             exponents[:, :sampler.exponents.shape[1]] = sampler.exponents
             self.cdf_parts.append(sampler.conditional)
             self.exponent_parts.append(exponents)
+            self.prob_parts.append(sampler.probabilities)
             self.entries += len(sampler)
         mode, log_q = _event_probability_mode(sampler.total)
         row = (_NOISE_PAULI_CLASS if sampler.uniform else _NOISE_PAULI_TABLE, mode, float(log_q), offset, len(sampler))
@@ -1521,6 +1523,12 @@ class _TableRows:
         if not self.cdf_parts:
             return np.zeros(0, dtype=np.float64), np.zeros((0, 4), dtype=np.int64)
         return np.concatenate(self.cdf_parts), np.concatenate(self.exponent_parts)
+
+    def probabilities(self) -> np.ndarray:
+        """The NoiseModel's table_probs of the tables met so far (as _build_ir makes them)."""
+        if not self.prob_parts:
+            return np.zeros(0, dtype=np.float64)
+        return np.concatenate(self.prob_parts)
 
 
 def _store_ir(circuit, num_qudits: int, dimension, table_row=None):
@@ -1766,10 +1774,12 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
         table_offset = cdf_offset.copy()
         cdf_data, table_size = np.zeros(0, dtype=np.float64), np.zeros(count, dtype=np.int64)
         table_cdf, table_exponents = np.zeros(0, dtype=np.float64), np.zeros((0, 4), dtype=np.int64)
+    table_probs = None
     if len(fast) == 10 and tables is not None and tables.entries:
         # The rows of the pauli_probs gates point into the tables that `tables` gathered.
         table_offset, table_size = fast[7], fast[8]
         table_cdf, table_exponents = tables.arrays()
+        table_probs = tables.probabilities()
     noise_model = NoiseModel(
         kind=noise_kind,
         mode=noise_mode,
@@ -1780,6 +1790,7 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
         table_size=table_size,
         table_cdf=table_cdf,
         table_exponents=table_exponents,
+        table_probs=table_probs,
     )
     return ir_array, None, detection_info, noise_model
 
