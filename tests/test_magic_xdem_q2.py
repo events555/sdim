@@ -317,6 +317,26 @@ def test_rows_do_not_depend_on_the_threads(tmp_path):
     assert not mx.read_xdem("error(0.1) D0\n").extended
 
 
+@pytest.mark.parametrize("nd,no", [(0, 0), (0, 9), (1, 0), (7, 10), (8, 9), (63, 1), (63, 9), (64, 1), (65, 65)])
+def test_packed_samples_split_at_the_detector_boundary(nd, no):
+    n = nd + no
+    axes, lines = [], []
+    if n:
+        targets = frozenset({0, n - 1, max(0, nd - 1), min(nd, n - 1)})
+        axes.append(mx.XdemAxis(0, targets, frozenset([0]), frozenset()))
+        lines.append(mx.XdemLine(0.3, targets))
+        lines.append(mx.XdemLine(0.4, frozenset(), frozenset([0]), {0: -1}))
+    model = mx.XdemModel(nd, no, 1, 0, len(lines), axes, lines, extended=True)
+    for shots, mask in [(0, None), (513, None), (513, [nd - 1] if nd else [])]:
+        seed = np.random.SeedSequence(31, spawn_key=(5,))
+        plain = model.sample(shots, seed=seed, postselect=mask)
+        packed = model.sample(shots, seed=seed, postselect=mask, bit_packed=True, threads=2)
+        for got, raw in zip(packed[:2], plain[:2]):
+            assert got.dtype == np.uint8 and got.flags.c_contiguous
+            np.testing.assert_array_equal(got, np.packbits(raw, axis=1, bitorder="little"))
+        assert packed[2:] == plain[2:]
+
+
 def test_plain_lines_sample_the_exact_law():
     """The vectorized XOR of the plain lines against the exact law, with overlapping targets and p = 1."""
     model = mx.read_xdem("error(0.3) D0 D1\nerror(0.2) D1 D2 L0\nerror(0.4) D0 L0\nerror(1) D2\nerror(0) D0\n")

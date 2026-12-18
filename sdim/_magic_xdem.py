@@ -601,7 +601,7 @@ class XdemModel:
         return DetectorErrorModel(2, self.num_detectors, self.num_observables, mechanisms)
 
     # -------------------------------------------------------------- sampling
-    def sample(self, shots: int, *, seed=None, postselect=None, threads=None):
+    def sample(self, shots: int, *, seed=None, postselect=None, threads=None, bit_packed: bool = False):
         """
         Exact samples of the detectors and observables of the file, relative to their noiseless values.
 
@@ -625,10 +625,13 @@ class XdemModel:
                 which a masked detector is 1 are discarded.
             threads (int, optional): The threads that draw the blocks: None or 1 for the calling
                 thread only.
+            bit_packed (bool): Pack detectors and observables separately, with column j in bit
+                j % 8 of byte j // 8 and unused bits zero. Defaults to False.
 
         Returns:
-            tuple: (dets, obs), uint8 arrays of shape (shots, D) and (shots, O). With `postselect`,
-                the kept shots and a third item, a dict with `attempts`, `passed` and `discarded`.
+            tuple: (dets, obs), uint8 arrays of shape (shots, D) and (shots, O), or widths
+                ceil(D / 8) and ceil(O / 8) when packed. With `postselect`, the kept shots
+                and a third item, a dict with `attempts`, `passed` and `discarded`.
         """
         shots = int(shots)
         if shots < 0:
@@ -638,7 +641,12 @@ class XdemModel:
         root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         rng = np.random.default_rng(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
         nd, n = self.num_detectors, self.num_detectors + self.num_observables
-        out = np.zeros((shots, n), dtype=np.uint8)
+        if bit_packed:
+            dets = np.zeros((shots, (nd + 7) // 8), dtype=np.uint8)
+            obs = np.zeros((shots, (self.num_observables + 7) // 8), dtype=np.uint8)
+        else:
+            out = np.zeros((shots, n), dtype=np.uint8)
+            dets, obs = out[:, :nd], out[:, nd:]
         p, extended, ptr, idx = self._arrays()
         fs, fl = _fired(rng, shots, p)
         if len(fs):
@@ -646,7 +654,10 @@ class XdemModel:
 
             special = np.zeros(shots, dtype=bool)
             special[fs[extended[fl]]] = True
-            xor_plain(out, fs, fl, special, ptr, idx)
+            if bit_packed:
+                xor_plain(dets, fs, fl, special, ptr, idx, nd, obs)
+            else:
+                xor_plain(out, fs, fl, special, ptr, idx)
             rows = np.flatnonzero(special)
         if len(fs) and len(rows):
             # _fired is in file order. Stable grouping preserves it even for plain lines
@@ -680,13 +691,19 @@ class XdemModel:
                 with ThreadPoolExecutor(max_workers=threads) as pool_ex:
                     done = list(pool_ex.map(draw, keys))
             if n:
-                words = np.concatenate(done).astype("<u8")
-                out[rows] = np.unpackbits(
-                    words.view(np.uint8).reshape(len(rows), -1), axis=1, count=n, bitorder="little")
-        dets, obs = out[:, :nd], out[:, nd:]
+                data = np.concatenate(done).astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
+                if bit_packed:
+                    _split_packed(data, rows, nd, dets, obs)
+                else:
+                    out[rows] = np.unpackbits(data, axis=1, count=n, bitorder="little")
         if mask is None:
             return dets, obs
-        keep = ~(dets[:, mask] != 0).any(axis=1)
+        if bit_packed:
+            bits = np.packbits(mask, bitorder="little")
+            columns = np.flatnonzero(bits)
+            keep = ~(dets[:, columns] & bits[columns]).any(axis=1)
+        else:
+            keep = ~(dets[:, mask] != 0).any(axis=1)
         counts = {"attempts": shots, "passed": int(keep.sum()), "discarded": int(shots - keep.sum())}
         return dets[keep], obs[keep], counts
 
@@ -765,6 +782,21 @@ class XdemModel:
                     out.append(f"detector D{j}")
             out += [f"logical_observable L{k}" for k in range(self.num_observables) if nd + k not in touched]
         return "\n".join(out) + "\n"
+
+
+def _split_packed(data, rows, nd, dets, obs):
+    """Split the law's contiguous bitset at bit nd, including a possible shared byte."""
+    start, shift = divmod(nd, 8)
+    dets[rows] = data[:, :dets.shape[1]]
+    if shift:
+        dets[rows, -1] &= (1 << shift) - 1
+    width = obs.shape[1]
+    if width:
+        values = data[:, start:start + width] >> shift
+        if shift:
+            carry = data[:, start + 1:start + 1 + width]
+            values[:, :carry.shape[1]] |= carry << (8 - shift)
+        obs[rows] = values
 
 
 def _check_threads(threads):

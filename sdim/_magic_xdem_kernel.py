@@ -17,14 +17,21 @@ from ._lazy_jit import _kernel, njit
 
 
 @_kernel(nogil=True, boundscheck=True)
-def xor_plain(out, fs, fl, special, ptr, idx):
-    """XOR targets directly from CSR, leaving every line of a special shot to block_laws."""
+def xor_plain(out, fs, fl, special, ptr, idx, nd=0, obs=None):
+    """XOR plain shots into a dense output, or into two packed arrays when obs is given."""
     for i in range(len(fs)):
         shot = fs[i]
         if not special[shot]:
             line = fl[i]
             for j in range(ptr[line], ptr[line + 1]):
-                out[shot, idx[j]] ^= 1
+                t = idx[j]
+                if obs is None:
+                    out[shot, t] ^= 1
+                elif t < nd:
+                    out[shot, t >> 3] ^= np.uint8(1 << (t & 7))
+                else:
+                    t -= nd
+                    obs[shot, t >> 3] ^= np.uint8(1 << (t & 7))
 
 
 @njit(inline="always")
