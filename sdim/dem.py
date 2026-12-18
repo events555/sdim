@@ -3311,8 +3311,11 @@ class CompiledDemSampler:
             raise ValueError("detectors and observables must have the same number of shots")
         if np.shares_memory(detectors, observables):
             raise ValueError("detectors and observables must not overlap")
-        detectors.fill(0)
-        observables.fill(0)
+        if not self._live:
+            detectors.fill(0)
+            observables.fill(0)
+            return
+        # The walk and the rows kept from the last block write every row.
         self._sample_rows(detectors, observables, None)
 
     def _sample_rows(self, det, obs, packed, warm: bool = False) -> None:

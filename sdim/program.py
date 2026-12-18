@@ -5410,7 +5410,8 @@ class Program:
             chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, _SAMPLE_CHUNK)
         # The sampler needs no memory besides the rows, so one piece fills a whole take.
         piece = max(_SAMPLE_CHUNK, -(-shots // _SAMPLE_CHUNK) * _SAMPLE_CHUNK)
-        sampler = _ArraySampler(_DemShots(shots, stream, _SAMPLE_CHUNK), compute, widths, dtype, piece, zeroed=True)
+        # The walk writes every row of the pieces it is handed (EmptyWalk zeros).
+        sampler = _ArraySampler(_DemShots(shots, stream, _SAMPLE_CHUNK), compute, widths, dtype, piece)
         sampler.chunk_size = chunk_size
         return sampler
 
