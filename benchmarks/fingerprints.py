@@ -66,6 +66,7 @@ import argparse
 import hashlib
 import itertools
 import json
+import math
 import os
 import random
 import subprocess
@@ -519,13 +520,10 @@ def magic_fingerprints(q: int, out: dict) -> None:
 # Keys of the features of the xtim parity work, under q=<q>/parity/. Every value is integers or exact
 # text, so the digests are the same on every platform, backend and instruction set.
 #
-# Hooks for the features that land later (add their keys in parity_fingerprints once each one is on
-# the release branch):
-# - output fidelity: OUTPUT_QUBITS, the exact per-shot fidelity of the output register and the
-#   correction from predicted observables, as exact integers or fractions;
-# - decisions: the DECISION columns that the samplers return next to detectors and observables;
-# - correction scores: the per-shot pass values and the infidelity of the decoder in the loop;
-# - xdem text: xtim's xdem text at q = 2 written by sdim, and its reading back.
+# The features that landed after the first keys have their own function, parity_feature_fingerprints:
+# Pauli feedback, merging and its refusals, output fidelity, decisions, the decoder in the loop, xdem
+# files and the command line. Hooks for what lands next (add keys there once each is on the release
+# branch): decisions in OutputShots, xdem threads, the q = 2 phase of the optimal frame.
 
 PARITY_QS = (2, 3, 5, 2147483629)
 PARITY_ROWS = 2000
@@ -673,6 +671,276 @@ def parity_fingerprints(q: int, out: dict) -> None:
         put("stim/round_trip", lambda: str(from_stim(to_stim(from_stim(text)))))
 
 
+FEATURE_QS = (2, 3, 5, 2147483629)
+
+# Stim texts at q = 2 for the xdem writer and the command line: three rounds of H cultivation (the
+# protocol of xtim's ch_cultivation example) and a TPP with negated factors between noisy layers.
+_XDEM_TEXTS = {
+    "h_cultivation": "H 0\nT 0\nH 0\nS 0\nH 0\n" + "".join(
+        f"H {r}\nX_ERROR(0.03) 0 {r}\nZ_ERROR(0.02) 0\nCH {r} 0\nMX {r}\nDETECTOR rec[-1]\n" for r in (1, 2, 3)),
+    "tpp": ("RX 0\nRY 1\nR 2\nRX 3\nDEPOLARIZE1(0.04) 0 1 2 3\nTPP !X0*Y1*Z2\nX_ERROR(0.03) 0 1 2 3\n"
+            "MX 0\nMY 1\nM 2\nMX 3\nDETECTOR rec[-4]\nDETECTOR rec[-3]\nDETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]\n"),
+}
+
+
+def _record(name: str, record: int, records: int) -> str:
+    """How the feedback tests write a record: by its offset when it is odd, by its index when it is even."""
+    return f"rec[{record - records}]" if record % 2 else f"rec[{record}]"
+
+
+def _feedback(q: int, kind: str, power: int) -> str:
+    return {"X": "CNOT", "Z": "CZ"}[kind] + ("_INV" if power % q == q - 1 else "")
+
+
+def _active_reset(q: int):
+    """The circuit `active_reset` of tests/test_magic_feedback.py: X feedback reaches a T gate."""
+    from sdim import Circuit
+    c = Circuit(2, q)
+    c.add_gate("H", 0)
+    c.add_gate("H", 1)
+    c.add_gate("N1", [0, 1], prob=0.01)
+    c.add_gate("M", 0)
+    c.add_gate(_feedback(q, "X", q - 1), _record("X", 0, 1), 0)
+    c.add_gate("N1", [0], prob=0.01)
+    c.add_gate("T", 0)
+    c.add_gate("N1", [0], prob=0.01)
+    c.add_gate("H", 0)
+    c.add_gate("N1", [0, 1], prob=0.01)
+    c.add_gate("M", 1)
+    c.add_gate("T", 0)
+    c.add_gate(_feedback(q, "Z", 1), _record("Z", 1, 2), 0)
+    c.add_gate("T_INV", 0)
+    c.add_gate("N1", [0], prob=0.01)
+    c.add_gate("M_X", 0)
+    c.add_gate("DETECTOR", expr=f"rec[2] + {q - 1}*rec[1]")
+    return c
+
+
+def _teleport(q: int):
+    """The circuit `teleport` of tests/test_magic_feedback.py: T|+> teleported with X and Z feedback."""
+    from sdim import Circuit
+    c = Circuit(3, q)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    c.add_gate("H", 1)
+    c.add_gate("CNOT", 1, 2)
+    c.add_gate("N1", [0, 1, 2], prob=0.01)
+    c.add_gate("CNOT_INV", 0, 1)
+    c.add_gate("H", 0)
+    c.add_gate("N1", [0, 1], prob=0.01)
+    c.add_gate("M", 0)
+    c.add_gate("M", 1)
+    c.add_gate(_feedback(q, "X", q - 1), _record("X", 1, 2), 2)
+    c.add_gate("N1", [2], prob=0.01)
+    c.add_gate(_feedback(q, "Z", q - 1), _record("Z", 0, 2), 2)
+    c.add_gate("N1", [2], prob=0.01)
+    c.add_gate("T_INV", 2)
+    c.add_gate("M_X", 2)
+    c.add_gate("DETECTOR", expr="rec[2]")
+    return c
+
+
+def _merge_build(q: int, ops, noise_after=(), channel="d"):
+    """The `build` of tests/test_magic_merge.py on one qudit with detector rec[0]."""
+    from sdim import Circuit
+    c = Circuit(1, q)
+    if -1 in noise_after:
+        c.add_gate("N1", [0], prob=0.01, noise_channel=channel)
+    for i, op in enumerate(ops):
+        c.add_gate(op[0], *op[1:])
+        if i in noise_after and op[0] not in ("M", "M_X"):
+            c.add_gate("N1", list(op[1:]), prob=0.01, noise_channel=channel)
+    c.add_gate("DETECTOR", expr="1*rec[0]")
+    return c
+
+
+_SECTION_15 = [("H", 0), ("T", 0), ("H", 0), ("T", 0), ("T_INV", 0), ("H_INV", 0), ("T_INV", 0), ("H_INV", 0), ("M", 0)]
+
+
+def _checked_qudit(q: int, rounds: int):
+    """The circuit `checked_qudit` of tests/test_magic_merge.py: blocks that merge, in every check."""
+    from sdim import Circuit
+    c = Circuit(2, q)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    for r in range(rounds):
+        c.add_gate("T_INV", 0)
+        for g in ("H", "T", "H_INV", "H", "T_INV", "H_INV"):
+            c.add_gate(g, 0)
+        c.add_gate("N1", 0, prob=0.01)
+        c.add_gate("H", 1)
+        c.add_gate("CNOT", 1, 0)
+        c.add_gate("T", 0)
+        c.add_gate("N1", [0, 1], prob=0.01)
+        c.add_gate("M_X", 1)
+        c.add_gate("RESET", 1)
+        c.add_gate("DETECTOR", expr=f"rec[{r}]")
+    c.add_gate("T_INV", 0)
+    c.add_gate("M_X", 0)
+    c.add_gate("DETECTOR", expr=f"rec[{rounds}]")
+    return c
+
+
+def _ops_circuit(q: int, n: int, ops):
+    """The `_circuit` of tests/test_magic_decisions.py."""
+    from sdim import Circuit
+    c = Circuit(n, q)
+    for op in ops:
+        if op[0] == "N1":
+            c.add_gate("N1", op[1], prob=op[2] if len(op) > 2 else 0.01)
+        else:
+            c.add_gate(op[0], *op[1:])
+    return c
+
+
+def _decision_cases(q: int) -> dict:
+    """`coin_reads_axis` and `phased_coins` of tests/test_magic_decisions.py, with their decisions."""
+    coin = _ops_circuit(q, 3, [("H", 0), ("H", 1), ("CNOT", 0, 1), ("T", 0), ("N1", 0, 0.01), ("H", 2), ("CZ", 2, 0),
+                               ("T_INV", 0), ("N1", 1, 0.01), ("M_X", 2), ("M_X", 1), ("CNOT", 0, 1), ("M", 1),
+                               ("N1", 0, 0.01), ("M_X", 0)])
+    phased = _ops_circuit(q, 3, [("H", 0), ("CNOT", 0, 1), ("X", 1), ("X", 1), ("N1", 0), ("T", 0), ("T_INV", 1),
+                                 ("H", 2), ("CZ", 2, 0), ("N1", 2), ("M_X", 2), ("N1", 1), ("M_X", 0), ("M_X", 1)])
+    return {"coin_reads_axis": (coin, [0, 1, 2, 3]), "phased_coins": (phased, ["rec[1] + rec[2]", 0])}
+
+
+def _checked_t_state(q: int):
+    """Qudit 0 in T|+>, one check of T X T^-1 from an ancilla, noise, and qudit 0 as the output register."""
+    from sdim import Circuit
+    c = Circuit(2, q)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    c.add_gate("N1", 0, prob=0.02)
+    c.add_gate("H", 1)
+    c.add_gate("T_INV", 0)
+    c.add_gate("CNOT", 1, 0)
+    c.add_gate("T", 0)
+    c.add_gate("N1", [0, 1], prob=0.02)
+    c.add_gate("M_X", 1)
+    c.add_gate("DETECTOR", expr="rec[0]")
+    c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+    return c
+
+
+def _power_of_q(value: float, q: int) -> tuple:
+    """A value 0 or q**-k as the exact pair (numerator, denominator), (0, 1) or (1, q**k)."""
+    if value == 0.0:
+        return (0, 1)
+    k = round(-math.log(value) / math.log(q))
+    if float(q) ** -k != value:
+        raise ValueError(f"{value!r} is not a power of 1/{q}")
+    return (1, q ** k)
+
+
+def _coset(law) -> str:
+    """A CosetLaw as exact text: its offset and basis, sorted."""
+    return repr((sorted(law.offset.items()), [sorted(row.items()) for row in law.basis]))
+
+
+def _refusal(fn) -> str:
+    """The code, gates, noise gates and twirl class of the MagicCircuitError that fn raises, as text."""
+    from sdim.magic import MagicCircuitError
+    try:
+        fn()
+    except MagicCircuitError as error:
+        return repr((error.code, tuple(error.gates), tuple(getattr(error, "noise_gates", ()) or ()),
+                     getattr(error, "twirl_class", None)))
+    return "accepted"
+
+
+def parity_feature_fingerprints(q: int, out: dict) -> None:
+    """
+    The keys of feedback, merging and its refusals, output fidelity, decisions, the decoder in the
+    loop, xdem files and the command line, under q=<q>/parity/. Every value is integers or exact text.
+    """
+    from sdim import magic
+
+    def put(key, fn):
+        try:
+            record(out, f"q={q}/parity/{key}", fn())
+        except Exception as error:  # a refusal is part of the behaviour that is fingerprinted
+            out[f"q={q}/parity/{key}"] = _reason(error)
+
+    def model_keys(prefix, circuit, shots=MAGIC_SHOTS, seed=SEED):
+        put(f"{prefix}/analysis", lambda: (magic.analyze(circuit).reference,
+                                           repr((magic.analyze(circuit).num_axes, magic.analyze(circuit).merged_gates))))
+        put(f"{prefix}/sample", lambda: tuple(magic.compile_sampler(circuit, seed=seed).sample(shots)))
+
+    # (a) Pauli feedback.
+    for name, build_feedback in (("active_reset", _active_reset), ("teleport", _teleport)):
+        model_keys(f"feedback/{name}", build_feedback(q))
+
+    # (b) Merging, and the refusals of T; H; T and of the circuit of section 15.3 with noise between
+    # its merged gates.
+    model_keys("merge/section_15", _merge_build(q, _SECTION_15, set(range(-1, 8)) - {3}))
+    model_keys("merge/checked_qudit_8", _checked_qudit(q, 8), shots=2000, seed=5)
+    if q in (2, 3, 5):
+        put("refusal/t_h_t", lambda: _refusal(lambda: magic.analyze(_merge_build(q, [("T", 0), ("H", 0), ("T", 0),
+                                                                                      ("M", 0)]))))
+        put("refusal/section_15_noise_between",
+            lambda: _refusal(lambda: magic.model(_merge_build(q, _SECTION_15, {3}))))
+
+    # (c) Output fidelity on a checked T state.
+    if q in (2, 3, 5):
+        def fidelity():
+            fid = magic.compile_fidelity(_checked_t_state(q))
+            shots = fid.sample(2000, seed=1)
+            values = repr([_power_of_q(float(v), q) for v in fid.evaluate(shots)])
+            outputs = shots.outputs if shots.outputs is not None else np.zeros((0, 0), dtype=np.int64)
+            return shots.detectors, shots.observables, outputs, values
+        put("fidelity/checked_t_state", fidelity)
+
+    # (d) Decisions.
+    if q != 2:
+        for name, (circuit, decisions) in _decision_cases(q).items():
+            def decisions_keys(circuit=circuit, decisions=decisions):
+                dm = magic.decision_model(circuit, decisions)
+                return (_coset(dm.law()),) + tuple(dm.compile_sampler(seed=SEED).sample(MAGIC_SHOTS))
+            put(f"decisions/{name}", decisions_keys)
+
+    # (e) The decoder in the loop, with the fired faults as the hypothesis (the genie).
+    if q in (2, 3):
+        def loop_keys():
+            loop = magic.compile_loop(magic_circuits(q)["protocol"], seed=SEED)
+            det, obs, status = loop.sample(2000)
+            scores = [repr([_power_of_q(float(v), q) for v in loop.score(status, hypothesis=status.faults,
+                                                                          correction=rule)])
+                      for rule in ("none", "r2b", "optimal")]
+            counters = repr(sorted((k, int(v)) for k, v in loop.counters().items()))
+            return (det, obs, *scores, counters)
+        put("corrections/protocol_genie", loop_keys)
+
+    # (f) xdem files and (g) the command line, at q = 2.
+    if q == 2:
+        import contextlib
+        import io
+        import tempfile
+        from sdim.__main__ import main as cli
+        from sdim.stim_io import from_stim
+        for name, text in _XDEM_TEXTS.items():
+            def xdem_keys(text=text):
+                model = magic.xdem_from_circuit(from_stim(text))[0]
+                written = model.to_text()
+                read = magic.read_xdem(written)
+                n = read.num_lines
+                sets = [[i] for i in range(min(n, 10))] + [[i, (i + 3) % n] for i in range(min(n, 10))] if n else []
+                laws = [(np.asarray(read.law(lines).offset, dtype=np.uint8),
+                         np.asarray(read.law(lines).coins, dtype=np.uint8)) for lines in sets[:20]]
+                return (written, *[part for pair in laws for part in pair])
+            put(f"xdem/{name}", xdem_keys)
+
+            def analyze_errors(text=text):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = os.path.join(directory, "circuit.stim")
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(text)
+                    target = os.path.join(directory, "out.dem")
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        code = cli(["analyze_errors", "--in", path, "--out", target])
+                    with open(target, encoding="utf-8") as f:
+                        return repr(code), f.read()
+            put(f"cli/analyze_errors/{name}", analyze_errors)
+
+
 def _comparison_case(spec, dump_dir) -> dict:
     global DUMP_DIR
     DUMP_DIR = dump_dir
@@ -705,6 +973,8 @@ def fingerprints(qs, log=None) -> dict:
             magic_fingerprints(q, out)
         if q in PARITY_QS:
             parity_fingerprints(q, out)
+        if q in FEATURE_QS:
+            parity_feature_fingerprints(q, out)
         if log:
             log(f"q = {q}: {time.perf_counter() - start:.1f} s")
     return dict(sorted(out.items()))
