@@ -3,7 +3,7 @@
 This file is the handoff for anyone who picks up the release, person or agent. It lives on the
 planning branch only and never merges into the release.
 
-Last updated 2026-12-18 00:10 UTC.
+Last updated 2026-12-18 06:10 UTC.
 
 ## Goal
 
@@ -89,7 +89,11 @@ PR #6 stays open and no second PR is opened. How #6 lands is the owner's choice,
 fast-forward of `main` to #6's head (step 5 below, which marks #6 merged and keeps every commit by
 Sohan100) or GitHub's merge of #6 (which adds a merge commit made by GitHub).
 
-1. `speed-xtim` and `magic-parity` are merged into `wp7-release-2.0`.
+1. `magic-parity` is merged into `wp7-release-2.0` first. `speed-xtim` follows, carrying the
+   `sdim/circuit.py` and `sdim/gatedata.py` conflict resolution and the magic sampler bridge.
+   `parity-xdem-speed` (the xdem sampler and reader, currently 14 to 34 times slower than xtim's)
+   lands after `magic-parity`, before or after `speed-xtim`, whichever is ready first. The ship lead
+   reviews each merge.
 2. The ship lead runs its final check on that head and reports it.
 3. Check all of this on the same head:
    1. every CI job green, including the publish dry run;
