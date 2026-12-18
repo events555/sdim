@@ -8,7 +8,8 @@ The cases are:
   at d = 3, 5, 7 and 2, 5 and 10 rounds, p = 1e-3 on every Clifford, reset, measurement and data
   qubit, with a T layer between rounds: `T` on every data qubit, `DEPOLARIZE1(p)` on them, `T_DAG` on
   them, at the start of each repeated round.
-- `xtim`: the circuits of tests/testdata/xtim/qubit_laws.json and the `.stim` examples of xtim.
+- `xtim`: the circuits of tests/testdata/xtim/qubit_laws.json, the `.stim` examples of xtim, and the
+  circuits of xtim's examples/xdem that are not copies of those examples (`xdem ...`).
 - `gates`: the CS and CCZ, CH, TPP, SPP and feedback (`CX rec[-1] 1`) circuits of
   tests/testdata/xtim/gate_laws.json, each tiled 10, 100 and 1000 times on disjoint qubits.
 
@@ -116,8 +117,13 @@ def cases(quick: bool) -> list:
     for entry in laws["circuits"][:1 if quick else None]:
         out.append(("xtim", entry["name"], entry["text"]))
     if not quick and XTIM_EXAMPLES.is_dir():
-        for path in sorted(XTIM_EXAMPLES.glob("*.stim")):
+        bundled = sorted(XTIM_EXAMPLES.glob("*.stim"))
+        for path in bundled:
             out.append(("xtim", f"example {path.stem}", path.read_text("utf-8")))
+        # The circuits of xtim's examples/xdem that are not copies of the bundled examples.
+        for path in sorted((XTIM_EXAMPLES / "xdem").glob("*.stim")):
+            if path.stem not in {other.stem for other in bundled}:
+                out.append(("xtim", f"xdem {path.stem}", path.read_text("utf-8")))
     gates = json.loads((ROOT / "tests" / "testdata" / "xtim" / "gate_laws.json").read_text("utf-8"))
     for name, width in GATE_CASES:
         text = gates["circuits"][name]["stim"]
