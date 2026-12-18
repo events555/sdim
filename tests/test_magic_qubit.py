@@ -561,13 +561,14 @@ def _flips_by_one_elimination(rows) -> list:
 def test_odd_term_flips_by_components_are_those_of_one_elimination():
     """
     `sdim.dem._odd_term_flips` solves each component of terms that share columns alone, small ones
-    in single words. The reduced basis of the radical is unique, so the flips must be those of one
+    in single words, and `_odd_term_flips_small` solves up to 64 terms on 64 columns in single
+    words. The reduced basis of the radical is unique, so both must give the flips of one
     elimination on all terms: random terms in several components, mixed in order, with repeated
     rows, and components of more than 64 terms or more than 64 columns.
     """
-    from sdim.dem import _odd_term_flips
+    from sdim.dem import _odd_term_flips, _odd_term_flips_small
     rng = np.random.default_rng(11)
-    with_flips = 0
+    with_flips = small = 0
     for trial in range(600):
         rows, col0 = [], 0
         for _ in range(int(rng.integers(1, 6))):
@@ -584,8 +585,15 @@ def test_odd_term_flips_by_components_are_those_of_one_elimination():
         kap_ptr = np.zeros(len(rows) + 1, dtype=np.int64)
         kap_ptr[1:] = np.cumsum([len(r) for r in rows])
         kap_col = np.array([c for r in rows for c in r], dtype=np.int64)
-        got = _odd_term_flips(np.arange(len(rows), dtype=np.int64), len(rows), kap_ptr, kap_col).tolist()
+        runs = np.arange(len(rows), dtype=np.int64)
+        got = _odd_term_flips(runs, len(rows), kap_ptr, kap_col).tolist()
         want = _flips_by_one_elimination(rows)
         assert got == want, trial
+        done, mask = _odd_term_flips_small(runs, len(rows), kap_ptr, kap_col)
+        if done:
+            assert [bool(int(mask) >> i & 1) for i in range(len(rows))] == want, trial
+            small += 1
+        else:
+            assert len(rows) > 64 or len({c for r in rows for c in r}) > 64, trial
         with_flips += any(want)
-    assert with_flips > 300
+    assert with_flips > 300 and small > 300

@@ -191,3 +191,19 @@ def test_notes_of_the_review():
     with pytest.raises(ValueError, match="count back"):
         compile_partitioned_sampler(branched(d), decisions=[0])
     compile_partitioned_sampler(branched(d), decisions=[-1])
+
+
+def test_fired_rows_of_a_carried_state_include_the_frame():
+    """With return_fired, a frame shows as rows past the fault table, and each shot lies in its law."""
+    from .test_magic_decisions import _shot_in_law
+    d = 3
+    state = input_state_of(producer(d), [0, 2, 3])
+    model = carried_model(consumer(d), state, [0, 1, 2])
+    s = model.compile_sampler(seed=2)
+    rng = np.random.default_rng(0)
+    frame = rng.integers(d, size=(200, 6))
+    det, obs, dec, hyp = s.sample(200, input_frame=frame, return_fired=True)
+    assert (hyp.row >= model.model.num_rows).any()
+    values = np.concatenate([det, obs, dec], axis=1)
+    for shot in range(200):
+        assert _shot_in_law(model, hyp, shot, values[shot])

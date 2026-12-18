@@ -9,7 +9,8 @@ The cases are:
   qubit, with a T layer between rounds: `T` on every data qubit, `DEPOLARIZE1(p)` on them, `T_DAG` on
   them, at the start of each repeated round.
 - `xtim`: the circuits of tests/testdata/xtim/qubit_laws.json and the `.stim` examples of xtim.
-- `gates`: the CS and CCZ circuit of tests/testdata/xtim/gate_laws.json, tiled k times on disjoint qubits.
+- `gates`: the CS and CCZ, CH, TPP, SPP and feedback (`CX rec[-1] 1`) circuits of
+  tests/testdata/xtim/gate_laws.json, each tiled 10, 100 and 1000 times on disjoint qubits.
 
 The steps, each timed on fresh objects so that no cache of either tool is reused:
 
@@ -17,7 +18,7 @@ The steps, each timed on fresh objects so that no cache of either tool is reused
 - `compile`: sdim's `sdim.magic.compile_sampler(circuit, dtype="auto")` on the parsed circuit, xtim's
   `xtim.compile_twirl_sampler(text, selfcheck=0)` (xtim's default `selfcheck=2000` also samples 2000
   shots to check the sampler; it is left out on both sides).
-- `sample_1e5`, `sample_1e6`: `sampler.sample(shots)`. sdim returns one byte per detector and
+- `sample_1e5`, `sample_1e6`: `sampler.sample(shots)` (`SKIPPED` lists the cases that leave out a step). sdim returns one byte per detector and
   observable (dtype "auto" is uint8 at q = 2), xtim bit-packed bytes.
 - `dem`: sdim's `str(sdim.magic.to_dem(circuit))`, xtim's
   `xtim.Circuit(text).detector_error_model_text(format="xdem")`: the exact extended model as text.
@@ -97,6 +98,14 @@ def tiled_text(text: str, copies: int, width: int) -> str:
     return "\n".join(_shift_line(line, i * width) for i in range(copies) for line in lines) + "\n"
 
 
+# Steps that a case leaves out, by case name: at 1000 copies a run of xtim's 10^6 shots alone takes
+# more than ten minutes, so both tools skip that step there.
+# (name in gate_laws.json, number of qubits) of the circuits that the `gates` cases tile.
+GATE_CASES = (("cs_ccz", 3), ("ch", 2), ("tpp", 3), ("spp", 2), ("feedback", 2))
+
+SKIPPED = {f"{name} x1000": ("sample_1e6",) for name, _ in GATE_CASES}
+
+
 def cases(quick: bool) -> list:
     """(kind, name, Stim text) of every case."""
     out = []
@@ -110,9 +119,10 @@ def cases(quick: bool) -> list:
         for path in sorted(XTIM_EXAMPLES.glob("*.stim")):
             out.append(("xtim", f"example {path.stem}", path.read_text("utf-8")))
     gates = json.loads((ROOT / "tests" / "testdata" / "xtim" / "gate_laws.json").read_text("utf-8"))
-    cs_ccz = gates["circuits"]["cs_ccz"]["stim"]
-    for copies in ((10,) if quick else (10, 100, 1000)):
-        out.append(("gates", f"cs_ccz x{copies}", tiled_text(cs_ccz, copies, 3)))
+    for name, width in GATE_CASES:
+        text = gates["circuits"][name]["stim"]
+        for copies in ((10,) if quick else (10, 100, 1000)):
+            out.append(("gates", f"{name} x{copies}", tiled_text(text, copies, width)))
     return out
 
 
@@ -125,7 +135,7 @@ def _timed(function):
     return value, time.perf_counter() - start
 
 
-def sdim_worker(text: str, nonce: int) -> dict:
+def sdim_worker(text: str, nonce: int, skip: tuple = ()) -> dict:
     from sdim import magic
     from sdim.stim_io import from_stim
     times = {}
@@ -135,6 +145,8 @@ def sdim_worker(text: str, nonce: int) -> dict:
         sampler, t = _timed(lambda: magic.compile_sampler(circuit, seed=nonce, dtype="auto"))
         times["compile"] = t
         for step, shots in SHOTS.items():
+            if step in skip:
+                continue
             if warm and shots > 1000:
                 sampler.sample(1000)
                 continue
@@ -146,7 +158,7 @@ def sdim_worker(text: str, nonce: int) -> dict:
     return {"times": times, "cold": cold}
 
 
-def xtim_worker(text: str, nonce: int) -> dict:
+def xtim_worker(text: str, nonce: int, skip: tuple = ()) -> dict:
     import xtim
     times = {}
     for warm in (True, False):
@@ -156,6 +168,8 @@ def xtim_worker(text: str, nonce: int) -> dict:
         sampler, t = _timed(lambda: xtim.compile_twirl_sampler(unique + "# compile\n", selfcheck=0))
         times["compile"] = t
         for step, shots in SHOTS.items():
+            if step in skip:
+                continue
             if warm and shots > 1000:
                 sampler.sample(1000, seed=nonce)
                 continue
@@ -166,10 +180,10 @@ def xtim_worker(text: str, nonce: int) -> dict:
     return {"times": times, "cold": cold}
 
 
-def worker_main(tool: str, path: str, nonce: int) -> None:
+def worker_main(tool: str, path: str, nonce: int, skip: tuple) -> None:
     text = pathlib.Path(path).read_text("utf-8")
     try:
-        result = (sdim_worker if tool == "sdim" else xtim_worker)(text, nonce)
+        result = (sdim_worker if tool == "sdim" else xtim_worker)(text, nonce, skip)
     except Exception as error:          # a refusal is a result: the table says which tool refused and why
         result = {"error": f"{type(error).__name__}: {str(error).splitlines()[0][:160]}"}
     sys.stdout.write(json.dumps(result))
@@ -178,7 +192,7 @@ def worker_main(tool: str, path: str, nonce: int) -> None:
 # ------------------------------------------------------------------ the parent
 
 
-def run(tool: str, path: str, nonce: int, core: int, timeout: float) -> dict:
+def run(tool: str, path: str, nonce: int, core: int, timeout: float, skip: tuple = ()) -> dict:
     python = sys.executable if tool == "sdim" else os.environ.get("SDIM_XTIM_PYTHON")
     if not python:
         raise SystemExit("set SDIM_XTIM_PYTHON to xtim's python")
@@ -186,7 +200,7 @@ def run(tool: str, path: str, nonce: int, core: int, timeout: float) -> dict:
     if tool == "xtim" and os.environ.get("SDIM_XTIM_PATH"):
         env["PYTHONPATH"] = os.environ["SDIM_XTIM_PATH"]
     command = ["taskset", "-c", str(core), python, str(pathlib.Path(__file__).resolve()), "--worker", tool,
-               "--case", path, "--nonce", str(nonce)]
+               "--case", path, "--nonce", str(nonce)] + (["--skip", *skip] if skip else [])
     try:
         done = subprocess.run(command, capture_output=True, text=True, env=env, timeout=timeout, check=False,
                               cwd=str(ROOT) if tool == "sdim" else None)
@@ -208,46 +222,134 @@ def main() -> None:
     parser.add_argument("--worker", choices=("sdim", "xtim"))
     parser.add_argument("--case")
     parser.add_argument("--nonce", type=int, default=0)
+    parser.add_argument("--skip", nargs="*", default=())
+    parser.add_argument("--only", nargs="*", default=None, help="run only the cases with these names")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--core", type=int, default=3)
     parser.add_argument("--timeout", type=float, default=900.0)
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--out", default=str(ROOT / "benchmarks" / "results" / "xtim_compare.md"))
     parser.add_argument("--json", default=None, help="also write the raw timings here")
+    parser.add_argument("--from-json", default=None, help="only rebuild the table from the raw timings of a run")
     args = parser.parse_args()
     if args.worker:
-        worker_main(args.worker, args.case, args.nonce)
+        worker_main(args.worker, args.case, args.nonce, tuple(args.skip))
         return
     repeats = 2 if args.quick else args.repeats
-    rows, raw = [], {}
+    if args.from_json:
+        # Rebuild the table from the raw timings of an earlier run.
+        raw = json.loads(pathlib.Path(args.from_json).read_text("utf-8"))
+        kinds = {name: kind for kind, name, _ in cases(False)} | {name: kind for kind, name, _ in cases(True)}
+        rows = [(kinds.get(name, "xtim"), name, _medians(results)) for name, results in raw.items()]
+        heads = {name: results.get("head") for name, results in raw.items()}
+        write_table(rows, len(next(iter(raw.values()))["sdim"]), args, heads)
+        return
+    rows, raw, head = [], {}, _head()
     with tempfile.TemporaryDirectory() as folder:
         for index, (kind, name, text) in enumerate(cases(args.quick)):
+            if args.only is not None and name not in args.only:
+                continue
             path = os.path.join(folder, f"case{index}.stim")
             pathlib.Path(path).write_text(text, encoding="utf-8")
             results = {"sdim": [], "xtim": []}
             for repeat in range(repeats):
                 for tool in ("sdim", "xtim"):               # A B A B ...
-                    results[tool].append(run(tool, path, 1000 * index + repeat, args.core, args.timeout))
-            raw[name] = results
-            medians = {}
-            for tool in ("sdim", "xtim"):
-                good = [r for r in results[tool] if "times" in r]
-                if not good:
-                    medians[tool] = results[tool][0].get("error", "failed")
-                    continue
-                medians[tool] = {step: statistics.median(r["times"][step] for r in good) for step in STEPS}
-                medians[tool]["cold_compile"] = statistics.median(r["cold"]["compile"] for r in good)
+                    results[tool].append(run(tool, path, 1000 * index + repeat, args.core, args.timeout,
+                                             SKIPPED.get(name, ())))
+            raw[name] = dict(results, head=head)
+            medians = _medians(results)
             rows.append((kind, name, medians))
             print(name, json.dumps(medians), flush=True)
+            if args.json:
+                pathlib.Path(args.json).write_text(json.dumps(raw, indent=1), encoding="utf-8")
     write_table(rows, repeats, args)
-    if args.json:
-        pathlib.Path(args.json).write_text(json.dumps(raw, indent=1), encoding="utf-8")
 
 
-def write_table(rows: list, repeats: int, args) -> None:
-    import sdim
-    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
+def _medians(results: dict) -> dict:
+    """The median of each step over the runs of each tool, or the error of its first run when every run failed."""
+    medians = {}
+    for tool in ("sdim", "xtim"):
+        good = [r for r in results[tool] if "times" in r]
+        if not good:
+            medians[tool] = results[tool][0].get("error", "failed")
+            continue
+        medians[tool] = {step: statistics.median(r["times"][step] for r in good) if step in good[0]["times"]
+                         else None for step in STEPS}
+        medians[tool]["cold_compile"] = statistics.median(r["cold"]["compile"] for r in good)
+    return medians
+
+
+# Where the time goes, from profiles of the steps where sdim is slower (cProfile on the Python side, and
+# timings that take one part away at a time). Measured on the same machine as the table.
+NOTES = """
+## Where the time goes
+
+Where sdim is slower:
+
+1. `parse` (6 to 15 times xtim). `sdim.stim_io.from_stim` is Python. It reads each Stim line and calls
+   `Circuit.add_gate` once per gate instance: 8,896 calls for the d = 7, 10-round memory, about half
+   of the 12.7 ms. xtim parses in C++. One `add_gate` call per Stim line with lists of targets
+   would remove most of the calls.
+2. `compile (cold)` (2 to 48 times on the small circuits). The first `sdim.magic` call in a process
+   imports numba and llvmlite and loads the cached kernels, about 150 ms. xtim's extension is
+   compiled ahead of time. The warm `compile` is 0.3 to 3 times xtim on circuits up to 100 copies,
+   and sdim is faster from d = 5 with 5 rounds up and on every circuit with 1000 copies.
+3. `sample` on small circuits (1.5 to 4 times). A shot runs the walk of `sdim.dem`'s sampler and,
+   when a fired fault rotates an axis, the rotation terms of the chain form (terms per chain, binary
+   searches, coin draws). sdim writes one byte per detector, xtim one bit. Without rotations the walk
+   alone is close to xtim: on `cs_ccz x10` with its CS and CCZ gates removed, `sdim.magic` takes
+   4.4 ms, `sdim.dem` 2.5 ms and xtim 2.5 ms per 10^5 shots. With them, sdim takes 75 ms and xtim
+   5.7 ms.
+4. `sample` on `cs_ccz x10`, `ch x10` and `tpp x10` (3.5 to 11 times) is the rotation path at q = 2:
+   about 1.1 us per rotating fault per shot, against about 0.08 us in xtim's twirl sampler. The q = 2
+   path also grows faster than linear with the number of odd terms in a shot: `_rotate_qubit` in
+   `sdim/dem.py` hands all the odd terms of a shot to `_odd_term_flips`, three eliminations on one
+   matrix. From 300 to 1000 copies of `cs_ccz` the cost per shot goes from 37 to 382 us at q = 2,
+   while the same circuits at q = 3 go from 12.5 to 54 us. Splitting the odd terms into groups that
+   share gauge columns before the elimination, as `ExactCorrector` does, would make it linear.
+5. `sample` on the SPP circuits (1.8 to 2.7 times), which have no rotation at all. `MagicSampler`
+   passes its axes to `sdim.dem._draw_blocks` even when no axis is live, so every shot runs the numba
+   kernel `_sample_chunks_magic` and never the native walk of `sdim.dem`. On `spp x1000` the native
+   walk takes 141 ms per 10^5 shots on the same arrays, against 287 ms for the magic kernel (xtim:
+   102 ms). It draws other rows from the same seed, so switching to it would change seeded samples.
+6. `dem` (1 to 7 times). Python string building in `MagicDetectorErrorModel._text` (one f-string
+   per entry), one name per mechanism (`MagicModel.source`), and `_Sweep` making `CircuitInstruction`
+   objects from the operation store. xtim writes the text in C++.
+
+Where sdim is faster:
+
+1. Sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.22, d = 7 with 10 rounds: 0.04 to
+   0.06) and the circuits with 100 or 1000 copies of CS and CCZ, CH or TPP (0.07 to 0.57). xtim's
+   twirl sampler costs more per shot than linear in the size of the circuit. Per shot on the tiled CS
+   and CCZ circuit at 10, 30, 100, 300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us,
+   and sdim 0.76, 2.05, 8.65, 37 and 382 us (10^4 shots, one core).
+2. `sample_1e6` on `ch x100` and `tpp x100` (0.02 and 0.01). xtim's cost per shot grows with the
+   number of shots one sampler has drawn on these circuits: on `ch x100`, successive calls of 10^5
+   shots take 1.0, 3.4, 7.4 and 6.5 s, while the process grows by about 35 MB per call (the returned
+   arrays are 2.5 MB). A fresh sampler is back at 1.0 s. `sample(10**6)` takes 97 to 112 s, against
+   10 times the 10^5 time on the other circuits. sdim's cost per shot does not change between calls.
+3. `compile` and `dem` with 1000 copies of CS and CCZ or CH: xtim compiles `cs_ccz x1000` in 9.5 s and
+   `ch x1000` in 6.7 s, sdim in 0.17 and 0.06 s.
+"""
+
+
+def _head() -> str:
+    """The short hash of the commit that sdim runs from."""
+    return subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
                           text=True, check=False).stdout.strip()
+
+
+def write_table(rows: list, repeats: int, args, heads: dict | None = None) -> None:
+    import sdim
+    head = _head()
+    # The commits the cases were measured at, when the raw timings say so (a table rebuilt with --from-json
+    # can hold cases from several runs).
+    measured = {}
+    for _, name, _ in rows:
+        measured.setdefault((heads or {}).get(name) or head, []).append(name)
+    order = sorted(measured, key=lambda commit: -len(measured[commit]))
+    if order:
+        head = order[0] + "".join(f", and {commit} for {', '.join(measured[commit])}" for commit in order[1:])
     native = "numba only (SDIM_NO_NATIVE)" if os.environ.get("SDIM_NO_NATIVE") else "native extension"
     try:
         cpu = next(line.split(":", 1)[1].strip() for line in open("/proc/cpuinfo", encoding="utf-8")
@@ -258,8 +360,9 @@ def write_table(rows: list, repeats: int, args) -> None:
                                    "xtim.ENGINE_VERSION)"], capture_output=True, text=True, check=False,
                                   env=dict(os.environ, PYTHONPATH=os.environ.get("SDIM_XTIM_PATH", ""))).stdout.strip()
     lines = ["# sdim.magic against xtim at q = 2", "",
-             f"Made by `benchmarks/xtim_compare.py` (sdim {sdim.__version__} at {head}, {native}; xtim {xtim_version}), "
-             f"{repeats} runs of each tool, alternating, every run pinned to core {args.core} with `taskset`, on "
+             f"Made by `benchmarks/xtim_compare.py` with sdim {sdim.__version__} ({native}) and xtim {xtim_version}. "
+             f"sdim ran at commit {head}. There were {repeats} runs of each tool, alternating, every run pinned to "
+             f"core {args.core} with `taskset`, on "
              f"{cpu}. Each cell is the median of the warm runs. The ratio is sdim / xtim: above 1, sdim is slower. "
              "See the docstring of the script for what each step times. `compile (cold)` is the first compile in a "
              "fresh process, numba's on-disk cache and xtim's first allocations included.", ""]
@@ -271,17 +374,25 @@ def write_table(rows: list, repeats: int, args) -> None:
                 continue
             a, b = medians["sdim"], medians["xtim"]
             if isinstance(a, str) or isinstance(b, str):
-                lines.append(f"| {name} | all | {a if isinstance(a, str) else 'ok'} | "
-                             f"{b if isinstance(b, str) else 'ok'} | - |")
+                # One tool refused the circuit: its message, and the other tool's times for reference.
+                other = b if isinstance(a, str) else a
+                for step in (STEPS if not isinstance(other, str) else ("all",)):
+                    mine = a if isinstance(a, str) else _fmt(a[step])
+                    theirs = b if isinstance(b, str) else _fmt(b[step])
+                    lines.append(f"| {name} | {step} | {mine if step in ('parse', 'all') else '-'} | "
+                                 f"{theirs if step in ('parse', 'all') or not isinstance(b, str) else '-'} | - |")
                 continue
             for step in STEPS + ("cold_compile",):
-                ratio = a[step] / b[step] if b[step] > 0 else float("inf")
                 label = "compile (cold)" if step == "cold_compile" else step
+                if a[step] is None or b[step] is None:
+                    lines.append(f"| {name} | {label} | skipped | skipped | - |")
+                    continue
+                ratio = a[step] / b[step] if b[step] > 0 else float("inf")
                 lines.append(f"| {name} | {label} | {_fmt(a[step])} | {_fmt(b[step])} | {ratio:.2f} |")
         lines.append("")
     path = pathlib.Path(args.out)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines), encoding="utf-8")
+    path.write_text("\n".join(lines) + NOTES, encoding="utf-8")
     print("wrote", path)
 
 
