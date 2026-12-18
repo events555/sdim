@@ -200,6 +200,8 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     odd = np.empty(n_axes, dtype=np.int64)
     rows = np.zeros((gw * 64, words), dtype=np.uint64)
     used = np.zeros(gw * 64, dtype=np.bool_)
+    basis = np.empty(gw * 64, dtype=np.int64)
+    pivots = np.empty(gw * 64, dtype=np.int64)
     word = np.empty((11, 64), dtype=np.uint64)
     short_y = np.empty(1, dtype=np.uint64)
     for s in range(m):
@@ -265,16 +267,33 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                         rows[k] ^= img[a]
                         used[k] = True
                         x &= x - np.uint64(1)
-            n_rows = 0
-            for k in range(gw * 64):
-                if used[k]:
-                    rows[n_rows] = rows[k]
-                    if n_rows != k:
-                        rows[k] = 0
-                    used[k] = False
-                    n_rows += 1
-            basis, pivots = _rref(rows, n_rows)
-            rows[:n_rows] = 0
+            # Reduce in place. Keep only row indices in pivot order; dependent rows
+            # are already zero and the independent ones are cleared as we emit them.
+            k = 0
+            for r in range(gw * 64):
+                if not used[r]:
+                    continue
+                used[r] = False
+                v = rows[r]
+                for j in range(k):
+                    if _bit(v, pivots[j]):
+                        for w in range(words):
+                            v[w] ^= rows[basis[j], w]
+                low = _lowest(v)
+                if low < 0:
+                    continue
+                for j in range(k):
+                    if _bit(rows[basis[j]], low):
+                        for w in range(words):
+                            rows[basis[j], w] ^= v[w]
+                pos = k
+                while pos and pivots[pos - 1] > low:
+                    pivots[pos] = pivots[pos - 1]
+                    basis[pos] = basis[pos - 1]
+                    pos -= 1
+                pivots[pos] = low
+                basis[pos] = r
+                k += 1
             if gw == 1 and n_odd <= 64:
                 for i in range(n_odd):
                     word[9, i] = gauge[odd[i], 0]
@@ -291,17 +310,20 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                 yi = 1 if _bit(y, i) else 0
                 if (h + sign[a] + yi) & 1:
                     F ^= img[a]
-            for j in range(basis.shape[0]):
-                if _bit(F, pivots[j]):
-                    F ^= basis[j]
-            k = basis.shape[0]
             start = coin_ptr[s]
             while start + k > cap:
                 cap *= 2
                 grown = np.zeros((cap, words), dtype=np.uint64)
                 grown[:start] = coins[:start]
                 coins = grown
-            coins[start:start + k] = basis
+            for j in range(k):
+                r = basis[j]
+                reduce_f = _bit(F, pivots[j])
+                for w in range(words):
+                    if reduce_f:
+                        F[w] ^= rows[r, w]
+                    coins[start + j, w] = rows[r, w]
+                    rows[r, w] = 0
             coin_ptr[s + 1] = start + k
         else:
             coin_ptr[s + 1] = coin_ptr[s]
