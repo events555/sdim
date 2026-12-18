@@ -255,6 +255,28 @@ def chain(monkeypatch):
     monkeypatch.setattr(frame_chain, "ENABLED", True)
 
 
+@pytest.mark.parametrize("q", [2, 3])
+def test_dense_noise_stream_does_not_depend_on_table_sharing(q, chain):
+    dist = np.zeros(q ** 4)
+    dist[0] = dist[q ** 3] = 0.5
+    other = np.zeros_like(dist)
+    other[q] = 1
+
+    def draw(last):
+        circuit = Circuit(3, q)
+        circuit.add_gate("N2", 0, 1, prob_dist=dist)
+        circuit.add_gate("N2", 1, 2, prob_dist=other)
+        circuit.add_gate("N2", 1, 2, prob_dist=last)
+        circuit.add_gate("M", [0, 1, 2])
+        random.seed(7)
+        np.random.seed(7)
+        return Program(circuit).sample_measurements(513)
+
+    shared = draw(dist)
+    np.testing.assert_array_equal(draw(dist.tolist()), shared)
+    np.testing.assert_array_equal(shared[:, 2], 1)
+
+
 @pytest.mark.parametrize("q", [2, 3, 5])
 @pytest.mark.parametrize("seed", range(4))
 def test_frame_kernel_matches_the_reference(q, seed, chain):
