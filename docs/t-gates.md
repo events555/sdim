@@ -168,12 +168,12 @@ shepherd samples tasks with T gates in dense batches, since the exact sampler ha
 | `OUTSIDE_T_DEPTH_1` | axes that do not commute after merging without faults | refused, `NONCOMMUTING_T_GATES` |
 | `NONCOMMUTING_MAGIC` | axes that would commute after merging, but a fault between two gates about one axis does not commute with it | refused, `FAULT_BETWEEN_MERGED_GATES` |
 | `LAW_LIMITATION_PROPAGATION` | circuits that the merge rule accepts, where xtim's gate-by-gate table meets a fault before two gates merge | accepted: the law is exact there (section 17.4 of `MAGIC.md`) |
-| `LAW_LIMITATION_CARRIED_AXIS` | carried producer states (`compile_twirl_sampler_from_ideal_state`) | sdim has no carried states |
-| `EXPECTATIONS_NOT_SERVED`, `RAW_RECORDS_NOT_SERVED` | `sample(return_expectations=True)`, `sample(return_measurements=True)` | `MagicSampler.sample` returns detectors and observables only |
+| `LAW_LIMITATION_CARRIED_AXIS` | carried producer states (`compile_twirl_sampler_from_ideal_state`) | accepted: `compile_sampler_from_carried_state` samples the producer and the consumer as one circuit, which is refused only where its axes do not commute (`NONCOMMUTING_T_GATES`, section 24.8 of `MAGIC.md`) |
+| `EXPECTATIONS_NOT_SERVED`, `RAW_RECORDS_NOT_SERVED` | `sample(return_expectations=True)`, `sample(return_measurements=True)` | served: `expectation_model` gives the exact expectations, and `compile_decision_sampler` returns the raw value of each record declared a decision next to the detectors (see [Decisions, expectations and partitioned circuits](#decisions-expectations-and-partitioned-circuits)) |
 
 xtim's twirl sampler samples a detector that is random without noise as a gauge detector, and its `detector_error_model()` refuses it (`XtimDemError`). sdim refuses it in every function of `sdim.magic` (`NONDETERMINISTIC_DETECTOR`, `err.twirl_class` is None).
 
-Not covered, so not offered: the law at q = 2 (sdim has the qubit gates of [Gates beyond T](#gates-beyond-t), but `sdim.magic` refuses q = 2), and corrections that apply a Clifford gate before the readout (xtim's `"optimal"` and `"r2b"` rules, section 14.6 of `MAGIC.md`). shepherd samples tasks with T gates in dense batches, since the exact sampler has no sparse output.
+Not covered, so not offered: at q = 2, random decisions and expectations that read a T axis (`QUBIT_ROTATED_DECISION`, `QUBIT_ROTATED_EXPECTATION`, section 24.9 of `MAGIC.md`), which xtim samples as its `BORN` columns, and at every q, decisions whose law is a cubic exponential sum (`BORN_DECISION`, section 24.4).
 
 ## Merged rotations
 
@@ -482,7 +482,7 @@ What it measured: the exact correction has not beaten first-order decoding on an
 - On the surface memory with a T layer, at d = 3 and 5, q = 3, 5 and 7 and p = 0.005, with union-find and with matching (100,000 exact samples each), the logical error rates with and without it are equal, and no shot was lossy or outside. Every rotating fault of that circuit has a law that depends only on the square of its coefficient, so no fired line reads as one, and the hypotheses hold Clifford faults only.
 - On one copy of the magic state verification protocol at p = 0.01 (50,000 shots at q = 3, 5 and 7), the hypothesis holds one rotating fault on 7.4% to 9.1% of the shots, and never two, and both decoders still predict exactly as first order. A single rotating fault has, on the circuits measured here, an offset equal to its first-order shift, so there a change needs two read faults on a common axis. Other circuits differ: on some random circuits of the tests one read fault already has a determined law whose observable part is not its first-order shift (section 14.4 of `MAGIC.md`). Union-find and matching explain a syndrome with as few lines as they can and do not name such pairs: on the 458 syndromes of pairs at q = 3 whose exact prediction differs from first order, neither named a rotating fault, while the exact correction of the true pair would have changed the prediction on about half of them.
 
-So exact correction is only as good as the decoder's hypothesis. It is exact and cheap. On the d = 7 surface memory it costs about 0.4 us plus 0.09 us per fired row per shot at both q = 3 and q = 2147483629, 1.3% to 31% on top of union-find decoding, the larger figure at the lowest noise. Where coins survive and the elimination runs (64 copies of the magic state protocol) it costs about 0.8 us plus 0.3 us per row. No search over hypotheses and no Clifford correction is made (section 14.6 of `MAGIC.md`).
+So exact correction is only as good as the decoder's hypothesis. It is exact and cheap. On the d = 7 surface memory it costs about 0.4 us plus 0.09 us per fired row per shot at both q = 3 and q = 2147483629, 1.3% to 31% on top of union-find decoding, the larger figure at the lowest noise. Where coins survive and the elimination runs (64 copies of the magic state protocol) it costs about 0.8 us plus 0.3 us per row. It makes no search over hypotheses (section 14.6 of `MAGIC.md`). The corrections that apply a Clifford gate before the readout are in [Clifford corrections](#clifford-corrections).
 
 ## Sampling until accept
 
@@ -720,7 +720,7 @@ A shot in which neither the faults nor the hypothesis rotate an axis that reache
 
 ## Decisions, expectations and partitioned circuits
 
-Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`. They work at every odd prime q. At q = 2 they serve decisions that commute with every T axis (and the IF partitions and carried states built on them), and Pauli expectations that are deterministic or read no T axis. They refuse decisions on a T axis (`QUBIT_ROTATED_DECISION`) and random expectations on a T axis (`QUBIT_ROTATED_EXPECTATION`) by name.
+Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`, and `sdim.magic` exports them. They work at every odd prime q. At q = 2 they serve decisions that commute with every T axis (and the IF partitions and carried states built on them), and Pauli expectations that are deterministic or read no T axis. They refuse decisions on a T axis (`QUBIT_ROTATED_DECISION`) and random expectations on a T axis (`QUBIT_ROTATED_EXPECTATION`) by name.
 
 ### Decision records
 
