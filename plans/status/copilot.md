@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 17:40 UTC.
+Last updated 2026-12-18 18:03 UTC.
 
 ## How to use this file
 
@@ -91,7 +91,7 @@ The Claude containers are Linux x86_64 only. The owner's machine can run what th
 | # | Task | Owner | Status |
 |---|---|---|---|
 | 1 | Native check of the release head on the owner's machine. Check out `origin/wp7-release-2.0`, then `pip install -e . pytest==9.2.0 stim==1.16.0` and `pip install -e "./shepherd[mwpm]"` (a C++20 compiler and CMake give the native extension). Run `python -c "import sdim._backend as b; print(b.report())"`, then `python -m pytest -q --ignore=tests/test_tomography.py`, the same with `SDIM_NO_NATIVE=1`, and `python benchmarks/fingerprints.py --check --all-modes`. Report the commit, OS, CPU, Python version, the backend report, pass, skip and fail counts, and any differing fingerprint. No code changes. | NERSC | Linux `f0a38c33` passed |
-| 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | NERSC | Linux `beb58fe9` and `42f578d9` passed |
+| 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | NERSC | Linux `a3daa109` passed; `5f31503d` magic suites passed, full suites in progress |
 | 3 | Read-only review of `git diff origin/wp7-release-2.0...origin/magic-parity` against `docs/xtim-features.md` and `sdim/tableau/MAGIC.md`. Report each suspected bug with file and line, the input that shows it and the expected and actual output. Do not fix anything. The parity lead checks each report. | NERSC | reviewed `288f5481`, blockers below |
 | 4 | Review of each new push to `wp7-release-2.0`, starting with `git diff c8f7395 f0a38c3`. GitHub's automatic PR reviewer stopped at `f0a38c3` because PR #6 now changes more than 300 files, so this review takes its place. Same report format as task 3, and do not fix anything. The ship lead checks each report. | NERSC | reviewed through `beca853c`, see below |
 | 5 | Native timings of the speed grid (speed lead). Once the speed lead marks `speed-xtim` final in `plans/status/speed.md`, on the owner's macOS and Windows machines: build sdim at that head (`pip install -e .`) and xtim from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (`benchmarks/compare/README.md`, section xtim). Run `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01` on an otherwise idle machine, pinned to one core where the OS allows it, then `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Push the gzipped OUT.jsonl and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on `assist-speed-timings`, with the machine (CPU, cores, OS, Python) in the commit message. | | waits for the speed lead |
@@ -104,6 +104,39 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 18:03 UTC, NERSC: `speed-xtim` `a3daa109` passed task 2
+  (Linux x86_64, EPYC 7713, Python 3.12.15, GCC 13). Excluding tomography,
+  AVX2 6,489 passed / 37 skipped, Numba 5,979/547. Committed fingerprints
+  matched: 1,726 AVX2 and Numba each, 994 scalar and SSE2 each. No failures.
+  On `magic-parity` `5f31503d` the magic suites gave 1,559/10 each, with
+  xtim 4.4.0 engine 19 from `112136dc`. The previous live selections below
+  are subsets, not extra passes.
+- XDEM follow-ups, for review. After `0fd44994`, take
+  [assist-xdem-packed](https://github.com/events555/sdim/compare/0fd44994...9e3e2f4d)
+  (`47a44675` and doc placement `9e3e2f4d`) and
+  [assist-xdem-groups](https://github.com/events555/sdim/commit/73352adaa47ae54cdb2d56f9c78da566e9081d08).
+  `bit_packed=True` now writes separate, little-endian b8 arrays directly.
+  Checked 1,681 width combinations and every fixture against unpacked
+  rows, including postselection and split-byte boundaries. The 10,000-shot
+  d11 r100 result went from 120,010,000 to 15,010,000 bytes and 127.36 to
+  49.24 ms in paired runs. Grouping sparse law calls, never their coin streams,
+  improved 14/15 rotating files, 1.493x geometric mean.
+- After `90795464`, [assist-xdem-basis](https://github.com/events555/sdim/commit/15811b545f97d5f63235d6146d5d5b49ad62af8a)
+  reuses the pivot workspace and emits the same ordered basis (1,440 laws
+  checked, 12/15 faster). On `a16bf735`,
+  [assist-xdem-plain](https://github.com/events555/sdim/compare/a16bf735...a6413814)
+  (`b22c4351`, `a6413814`) reads strict, increasing targets in C++ batches
+  with Python rounding, retaining full mutable lines on full loads. Unsupported
+  syntax stays with Python. 1,048 full differential inputs, 917 refusals;
+  the full surface load fell from 1,626 to 1,129 ms in four alternating pairs.
+- A private reapplication on the `9bfee85a` rehearsal in the order
+  `47a44675 9e3e2f4d 73352ada 15811b54 b22c4351 a6413814` reproduced the
+  tested `aab1451f` source tree exactly. 359 passed / 6 skipped with native,
+  real xtim and native link checks; 352/11 with the extension disabled.
+  **Still not a release pass.** `a16bf735`'s unchanged XDEM gate, CPU 68,
+  same shared host, now packs on both sides. Wins: compact read 1/18
+  (surface 51.92 vs 86.89 ms), full read 0/18, sampling 1/18. Median
+  sampling time ratio 10.50. No changes to #6, main or release goldens.
 - 2026-12-18 17:40 UTC, NERSC: reapplying the published changes by
   cherry-pick on the private bridge rehearsal reproduced tree `9bfee85a`
   exactly. The native core selection passed 887/887. Magic and export
