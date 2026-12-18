@@ -195,8 +195,9 @@ mechanisms"), and seeded results on Windows change once (see "Draw random Pauli 
 - `CompiledDemSampler.sample_into(detectors, observables)` reuses dense output buffers across batches without changing the seeded stream.
 - Documentation notation: q is now the qudit dimension and d the code distance
   (previously d and L). Parameter names, CLI options, error messages, benchmark and
-  fingerprint keys, generated tables and earlier changelog entries are unchanged.
-  Python docstrings and comments use the same notation.
+  fingerprint keys and earlier changelog entries are unchanged. Python docstrings and
+  comments use the same notation, and so do the tables and headings that the comparison
+  harness writes into `benchmarks/COMPARISON.md`.
 - Documentation layout: the README is a short overview again, in the layout of 1.x. The detailed
   guides that had grown inside it moved, unchanged apart from headings and links, to `docs/`:
   `installation.md`, `dem.md` (detector error models and sampling), `noise.md`, `t-gates.md`

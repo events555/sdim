@@ -1,7 +1,7 @@
 {
 "suite":"stim",
 "table_provenance":"2026-12-15 UTC, nid004963 CPU 0, job 63198521, flock PID 663286.",
-"title":"stim at d = 2: sdim against stim",
+"title":"stim at q = 2: sdim against stim",
 "quick":false,
 "command":"/tmp/sdim-bench-wp76/b12m/bin/python benchmarks/compare/run.py --quiet-machine --timeout 600",
 "started":"2026-12-15T08:36:22",
@@ -843,9 +843,9 @@
 ["stim","repetition-L101-r101-d2-dep-p0.001","dem_sample_unpacked","speed","ok","s/shot",26314,0.002726979001,3.10578703e-05,3.100049947e-05,3.107822623e-05,511.4,12345,5,1.0,null,{"api":"sample(n)"}],
 ["sdim","repetition-L101-r101-d2-dep-p0.001","decoder_compile","speed_fast_decode","ok","s",null,0.02529243199,0.016960643,0.01695850902,0.01705391399,209.5,12345,5,1.0,null,{"fresh_object":true,"warm_cached":{"median":0.01473617498,"min":0.014719403,"max":0.01490372801},"decoder":"pymatching","decoder_settings":{"fast":true}}],
 ["sdim","repetition-L101-r101-d2-dep-p0.001","decode","speed_fast_decode","ok","s/shot",19607,0.016734526,1.587320396e-05,1.586028561e-05,1.589304284e-05,416.5,12345,5,1.0,null,{"decoder":"pymatching","decoder_settings":{"fast":true}}],
-["stim","rotated-L3-r3-d3-dep-p0.001","build","qudit","not supported",null,null,null,null,null,null,70.0,12345,5,1.0,"stim simulates qubits only; this circuit has d = 3",null],
-["stim","rotated-L3-r3-d5-dep-p0.001","build","qudit","not supported",null,null,null,null,null,null,70.0,12345,5,1.0,"stim simulates qubits only; this circuit has d = 5",null],
-["stim","rotated-L3-r3-d65537-dep-p0.001","build","qudit","not supported",null,null,null,null,null,null,70.0,12345,5,1.0,"stim simulates qubits only; this circuit has d = 65537",null],
-["stim","rotated-L3-r3-d2147483629-dep-p0.001","build","qudit","not supported",null,null,null,null,null,null,70.0,12345,5,1.0,"stim simulates qubits only; this circuit has d = 2147483629",null]
+["stim","rotated-L3-r3-d3-dep-p0.001","build","qudit","not supported",null,null,null,null,null,null,70.0,12345,5,1.0,"stim simulates qubits only; this circuit has q = 3",null],
+["stim","rotated-L3-r3-d5-dep-p0.001","build","qudit","not supported",null,null,null,null,null,null,70.0,12345,5,1.0,"stim simulates qubits only; this circuit has q = 5",null],
+["stim","rotated-L3-r3-d65537-dep-p0.001","build","qudit","not supported",null,null,null,null,null,null,70.0,12345,5,1.0,"stim simulates qubits only; this circuit has q = 65537",null],
+["stim","rotated-L3-r3-d2147483629-dep-p0.001","build","qudit","not supported",null,null,null,null,null,null,70.0,12345,5,1.0,"stim simulates qubits only; this circuit has q = 2147483629",null]
 ]
 }

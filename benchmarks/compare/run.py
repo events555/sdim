@@ -57,7 +57,7 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
 from circuits import Spec  # noqa: E402
-from harness import THREAD_ENV, Settings, machine_info  # noqa: E402
+from harness import THREAD_ENV, Settings, load_average, machine_info  # noqa: E402
 
 REPORT = REPO / "benchmarks" / "COMPARISON.md"
 STARTUP_TIMEOUT = 120.0
@@ -542,10 +542,11 @@ def main(argv=None) -> int:
                 continue
         else:
             print(f"suite {name}: {len(jobs)} jobs", flush=True)
+            machine = machine_info()
             data = {"suite": name, "title": getattr(suite, "TITLE", name), "quick": args.quick,
                     "command": " ".join(shlex.quote(a) for a in [sys.executable] + sys.argv),
                     "started": datetime.datetime.now().isoformat(timespec="seconds"),
-                    "machine": machine_info(), "load": {"start": os.getloadavg()},
+                    "machine": machine, "load": {"start": machine["load"]},
                     "threads": base.threads, "timeout": base.timeout, "memory_mb": base.memory_mb,
                     "provisional": not args.quiet_machine, **sdim_commit(), "versions": {}, "records": []}
             args.exchange.mkdir(parents=True, exist_ok=True)
@@ -561,7 +562,7 @@ def main(argv=None) -> int:
                                    group=job.group, threads=base.threads)
                         data["records"].append(rec)
             data["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
-            data["load"]["end"] = os.getloadavg()
+            data["load"]["end"] = load_average()
             write_raw(out, name, data)
         if data is None:
             summary = json.loads(path.read_text())

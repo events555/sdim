@@ -18,10 +18,10 @@ TIME_UNITS = ("s", "s/shot")
 LOADED = "Provisional timings: measured on a shared machine; to be re-run."
 
 # What `harness.compare_stats` tests and what the columns of its tables mean.
-STATS_TESTS = ("every column's non-zero rate, every pair's joint non-zero rate, for 2 < d <= 16 every "
-               "non-zero value of every column, and for d > 2 the joint values: the rate of "
-               "D_i + c D_j != 0 (mod d) for every pair that is non-zero together on either side, with "
-               "every c in 1..d-1 at d <= 16 and c = 1, -1, 2 at larger d. Columns and pairs that are "
+STATS_TESTS = ("every column's non-zero rate, every pair's joint non-zero rate, for 2 < q <= 16 every "
+               "non-zero value of every column, and for q > 2 the joint values: the rate of "
+               "D_i + c D_j != 0 (mod q) for every pair that is non-zero together on either side, with "
+               "every c in 1..q-1 at q <= 16 and c = 1, -1, 2 at larger q. Columns and pairs that are "
                "zero on both sides are not tested")
 STATS_COLUMNS = ("`threshold` is the Bonferroni |z| for a family-wise level of 1e-3 over the `tests` of one "
                  "comparison; a comparison agrees when its largest |z| stays below it. `mean z^2` is near 1 "
@@ -146,6 +146,16 @@ def reasons(records: list[dict], tools=None) -> str:
     return "\n".join(lines)
 
 
+# How the tables name the fields of a Spec: L is the code distance, written d, and d the qudit
+# dimension, written q (the fields and circuit keys keep their names).
+FIELD_NAMES = {"L": "d", "d": "q"}
+
+
+def field_name(key: str) -> str:
+    """The name the report gives the Spec field `key`."""
+    return FIELD_NAMES.get(key, key)
+
+
 def exponent_rows(records: list[dict], steps: list[str], tools: list[str], *, x: str = "L",
                   group=("family", "rotated", "d", "noise")) -> list[list[str]]:
     """
@@ -166,14 +176,14 @@ def exponent_rows(records: list[dict], steps: list[str], tools: list[str], *, x:
             pts = sorted(per_tool.get(tool, []))
             b = fit_exponent([p[0] for p in pts], [p[1] for p in pts]) if len(pts) >= 3 else None
             cells.append(f"{b:.2f} ({len(pts)} pts)" if b is not None else "-")
-        label = ", ".join(f"{k}={v}" for k, v in zip(group, g))
+        label = ", ".join(f"{field_name(k)}={v}" for k, v in zip(group, g))
         rows.append([label, step] + cells)
     return rows
 
 
 def exponent_table(records, steps, tools, *, x: str = "L", group=("family", "rotated", "d", "noise")) -> str:
     rows = exponent_rows(records, steps, tools, x=x, group=group)
-    return markdown_table(["circuits", "step"] + [f"{t}: b in t ~ {x}^b" for t in tools], rows)
+    return markdown_table(["circuits", "step"] + [f"{t}: b in t ~ {field_name(x)}^b" for t in tools], rows)
 
 
 def plot(records: list[dict], steps: list[str], tools: list[str], path, *, x: str = "L",
@@ -203,7 +213,7 @@ def plot(records: list[dict], steps: list[str], tools: list[str], path, *, x: st
         ax.plot([p[0] for p in pts], [p[1] for p in pts], marker="o", label=label)
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xlabel(x)
+    ax.set_xlabel(field_name(x))
     ax.set_ylabel("seconds (per call or per shot)")
     ax.set_title(title)
     ax.grid(True, which="both", alpha=0.3)

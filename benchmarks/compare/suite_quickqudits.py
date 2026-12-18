@@ -26,7 +26,7 @@ from harness import compare_stats
 from report import (STATS_COLUMNS, STATS_TESTS, cell, detectable_cell, exponent_table, fmt_seconds, index, loaded,
                     markdown_table, plot, reasons)
 
-TITLE = "sdim against QuickQudits at prime d"
+TITLE = "sdim against QuickQudits at prime q"
 ORDER = 40
 TOOLS = ["sdim", "quickqudits"]
 
@@ -162,7 +162,7 @@ def analyse(records, quick):
 
 def _label(spec: dict) -> str:
     s = Spec.from_dict(spec)
-    text = f"{s.code} L={s.L} d={s.d} {s.noise}"
+    text = f"{s.code} d={s.L} q={s.d} {s.noise}"
     if s.noise == "biased":
         text += f"({s.bias:g})"
     if s.noise != "none":
@@ -280,7 +280,7 @@ def _determinism_section(data) -> str:
     text += markdown_table(["circuit", "path"] + TOOLS, rows)
     if meas:
         text += ("\n\nMeasurement records of the noiseless circuits (which outcomes are random, and their "
-                 "pairwise correlations and joint values; histograms for d <= 16), sdim against QuickQudits:\n\n")
+                 "pairwise correlations and joint values; histograms for q <= 16), sdim against QuickQudits:\n\n")
         text += markdown_table(["circuit", "verdict", "tests", "max abs z", "threshold", "shots each"],
                                [[_label(c["spec"]), c["verdict"], f"{c['tests']:,}", f"{c['max_abs_z']:.2f}",
                                  f"{c['threshold']:.2f}", f"{c['shots'][0]:,}"] for c in meas])
@@ -321,7 +321,7 @@ Modelling differences, all forced by what QuickQudits 1.0.1 supports:
 - QuickQudits stores every noise channel as a dense table of d^2 probabilities and samples it with
   `rng.choice(d * d, p=table)` at every noise location of every sampling call, so noisy circuits at
   q >= 65537 need tens of GB or more: those cells are "memory", decided before trying (the reason gives
-  the estimate). Without noise QuickQudits runs at every prime d up to 2147483629.
+  the estimate). Without noise QuickQudits runs at every prime q up to 2147483629.
 - QuickQudits has no detectors: its detector values are computed from its records by
   `circuits.detector_values` (NumPy), which is inside the timed `frame_sample` and `frame_compile` calls.
   `measure_sample` is its sampler alone. It has no detector error model, so the DEM steps are sdim only.
@@ -358,9 +358,9 @@ def report(data, out_dir) -> str:
                      f"{ok} of {len(tr)} circuits it built.")
 
     Lq = _q_L(quick)
-    for group, title in (("speed-L", "Speed against L (d = 3, noise dep1, p = 0.001)"),
-                         ("speed-q", f"Speed against q (rotated surface code, L = {Lq}, noise dep1, p = 0.001)"),
-                         ("speed-q-noiseless", f"Sampling against q without noise (rotated, L = {Lq})")):
+    for group, title in (("speed-L", "Speed against d (q = 3, noise dep1, p = 0.001)"),
+                         ("speed-q", f"Speed against q (rotated surface code, d = {Lq}, noise dep1, p = 0.001)"),
+                         ("speed-q-noiseless", f"Sampling against q without noise (rotated, d = {Lq})")):
         steps = SPEED_STEPS if group != "speed-q-noiseless" else ["frame_sample", "measure_sample"]
         body = _timing_tables(_select(records, group, quick), steps, threads, note)
         if body:
@@ -393,7 +393,7 @@ def report(data, out_dir) -> str:
             TOOLS, out_dir / "quickqudits_L.png", x="L",
             where=lambda s: s["family"] == "surface" and s["rotated"],
             title="rotated surface code, d = 3, fresh ancillas"):
-        plots.append("![time against L](quickqudits_L.png)")
+        plots.append("![time against d](quickqudits_L.png)")
     if plot(_select(records, "speed-q", quick), ["tableau_run", "frame_sample", "measure_sample"], TOOLS,
             out_dir / "quickqudits_q.png", x="d", title=f"rotated surface code, L = {Lq}, fresh ancillas"):
         plots.append("![time against q](quickqudits_q.png)")
