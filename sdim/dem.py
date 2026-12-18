@@ -3277,7 +3277,8 @@ class CompiledDemSampler:
         if return_fired:
             return self._sample_fired(shots)
         core = self._core
-        if not bit_packed and core is not None and self._rest is None and self._next_block < _SMALL_BLOCKS:
+        if (not bit_packed and core is not None and 0 < shots <= _SAMPLE_CHUNK
+                and self._rest is None and self._next_block < _SMALL_BLOCKS):
             # Whole blocks among the first 256 shots (a first small call, as most samplers that draw
             # once make): the core makes the rows and walks them, with the rows of the steps below.
             with self._lock:

@@ -123,6 +123,15 @@ def test_sample_into_validates_before_writing_or_drawing():
         np.testing.assert_array_equal(got, want)
 
 
+def test_oversized_first_call_rejects_without_advancing_the_stream():
+    model = _model(3, 2, 1, 8, _MIXED)
+    sampler = model.compile_sampler(seed=11)
+    with pytest.raises(ValueError):
+        sampler.sample(2 ** 63)
+    for got, want in zip(sampler.sample(257), model.sample(257, seed=11)):
+        np.testing.assert_array_equal(got, want)
+
+
 def test_sample_into_clears_empty_model():
     sampler = DetectorErrorModel(3, 5, 0, []).compile_sampler()
     det = np.ones((512, 5), dtype=sampler.dtype)
