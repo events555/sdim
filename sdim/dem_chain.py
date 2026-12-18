@@ -1363,6 +1363,25 @@ class ChainWalk:
         _run_tasks(task, n_tasks, n_threads)
         return first + n_blocks
 
+    def _fired_plan(self):
+        """
+        The native plan of `draw_fired` (at q = 2 every chain on the general entries), made on first
+        use, or None without the extension.
+        """
+        made = getattr(self, "_fired_native", False)
+        if made is False:
+            made = None
+            native = _native()
+            if native is not None:
+                p = self.plan
+                tab_info, tab_keep, tab_alias, tab_coef = self.tables
+                made = native.chain_walk_plan(
+                    self.q, self.num_detectors, self.num_observables, p.ch_first, p.ch_n, p.ch_kind, p.ch_rank, p.ch_p,
+                    p.ch_lk, p.ch_binned, p.rec_off, p.rec_thr, self.pack, tab_info, tab_keep, tab_alias, tab_coef,
+                    int(self.nprime), general=True)
+            self._fired_native = made
+        return made if _native() is not None else None
+
     def draw_fired(self, stream, first: int, det, obs, num_coefficients=None) -> tuple:
         """`draw` of dense rows that also lists every firing: (block after the last, FiredMechanisms)."""
         if num_coefficients is None:
@@ -1378,6 +1397,21 @@ class ChainWalk:
         tab_info, tab_keep, tab_alias, tab_coef = self.tables
         ch_z, ch_lz, rec_zthr = self.plan.zero_arrays(_cached_log_keep)
         parts = [None] * n_tasks
+        fired_plan = self._fired_plan()
+        if fired_plan is not None:
+            native = _native()
+            isa = _backend.native_isa()
+            rec_mech = self.plan.rec_mech
+
+            def task(i):
+                parts[i] = native.chain_walk_fired(fired_plan, first, bounds[i], bounds[i + 1], states, det, obs,
+                                                   rec_mech, ch_z, ch_lz, rec_zthr, isa)
+
+            if native is not None:
+                _run_tasks(task, n_tasks, n_threads)
+                if all(part is not None for part in parts):
+                    return first + n_blocks, _fired_of_parts(parts)
+                parts = [None] * n_tasks
         capacity = int(min(1 << 20, max(64, 2 * shots * float(self.plan.ch_p.sum() if len(self.plan.ch_p) else 0))))
 
         def task(i):
@@ -1393,6 +1427,20 @@ class ChainWalk:
         if n_tasks > 1:
             parts = [tuple(np.concatenate(column) for column in zip(*parts))]
         return first + n_blocks, _fired_from_counts(*parts[0], num_coefficients)
+
+
+def _fired_of_parts(parts) -> "FiredMechanisms":
+    """The FiredMechanisms of the tasks' (counts, mechanism_index, coefficient_offsets, coefficients), in order."""
+    from .dem import FiredMechanisms
+    counts = parts[0][0] if len(parts) == 1 else np.concatenate([p[0] for p in parts])
+    offsets = np.zeros(len(counts) + 1, dtype=np.int64)
+    np.cumsum(counts, out=offsets[1:])
+    if len(parts) == 1:
+        return FiredMechanisms(offsets, parts[0][1], parts[0][2], parts[0][3])
+    shift = np.cumsum([0] + [len(p[3]) for p in parts[:-1]])
+    coefficient_offsets = np.concatenate([parts[0][2][:1]] + [p[2][1:] + k for p, k in zip(parts, shift)])
+    return FiredMechanisms(offsets, np.concatenate([p[1] for p in parts]), coefficient_offsets,
+                           np.concatenate([p[3] for p in parts]))
 
 
 class EmptyWalk:

@@ -16,6 +16,7 @@
 
 #include "cpu.hpp"
 #include "geo_skip.hpp"
+#include "numpy_out.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -1045,6 +1046,270 @@ void walk_avx512(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* stat
 }
 #endif
 
+// ---------------------------------------------------------------------------------------------
+// The walk that also lists every firing (sdim.dem_chain._walk_fired): the rows of the walk, and per
+// shot its fired mechanisms in increasing order with their coefficients (the row of a table).
+
+// A firing of the block: its mechanism, position in its chain, shot, and coef[at .. at + n).
+struct FiredEvent {
+    int64_t mech, pos, at;
+    int32_t s, n;
+};
+
+struct FiredIn {
+    const int64_t* rec_mech = nullptr;
+    const double* ch_z = nullptr;
+    const double* ch_lz = nullptr;
+    const int64_t* rec_zthr = nullptr;
+};
+
+struct FiredOut {
+    std::vector<int64_t> counts, mech, coef_off{0}, coef;
+};
+
+// The scratch arrays of fired_block.
+struct FiredScratch {
+    std::vector<uint64_t> keys;
+    std::vector<int64_t> start, place;
+};
+
+// sdim.dem_chain._next_skip of a zero-stream draw d.
+inline double zero_skip(const Tables& g, uint64_t d, double lz, double inv, double limit) {
+    if (lz == -std::numeric_limits<double>::infinity()) return 0.0;
+    const uint64_t n = unit_n(d);
+    const double x = sdim_geo::ln_fast(g, n) * inv;
+    const double delta = (x - inv) * sdim_geo::kMargin;
+    if (x - delta >= limit) return x;
+    const double f = sdim_geo::floor_exact(x);
+    if (x - f > delta && (f + 1.0) - x > delta) return f;
+    return sdim_geo::skip_exact(g, n, lz);
+}
+
+// A block's firings into the lists: the zero firings of its subgroup chains (where the walk put no
+// firing), then each of its first n_rows shots' firings sorted by mechanism.
+inline void fired_block(const Plan& P, const std::vector<Chain>& chains, const uint64_t* state, int sh,
+                        int64_t n_rows, int64_t out_row, std::vector<FiredEvent>& ev, std::vector<int64_t>& coef,
+                        const std::vector<size_t>& lo, const std::vector<size_t>& hi, const FiredIn& in,
+                        FiredOut& out, FiredScratch& scratch) {
+    Rng zg;
+    zg.seed(state, 6);
+    const int64_t mask = (int64_t{1} << sh) - 1;
+    for (size_t k = 0; k < chains.size(); ++k) {
+        const Chain& c = chains[k];
+        if (c.kind == kTable || !(in.ch_z[k] > 0.0)) continue;
+        const double total = static_cast<double>(c.n << sh);
+        const double lz = in.ch_lz[k];
+        const double inv = 1.0 / lz;
+        size_t i = lo[k];
+        double posf = -1.0;
+        for (;;) {
+            posf += 1.0 + zero_skip(g_tables, zg.next(), lz, inv, total - 1.0 - posf);
+            if (posf >= total) break;
+            const auto pos = static_cast<int64_t>(posf);
+            const int64_t j = c.first + (pos >> sh);
+            if (c.binned) {
+                const auto th = static_cast<uint64_t>(in.rec_zthr[j]);
+                if (th != kFull && (zg.next() >> 11) >= th) continue;
+            }
+            while (i < hi[k] && ev[i].pos < pos) ++i;
+            if (i < hi[k] && ev[i].pos == pos) continue;
+            const int64_t sh_s = pos & mask;
+            if (sh_s >= n_rows) continue;
+            ev.push_back(FiredEvent{in.rec_mech[j], pos, static_cast<int64_t>(coef.size()), static_cast<int32_t>(sh_s),
+                                    c.rank});
+            coef.resize(coef.size() + static_cast<size_t>(c.rank), 0);
+        }
+    }
+    // The events of the first n_rows shots by shot (a counting pass), each shot's sorted by mechanism:
+    // keys mechanism << 32 | event, the mechanisms being distinct within a shot.
+    std::vector<uint64_t>& keys = scratch.keys;
+    std::vector<int64_t>& start = scratch.start;
+    start.assign(static_cast<size_t>(n_rows) + 1, 0);
+    size_t kept = 0, kept_coef = 0;
+    for (const FiredEvent& e : ev)
+        if (e.s < n_rows) {
+            ++start[static_cast<size_t>(e.s) + 1];
+            ++kept;
+            kept_coef += static_cast<size_t>(e.n);
+        }
+    for (int64_t s = 0; s < n_rows; ++s) start[static_cast<size_t>(s) + 1] += start[static_cast<size_t>(s)];
+    keys.resize(kept);
+    {
+        std::vector<int64_t>& place = scratch.place;
+        place.assign(start.begin(), start.end() - 1);
+        for (size_t e = 0; e < ev.size(); ++e)
+            if (ev[e].s < n_rows)
+                keys[static_cast<size_t>(place[static_cast<size_t>(ev[e].s)]++)] =
+                    (static_cast<uint64_t>(ev[e].mech) << 32) | static_cast<uint64_t>(e);
+    }
+    const size_t m0 = out.mech.size(), c0 = out.coef.size();
+    out.mech.resize(m0 + kept);
+    out.coef_off.resize(m0 + kept + 1);
+    out.coef.resize(c0 + kept_coef);
+    int64_t* om = out.mech.data() + m0;
+    int64_t* oo = out.coef_off.data() + m0 + 1;
+    int64_t* oc = out.coef.data() + c0;
+    int64_t at = static_cast<int64_t>(c0);
+    for (int64_t s = 0; s < n_rows; ++s) {
+        uint64_t* k0 = keys.data() + start[static_cast<size_t>(s)];
+        uint64_t* k1 = keys.data() + start[static_cast<size_t>(s) + 1];
+        if (k1 - k0 <= 16) {
+            for (uint64_t* x = k0 + 1; x < k1; ++x) {
+                const uint64_t v = *x;
+                uint64_t* y = x;
+                for (; y > k0 && *(y - 1) > v; --y) *y = *(y - 1);
+                *y = v;
+            }
+        } else {
+            std::sort(k0, k1);
+        }
+        for (uint64_t* x = k0; x < k1; ++x) {
+            const FiredEvent& e = ev[static_cast<size_t>(*x & kLow32)];
+            *om++ = e.mech;
+            const int64_t* from = coef.data() + e.at;
+            for (int32_t t = 0; t < e.n; ++t) oc[t] = from[t];
+            oc += e.n;
+            at += e.n;
+            *oo++ = at;
+        }
+        out.counts[static_cast<size_t>(out_row + s)] = k1 - k0;
+    }
+}
+
+template <class L>
+SDIM_CHAIN_INLINE void fired_t(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows,
+                               const Out& o, const FiredIn& in, FiredOut& out) {
+    const int64_t nd = P.nd, no = P.no, W = P.width;
+    const bool q2 = P.q == 2;
+    std::vector<uint64_t> buf_v(q2 ? static_cast<size_t>(kBlock * W) + 8 : 0);
+    uint64_t* buf = buf_v.data();
+    std::vector<uint64_t> sw(static_cast<size_t>((P.max_rank + 63) >> 6) + 1);
+    std::vector<uint64_t> cv(static_cast<size_t>(P.max_rank) + 1);
+    std::vector<FiredEvent> ev;
+    std::vector<int64_t> coef;
+    std::vector<size_t> lo(P.chains.size()), hi(P.chains.size());
+    FiredScratch fs;
+    Stream st;
+    st.g = &g_tables;
+    Rng aux;
+    std::vector<Chain> scratch;
+    const int64_t start0 = block_start(o.b0);
+    const int64_t task_row0 = block_start(o.b0 + c_lo) - start0;
+    out.counts.assign(static_cast<size_t>(std::max<int64_t>(0, std::min(rows, block_start(o.b0 + c_hi) - start0)
+                                                                   - task_row0)),
+                      0);
+    for (int64_t c = c_lo; c < c_hi; ++c) {
+        const uint64_t* state = states + 4 * c;
+        const int sh = block_shift(o.b0 + c);
+        const int64_t size = int64_t{1} << sh;
+        const int64_t row0 = block_start(o.b0 + c) - start0;
+        const int64_t n_rows = std::min<int64_t>(size, rows - row0);
+        st.start(state);
+        aux.seed(state, kAux);
+        ev.clear();
+        coef.clear();
+        if (q2) {
+            std::memset(buf, 0, sizeof(uint64_t) * static_cast<size_t>(size * W));
+        } else if (n_rows > 0) {
+            std::memset(o.det + row0 * nd * o.itemsize, 0, static_cast<size_t>(n_rows * nd * o.itemsize));
+            std::memset(o.obs + row0 * no * o.itemsize, 0, static_cast<size_t>(n_rows * no * o.itemsize));
+        }
+        const std::vector<Chain>& chains = block_chains(P, sh, scratch);
+        for (size_t k = 0; k < chains.size(); ++k) {
+            const Chain& ch = chains[k];
+            lo[k] = hi[k] = ev.size();
+            if (ch.p <= 0.0) continue;
+            each_candidate<L>(ch, st, [&](int64_t pos, uint64_t d) {
+                const int64_t j = ch.first + (pos >> ch.sh);
+                if (thinned(P, ch, j, aux)) return;
+                const int64_t s = pos & ch.mask;
+                const auto at = static_cast<int64_t>(coef.size());
+                int32_t n;
+                if (q2) {
+                    if (ch.kind == kLine) {
+                        sw[0] = 1;
+                    } else if (ch.kind == kBits) {
+                        sw[0] = bits_vector(d, ch.rank, aux);
+                    } else if (ch.kind == kWide) {
+                        wide_vector(ch.rank, aux, sw.data());
+                    } else {
+                        const int64_t tb = P.rec_table[j];
+                        const int64_t slot = table_slot(P, tb, aux);
+                        const int64_t* info = &P.tab_info[5 * tb];
+                        const int64_t base = info[2] + slot * info[3];
+                        for (int64_t i = 0; i < ((info[3] + 63) >> 6); ++i) sw[i] = 0;
+                        for (int64_t gi = 0; gi < info[3]; ++gi)
+                            if (P.tab_coef[base + gi] & 1) sw[gi >> 6] |= uint64_t{1} << (gi & 63);
+                        coef.push_back(slot);
+                    }
+                    if (ch.kind != kTable)
+                        for (int g = 0; g < ch.rank; ++g) coef.push_back(static_cast<int64_t>((sw[g >> 6] >> (g & 63)) & 1));
+                    n = static_cast<int32_t>(coef.size() - static_cast<size_t>(at));
+                    uint64_t* row = buf + s * W;
+                    for (int64_t x = P.gen_ptr[j]; x < P.gen_ptr[j + 1]; ++x) {
+                        const uint32_t b = P.gen_b[x];
+                        const uint32_t gi = P.gen_g[x];
+                        row[b >> 6] ^= ((sw[gi >> 6] >> (gi & 63)) & 1) << (b & 63);
+                    }
+                } else {
+                    const int64_t slot = vector_q(P, ch, j, aux, cv.data());
+                    if (slot >= 0) {
+                        coef.push_back(slot);
+                    } else {
+                        for (int g = 0; g < ch.rank; ++g) coef.push_back(static_cast<int64_t>(cv[g]));
+                    }
+                    n = static_cast<int32_t>(coef.size() - static_cast<size_t>(at));
+                    if (s < n_rows) {
+                        if (o.itemsize == 1)
+                            add_gens_out(P, j, cv.data(), o.det + (row0 + s) * nd, o.obs + (row0 + s) * no);
+                        else if (o.itemsize == 2)
+                            add_gens_out(P, j, cv.data(), reinterpret_cast<uint16_t*>(o.det) + (row0 + s) * nd,
+                                         reinterpret_cast<uint16_t*>(o.obs) + (row0 + s) * no);
+                        else if (o.itemsize == 4)
+                            add_gens_out(P, j, cv.data(), reinterpret_cast<uint32_t*>(o.det) + (row0 + s) * nd,
+                                         reinterpret_cast<uint32_t*>(o.obs) + (row0 + s) * no);
+                        else
+                            add_gens_out(P, j, cv.data(), reinterpret_cast<uint64_t*>(o.det) + (row0 + s) * nd,
+                                         reinterpret_cast<uint64_t*>(o.obs) + (row0 + s) * no);
+                    }
+                }
+                ev.push_back(FiredEvent{in.rec_mech[j], pos, at, static_cast<int32_t>(s), n});
+            });
+            hi[k] = ev.size();
+        }
+        if (n_rows <= 0) continue;
+        if (q2) rows_out_q2<L>(P, buf, row0, n_rows, o);
+        fired_block(P, chains, state, sh, n_rows, row0 - task_row0, ev, coef, lo, hi, in, out, fs);
+        if (sh == kBlockShift && out.mech.capacity() < 2 * out.mech.size() + 64) {
+            // Room for the task's rows at the rate of its rows so far, and a quarter more.
+            const auto done = static_cast<double>(row0 + n_rows - task_row0);
+            const double left = static_cast<double>(out.counts.size()) / std::max(done, 1.0) * 1.25;
+            out.mech.reserve(static_cast<size_t>(static_cast<double>(out.mech.size()) * left) + 64);
+            out.coef_off.reserve(out.mech.capacity() + 1);
+            out.coef.reserve(static_cast<size_t>(static_cast<double>(out.coef.size()) * left) + 64);
+        }
+    }
+}
+
+void fired_scalar(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows, const Out& o,
+                  const FiredIn& in, FiredOut& out) {
+    fired_t<LScalar>(P, c_lo, c_hi, states, rows, o, in, out);
+}
+
+#if SDIM_CHAIN_X86
+SDIM_CHAIN_TARGET("avx2,bmi,bmi2,lzcnt,popcnt")
+void fired_avx2(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows, const Out& o,
+                const FiredIn& in, FiredOut& out) {
+    fired_t<LAvx2>(P, c_lo, c_hi, states, rows, o, in, out);
+}
+
+SDIM_CHAIN_TARGET("avx512f,avx512dq,avx512cd,avx512vl,avx512bw,avx2,bmi,bmi2,lzcnt,popcnt")
+void fired_avx512(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows, const Out& o,
+                  const FiredIn& in, FiredOut& out) {
+    fired_t<LAvx512>(P, c_lo, c_hi, states, rows, o, in, out);
+}
+#endif
+
 using WalkFn = void (*)(const Plan&, int64_t, int64_t, const uint64_t*, int64_t, const Out&);
 
 // ---------------------------------------------------------------------------------------------
@@ -1060,6 +1325,7 @@ using AnyRows = nb::ndarray<nb::ndim<2>, nb::device::cpu>;
 
 struct ChainWalkPlan {
     Plan p;
+    bool general = false;  // q = 2: every chain reads the general entries (the fired walk's plan)
 };
 
 template <typename T>
@@ -1069,7 +1335,7 @@ int64_t pack_at(const void* pack, int64_t k) {
 
 // The q = 2 entries of a plan (Plan::codes, gen_*) from `pack`.
 template <typename T>
-bool fill_q2(Plan& P, const T* pack, int64_t pack_len, const int64_t* rec_off, int64_t n_rec) {
+bool fill_q2(Plan& P, const T* pack, int64_t pack_len, const int64_t* rec_off, int64_t n_rec, bool all_general) {
     (void)pack_len;
     const int64_t nd = P.nd;
     const int64_t obs_bit = 64 * P.dw;
@@ -1108,7 +1374,7 @@ bool fill_q2(Plan& P, const T* pack, int64_t pack_len, const int64_t* rec_off, i
         // Slots: LINE chains (codes are bits) and BITS chains (bit << 5 | generator) of at most
         // kMaxSlots entries per record, the rest of a record's slots holding the spare word's bit.
         c.slots = 0;
-        if ((c.kind != kLine && c.kind != kBits) || most > kMaxSlots) {
+        if (all_general || (c.kind != kLine && c.kind != kBits) || most > kMaxSlots) {
             general = true;
             continue;
         }
@@ -1209,7 +1475,7 @@ std::unique_ptr<ChainWalkPlan> make_plan(int64_t q, int64_t nd, int64_t no, size
                                          const void* pack, bool int32_pack, int64_t pack_len, const int64_t* tab_info,
                                          size_t n_tab, const uint64_t* tab_keep, size_t n_keep,
                                          const int64_t* tab_alias, size_t n_alias, const uint64_t* tab_coef,
-                                         size_t n_coef, uint64_t nprime) {
+                                         size_t n_coef, uint64_t nprime, bool all_general = false) {
     if (std::endian::native != std::endian::little || q < 1 || q > 2147483647 || nd < 0 || no < 0) return nullptr;
     auto plan = std::make_unique<ChainWalkPlan>();
     Plan& P = plan->p;
@@ -1255,10 +1521,10 @@ std::unique_ptr<ChainWalkPlan> make_plan(int64_t q, int64_t nd, int64_t no, size
     bool ok;
     if (int32_pack) {
         const auto* pk = static_cast<const int32_t*>(pack);
-        ok = q == 2 ? fill_q2(P, pk, pack_len, rec_off, n_rec) : fill_q(P, pk, rec_off, n_rec);
+        ok = q == 2 ? fill_q2(P, pk, pack_len, rec_off, n_rec, all_general) : fill_q(P, pk, rec_off, n_rec);
     } else {
         const auto* pk = static_cast<const int64_t*>(pack);
-        ok = q == 2 ? fill_q2(P, pk, pack_len, rec_off, n_rec) : fill_q(P, pk, rec_off, n_rec);
+        ok = q == 2 ? fill_q2(P, pk, pack_len, rec_off, n_rec, all_general) : fill_q(P, pk, rec_off, n_rec);
     }
     if (!ok) return nullptr;
     return plan;
@@ -1266,7 +1532,8 @@ std::unique_ptr<ChainWalkPlan> make_plan(int64_t q, int64_t nd, int64_t no, size
 
 nb::object chain_walk_plan(int64_t q, int64_t nd, int64_t no, CI64 ch_first, CI64 ch_n, CI64 ch_kind, CI64 ch_rank,
                            CF64 ch_p, CF64 ch_lk, CI64 ch_binned, CI64 rec_off, CI64 rec_thr, AnyPack pack,
-                           CI64_2 tab_info, CU64 tab_keep, CI64 tab_alias, CU64 tab_coef, uint64_t nprime) {
+                           CI64_2 tab_info, CU64 tab_keep, CI64 tab_alias, CU64 tab_coef, uint64_t nprime,
+                           bool general) {
     const size_t n_chains = ch_first.shape(0);
     const int64_t n_rec = static_cast<int64_t>(rec_off.shape(0));
     if (ch_n.shape(0) != n_chains || ch_kind.shape(0) != n_chains || ch_rank.shape(0) != n_chains
@@ -1280,8 +1547,9 @@ nb::object chain_walk_plan(int64_t q, int64_t nd, int64_t no, CI64 ch_first, CI6
                           ch_lk.data(), ch_binned.data(), n_rec, rec_off.data(), rec_thr.data(), pack.data(), int32,
                           static_cast<int64_t>(pack.shape(0)), tab_info.data(), tab_info.shape(0), tab_keep.data(),
                           tab_keep.shape(0), tab_alias.data(), tab_alias.shape(0), tab_coef.data(), tab_coef.shape(0),
-                          nprime);
+                          nprime, general);
     if (!plan) return nb::none();
+    plan->general = general;
     return nb::cast(plan.release(), nb::rv_policy::take_ownership);
 }
 
@@ -1340,6 +1608,68 @@ bool chain_walk(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo, int64_t c_h
         walk(P, c_lo, c_hi, st, rows, o);
     }
     return true;
+}
+
+using FiredFn = void (*)(const Plan&, int64_t, int64_t, const uint64_t*, int64_t, const Out&, const FiredIn&,
+                         FiredOut&);
+
+FiredFn fired_of(const std::string& isa) {
+#if SDIM_CHAIN_X86
+    if (isa == "avx512" && sdim_native::isa_supported(sdim_native::Isa::avx512)) return fired_avx512;
+    if ((isa == "avx2" || isa == "avx512") && sdim_native::isa_supported(sdim_native::Isa::avx2)) return fired_avx2;
+#else
+    (void)isa;
+#endif
+    return fired_scalar;
+}
+
+// The walk of blocks c_lo .. c_hi - 1 into dense rows det and obs that also lists every firing
+// (sdim.dem_chain._walk_fired), with the plan of chain_walk_plan(..., general=True) at q = 2:
+// (counts, mechanism_index, coefficient_offsets, coefficients) of the rows from block c_lo on,
+// each shot's mechanisms in increasing order, or None for arguments it does not take.
+nb::object chain_walk_fired(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo, int64_t c_hi, CU64_2 states,
+                            AnyRows det, AnyRows obs, CI64 rec_mech, CF64 ch_z, CF64 ch_lz, CI64 rec_zthr,
+                            const std::string& isa) {
+    const Plan& P = plan.p;
+    if (!g_tables_set.load(std::memory_order_acquire) || (P.q == 2 && !plan.general)) return nb::none();
+    if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<size_t>(c_hi) > states.shape(0)) return nb::none();
+    if (b0 < 0 || b0 > (int64_t{1} << 52)) return nb::none();
+    if (det.shape(0) != obs.shape(0) || !c_contiguous(det) || !c_contiguous(obs)) return nb::none();
+    if (!(det.dtype() == obs.dtype()) || !int_dtype(det.dtype())) return nb::none();
+    if (det.shape(1) != static_cast<size_t>(P.nd) || obs.shape(1) != static_cast<size_t>(P.no)) return nb::none();
+    const size_t n_rec = P.q == 2 ? P.gen_ptr.size() - 1 : P.rec_gen.size() - 1;
+    if (P.q == 2 && P.gen_ptr.empty()) return nb::none();
+    if (rec_mech.shape(0) != n_rec || rec_zthr.shape(0) != n_rec || ch_z.shape(0) != P.chains.size()
+        || ch_lz.shape(0) != P.chains.size())
+        return nb::none();
+    // The lists sort a shot's firings by mechanism << 32.
+    for (size_t j = 0; j < n_rec; ++j)
+        if (rec_mech.data()[j] < 0 || rec_mech.data()[j] >= (int64_t{1} << 31)) return nb::none();
+    const int64_t rows = static_cast<int64_t>(det.shape(0));
+    Out o;
+    o.b0 = b0;
+    o.det = static_cast<uint8_t*>(det.data());
+    o.obs = static_cast<uint8_t*>(obs.data());
+    o.dt = det.dtype();
+    o.itemsize = det.dtype().bits / 8;
+    FiredIn in;
+    in.rec_mech = rec_mech.data();
+    in.ch_z = ch_z.data();
+    in.ch_lz = ch_lz.data();
+    in.rec_zthr = rec_zthr.data();
+    FiredOut out;
+    const FiredFn walk = fired_of(isa);
+    const uint64_t* st = states.data();
+    {
+        nb::gil_scoped_release release;
+        walk(P, c_lo, c_hi, st, rows, o, in, out);
+    }
+    using sdim_native::numpy_array;
+    const size_t n_counts = out.counts.size(), n_mech = out.mech.size(), n_coef = out.coef.size();
+    return nb::make_tuple(numpy_array<int64_t>(std::move(out.counts), n_counts),
+                          numpy_array<int64_t>(std::move(out.mech), n_mech),
+                          numpy_array<int64_t>(std::move(out.coef_off), n_mech + 1),
+                          numpy_array<int64_t>(std::move(out.coef), n_coef));
 }
 
 void chain_walk_tables(CF64 ln_c, CF64 ln_c_lo, CF64 inv_c, CF64 inv_k_hi, CF64 inv_k_lo, double ln2, double ln2_lo) {
@@ -1626,7 +1956,10 @@ void register_dem_chain(nb::module_& m) {
           "ch_kind"_a.noconvert(), "ch_rank"_a.noconvert(), "ch_p"_a.noconvert(), "ch_lk"_a.noconvert(),
           "ch_binned"_a.noconvert(), "rec_off"_a.noconvert(), "rec_thr"_a.noconvert(), "pack"_a.noconvert(),
           "tab_info"_a.noconvert(), "tab_keep"_a.noconvert(), "tab_alias"_a.noconvert(), "tab_coef"_a.noconvert(),
-          "nprime"_a);
+          "nprime"_a, "general"_a = false);
     m.def("chain_walk", &chain_walk, "plan"_a, "b0"_a, "c_lo"_a, "c_hi"_a, "states"_a.noconvert(), "det"_a.noconvert(),
           "obs"_a.noconvert(), "packed"_a, "isa"_a, "warm"_a = false);
+    m.def("chain_walk_fired", &chain_walk_fired, "plan"_a, "b0"_a, "c_lo"_a, "c_hi"_a, "states"_a.noconvert(),
+          "det"_a.noconvert(), "obs"_a.noconvert(), "rec_mech"_a.noconvert(), "ch_z"_a.noconvert(),
+          "ch_lz"_a.noconvert(), "rec_zthr"_a.noconvert(), "isa"_a);
 }

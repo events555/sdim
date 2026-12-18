@@ -799,3 +799,23 @@ def test_size_of_the_lists_follows_what_fired_and_not_d_or_the_detectors():
     mean = 5000 * (200 * 0.6 * 0.01 + 200 * 0.39 * 0.05 + 2)
     for n_fired, n_coef in sizes.values():
         assert 0.5 * mean < n_fired < 2 * mean and n_fired <= n_coef <= 3 * n_fired
+
+
+@pytest.mark.parametrize("d", [2, 3, 1000003])
+@pytest.mark.parametrize("kind", ["mixed", "tab", "sub"])
+def test_native_lists_are_the_numba_lists(d, kind):
+    """The native walk with lists gives the rows and lists of the numba walk, byte for byte, over split calls."""
+    from sdim import _backend
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    dem = model_of(d, kind)
+    native, plain = dem.compile_sampler(seed=6, dtype="auto"), dem.compile_sampler(seed=6, dtype="auto")
+    for n in (1, 2, 300, 700, 41):
+        a = native.sample(n, return_fired=True)
+        with _backend._without_native():
+            b = plain.sample(n, return_fired=True)
+        assert a[0].dtype == b[0].dtype
+        assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+        for x, y in zip(a[2], b[2]):
+            assert x.dtype == y.dtype == np.int64 and np.array_equal(x, y)
+    assert native._chain()._fired_plan() is not None

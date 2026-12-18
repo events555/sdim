@@ -3361,10 +3361,12 @@ class CompiledDemSampler:
         block is still the one in `_rest`. Otherwise the block is drawn
         again from its state, which gives the same rows and their lists.
         """
-        det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
         if not self._live or shots == 0:
-            return det, obs, _no_fired(shots)
+            return (np.zeros((shots, self._num_detectors), dtype=self._dtype),
+                    np.zeros((shots, self._num_observables), dtype=self._dtype), _no_fired(shots))
+        # The walk writes every row.
+        det = _output_empty((shots, self._num_detectors), self._dtype)[0]
+        obs = _output_empty((shots, self._num_observables), self._dtype)[0]
         walk = self._chain()
         parts = []
         with self._lock:
