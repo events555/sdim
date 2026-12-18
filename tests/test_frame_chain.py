@@ -531,6 +531,17 @@ def test_equal_noise_draws_the_same_however_it_is_held(chain):
 
 
 @pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
+def test_native_split_tables_without_candidates():
+    from sdim import _backend
+
+    empty = np.zeros(0, dtype=np.int64)
+    ordinary = np.zeros(3, dtype=np.int64)
+    for rows in (empty, ordinary):
+        found = _backend._native().chain_split_tables(rows, rows, rows, rows, len(rows), 2)
+        assert found.shape == (0, 3) and found.dtype == np.int64
+
+
+@pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
 def test_native_runners_refuse_inconsistent_groups(chain):
     from sdim import _backend
     from sdim import _geometric as geo

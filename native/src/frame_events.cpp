@@ -3046,7 +3046,7 @@ nb::ndarray<nb::numpy, int64_t, nb::ndim<2>> chain_split_tables(CI64 kinds, CI64
     }
     const size_t m = out.size() / 3;
     int64_t* data = new int64_t[std::max<size_t>(out.size(), 1)];
-    std::memcpy(data, out.data(), out.size() * sizeof(int64_t));
+    if (!out.empty()) std::memcpy(data, out.data(), out.size() * sizeof(int64_t));
     nb::capsule own(data, [](void* p) noexcept { delete[] static_cast<int64_t*>(p); });
     return nb::ndarray<nb::numpy, int64_t, nb::ndim<2>>(data, {m, 3}, own);
 }
