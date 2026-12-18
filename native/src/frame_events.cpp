@@ -23,6 +23,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -1667,7 +1668,9 @@ struct CGroup {
     int64_t index = 0;      // its place among all groups: generators 5 index + 1 .. 5 index + 5
     double lk = 0.0, inv = 0.0;
     int64_t toff = 0, tsize = 0, coff = 0;
-    uint64_t rej = 0;       // 2048 mod nout
+    uint64_t rej = 0;       // 2048 mod nout (ChainRunnerQ: the vector's bound q**r - 1, or 0)
+    uint64_t lim = 0;       // ChainRunnerQ, bound >= 2**32: the largest multiple of it below 2**63
+    uint64_t rinv = 0;      // ChainRunnerQ, bound >= 2**32: floor((2**64 - 1) / bound)
 };
 
 struct ChainScratch {
@@ -2154,6 +2157,13 @@ struct CEntryQ {
     uint32_t coef;
 };
 
+// A mechanism's entries in ChainRunnerQ: those of coordinate c are entries_[start .. ends[c]) for c = 0
+// and entries_[ends[c - 1] .. ends[c]) after it.
+struct CMechQ {
+    uint32_t start;
+    uint32_t ends[4];
+};
+
 class ChainRunnerQ {
 public:
     using I64 = EventRunner::I64;
@@ -2170,6 +2180,7 @@ public:
         : n_det_(n_det), n_obs_(n_obs), block_(block), cdf_len_(cdf_len), q_(static_cast<uint64_t>(q)) {
         const size_t ng = g_mode.shape(0);
         const int64_t ncols = n_det + n_obs;
+        if (q >= 3) inv_q_ = ~uint64_t{0} / q_;
         if (q < 3 || q >= (int64_t{1} << 31) || g_start.shape(0) != ng + 1 || g_typ.shape(0) != ng ||
             g_coords.shape(0) != ng || g_kind.shape(0) != ng || g_lq.shape(0) != ng || g_toff.shape(0) != ng ||
             g_tsize.shape(0) != ng || g_coff.shape(0) != ng || ln_c.shape(0) != 256 || inv_c.shape(0) != 256 ||
@@ -2221,6 +2232,10 @@ public:
         mech_gate_.assign(g_gate.data(), g_gate.data() + n_mech);
         for (int64_t k : mech_gate_) {
             if (k < 0 || k >= num_gates) throw nb::value_error("ChainRunnerQ: a mechanism's gate is out of range");
+            CMechQ m;
+            m.start = static_cast<uint32_t>(off[4 * k]);
+            for (int c = 0; c < 4; ++c) m.ends[c] = static_cast<uint32_t>(off[4 * k + c + 1]);
+            mechs_.push_back(m);
         }
         for (size_t gi = 0; gi < ng; ++gi) {
             CGroup G;
@@ -2266,6 +2281,10 @@ public:
             }
             G.nout = 0;
             G.rej = big ? 0 : n - 1;
+            if (G.rej > 0xFFFFFFFFull) {
+                G.lim = (uint64_t{0x7FFFFFFFFFFFFFFF} / G.rej) * G.rej;
+                G.rinv = ~uint64_t{0} / G.rej;
+            }
             bool visible = false;
             for (int64_t j = 0; j < G.n && !visible; ++j) {
                 const int64_t k = mech_gate_[G.m0 + j];
@@ -2300,7 +2319,29 @@ public:
     int64_t visible_groups() const { return static_cast<int64_t>(groups_.size()); }
 
 private:
-    SDIM_FE_INLINE uint64_t mulmod(uint64_t a, uint64_t b) const { return (a * b) % q_; }
+    // x mod q and floor(x / q) for x < 2**62, by the reciprocal inv_q_ = floor(2**64 / q) (q < 2**31 is
+    // no power of 2 above 2): the estimate is floor(x / q) or one below it.
+    SDIM_FE_INLINE uint64_t divmod(uint64_t& x) const {
+#if defined(__SIZEOF_INT128__)
+        uint64_t quo = static_cast<uint64_t>((static_cast<unsigned __int128>(x) * inv_q_) >> 64);
+        uint64_t r = x - quo * q_;
+        if (r >= q_) {
+            r -= q_;
+            ++quo;
+        }
+        x = quo;
+        return r;
+#else
+        const uint64_t r = x % q_;
+        x /= q_;
+        return r;
+#endif
+    }
+
+    SDIM_FE_INLINE uint64_t mulmod(uint64_t a, uint64_t b) const {
+        uint64_t x = a * b;
+        return divmod(x);
+    }
 
     // _rng_below for 1 <= n < 2**63.
     SDIM_FE_INLINE static uint64_t below(Rng& g, uint64_t n) {
@@ -2327,12 +2368,24 @@ private:
                 if (nonzero) return;
             }
         }
-        uint64_t v = 1 + below(aux, G.rej);
+        uint64_t v;
+        if (G.rej <= 0xFFFFFFFFull) {
+            v = 1 + static_cast<uint64_t>(aux.below(G.rej));
+        } else {
+            // _rng_below's rejection on 63 bits, with the bound's limit and reciprocal made once.
+            uint64_t r;
+            do r = aux.next() >> 1; while (r >= G.lim);
+#if defined(__SIZEOF_INT128__)
+            const uint64_t quo = static_cast<uint64_t>((static_cast<unsigned __int128>(r) * G.rinv) >> 64);
+            uint64_t rem = r - quo * G.rej;
+            while (rem >= G.rej) rem -= G.rej;
+#else
+            const uint64_t rem = r % G.rej;
+#endif
+            v = 1 + rem;
+        }
         for (int j = 0; j < 4; ++j) {
-            if ((G.coords >> j) & 1) {
-                e[j] = v % q_;
-                v /= q_;
-            }
+            if ((G.coords >> j) & 1) e[j] = divmod(v);
         }
     }
 
@@ -2363,7 +2416,17 @@ private:
         uint64_t q;
         char* d0;
         char* o0;
+        // With `pending`, the adds of a block wait there and go in row by row at its end, which keeps
+        // a large block's rows out of the cache while its events land at random (as EventRunnerQ).
+        std::vector<uint64_t>* pending = nullptr;
         SDIM_FE_INLINE void add(int64_t r, uint32_t col, uint64_t v) const {
+            if (pending) {
+                pending[r].push_back(static_cast<uint64_t>(col) << 32 | v);
+                return;
+            }
+            put(r, col, v);
+        }
+        SDIM_FE_INLINE void put(int64_t r, uint32_t col, uint64_t v) const {
             T* p = col < n_det ? reinterpret_cast<T*>(d0 + r * det.s0 + col * det.s1)
                                : reinterpret_cast<T*>(o0 + r * obs.s0 + (col - n_det) * obs.s1);
             uint64_t s = static_cast<uint64_t>(*p) + v;
@@ -2373,12 +2436,15 @@ private:
     };
 
     template <class T>
-    SDIM_FE_INLINE void apply(const Rows<T>& rows, int64_t s, int64_t k, const uint64_t* e) const {
+    SDIM_FE_INLINE void apply(const Rows<T>& rows, int64_t s, int64_t m, const uint64_t* e) const {
+        const CMechQ& R = mechs_[m];
+        uint32_t a = R.start;
         for (int c = 0; c < 4; ++c) {
-            if (!e[c]) continue;
-            for (int64_t t = comp_off_[4 * k + c]; t < comp_off_[4 * k + c + 1]; ++t) {
-                rows.add(s, entries_[t].col, mulmod(e[c], entries_[t].coef));
+            const uint32_t b = R.ends[c];
+            if (e[c]) {
+                for (uint32_t t = a; t < b; ++t) rows.add(s, entries_[t].col, mulmod(e[c], entries_[t].coef));
             }
+            a = b;
         }
     }
 
@@ -2386,12 +2452,30 @@ private:
     void run_blocks(int64_t first, int64_t last, int64_t shots, uint64_t seed, const Out& det, const Out& obs) const {
         std::vector<T> det_t(consts_.begin(), consts_.begin() + n_det_);
         std::vector<T> obs_t(consts_.begin() + n_det_, consts_.end());
+        // Adds wait for the end of their block when its rows exceed about half of a typical L2.
+        const bool defer = static_cast<int64_t>(sizeof(T)) * (n_det_ + n_obs_) * std::min(block_, last - first) >
+                           (int64_t{1} << 19);
+        // The lists keep their capacity from call to call (a pool, as EventRunnerQ's scratch).
+        std::vector<std::vector<uint64_t>> pending;
+        if (defer) {
+            {
+                std::lock_guard<std::mutex> lock(pool_mutex_);
+                if (!pool_.empty()) {
+                    pending = std::move(pool_.back());
+                    pool_.pop_back();
+                }
+            }
+            if (static_cast<int64_t>(pending.size()) < block_) pending.resize(static_cast<size_t>(block_));
+        }
         for (int64_t col0 = first; col0 < last; col0 += block_) {
             const int64_t width = std::min(block_, shots - col0);
             const int64_t r0 = col0 - first;
-            fill_rows(det, det.data + r0 * det.s0, width, det_t);
-            fill_rows(obs, obs.data + r0 * obs.s0, width, obs_t);
-            Rows<T> rows{det, obs, n_det_, q_, det.data + r0 * det.s0, obs.data + r0 * obs.s0};
+            if (!defer) {
+                fill_rows(det, det.data + r0 * det.s0, width, det_t);
+                fill_rows(obs, obs.data + r0 * obs.s0, width, obs_t);
+            }
+            Rows<T> rows{det, obs, n_det_, q_, det.data + r0 * det.s0, obs.data + r0 * obs.s0,
+                         defer ? pending.data() : nullptr};
             const uint64_t c = static_cast<uint64_t>(col0 / block_);
             uint64_t words[4];
             const uint64_t base = seed + 4 * c * kChainGolden;
@@ -2406,24 +2490,39 @@ private:
                     walk_every(G, aux, width, rows);
                 }
             }
+            if (defer) {
+                // (Sums mod q do not depend on the order of their terms.)
+                for (int64_t r = 0; r < width; ++r) {
+                    fill_rows(det, rows.d0 + r * det.s0, 1, det_t);
+                    fill_rows(obs, rows.o0 + r * obs.s0, 1, obs_t);
+                    for (const uint64_t t : pending[r]) rows.put(r, static_cast<uint32_t>(t >> 32), t & 0xFFFFFFFFull);
+                    pending[r].clear();
+                }
+            }
+        }
+        if (defer) {
+            std::lock_guard<std::mutex> lock(pool_mutex_);
+            if (pool_.size() < 2) pool_.push_back(std::move(pending));
         }
     }
 
     template <class T>
-    void fire(const CGroup& G, Rng& aux, int64_t x, int64_t width, const Rows<T>& rows) const {
-        const int64_t j = x / width;
+    SDIM_FE_INLINE void fire(const CGroup& G, Rng& aux, int64_t x, int64_t width, int shift, const Rows<T>& rows) const {
+        const int64_t j = shift >= 0 ? x >> shift : x / width;
         uint64_t e[4];
         if (G.typ == kSubgroup) {
             subgroup_vector(G, aux, e);
         } else {
             table_row(G, aux, e);
         }
-        apply(rows, x - j * width, mech_gate_[G.m0 + j], e);
+        apply(rows, x - j * width, G.m0 + j, e);
     }
 
     template <class T>
-    void walk_geometric(const CGroup& G, Rng* lanes, Rng& aux, int64_t width, const Rows<T>& rows) const {
+    void walk_geometric(const CGroup& G, Rng* lanes, Rng& aux_ref, int64_t width, const Rows<T>& rows) const {
+        Rng aux = aux_ref;  // (a local: kept in registers across the loop)
         const int64_t npos = G.n * width;
+        const int shift = (width & (width - 1)) == 0 ? std::countr_zero(static_cast<uint64_t>(width)) : -1;
         const double inv = G.inv;
         const double ainv = inv < 0 ? -inv : inv;
         int64_t x = -1;
@@ -2460,7 +2559,7 @@ private:
                     return;
                 }
                 x += 1 + gi;
-                fire(G, aux, x, width, rows);
+                fire(G, aux, x, width, shift, rows);
             }
             batch = 64;
         }
@@ -2493,11 +2592,11 @@ private:
                 e[1] = idx % q;
                 e[0] = idx / q;
                 const int64_t j = x / width;
-                apply(rows, x - j * width, mech_gate_[G.m0 + j], e);
+                apply(rows, x - j * width, G.m0 + j, e);
             }
             return;
         }
-        for (int64_t x = 0; x < npos; ++x) fire(G, aux, x, width, rows);
+        for (int64_t x = 0; x < npos; ++x) fire(G, aux, x, width, -1, rows);
     }
 
     template <class T>
@@ -2542,12 +2641,15 @@ private:
 
     LogTables T_{};
     int64_t n_det_, n_obs_, block_, cdf_len_;
-    uint64_t q_;
+    uint64_t q_, inv_q_ = 0;
     Isa isa_ = Isa::scalar;
     std::vector<CGroup> groups_;
     std::vector<int64_t> mech_gate_, comp_off_;
     std::vector<CEntryQ> entries_;
+    std::vector<CMechQ> mechs_;
     std::vector<uint64_t> consts_;
+    mutable std::mutex pool_mutex_;
+    mutable std::vector<std::vector<std::vector<uint64_t>>> pool_;
     std::vector<double> cdf_data_, table_cdf_;
     std::vector<int64_t> table_exp_;
 };
