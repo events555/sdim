@@ -9,9 +9,9 @@ For each of xtim's examples that sdim.magic accepts (no FEEDBACK), the file hold
 writes it (Stim text), its output register and xtim's `output_state` of the register: the rotations, the
 Pauli stabilizers and the Clifford Paulis, each with xtim's weight or sign. For `cultivation_d3_faithful`
 with every noise rate raised from 0.001 to 0.01 it also holds statistics of xtim's `RecordFidelity` on
-`SHOTS` shots of `compile_twirl_sampler`: the accepted shots (every detector 0), and the sums of 1 - F and
-of (1 - F)**2 over all shots and over the accepted ones. `tests/test_magic_output.py` compares sdim with
-these numbers.
+`SHOTS` shots of `compile_twirl_sampler`: the accepted shots (every detector 0), the sums of 1 - F and of
+(1 - F)**2 over all shots and over the accepted ones, and the number of shots with each value of F.
+`tests/test_magic_output.py` compares sdim with these numbers.
 """
 from __future__ import annotations
 
@@ -54,9 +54,11 @@ def record_fidelity(text: str) -> dict:
         F = np.asarray(xtim.RecordFidelity(s).evaluate(buf), dtype=float)
         dets = np.unpackbits(np.asarray(buf.dets(), dtype=np.uint8), axis=1, bitorder='little')[:, :s.num_detectors]
         acc = ~dets.any(axis=1)
+        values, counts = np.unique(np.round(F, 12), return_counts=True)
         _out({'shots': _args['shots'], 'seed': _args['seed'], 'accepted': int(acc.sum()),
               'sum_1mF': float((1 - F).sum()), 'sumsq_1mF': float(((1 - F) ** 2).sum()),
-              'accepted_sum_1mF': float((1 - F[acc]).sum())})
+              'accepted_sum_1mF': float((1 - F[acc]).sum()),
+              'histogram': [[float(v), int(n)] for v, n in zip(values, counts)]})
     """, text=text, shots=SHOTS, seed=SEED)
 
 

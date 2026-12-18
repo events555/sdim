@@ -94,7 +94,7 @@ for rule in ('none', 'r2b', 'optimal'):
     after = s.counters()
     counters[rule] = {k: int(after[k] - before[k]) for k in ('lines_shots', 'lines_applied', 'lines_withheld',
                                                               'lines_coin_after', 'lines_lossy')}
-_out({'r2b_available': available, 'zero': [zero.mean, zero.stderr],
+_out({'r2b_available': available, 'invisible_residues': int(s.invisible_residues), 'zero': [zero.mean, zero.stderr],
       'zero_postselected': [kept.mean, kept.stderr, int(kept.accepted)], 'genie': genie,
       'genie_counters': counters})
 """

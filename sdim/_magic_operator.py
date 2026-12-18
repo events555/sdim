@@ -68,8 +68,11 @@ def _reversed_sweep(sweep):
     inverse = np.zeros(n_ops, dtype=np.int64)
     for g in np.unique(gid[~is_axis]).tolist():
         if g in _FEEDBACK_OPS:
-            raise ValueError("the operator model of sdim.magic does not handle Paulis controlled by records yet: "
-                             "a fault that flips a record also moves the Pauli that the record controls")
+            from .magic import MagicCircuitError
+
+            raise MagicCircuitError("UNSUPPORTED_GATE", "the operator model of sdim.magic does not handle Paulis "
+                                    "controlled by records yet: a fault that flips a record also moves the Pauli "
+                                    "that the record controls")
         if g not in _INVERSE_GATE:
             raise ValueError(f"the operator model of sdim.magic does not handle the gate with id {g} yet")
         inverse[gid == g] = _INVERSE_GATE[g]
@@ -216,6 +219,11 @@ class MagicOperatorModel(NamedTuple):
             hidden qudits, as CSR rows.
         chi_ptr, chi_column, chi_value (np.ndarray): chi of every row over the r + m gauge and
             hidden qudits (gauge qudit t is column t, hidden qudit t is column r + t).
+        tc_instruction (int): The instruction that measures the last record a detector reads, -1
+            when no detector reads one (t_c is right after it).
+        late_axis, late_mechanism (np.ndarray): Whether each axis and each mechanism comes after t_c.
+        canonical (tuple): `sdim.magic.canonical_report` of the circuit: (True, None) or
+            (False, reason).
     """
 
     model: object
@@ -247,13 +255,14 @@ class MagicOperatorModel(NamedTuple):
     @property
     def num_axes(self) -> int:
         """Number of axes (T and T_INV gates)."""
-        return self.model.analysis.num_axes
+        return self.model._axes.num_axes
 
     @property
     def tc(self) -> int:
         """
         t_c as an instruction index: the point right after the instruction that measures the last
         record a detector reads, or -1 (the start of the circuit) when no detector reads a record.
+        For the operator model of an xdem file, the file's `tc`: the number of lines before t_c.
         """
         return self.tc_instruction
 
@@ -274,31 +283,67 @@ class MagicOperatorModel(NamedTuple):
         odd: an even one is a Clifford rotation, and a `T` and a `T_INV` that undo each other
         rotate nothing.
         """
-        an = self.model.analysis
+        an = self.model._axes
         nd = an.num_detectors
         d = int(an.dimension)
         late = self.late_axes
         for g in late:
             if any(j < nd for j in an.img(g)):
-                return False, (f"the late axis {g} (instruction {int(an.axis_instruction[g])}) has a detector in "
-                               "its row img")
-        key = {g: (tuple(sorted(an.img(g).items())), tuple(sorted(self.kappa(g).items())),
-                   tuple(sorted(self.hidden(g).items())), int(self.phase[g]) % d) for g in late}
-        lam = 2 if d == 3 else 1
+                where = f" (instruction {int(an.axis_instruction[g])})" if hasattr(an, "axis_instruction") else ""
+                return False, f"the late axis {g}{where} has a detector in its row img"
+        key = {g: self._operator_key(g) for g in late}
         model = self.model
         for m in np.flatnonzero(self.late_mechanism).tolist():
             for r in model.rows(m):
                 if any(j < nd for j in model.f(r)):
                     return False, f"mechanism {m} ({model.source(m)}) comes after t_c and shifts a detector"
-                sums: dict = {}
-                for g, t in model.tau(r).items():
-                    w = int(an.axis_sign[g])
-                    e = (-w * (t % 2)) % 4 if d == 2 else lam * w % d * t % d
-                    k = key.get(g, ("axis", g))
-                    sums[k] = (sums.get(k, 0) + e) % (4 if d == 2 else d)
-                if any(v % 2 if d == 2 else v for v in sums.values()):
+                if self._rotated_groups(r, key):
                     return False, f"mechanism {m} ({model.source(m)}) comes after t_c and rotates the late axes"
         return True, None
+
+    @property
+    def invisible_residues(self) -> int:
+        """
+        xtim's `invisible_residues`: rank img[A] - rank img[A] on the detectors.
+
+        A is the set of the axes, grouped by their operator as in `r2b_available`, that some row
+        of the model rotates. The difference counts the directions of the readouts that these
+        rotations move and that no detector sees.
+        """
+        from .magic import _row_reduce
+        an = self.model._axes
+        d = int(an.dimension)
+        nd = an.num_detectors
+        key = {g: self._operator_key(g) for g in range(an.num_axes)}
+        rotated = set()
+        for r in range(self.model.num_rows):
+            rotated |= self._rotated_groups(r, key)
+        imgs = [dict(k[0]) for k in rotated if k[0]]
+        on_detectors = [{j: y for j, y in img.items() if j < nd} for img in imgs]
+        return len(_row_reduce(imgs, d)) - len(_row_reduce([x for x in on_detectors if x], d))
+
+    def _operator_key(self, g: int) -> tuple:
+        """The operator of axis g as (img_g, kappa'_g, varsigma_g, b'_g): axes with equal keys are one axis."""
+        an = self.model._axes
+        return (tuple(sorted(an.img(g).items())), tuple(sorted(self.kappa(g).items())),
+                tuple(sorted(self.hidden(g).items())), int(self.phase[g]) % int(an.dimension))
+
+    def _rotated_groups(self, r: int, key: dict) -> set:
+        """
+        The groups of `key` that row r rotates: those whose exponents lam w_g tau_g sum to a non-zero
+        residue mod q, or at q = 2 whose exponents -w_g (tau_g mod 2) mod 4 have an odd sum. An axis
+        outside `key` is a group of its own.
+        """
+        an = self.model._axes
+        d = int(an.dimension)
+        lam = 2 if d == 3 else 1
+        sums: dict = {}
+        for g, t in self.model.tau(r).items():
+            w = int(an.axis_sign[g])
+            e = (-w * (t % 2)) % 4 if d == 2 else lam * w % d * t % d
+            k = key.get(g, ("axis", g))
+            sums[k] = (sums.get(k, 0) + e) % (4 if d == 2 else d)
+        return {k for k, v in sums.items() if (v % 2 if d == 2 else v)}
 
     @property
     def num_gauge(self) -> int:
@@ -335,6 +380,10 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
     """
     Builds the operator model with hidden qudits of a noisy Clifford+T circuit (section 5.4 of `MAGIC.md`).
 
+    `circuit` may also be an `XdemModel` (`sdim.magic.read_xdem`), an xdem file at q = 2: its axes,
+    gauge and hidden rows and lines are already an operator model, and `_from_xdem` lays them out
+    as one (merge and compress do not apply).
+
     The fault table is that of `sdim.magic.model(circuit, merge=merge, compress=compress)`, with
     the faults that only an earlier axis sees kept and with the merge of lines refined by the
     strict tau (see `MagicOperatorModel`). The cost is the sweep of `model`, one more sweep over
@@ -351,8 +400,12 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
         MagicOperatorModel: The model.
 
     Raises:
-        MagicCircuitError, ValueError: As `sdim.magic.model` raises.
+        MagicCircuitError, ValueError: As `sdim.magic.model` raises, and for an xdem file as
+            `XdemModel.to_model` raises.
     """
+    from ._magic_xdem import XdemModel
+    if isinstance(circuit, XdemModel):
+        return _from_xdem(circuit)
     from .magic import _analyze, _build_model, _expand
     with _gc_paused():
         analysis, faults = _analyze(circuit, compress, noise=True)
@@ -401,15 +454,129 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
         return op._replace(**_timing(circuit, model, sweep))
 
 
+def _virtual_gate_sides(xm) -> list:
+    """
+    For each gate of `XdemModel.virtual_gates`, in its order, whether it is on the late side.
+
+    `virtual_gates` puts, for each axis and each side of t_c ("rot" before, "late" after), the gates
+    that give every line its exponent on that side. This walks the same loops and counts the gates.
+    """
+    shifting: dict = {}
+    for j, line in enumerate(xm.lines):
+        for a in line.x:
+            shifting.setdefault(a, []).append(j)
+    late = []
+    for a in range(len(xm.axes)):
+        lines = shifting.get(a, [])
+        for side in ("rot", "late"):
+            exps = [getattr(xm.lines[j], side).get(a, 0) % 4 for j in lines] + [0]
+            for i in range(len(lines)):
+                late.extend([side == "late"] * (0, 1, 2, 1)[(exps[i] - exps[i + 1]) % 4])
+    return late
+
+
+def _from_xdem(xm) -> MagicOperatorModel:
+    """
+    The operator model of an xdem file at q = 2 (section 20.6 of `MAGIC.md`).
+
+    The fault table is `XdemModel.to_model()`: one rank-1 mechanism per line, in file order, so
+    row j is line j, and one axis per gate of `virtual_gates`, with the row img, the gauge row and
+    the sign of its file axis. The operator model reads the rest from the file:
+
+    1. The strict tau of line j is 1 on every gate of an axis in its field `x`.
+    2. kappa'_g, varsigma_g and b'_g of a gate are the gauge row, the hidden row and the sign of its
+       file axis: the file's gauge rows are already in the coordinates of section 5.4. The pivot
+       of gauge qubit t is a gate of the axis that owns t alone, and the hidden pivot of hidden
+       qubit t a gate of the first axis that holds it, or -1 when that axis has no gate.
+    3. chi of line j solves (kappa'_a | varsigma_a) . chi = [a in x] over every file axis a, by
+       one elimination of the file's rows over GF(2).
+    4. t_c is the file's `tc`, a line index: the lines from `tc` on are the late mechanisms, and
+       the gates on the late side of `virtual_gates` the late axes.
+
+    A file holds no circuit, so `canonical` is (None, reason).
+    """
+    dem = xm.to_model()
+    gate_axis, _, _ = xm.virtual_gates()
+    # XdemModel.virtual_gate_late (parity-decoder-model) gives the sides itself, where it is.
+    late_side = xm.virtual_gate_late() if hasattr(xm, "virtual_gate_late") else _virtual_gate_sides(xm)
+    if len(late_side) != len(gate_axis):
+        raise AssertionError("the gates of virtual_gates were counted differently")
+    axes, lines = xm.axes, xm.lines
+    r, m = int(xm.num_gauge), int(xm.num_hidden)
+    n_gates = len(gate_axis)
+
+    def csr(rows):
+        ptr = np.zeros(len(rows) + 1, dtype=np.int64)
+        idx = []
+        for i, row in enumerate(rows):
+            idx.extend(sorted(row))
+            ptr[i + 1] = len(idx)
+        return ptr, np.array(idx, dtype=np.int64), np.ones(len(idx), dtype=np.int64)
+
+    gates_of: dict = {}
+    for g, a in enumerate(gate_axis):
+        gates_of.setdefault(a, []).append(g)
+    strict = csr([[g for a in line.x for g in gates_of.get(a, [])] for line in lines])
+    kappa = csr([axes[a].gauge for a in gate_axis])
+    hidden = csr([axes[a].hidden for a in gate_axis])
+    phase = np.array([axes[a].sign % 2 for a in gate_axis], dtype=np.int64)
+    owner = {next(iter(ax.gauge)): a for a, ax in enumerate(axes) if len(ax.gauge) == 1}
+    pivots = np.array([gates_of.get(owner.get(t), [-1])[0] for t in range(r)], dtype=np.int64)
+    holder = {}
+    for a, ax in enumerate(axes):
+        for t in ax.hidden:
+            holder.setdefault(t, a)
+    hidden_pivots = np.array([gates_of.get(holder.get(t), [-1])[0] for t in range(m)], dtype=np.int64)
+
+    # chi: eliminate the rows (gauge | hidden) of the file axes over GF(2), keeping for each pivot
+    # row the set of axes it sums. Then chi_c of pivot c is the parity of the line's x on that set.
+    reduced = []                                   # (row bits, pivot bit, axes bits)
+    for a, ax in enumerate(axes):
+        row = sum(1 << t for t in ax.gauge) | sum(1 << (r + t) for t in ax.hidden)
+        mix = 1 << a
+        for prow, pbit, pmix in reduced:
+            if row & pbit:
+                row ^= prow
+                mix ^= pmix
+        if row:
+            pbit = row & -row
+            for i, (prow, qbit, qmix) in enumerate(reduced):
+                if prow & pbit:
+                    reduced[i] = (prow ^ row, qbit, qmix ^ mix)
+            reduced.append((row, pbit, mix))
+    chi_rows = []
+    for j, line in enumerate(lines):
+        x = sum(1 << a for a in line.x)
+        chi = 0
+        for prow, pbit, pmix in reduced:
+            if bin(x & pmix).count("1") % 2:
+                chi |= pbit
+        for a, ax in enumerate(axes):
+            row = sum(1 << t for t in ax.gauge) | sum(1 << (r + t) for t in ax.hidden)
+            if bin(row & chi).count("1") % 2 != (a in line.x):
+                raise ValueError(f"error line {j}: its field x is no X string on the gauge and hidden qubits")
+        chi_rows.append([c for c in range(r + m) if chi >> c & 1])
+    chi_csr = csr(chi_rows)
+    return MagicOperatorModel(
+        model=dem, strict_ptr=strict[0], strict_axis=strict[1], strict_value=strict[2], pivots=pivots,
+        kappa_ptr=kappa[0], kappa_column=kappa[1], kappa_value=kappa[2], phase=phase, hidden_pivots=hidden_pivots,
+        hidden_ptr=hidden[0], hidden_column=hidden[1], hidden_value=hidden[2], chi_ptr=chi_csr[0],
+        chi_column=chi_csr[1], chi_value=chi_csr[2], tc_instruction=int(xm.tc),
+        late_axis=np.array(late_side, dtype=bool).reshape(n_gates),
+        late_mechanism=np.arange(len(lines)) >= int(xm.tc),
+        canonical=(None, "an xdem file holds no circuit for canonical_report to check"))
+
+
 def _timing(circuit, model, sweep) -> dict:
     """
     t_c, the late axes and mechanisms, and the canonical form check (section 20 of `MAGIC.md`).
 
     t_c is the point right after the instruction that measures the last record read by a
-    detector. The circuit is canonical when (C1') every observable reads a record measured after
-    t_c and (C2') no noise gate with a non-zero probability sits between t_c and the last T gate
-    after t_c. These are the conditions of xtim's `canonical_report`.
+    detector. The canonical form is `sdim.magic.canonical_report`: (C1') every observable reads a
+    record measured after t_c and (C2') no noise with a non-zero probability acts between t_c and
+    the last non-Clifford gate after t_c, xtim's conditions.
     """
+    from ._magic_reject import canonical_report
     an = model.analysis
     nd = an.num_detectors
     n_real = an.num_targets
@@ -420,7 +587,6 @@ def _timing(circuit, model, sweep) -> dict:
     rec_instr[sweep.rec_of_op[rec_ops]] = sweep.instruction[rec_ops]
     rptr, rtgt, rcoef = sweep.rptr.tolist(), sweep.rtgt.tolist(), sweep.rcoef.tolist()
     tc = -1
-    obs_last = [-1] * (n_real - nd)
     for i in range(n_recs):
         for e in range(rptr[i], rptr[i + 1]):
             t = rtgt[e]
@@ -428,8 +594,6 @@ def _timing(circuit, model, sweep) -> dict:
                 continue
             if t < nd:
                 tc = max(tc, int(rec_instr[i]))
-            else:
-                obs_last[t - nd] = max(obs_last[t - nd], int(rec_instr[i]))
     late_axis = np.asarray(an.axis_instruction, dtype=np.int64) > tc
     n_mech = model.num_mechanisms
     late_mechanism = np.zeros(n_mech, dtype=bool)
@@ -437,40 +601,8 @@ def _timing(circuit, model, sweep) -> dict:
     for m in range(n_mech):
         gates = model.source_gate[int(model.source_ptr[m]):int(model.source_ptr[m + 1])]
         late_mechanism[m] = bool((instr[gates] > tc).any())
-    # The canonical form.
-    reason = None
-    for k, last in enumerate(obs_last):
-        if last <= tc:
-            reason = (f"observable L{k} reads no record measured after t_c (instruction {tc}): its readout is not "
-                      "after the detectors")
-            break
-    if reason is None:
-        last_t = int(an.axis_instruction[late_axis].max()) if late_axis.any() else tc
-        ops = circuit.operations
-        for i in range(tc + 1, last_t):
-            gate = ops[i]
-            if gate.gate_id in (17, 18) and _has_noise(gate):
-                reason = (f"noise gate at instruction {i} sits between t_c (instruction {tc}) and the last T gate "
-                          f"after it (instruction {last_t})")
-                break
     return {"tc_instruction": int(tc), "late_axis": late_axis, "late_mechanism": late_mechanism,
-            "canonical": (reason is None, reason)}
-
-
-def _has_noise(gate) -> bool:
-    """Whether a noise gate can apply a non-identity Pauli (a non-zero probability)."""
-    params = gate.params or {}
-    for key in ("prob", "p"):
-        if key in params:
-            return float(params[key]) > 0
-    if "pauli_probs" in params:
-        return any(float(p) > 0 for key, p in dict(params["pauli_probs"]).items() if any(key) if
-                   isinstance(key, tuple)) or any(float(p) > 0 for key, p in dict(params["pauli_probs"]).items()
-                                                  if not isinstance(key, tuple))
-    if "prob_dist" in params:
-        dist = np.asarray(params["prob_dist"], dtype=np.float64).reshape(-1)
-        return bool((dist[1:] > 0).any())
-    return True
+            "canonical": canonical_report(circuit)}
 
 
 def _prep_responses(sweep, analysis) -> list:

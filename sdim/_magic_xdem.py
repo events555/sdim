@@ -177,7 +177,7 @@ class XdemModel:
     detector_coords: dict = field(default_factory=dict)
 
     @classmethod
-    def from_file(cls, path, *, sampler_only: bool = False) -> "XdemModel":
+    def from_file(cls, path, *, sampler_only: bool = False, threads=None) -> "XdemModel":
         """
         Reads an xdem file, or a plain Stim DEM, from disk (UTF-8): xtim's `XdemSampler.from_file`.
 
@@ -192,6 +192,8 @@ class XdemModel:
         Args:
             path (str or os.PathLike): The file.
             sampler_only (bool): Keep the plain lines as arrays.
+            threads (int, optional): xtim's argument, None or a positive integer. The reader runs on
+                the calling thread, so no byte of the model depends on it.
 
         Returns:
             XdemModel: The model of the file.
@@ -200,10 +202,11 @@ class XdemModel:
             ValueError: As `read_xdem` raises, with the same text. For a file of sdim's own model
                 text (`MagicDetectorErrorModel.write_to_file`), naming
                 `MagicDetectorErrorModel.read_from_file`.
-            TypeError: If `sampler_only` is not a bool.
+            TypeError: If `sampler_only` is not a bool, or `threads` is not None or an integer.
         """
         if not isinstance(sampler_only, bool):
             raise TypeError(f"sampler_only must be a bool, got {type(sampler_only).__name__}")
+        _check_threads(threads)
         if sampler_only:
             with open(path, encoding="utf-8") as fh:
                 for no, raw in enumerate(fh, start=1):
@@ -228,6 +231,53 @@ class XdemModel:
         if isinstance(self.lines, _LineTable):
             return sorted(self.lines.special.items())
         return [(i, line) for i, line in enumerate(self.lines) if line.x or line.rot or line.late]
+
+    def _kernel_tables(self) -> tuple:
+        """
+        The file as the arrays of `_magic_xdem_kernel.block_laws`: the targets, exponents and x fields
+        of the lines as CSR, and img, gauge and sign of the axes as words. Kept with `_bitsets`.
+        """
+        memo = self._bitsets()
+        tables = memo.get("kernel")
+        if tables is not None:
+            return tables
+        n = self.num_detectors + self.num_observables
+        words = max(1, (n + 63) // 64)
+        n_axes = self.num_axes
+        img = np.zeros((n_axes, words), dtype=np.uint64)
+        gw = max(1, (self.num_gauge + 63) // 64)
+        gauge = np.zeros((n_axes, gw), dtype=np.uint64)
+        sign = np.zeros(n_axes, dtype=np.int64)
+        for a, ax in enumerate(self.axes):
+            for j in ax.img:
+                img[a, j >> 6] |= np.uint64(1) << np.uint64(j & 63)
+            for k in ax.gauge:
+                gauge[a, k >> 6] |= np.uint64(1) << np.uint64(k & 63)
+            sign[a] = ax.sign
+        _, _, t_ptr, t_idx = self._arrays()
+        n_lines = len(self.lines)
+        e_ptr = np.zeros(n_lines + 1, dtype=np.int64)
+        x_ptr = np.zeros(n_lines + 1, dtype=np.int64)
+        e_axis, e_val, x_axis = [], [], []
+        special = memo["special"]
+        for i in sorted(special):
+            line = special[i]
+            for a in sorted(set(line.rot) | set(line.late)):
+                e = line.exponent(a)
+                if e:
+                    e_axis.append(a)
+                    e_val.append(e)
+            x_axis.extend(sorted(line.x))
+            e_ptr[i + 1] = len(e_axis)
+            x_ptr[i + 1] = len(x_axis)
+        # the pointers of the plain lines between the special ones: running maxima
+        e_ptr = np.maximum.accumulate(e_ptr)
+        x_ptr = np.maximum.accumulate(x_ptr)
+        tables = (np.asarray(t_ptr, dtype=np.int64), np.asarray(t_idx, dtype=np.int64), e_ptr,
+                  np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
+                  np.array(x_axis, dtype=np.int64), img, gauge, sign)
+        memo["kernel"] = tables
+        return tables
 
     def _arrays(self) -> tuple:
         """(p, special, ptr, idx): the probabilities, the mask of `_special_lines`, and the sorted targets as CSR."""
@@ -442,6 +492,22 @@ class XdemModel:
                 rotation only for an axis that the fault shifts, so the file has no form there,
                 and `law` and `sample` of this model are the only route for it.
         """
+        return self._virtual_gates()[:3]
+
+    def virtual_gate_late(self) -> list:
+        """
+        Whether each gate of `virtual_gates` comes from the side after t_c (the field `late`), in its order.
+
+        A gate from `late` rotates its axis after t_c: these are the late axes of the file, the axes
+        that read-to-branch (r2b) acts on. The gates from `rot` give False.
+
+        Raises:
+            ValueError: As `virtual_gates` raises.
+        """
+        return self._virtual_gates()[3]
+
+    def _virtual_gates(self) -> tuple:
+        """(gate_axis, gate_weight, after, gate_late) of `virtual_gates` and `virtual_gate_late`."""
         shifting: dict = {}
         for j, line in enumerate(self.lines):
             for a in set(line.rot) | set(line.late):
@@ -451,7 +517,7 @@ class XdemModel:
                                     "XdemModel")
             for a in line.x:
                 shifting.setdefault(a, []).append(j)
-        gate_axis, gate_weight = [], []
+        gate_axis, gate_weight, gate_late = [], [], []
         after: list = [[] for _ in self.lines]
         for a in range(self.num_axes):
             lines = shifting.get(a, [])
@@ -464,9 +530,10 @@ class XdemModel:
                         g = len(gate_axis)
                         gate_axis.append(a)
                         gate_weight.append(weight)
+                        gate_late.append(side == "late")
                         for jj in lines[:i + 1]:
                             after[jj].append(g)
-        return gate_axis, gate_weight, after
+        return gate_axis, gate_weight, after, gate_late
 
     def to_model(self):
         """
@@ -534,20 +601,29 @@ class XdemModel:
         return DetectorErrorModel(2, self.num_detectors, self.num_observables, mechanisms)
 
     # -------------------------------------------------------------- sampling
-    def sample(self, shots: int, *, seed=None, postselect=None):
+    def sample(self, shots: int, *, seed=None, postselect=None, threads=None):
         """
         Exact samples of the detectors and observables of the file, relative to their noiseless values.
 
-        Each line fires with its probability, independently. A shot whose fired lines are all plain
-        (no `x`, `rot` or `late`) is the XOR of their targets. Any other shot draws from the law of its
-        fired lines (`law`): its offset plus a uniform element of its coin space. The laws are cached
-        per set of fired lines.
+        Each line fires with its probability, independently (section 23.5 of `MAGIC.md`). A shot
+        whose fired lines are all plain (no `x`, `rot` or `late`) is the XOR of their targets. Any
+        other shot draws from the law of its fired lines (`law`): its offset plus a uniform element
+        of its coin space. The laws are kept per set of fired lines.
+
+        Seeding and threads: the fired lines of all shots are drawn from the first child of the
+        seed's `SeedSequence`, and the coins of shots 256 b to 256 b + 255 from a generator that
+        depends on the seed and b alone. The blocks of 256 shots run on `threads` threads, so the
+        rows do not depend on the number of threads. The laws of a block are computed by the numba
+        kernel `_magic_xdem_kernel.block_laws`, which releases the interpreter lock and gives the
+        law of `law` word for word.
 
         Args:
             shots (int): Number of shots. With `postselect`, the attempted shots.
-            seed: Seed of numpy's default generator.
-            postselect: A bool mask over the detectors, or detector indices. The shots in which a
-                masked detector is 1 are discarded.
+            seed: An int, None or a `numpy.random.SeedSequence`.
+            postselect: A bool mask over the detectors, or distinct detector indices. The shots in
+                which a masked detector is 1 are discarded.
+            threads (int, optional): The threads that draw the blocks: None or 1 for the calling
+                thread only.
 
         Returns:
             tuple: (dets, obs), uint8 arrays of shape (shots, D) and (shots, O). With `postselect`,
@@ -556,7 +632,10 @@ class XdemModel:
         shots = int(shots)
         if shots < 0:
             raise ValueError(f"shots must be non-negative, not {shots}")
-        rng = np.random.default_rng(seed)
+        threads = _check_threads(threads)
+        mask = _mask_of(postselect, self.num_detectors)
+        root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+        rng = np.random.default_rng(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
         nd, n = self.num_detectors, self.num_detectors + self.num_observables
         out = np.zeros((shots, n), dtype=np.uint8)
         p, extended, ptr, idx = self._arrays()
@@ -575,37 +654,47 @@ class XdemModel:
                 cols = idx[starts + np.arange(total)]
                 np.add.at(out.reshape(-1), rows * n + cols, 1)
                 out &= 1
-            # the other shots: group them by their set of fired lines, and draw each group from its law
+            # the other shots, in blocks of 256: each shot's set of fired lines, in shot order
             ss, sl = fs[~plain], fl[~plain]
             order = np.lexsort((sl, ss))
             ss, sl = ss[order], sl[order]
-            groups: dict = {}
+            blocks: dict = {}
             if len(ss):
                 cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
                 sl_list = sl.tolist()
                 for a, b, shot in zip(cuts[:-1].tolist(), cuts[1:].tolist(), ss[cuts[:-1]].tolist()):
-                    groups.setdefault(tuple(sl_list[a:b]), []).append(shot)
-            laws = [self._law_bits(key) for key in groups]
-            pool = rng.integers(0, 2, size=sum(len(m) * len(law[1]) for m, law in zip(groups.values(), laws)),
-                                dtype=np.uint8).tolist()
-            values, rows = [], []
-            pos = 0
-            for members, (offset, coins) in zip(groups.values(), laws):
-                for shot in members:
-                    v = offset
-                    for c in coins:
-                        if pool[pos]:
-                            v ^= c
-                        pos += 1
-                    values.append(v)
-                    rows.append(shot)
+                    blocks.setdefault(shot >> 8, []).append((shot, tuple(sl_list[a:b])))
+            tables = self._kernel_tables()
+
+            def draw(block: int) -> tuple:
+                """The rows and values (uint64 words) of the shots of one block, with the block's own coins."""
+                from ._magic_xdem_kernel import apply_coins, block_laws
+
+                members = blocks[block]
+                shot_ptr = np.zeros(len(members) + 1, dtype=np.int64)
+                np.cumsum([len(key) for _, key in members], out=shot_ptr[1:])
+                shot_lines = np.fromiter((i for _, key in members for i in key), dtype=np.int64,
+                                         count=int(shot_ptr[-1]))
+                offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
+                coin_rng = np.random.default_rng(
+                    np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
+                pool = coin_rng.integers(0, 2, size=int(coin_ptr[-1]), dtype=np.uint8)
+                return [shot for shot, _ in members], apply_coins(offsets, coin_ptr, coins, pool)
+
+            keys = sorted(blocks)
+            if threads is None or threads == 1 or len(keys) < 2:
+                done = [draw(k) for k in keys]
+            else:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(max_workers=threads) as pool_ex:
+                    done = list(pool_ex.map(draw, keys))
+            rows = [r for block_rows, _ in done for r in block_rows]
             if rows and n:
-                nbytes = (n + 7) // 8
-                buf = np.frombuffer(b"".join(v.to_bytes(nbytes, "little") for v in values), dtype=np.uint8)
+                words = np.concatenate([block_values for _, block_values in done]).astype("<u8")
                 out[np.asarray(rows, dtype=np.int64)] = np.unpackbits(
-                    buf.reshape(len(values), nbytes), axis=1, count=n, bitorder="little")
+                    words.view(np.uint8).reshape(len(rows), -1), axis=1, count=n, bitorder="little")
         dets, obs = out[:, :nd], out[:, nd:]
-        mask = _mask_of(postselect, nd)
         if mask is None:
             return dets, obs
         keep = ~(dets[:, mask] != 0).any(axis=1)
@@ -687,6 +776,21 @@ class XdemModel:
                     out.append(f"detector D{j}")
             out += [f"logical_observable L{k}" for k in range(self.num_observables) if nd + k not in touched]
         return "\n".join(out) + "\n"
+
+
+def _check_threads(threads):
+    """A `threads` argument: None or a positive integer."""
+    if threads is None:
+        return None
+    import operator
+
+    try:
+        threads = operator.index(threads)
+    except TypeError:
+        raise TypeError(f"threads must be None or a positive integer, not {type(threads).__name__}") from None
+    if threads < 1:
+        raise ValueError(f"threads must be at least 1, not {threads}")
+    return threads
 
 
 def _fired(rng, shots: int, p: np.ndarray) -> tuple:
@@ -1510,7 +1614,8 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
         approximate_disjoint_errors (bool): Write a channel with no exact split as first-order lines.
         stim_info (StimInfo or None): What `from_stim(..., return_info=True)` returned for the circuit.
             With it, the provenance names the flip of a noisy measurement, which `from_stim` puts on
-            its ancilla, as xtim does: `M rec<k> flip` for record k.
+            its ancilla, as xtim does: `M rec<k> flip` for record k. And a `Y_ERROR`, which
+            `from_stim` writes as an X flip between `P_INV` and `P`, reads `Y` as in xtim.
 
     Raises:
         ValueError: At q > 2 (the qxdem text of `MagicDetectorErrorModel` is the exact file there), for
@@ -1697,7 +1802,10 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
                 where.setdefault((m, operator), i)
         ancilla = getattr(stim_info, "ancilla", None)
         readout = _readout_flips(circuit, ancilla) if ancilla is not None else {}
+        y_flips = _y_flips(circuit) if stim_info is not None else set()
         for instr, m, name, qudits, word, p_alt, vec in entries:
+            if instr in y_flips and word == "X":
+                word = "Y"
             if instr in readout and word == "X":
                 loc = f"M rec{readout[instr]} flip @{instr}#0 p={_g17(p_alt)}"
             else:
@@ -1746,6 +1854,24 @@ def _noise_paulis(noise, r: int) -> tuple:
             keyed.append((tuple(_pauli_order_key(c[2 * i], c[2 * i + 1]) for i in range(len(qudits))), c))
     keyed.sort(key=lambda item: item[0])
     return qudits, [(c, p_each) for _, c in keyed]
+
+
+def _y_flips(circuit) -> set:
+    """
+    The instruction indices of the X flips that `from_stim` writes for a `Y_ERROR`: `P_INV`, `N1(f)`, `P` on one qudit.
+
+    The flip between the two acts as P X P^-1, which is Y up to a phase.
+    """
+    ops = circuit.operations
+    out = set()
+    for i in range(1, len(ops) - 1):
+        op = ops[i]
+        if op.name == "N1" and (op.params or {}).get("noise_channel") == "f":
+            q = op.qudit_index
+            before, after = ops[i - 1], ops[i + 1]
+            if before.name == "P_INV" and before.qudit_index == q and after.name == "P" and after.qudit_index == q:
+                out.add(i)
+    return out
 
 
 def _readout_flips(circuit, ancilla: int) -> dict:
