@@ -881,6 +881,54 @@ def _add_rotations(det, obs, first_shot, key, d, lam, inv2, n_obs, term_ptr, ter
 
 
 @_kernel(nogil=True)
+def _shot_coins(first_shot, key, d, term_ptr, term_run, kap_ptr, kap_col, pre_ptr, pre_col, pre_val, dec_cols,
+                col_key, n_cols):
+    """
+    The coins of every shot, in the order `_add_rotations` reads them: the columns of the terms' rows
+    kappa' (or, given pre_ptr, the coins another sampler drew for them), then the decisions' columns
+    not read yet. Returns (offsets, column, value) of a `MagicCoins`.
+    """
+    shots = term_ptr.shape[0] - 1
+    stamp = np.full(max(n_cols, 1), -1, dtype=np.int64)
+    cap = 16 + pre_col.shape[0] + shots * dec_cols.shape[0]
+    for s in range(shots):
+        for i in range(term_ptr[s], term_ptr[s + 1]):
+            r = term_run[i]
+            cap += kap_ptr[r + 1] - kap_ptr[r]
+    offsets = np.zeros(shots + 1, dtype=np.int64)
+    column = np.empty(cap, dtype=np.int64)
+    value = np.empty(cap, dtype=np.int64)
+    n = 0
+    for s in range(shots):
+        shot = first_shot + s
+        if pre_ptr.shape[0] > 0:
+            for e in range(pre_ptr[s], pre_ptr[s + 1]):
+                k = pre_col[e]
+                stamp[k] = shot
+                column[n] = k
+                value[n] = pre_val[e]
+                n += 1
+        for i in range(term_ptr[s], term_ptr[s + 1]):
+            r = term_run[i]
+            for e in range(kap_ptr[r], kap_ptr[r + 1]):
+                k = kap_col[e]
+                if stamp[k] != shot:
+                    stamp[k] = shot
+                    column[n] = k
+                    value[n] = _coin(key, shot, col_key[k], d)
+                    n += 1
+        for x in range(dec_cols.shape[0]):
+            k = dec_cols[x]
+            if stamp[k] != shot:
+                stamp[k] = shot
+                column[n] = k
+                value[n] = _coin(key, shot, col_key[k], d)
+                n += 1
+        offsets[s + 1] = n
+    return offsets, column[:n], value[:n]
+
+
+@_kernel(nogil=True)
 def _add_frame_shifts(det, obs, frame, dense, d):
     """Adds sum_i frame[s, i] f_i to the targets of every shot, f_i the rows f of the port faults (dense)."""
     nd = det.shape[1]
@@ -1029,9 +1077,18 @@ class DecisionSampler:
     def num_decisions(self) -> int:
         return self._model.num_decisions
 
-    def sample(self, shots: int, input_frame=None):
+    def sample(self, shots: int, input_frame=None, *, return_fired: bool = False, return_coins: bool = False):
         """
         Draws the next `shots` shots.
+
+        With `return_fired` the call also returns the fired faults of each shot as a
+        `sdim.magic.Hypothesis` on the rows of `model.model` (a frame's Pauli on an input port
+        appears as rows `model.model.num_rows + i`, one per port coordinate). With `return_coins` it
+        also returns a `sdim.magic.MagicCoins`: per shot, the gauge columns that its terms and its
+        decisions read and their values, in the coordinates of section 15.4 of `MAGIC.md` (in
+        those of section 5.5 for a circuit with no fault that can fire). The detectors,
+        observables and decisions of a shot are a function of these two and of the model. The
+        rows are those of the call without the options.
 
         Args:
             shots (int): The number of shots.
@@ -1043,9 +1100,9 @@ class DecisionSampler:
                 rows added.
 
         Returns:
-            tuple[np.ndarray, np.ndarray, np.ndarray]: detectors (shots, num_detectors),
-                observables (shots, num_observables) and decisions (shots, num_decisions), residues
-                mod q in the sampler's dtype.
+            tuple: detectors (shots, num_detectors), observables (shots, num_observables) and
+                decisions (shots, num_decisions), residues mod q in the sampler's dtype, then the
+                `Hypothesis` with `return_fired` and the `MagicCoins` with `return_coins`.
         """
         shots = operator.index(shots)
         if shots < 0:
@@ -1066,8 +1123,26 @@ class DecisionSampler:
         empty = np.zeros(0, dtype=np.int64)
         term_ptr = np.zeros(shots + 1, dtype=np.int64)
         term_run = term_w = term_a = empty
+        hyp_ptr = np.zeros(shots + 1, dtype=np.int64)
+        hyp_row = hyp_coef = empty
+        pre = (empty, empty, empty)
         if self._split:
-            det, obs = self._magic.sample(shots)
+            if return_fired or return_coins:
+                out = self._magic.sample(shots, return_fired=return_fired, return_coins=return_coins)
+                det, obs = out[0], out[1]
+                if return_fired:
+                    fired = out[2]
+                    hyp_ptr, hyp_row, hyp_coef = _expand_fired(
+                        np.asarray(fired.offsets, dtype=np.int64), np.asarray(fired.mechanism_index, dtype=np.int64),
+                        np.asarray(fired.coefficient_offsets, dtype=np.int64),
+                        np.asarray(fired.coefficients, dtype=np.int64), self._gen_ptr, self._table_of, self._tab_ptr,
+                        self._tab_coef, self._tab_cols)
+                if return_coins:
+                    coins = out[-1]
+                    pre = (np.asarray(coins.offsets, dtype=np.int64), np.asarray(coins.column, dtype=np.int64),
+                           np.asarray(coins.value, dtype=np.int64))
+            else:
+                det, obs = self._magic.sample(shots)
         elif (self._has_mechanisms or frame is not None) and shots:
             if self._has_mechanisms:
                 det, obs, fired = self._walk.sample(shots, return_fired=True)
@@ -1079,8 +1154,6 @@ class DecisionSampler:
             else:
                 det = np.zeros((shots, n_det), dtype=self._dtype)
                 obs = np.zeros((shots, n_all - n_det + 1), dtype=self._dtype)
-                hyp_ptr = np.zeros(shots + 1, dtype=np.int64)
-                hyp_row = hyp_coef = empty
             if frame is not None:
                 _add_frame_shifts(det, obs, frame, self._port_f, d)
                 hyp_ptr, hyp_row, hyp_coef = _merge_frames(hyp_ptr, hyp_row, hyp_coef, frame, self._port_base)
@@ -1099,8 +1172,23 @@ class DecisionSampler:
                        cols, ptr, tgt, val, self._n_cols, self._col_key, self._reference)
         if self._q3_fix and len(term_run):
             self._correct_q3(obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef, term_run, term_w, term_a)
+        result = [det, obs[:, :n_obs], obs[:, n_obs:n_obs + n_dec]]
+        if return_fired:
+            from .magic import Hypothesis
+            result.append(Hypothesis(hyp_ptr, hyp_row, hyp_coef))
+        if return_coins:
+            from ._magic_sample import MagicCoins
+            if self._split:
+                # The terms' coins come from MagicSampler, and the decisions read columns that no term reads.
+                term_ptr = np.zeros(shots + 1, dtype=np.int64)
+                term_run = empty
+                if not len(pre[0]):
+                    pre = (np.zeros(shots + 1, dtype=np.int64), empty, empty)
+            offsets, column, value = _shot_coins(self._shot, self._key, d, term_ptr, term_run, ch.kap_ptr, ch.kap_col,
+                                                 pre[0], pre[1], pre[2], cols, self._col_key, self._n_cols)
+            result.append(MagicCoins(offsets, column, value))
         self._shot += shots
-        return det, obs[:, :n_obs], obs[:, n_obs:n_obs + n_dec]
+        return tuple(result)
 
     def _correct_q3(self, obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef, term_run, term_w, term_a) -> None:
         """

@@ -513,3 +513,44 @@ def test_qubit_deterministic_decision_on_t_axes():
         law = _statevector_law(c, d, dm.expressions, [sv.Fault(places[pi][0], places[pi][1], x, z)
                                                      for pi, x, z in fs])
         _same_law(law, dm._law(F, chain), d, dm.num_targets)
+
+
+def _shot_in_law(dm, hyp, s, values):
+    """Whether one shot's values lie in the exact law of the fault set that its fired rows name."""
+    d = dm.dimension
+    mm = dm.model
+    F, chain = {}, {}
+    for e in range(int(hyp.shot_ptr[s]), int(hyp.shot_ptr[s + 1])):
+        r, c = int(hyp.row[e]), int(hyp.coefficient[e])
+        f, ch = (mm.f(r), mm._chain_row(r)) if r < mm.num_rows else dm.port_rows[r - mm.num_rows]
+        _add_row(F, f, c, d)
+        _add_row(chain, ch, c, d)
+    law = dm._law(F, chain)
+    n = dm.num_targets
+    diff = [(int(values[j]) - law.offset.get(j, 0)) % d for j in range(n)]
+    rows = [[row.get(j, 0) for j in range(n)] for row in law.basis]
+    return len(sv._row_reduce(rows + [diff], d, n)) == len(sv._row_reduce(rows, d, n))
+
+
+@pytest.mark.parametrize("d", (3, 5))
+@pytest.mark.parametrize("name", ["coin_reads_axis", "protocol_with_coins", "verification"])
+def test_fired_rows_and_coins_of_each_shot(name, d):
+    """return_fired and return_coins leave the rows as they are, and each shot lies in the law of its fired rows."""
+    from sdim._magic_decisions import DecisionSampler
+    c = FIXED[name](d)
+    for op in c.operations:
+        if op.name == "N1":
+            op.params["prob"] = 0.2
+    decisions = _decisions_of(name, c)
+    dm = decision_model(c, decisions)
+    plain = DecisionSampler(dm, seed=4).sample(300)
+    s = DecisionSampler(dm, seed=4)
+    det, obs, dec, hyp, coins = s.sample(300, return_fired=True, return_coins=True)
+    for a, b in zip(plain, (det, obs, dec)):
+        assert np.array_equal(a, b)
+    assert hyp.shot_ptr.shape == (301,) and coins.num_shots == 300
+    values = np.concatenate([det, obs, dec], axis=1)
+    for shot in range(300):
+        assert _shot_in_law(dm, hyp, shot, values[shot])
+        cols = coins.column[coins.offsets[shot]:coins.offsets[shot + 1]]
+        assert len(set(cols.tolist())) == len(cols)
