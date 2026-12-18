@@ -25,7 +25,7 @@ result.counters            # shots, fired faults, rotating shots, terms, groups,
 
 | `Consume` field | `Result` or `Segment` output | route |
 |---|---|---|
-| `detectors`, `observables` | per-shot values, residues mod q | the exact sampler of the circuit (`sdim.magic.compile_sampler`, or `sdim.dem` for a circuit without non-Clifford gates) |
+| `detectors`, `observables` | per-shot values, residues mod q | the exact sampler of the circuit (`sdim.magic.compile_sampler`, or `sdim.dem` for a circuit without a gate that only `sdim.magic` runs) |
 | `groups` | `group_id`, `num_groups`, `group_keys`, `group_first_shot`, `group_detectors`, `group_observables`, `group_law`, `group_totals`, `counters` | the record route below |
 | `model` | `Segment.model`, `Segment.analysis` | read once when the segment is compiled |
 
@@ -260,10 +260,14 @@ class Segment(_Frozen):
 
     @property
     def analysis(self):
-        """The `MagicAnalysis` of a circuit with T gates, None without. Needs `Consume(model=True)`."""
+        """
+        The axes of the model: the `MagicAnalysis` of a `MagicModel`, the `MagicDetectorErrorModel` itself
+        for an exported model (it holds the axes, img and kappa), and None for a model without T gates.
+        Needs `Consume(model=True)`.
+        """
         if not self._consume.model:
             raise AttributeError("Segment has no 'analysis': declare Consume(model=True) to read it")
-        return self._model.analysis if self._backend == "magic" else None
+        return self._model._axes if self._backend == "magic" else None
 
     @property
     def _report_source(self):
@@ -319,8 +323,11 @@ class Segment(_Frozen):
     def _run_record(self, shots: int, seed) -> tuple:
         d = self._dimension
         n_det, n_t = self._n_det, self._n_det + self._n_obs
+        # The two streams are the children 0 and 1 of the seed, made without `spawn`, which would change
+        # the caller's SeedSequence and give the next call with it other children.
         ss = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
-        walk_seed, coin_seed = ss.spawn(2)
+        walk_seed, coin_seed = (np.random.SeedSequence(ss.entropy, spawn_key=(*ss.spawn_key, i), pool_size=ss.pool_size)
+                                for i in (0, 1))
         x = np.zeros((shots, n_t), dtype=np.int64)
         counters = {"shots": shots, "fired_faults": 0, "rotating_shots": 0, "terms": 0, "max_terms": 0,
                     "groups": 0, "coins": 0}
@@ -595,7 +602,8 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
 
     Args:
         source (Circuit, MagicModel, MagicDetectorErrorModel or DetectorErrorModel): The circuit or
-            its exact model. A circuit with a non-Clifford gate is read by `sdim.magic.model`, any
+            its exact model. A circuit with a gate that only `sdim.magic` runs (a non-Clifford gate,
+            `SPP`, `SPP_INV` or a Pauli controlled by a record) is read by `sdim.magic.model`, any
             other by `DetectorErrorModel.from_circuit`.
         consume (Consume): The declaration.
         merge (bool): For a circuit, whether the model merges mechanisms on one line. Defaults to True.

@@ -1496,6 +1496,16 @@ class Circuit:
         from ._magic_tools import without_noise
         return without_noise(self)
 
+    def copy(self) -> "Circuit":
+        """
+        A new circuit with the same qudits, dimension, gate data and instructions, as xtim's and
+        Stim's `Circuit.copy`. Adding gates to either circuit leaves the other unchanged.
+
+        Returns:
+            Circuit: The copy.
+        """
+        return Circuit(self.num_qudits, self.dimension, list(self.operations), self.gate_data)
+
     def __mul__(self, repetitions:int):
         """
         Replicates the circuit by the specified number of times.
