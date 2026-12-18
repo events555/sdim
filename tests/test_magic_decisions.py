@@ -467,7 +467,8 @@ def test_qubit_decisions_against_the_statevector():
         try:
             dm = decision_model(c, records)
         except MagicCircuitError as e:
-            assert e.code in ("QUBIT_ROTATED_DECISION", "NONCOMMUTING_T_GATES", "NONDETERMINISTIC_DETECTOR")
+            assert e.code in ("QUBIT_ROTATED_DECISION", "NONCOMMUTING_T_GATES", "NONDETERMINISTIC_DETECTOR",
+                              "FAULT_BETWEEN_MERGED_GATES")
             refused += e.code == "QUBIT_ROTATED_DECISION"
             continue
         rows = _unit_rows(c, records)

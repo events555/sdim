@@ -44,8 +44,11 @@ class WorkerTask:
     # What the decoder is compiled from (`shepherd.task.decoder_model`), built by the collecting
     # process so that no worker builds it again. None: the worker builds it from `dem`.
     decoder_model: Any = None
-    # `Task.correction`: "exact" corrects each prediction after decoding (`sdim.magic.ExactCorrector`).
+    # `Task.correction`: "exact" corrects each prediction after decoding (`sdim.magic.ExactCorrector`);
+    # "r2b" and "optimal" sample and score through `sdim.magic.MagicLoop`.
     correction: str = "first_order"
+    # The `sdim.magic.MagicOperatorModel` of a task with correction "r2b" or "optimal", else None.
+    operator_model: Any = None
 
 
 @dataclass
@@ -56,6 +59,9 @@ class _Compiled:
     dimension: int
     # The sdim.magic.ExactCorrector of a task with correction="exact", else None.
     corrector: Any = None
+    # The sdim.magic.MagicLoop of a task with correction "r2b" or "optimal", which is then also the sampler.
+    loop: Any = None
+    rng: Any = None
 
 
 _tasks: dict[str, WorkerTask] = {}
@@ -114,11 +120,16 @@ def _get_compiled(strong_id: str) -> _Compiled:
         compiled_decoder = decoder_cache.load_or_compile(_cache_dir, decoder, model)
     else:
         compiled_decoder = decoder.compile_decoder_for_dem(model)
-    if needs_fired(compiled_decoder) and is_magic_model(task.dem):
-        raise ValueError(f"decoder {task.decoder!r} reads the fired mechanisms of each shot "
-                         f"(needs_fired), which a circuit with T gates does not give: its task is "
-                         f"sampled by sdim.magic, which reports none")
-    corrector = _exact_corrector(task, compiled_decoder, model) if task.correction == "exact" else None
+    if task.correction in ("r2b", "optimal"):
+        compiled = _loop_compiled(task, compiled_decoder, model)
+        _compiled[strong_id] = compiled
+        while len(_compiled) > MAX_COMPILED_TASKS:
+            _compiled.popitem(last=False)
+        return compiled
+    corrector = None
+    if task.correction == "exact" and not needs_fired(compiled_decoder):
+        # A decoder that reads the fired faults ("genie") predicts from the exact law of those faults already.
+        corrector = _exact_corrector(task, compiled_decoder, model)
     compiled = _Compiled(
         # seed=None: fresh entropy, so every worker draws its own stream. With a narrow dtype,
         # decode_batch and run_batch widen to int64 where unsigned arithmetic would wrap around:
@@ -133,6 +144,59 @@ def _get_compiled(strong_id: str) -> _Compiled:
     while len(_compiled) > MAX_COMPILED_TASKS:
         _compiled.popitem(last=False)
     return compiled
+
+
+def _loop_compiled(task: WorkerTask, compiled_decoder: Any, model: Any) -> _Compiled:
+    """
+    The loop of a task with correction "r2b" or "optimal": a `sdim.magic.MagicLoop` on the circuit's
+    operator model with fresh entropy, which samples the shots with their fired faults and scores
+    the decoder's hypothesis under the rule.
+    """
+    if task.operator_model is None:
+        raise ValueError(f"correction={task.correction!r} needs the operator model of the circuit")
+    if not needs_fired(compiled_decoder):
+        if not isinstance(model, GeneratorLineModel):
+            raise ValueError(f"decoder {task.decoder!r} reads no mechanisms (reads_mechanisms = False), so it "
+                             f"names no lines of the first-order model, which correction={task.correction!r} reads")
+        if not callable(getattr(compiled_decoder, "decode_shots_with_lines", None)):
+            raise ValueError(f"decoder {task.decoder!r} does not name the lines of its correction "
+                             f"(decode_shots_with_lines), which correction={task.correction!r} reads")
+    from sdim.magic import compile_loop
+    loop = compile_loop(task.operator_model, seed=None)
+    return _Compiled(sampler=loop, decoder=compiled_decoder, postselection=np.asarray(task.postselection,
+                                                                                      dtype=np.int64),
+                     dimension=task.dimension, loop=loop, rng=np.random.default_rng())
+
+
+def run_loop_batch(compiled: _Compiled, shots: int, rule: str) -> tuple[int, int]:
+    """
+    Samples `shots` shots through the task's `MagicLoop`, decodes them and draws their failures.
+
+    The decoder names its lines (`decode_shots_with_lines`), read as a hypothesis; "genie"
+    takes the faults that fired. Each kept shot fails with probability 1 - pass, pass =
+    Pr(observables = prediction | detectors, faults, correction) of `MagicLoop.score`, which is
+    0 or q**-k: a shot with pass 0 or 1 draws nothing.
+
+    Returns:
+        tuple: (errors, discards).
+    """
+    loop = compiled.loop
+    det, obs, status, discards = loop.sample(shots, postselect=compiled.postselection)
+    if len(det) == 0:
+        return 0, int(discards)
+    if needs_fired(compiled.decoder):
+        hypothesis = status.faults
+    else:
+        rows = det if getattr(compiled.decoder, "takes_narrow_detections", False) else det.astype(np.int64)
+        _, shot_ptr, line, power = compiled.decoder.decode_shots_with_lines(rows)
+        hypothesis = loop.read_lines(shot_ptr, line, power)
+    passes = loop.score(status, hypothesis=hypothesis, correction=rule)
+    certain = (passes == 0.0) | (passes == 1.0)
+    errors = int((passes[certain] == 0.0).sum())
+    unsure = passes[~certain]
+    if len(unsure):
+        errors += int((compiled.rng.random(len(unsure)) >= unsure).sum())
+    return errors, int(discards)
 
 
 def _exact_corrector(task: WorkerTask, compiled_decoder: Any, model: Any) -> Any:
@@ -415,6 +479,10 @@ def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
     """Samples `shots` shots of a task, decodes them, and counts errors and discards."""
     compiled = _get_compiled(strong_id)
     start = time.perf_counter()
+    if compiled.loop is not None:
+        errors, discards = run_loop_batch(compiled, shots, _tasks[strong_id].correction)
+        return strong_id, AnonTaskStats(shots=shots, errors=errors, discards=discards,
+                                        seconds=time.perf_counter() - start)
     # The sampler drops the shots in which a post-selected detector is non-zero. `shots` counts the
     # attempted shots, so the stream and the statistics are those of sampling them all and filtering.
     if needs_fired(compiled.decoder):

@@ -22,7 +22,7 @@ reduced at once.
 
 from __future__ import annotations
 
-from .gatedata import parse_pauli_product
+from .gatedata import parse_pauli_product, signed_t_weight
 
 __all__ = ["DECOMPOSITIONS", "INVERSE", "decompose", "decomposition", "inverse", "rotation_weights"]
 
@@ -43,14 +43,8 @@ INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "X": "X_INV",
            "Z_INV": "Z", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT", "CZ": "CZ_INV", "CZ_INV": "CZ", "MUL": "MUL"}
 
 
-def _modulus(d: int) -> int:
-    return 8 if d == 2 else 9 if d == 3 else d
-
-
-def signed_weight(w: int, d: int) -> int:
-    modulus = _modulus(d)
-    w %= modulus
-    return w - modulus if 2 * w > modulus else w
+# A weight as its signed residue mod the order of T (sdim.gatedata.signed_t_weight).
+signed_weight = signed_t_weight
 
 
 def rotation_weights(name: str, d: int) -> dict:
@@ -102,15 +96,16 @@ def shear(qudit: int, k: int, d: int) -> list:
 
     P^k costs O(1) gates at every q: MUL(a)^-1 P MUL(a) = P^(a^2) Z^((a^2 - a) / 2), and
     k = A^2 - B^2 with A = (k + 1) / 2, B = (k - 1) / 2 at odd q.  The Pauli is left to the
-    phase fix of the caller.
+    phase fix of the caller.  At q = 2, where k = 1 = -1, it is P_INV, so that a Y factor of a
+    Pauli product becomes X by S_DAG with no phase, as in xtim's basis change (section 16.5).
     """
     k %= d
     if k == 0:
         return []
-    if k == 1:
-        return [("P", qudit, None, None)]
     if k == d - 1:
         return [("P_INV", qudit, None, None)]
+    if k == 1:
+        return [("P", qudit, None, None)]
     inv2 = (d + 1) // 2
     a, b = (k + 1) * inv2 % d, (k - 1) * inv2 % d
     ops = []
@@ -278,10 +273,11 @@ class _Tracked:
             self.labels.pop(qudit, None)
 
 
-def _to_z(factors: tuple, negated: bool, d: int) -> tuple:
+def _to_z(factors: tuple, d: int) -> tuple:
     """
-    A Clifford G (a list of ops) and a qudit r with G s W(u) G^dag = Z_r, for the Pauli product
-    s W(u) of the factors (qudit, x, z) in Weyl form (s = -1 when negated, q = 2 only).
+    A Clifford G (a list of ops) and a qudit r with G W(u) G^dag = Z_r, for the Pauli product
+    W(u) of the factors (qudit, x, z) in Weyl form (section 16.5 of the note).  The sign of a
+    negated product (q = 2 only) is left to the caller.
 
     Each factor is turned into Z^e on its qudit (a shear P^k that clears z, then H), scaled to Z
     with MUL, and the other qudits are folded onto the first factor's qudit r with CNOT.  The
@@ -289,7 +285,7 @@ def _to_z(factors: tuple, negated: bool, d: int) -> tuple:
     number of factors and does not depend on q.
     """
     # The product in the form e^(i pi c / q) X^x Z^z: W(x, z) = w^(x z / 2) X^x Z^z at odd q, i^(x z) X^x Z^z at q = 2.
-    phase = sum(x * z if d == 2 else x * z * (d + 1) for _, x, z in factors) + (d if negated else 0)
+    phase = sum(x * z if d == 2 else x * z * (d + 1) for _, x, z in factors)
     tracked = _Tracked(d, {qudit: (x, z) for qudit, x, z in factors}, phase)
     ops = []
 
@@ -318,9 +314,13 @@ def _to_z(factors: tuple, negated: bool, d: int) -> tuple:
 
 
 def _rotation(factors: tuple, negated: bool, weight: int, d: int) -> list:
-    """T^weight about a Pauli product: G^dag T^weight_r G, with G and r from _to_z."""
-    ops, pivot = _to_z(factors, negated, d)
-    return ops + [("T", pivot, signed_weight(weight, d))] + inverse(ops, d)
+    """
+    T^weight about the Pauli product s W(u): G^dag T^weight_r G, with G and r from _to_z.  A negated
+    product (q = 2) flips the weight, since T_(-Q) = e^(i pi / 4) T_Q^dag: `TPP !P` is
+    `TPP_DAG P` up to a global phase, as xtim parses it.
+    """
+    ops, pivot = _to_z(factors, d)
+    return ops + [("T", pivot, signed_weight(-weight if negated else weight, d))] + inverse(ops, d)
 
 
 @decomposition("TPP")
@@ -339,10 +339,14 @@ def tpp_inv(qudits: tuple, params: dict, d: int) -> list:
 
 @decomposition("SPP")
 def spp(qudits: tuple, params: dict, d: int, inverse_gate: bool = False) -> list:
-    """The P gate about the Pauli product params["pauli"]: G^dag P_r G, a Clifford."""
+    """
+    The P gate about the Pauli product params["pauli"]: G^dag P_r G, a Clifford.  A negated product
+    (q = 2) swaps P and P_INV, since SPP of -Q is i SPP_INV of Q, as in Stim.
+    """
     product = parse_pauli_product(params["pauli"], d)
-    ops, pivot = _to_z(product.factors, product.negated, d)
-    return ops + [("P_INV" if inverse_gate else "P", pivot, None, None)] + inverse(ops, d)
+    ops, pivot = _to_z(product.factors, d)
+    middle = "P_INV" if inverse_gate != product.negated else "P"
+    return ops + [(middle, pivot, None, None)] + inverse(ops, d)
 
 
 @decomposition("SPP_INV")
@@ -353,7 +357,16 @@ def spp_inv(qudits: tuple, params: dict, d: int) -> list:
 
 @decomposition("CH")
 def ch(qudits: tuple, params: dict, d: int) -> list:
-    """CH = T_Y CZ T_Y^-1 with T_Y the T gate about the Weyl operator Y = W(1, 1) on the target."""
+    """
+    CH = T_Y CZ T_Y^-1, with T_Y the T gate about the Weyl operator Y = W(1, 1) on the target, as the
+    list (16.4.2) of the note: S_Z(1)^dag, H, T^-1, H^dag on the target, CZ, then H, T, H^dag,
+    S_Z(1) on the target.  S_Z(1) = diag(w^(k^2 / 2)) is P Z^(1/2) at odd q (Z^(1/2) with MUL) and
+    P = S at q = 2, where the list is xtim's (W T W^dag) CZ (W T^dag W^dag) with W = S H.  It is
+    exact with no global phase, 9 ops at q = 2, 11 at q = 3 and 15 at q >= 5.
+    """
     control, target = qudits
-    y = ((target, 1, 1),)
-    return _rotation(y, False, -1, d) + [("CZ", control, target, None)] + _rotation(y, False, 1, d)
+    s_z1 = [("P", target, None, None)] + (pauli_power("Z", target, (d + 1) // 2, d) if d > 2 else [])
+    h = ("H", target, None, None)
+    h_inv = ("H" if d == 2 else "H_INV", target, None, None)
+    return (inverse(s_z1, d) + [h, ("T", target, signed_weight(-1, d)), h_inv, ("CZ", control, target, None),
+                                h, ("T", target, 1), h_inv] + s_z1)

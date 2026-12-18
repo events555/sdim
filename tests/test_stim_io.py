@@ -63,6 +63,15 @@ def _equal_up_to_phase(a, b):
     return abs(abs(phase) - 1) < 1e-6 and np.allclose(a, phase * b, atol=1e-6)
 
 
+@pytest.mark.parametrize("text", ["SPP !Y1*Z0", "SPP X0*Y2", "SPP !X0", "SPP_DAG !Y1*Z0", "SPP_DAG Z2*X1"])
+def test_spp_read_from_stim_is_stims_gate(text):
+    from sdim.unitary import generate_pauli_rotation_matrix
+    op = [op for op in from_stim(text + "\nI 2").operations if "PP" in op.name][0]
+    ours = generate_pauli_rotation_matrix(2, op.params["pauli"], 3, op.name)
+    theirs = stim.Circuit(text + "\nI 2").to_tableau().to_unitary_matrix(endian="big")
+    assert _equal_up_to_phase(theirs, ours)
+
+
 @pytest.mark.parametrize("name", sorted(ONE_QUBIT))
 def test_one_qubit_table_is_stims_gate(name):
     target = stim.Tableau.from_named_gate(name).to_unitary_matrix(endian="little")
@@ -303,3 +312,75 @@ DETECTOR rec[-1]
     written = to_stim(circuit)
     assert "CX rec[-1] 3" in written and "CCZ 0 1 2" in written and "CS_DAG 1 2" in written
     assert to_stim(from_stim(written)) == written
+
+
+def test_pauli_product_rotations_are_read_as_sdim_gates():
+    text = "H 0 1\nTPP !Y1*Z0\nTPP_DAG X0\nSPP X0*Y2 !Z1\nSPP_DAG Y2\nMX 0 1\nM 2\nDETECTOR rec[-1]\n"
+    circuit = from_stim(text)
+    rotations = [(op.name, op.params["pauli"]) for op in circuit.operations if "PP" in op.name]
+    assert rotations == [("TPP", "!Y1*Z0"), ("TPP_INV", "X0"), ("SPP", "X0*Y2"), ("SPP", "!Z1"),
+                         ("SPP_INV", "Y2")]
+    written = to_stim(circuit)
+    for line in ("TPP !Y1*Z0", "TPP_DAG X0", "SPP X0*Y2", "SPP !Z1", "SPP_DAG Y2"):
+        assert line in written.splitlines()
+    assert to_stim(from_stim(written)) == written
+    with pytest.raises(ValueError, match="one qubit twice"):
+        from_stim("TPP X0*Z0\n")
+
+
+def test_refusals_name_the_pauli_product_gate():
+    from sdim.magic import MagicCircuitError, analyze
+    with pytest.raises(MagicCircuitError, match=r"^NONCOMMUTING_T_GATES: (T \()?TPP\b.* at instruction 1"):
+        analyze(from_stim("H 0\nTPP X0\nTPP Z0\nMX 0\nDETECTOR rec[-1]\n"))
+
+
+@pytest.mark.parametrize("d", [3, 5])
+def test_a_noisy_x_readout_keeps_the_state_at_odd_q(d):
+    import sdim.magic as magic
+
+    text = ("H 0\nZ 0\nZ_ERROR(0.1) 0\nMX 0\nDETECTOR rec[-1]\nMX(0.1) 0\nDETECTOR rec[-1]\nMX 0\n"
+            "DETECTOR rec[-1]\n")
+    assert magic.analyze(from_stim(text, d).without_noise()).reference.tolist() == [1, 1, 1]
+    with pytest.raises(ValueError, match="inverted record"):
+        from_stim("M !0\nM 0\nDETECTOR rec[-1]\n", d)
+
+
+def _detector_means(text, shots=200_000):
+    det, _ = DetectorErrorModel.from_circuit(from_stim(text)).sample(shots, seed=3)
+    theirs = stim.Circuit(text).compile_detector_sampler(seed=3).sample(shots, separate_observables=True)[0]
+    return det.mean(axis=0), theirs.mean(axis=0)
+
+
+@pytest.mark.parametrize("text", [
+    "X_ERROR(1) 0\nM 0\nDETECTOR rec[-1]\n",
+    "X_ERROR(0.8) 0\nM(0.7) 0\nDETECTOR rec[-1]\n",
+    "RX 0\nY_ERROR(0.9) 0\nMX(0.6) 0\nDETECTOR rec[-1]\n",
+    "E(0.1) X0\nELSE_CORRELATED_ERROR(1) Y0\nM 0\nDETECTOR rec[-1]\n",
+    "E(0.9) X0 X1\nM 0 1\nDETECTOR rec[-1]\nDETECTOR rec[-2]\n",
+    "E(1) X0 Z0\nM 0\nDETECTOR rec[-1]\n",
+    "MPAD(0.7) 1\nDETECTOR rec[-1]\n",
+    "MPP X0*X0 !X0*X0\nDETECTOR rec[-1]\nDETECTOR rec[-2]\n",
+    "R 0 1\nH 0\nCX 0 1\nMPP(0.8) X0*X1*Z1*Z1\nDETECTOR rec[-1]\n",
+])
+def test_probabilities_above_one_half_and_repeated_qubits_are_stims(text):
+    ours, theirs = _detector_means(text)
+    assert np.all(np.abs(ours - theirs) < 0.01)
+
+
+def test_qubits_named_only_by_zero_noise_are_kept():
+    circuit, info = from_stim("X_ERROR(0) 1\nM(0.1) 0\nDETECTOR rec[-1]\n", return_info=True)
+    assert circuit.num_qudits == 3 and info.ancilla == 2
+
+
+@pytest.mark.parametrize("text, words", [
+    ("REPEAT 2 {\nH 0\n", "not closed"),
+    ("H 0\n}\n", "unmatched"),
+    ("X_ERROR 0\nM 0\n", "one probability"),
+    ("X_ERROR(1.5) 0\n", r"\[0, 1\]"),
+    ("PAULI_CHANNEL_1(0.5,0.5,0.5) 0\n", "more than 1"),
+    ("DEPOLARIZE1(0.8) 0\n", "full mixing"),
+    ("H 0\nMPP X0*Z0*Y0\n", "anti-Hermitian"),
+])
+def test_malformed_text_is_refused(text, words):
+    with pytest.raises(ValueError, match=words):
+        from_stim(text)

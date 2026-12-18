@@ -392,8 +392,10 @@ void skip_pre_avx512(const double* ln, double inv, int64_t* out, int64_t count) 
 
 bool cpu_has_avx512_walk() {
 #if defined(__GNUC__) || defined(__clang__)
+    // isa_supported(avx512) also covers VL, BMI1, BMI2, LZCNT and POPCNT of the walk's target, whatever isa asked.
     static const bool ok = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
-                           __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512bw");
+                           __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512bw") &&
+                           sdim_native::isa_supported(sdim_native::Isa::avx512);
     return ok;
 #else
     return false;

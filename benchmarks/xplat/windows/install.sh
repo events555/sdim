@@ -9,7 +9,13 @@ source $H/winenv.sh
 W=$SDIM_WIN/whl; PURE=${3:-$(ls $W/pure/sdim-*-py3-none-any.whl)}
 bash $H/shim/build_shims.sh $SDIM_WIN/shim
 for v in venv venv-pure; do
-  whl=$([ $v = venv ] && ls $W/win/sdim-*-win_amd64.whl || echo $PURE)
+  # The native wheel goes into C:\venv and the pure one into C:\venv-pure. A missing native wheel stops the
+  # script: falling back to the pure wheel would leave the native backend untested.
+  if [ $v = venv ]; then
+    whl=$(ls $W/win/sdim-*-win_amd64.whl)
+  else
+    whl=$PURE
+  fi
   P="C:\\$v\\Scripts\\python.exe"
   wine "$P" -m pip install -q --no-deps --force-reinstall "$(winpath $whl)"
   wine "$P" -m pip install -q --no-deps --no-index --find-links "$(winpath $WH)" "$(winpath $SRC/shepherd)"

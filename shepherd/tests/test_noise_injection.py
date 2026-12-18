@@ -81,6 +81,49 @@ def test_idle_noise_needs_ticks_and_uses_the_layer_context():
                      (0, "d"), (2, "d")]       # layer 2 (M on 1): 0 and 2 idle, measurement
 
 
+@pytest.mark.parametrize("q", (3, 1000003))
+def test_gates_with_qudits_in_their_parameters_get_their_noise_and_do_not_idle(q):
+    """CCZ, SPP and TPP keep their qudits in params: their channel acts on each, and those qudits do not idle."""
+    m = NoiseModel(q, gates={"CCZ": GateNoise(Channel("dep", 0.02), "after"),
+                             "SPP": GateNoise(Channel("phase", 0.03), "before"),
+                             "TPP_INV": GateNoise(Channel("flip", 0.04), "after")},
+                   idle=IdleNoise({"default": Channel("dep", 0.001)}))
+    m.validate()
+    c = Circuit(4, q)
+    c.add_gate("CCZ", [0, 1, 2])
+    c.add_gate("TICK")
+    c.add_gate("SPP", "X3*Z0")
+    c.add_gate("TICK")
+    c.add_gate("TPP_INV", "X1*Z2^2")
+    out = m.apply(c)
+
+    def n1(qudit, channel, p):
+        return ("N1", qudit, None, channel, p)
+
+    tick = ("TICK", None, None, None, None)
+    assert _ops(out) == [
+        ("CCZ", None, None, None, None), n1(0, "d", 0.02), n1(1, "d", 0.02), n1(2, "d", 0.02),
+        n1(3, "d", 0.001), tick,
+        n1(3, "p", 0.03), n1(0, "p", 0.03), ("SPP", None, None, None, None), n1(1, "d", 0.001),
+        n1(2, "d", 0.001), tick,
+        ("TPP_INV", None, None, None, None), n1(1, "f", 0.04), n1(2, "f", 0.04), n1(0, "d", 0.001),
+        n1(3, "d", 0.001)]
+    # The gates keep their parameters, and a model without entries for them copies them unchanged.
+    assert [op.params for op in out.operations if op.name in ("CCZ", "SPP", "TPP_INV")] == [
+        {"qudits": (0, 1, 2)}, {"pauli": "X3*Z0"}, {"pauli": "X1*Z2^2"}]
+    assert _ops(NoiseModel(q).apply(c)) == _ops(c)
+
+
+@pytest.mark.parametrize("entry", [GateNoise(Channel("dep", 0.01, True), "after"),
+                                   GateNoise(Channel("dep", 0.01), "after", "control")])
+def test_gates_with_qudits_in_their_parameters_take_a_single_qudit_channel(entry):
+    for name in ("CCZ", "SPP", "TPP"):
+        with pytest.raises(NoiseModelError, match="qudits in its parameters"):
+            NoiseModel(3, gates={name: entry}).validate()
+    again = NoiseModel.loads(NoiseModel(3, gates={"CCZ": GateNoise(Channel("dep", 0.01), "after")}).dumps())
+    assert again.gate("CCZ") == GateNoise(Channel("dep", 0.01), "after")
+
+
 def test_both_target_round_trips_through_json():
     m = NoiseModel.circuit_level(3, 0.01)
     again = NoiseModel.loads(m.dumps())

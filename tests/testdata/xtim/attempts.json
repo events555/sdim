@@ -1,0 +1,227 @@
+{
+ "source": "make_attempts.py",
+ "cases": [
+  {
+   "example": "magic_state_verification_clifford",
+   "p": 0.02,
+   "rows": 40000,
+   "seed": 1,
+   "stages": [
+    0,
+    1,
+    2
+   ],
+   "xtim": {
+    "rows": 40000,
+    "attempts_sum": 50904.0,
+    "attempts_sq": 78726.0,
+    "aborts_sum": [
+     3817.0,
+     3708.0,
+     3379.0
+    ],
+    "aborts_sq": [
+     4555.0,
+     4438.0,
+     3965.0
+    ],
+    "drawn": 50946,
+    "xtim": "4.4.0",
+    "engine": "xtim-engine-19"
+   }
+  },
+  {
+   "example": "encoded_magic_state_clifford",
+   "p": 0.01,
+   "rows": 40000,
+   "seed": 2,
+   "stages": [
+    0,
+    1,
+    1,
+    0,
+    1,
+    1
+   ],
+   "xtim": {
+    "rows": 40000,
+    "attempts_sum": 56745.0,
+    "attempts_sq": 104321.0,
+    "aborts_sum": [
+     9613.0,
+     7132.0
+    ],
+    "aborts_sq": [
+     14283.0,
+     9710.0
+    ],
+    "drawn": 56797,
+    "xtim": "4.4.0",
+    "engine": "xtim-engine-19"
+   }
+  },
+  {
+   "example": "surface_memory_t_layer_clifford",
+   "p": 0.002,
+   "rows": 40000,
+   "seed": 3,
+   "stages": [
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3
+   ],
+   "xtim": {
+    "rows": 40000,
+    "attempts_sum": 51321.0,
+    "attempts_sq": 80443.0,
+    "aborts_sum": [
+     1010.0,
+     6322.0,
+     3171.0,
+     818.0
+    ],
+    "aborts_sq": [
+     1062.0,
+     8458.0,
+     3689.0,
+     854.0
+    ],
+    "drawn": 51367,
+    "xtim": "4.4.0",
+    "engine": "xtim-engine-19"
+   }
+  },
+  {
+   "example": "magic_state_verification",
+   "p": 0.02,
+   "rows": 40000,
+   "seed": 4,
+   "stages": [
+    0,
+    1,
+    2
+   ],
+   "xtim": {
+    "rows": 40000,
+    "attempts_sum": 50587.0,
+    "attempts_sq": 77189.0,
+    "aborts_sum": [
+     3616.0,
+     3601.0,
+     3370.0
+    ],
+    "aborts_sq": [
+     4292.0,
+     4221.0,
+     3920.0
+    ],
+    "drawn": 50631,
+    "xtim": "4.4.0",
+    "engine": "xtim-engine-19"
+   }
+  },
+  {
+   "example": "encoded_magic_state",
+   "p": 0.01,
+   "rows": 40000,
+   "seed": 5,
+   "stages": [
+    0,
+    1,
+    1,
+    0,
+    1,
+    1
+   ],
+   "xtim": {
+    "rows": 40000,
+    "attempts_sum": 57122.0,
+    "attempts_sq": 105980.0,
+    "aborts_sum": [
+     9890.0,
+     7232.0
+    ],
+    "aborts_sq": [
+     14858.0,
+     9718.0
+    ],
+    "drawn": 57183,
+    "xtim": "4.4.0",
+    "engine": "xtim-engine-19"
+   }
+  },
+  {
+   "example": "surface_memory_t_layer",
+   "p": 0.002,
+   "rows": 40000,
+   "seed": 6,
+   "stages": [
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3
+   ],
+   "xtim": {
+    "rows": 40000,
+    "attempts_sum": 51317.0,
+    "attempts_sq": 80415.0,
+    "aborts_sum": [
+     975.0,
+     6396.0,
+     3136.0,
+     810.0
+    ],
+    "aborts_sq": [
+     1027.0,
+     8422.0,
+     3640.0,
+     840.0
+    ],
+    "drawn": 51362,
+    "xtim": "4.4.0",
+    "engine": "xtim-engine-19"
+   }
+  }
+ ]
+}

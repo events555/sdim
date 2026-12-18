@@ -1,0 +1,499 @@
+{
+ "xtim": "4.4.0 xtim-engine-19",
+ "shots": 200000,
+ "seed": 20261217,
+ "circuits": {
+  "h_cultivation": {
+   "text": "H 0\nT 0\nH 0\nS 0\nH 0\nH 1\nX_ERROR(0.001) 0 1\nZ_ERROR(0.001) 0\nCH 1 0\nMX 1\nDETECTOR rec[-1]\nH 2\nX_ERROR(0.001) 0 2\nZ_ERROR(0.001) 0\nCH 2 0\nMX 2\nDETECTOR rec[-1]\nH 3\nX_ERROR(0.001) 0 3\nZ_ERROR(0.001) 0\nCH 3 0\nMX 3\nDETECTOR rec[-1]\n",
+   "num_detectors": 3,
+   "num_observables": 0,
+   "xdem": "xdem 1 detectors 3 observables 0 gauge 4 hidden 0 tc 9\n# xdem absorbed faults=0 mass=0\naxis Q0 img D0 D1 D2 gauge g0\naxis Q1 img D1 D2 gauge g1\naxis Q2 img D2 gauge g2\naxis Q3 gauge g3\nerror(0.001) D0 D1 D2 x Q0 Q1 Q2 Q3 rot -Q0 +Q3\nerror(0.001) x Q1 Q2 Q3 rot +Q3\nerror(0.001) x Q0 Q1 Q2 Q3 rot -Q0 +Q3\nerror(0.001) D1 D2 x Q0 Q1 Q2 Q3 rot -Q1 +Q3\nerror(0.001) x Q2 Q3 rot +Q3\nerror(0.001) x Q0 Q1 Q2 Q3 rot -Q1 +Q3\nerror(0.001) D2 x Q0 Q1 Q2 Q3 rot -Q2 +Q3\nerror(0.001) x Q3 rot +Q3\nerror(0.001) x Q0 Q1 Q2 Q3 rot -Q2 +Q3\n",
+   "law": [
+    [
+     0,
+     0.997002999
+    ],
+    [
+     1,
+     9.989999999999973e-07
+    ],
+    [
+     2,
+     9.98999999999996e-07
+    ],
+    [
+     3,
+     9.989999999999967e-07
+    ],
+    [
+     4,
+     0.000998000999999994
+    ],
+    [
+     5,
+     1.0000000000000028e-09
+    ],
+    [
+     6,
+     0.0009980009999999945
+    ],
+    [
+     7,
+     0.0009980009999999964
+    ]
+   ],
+   "counts": [
+    [
+     0,
+     199381
+    ],
+    [
+     4,
+     195
+    ],
+    [
+     6,
+     212
+    ],
+    [
+     7,
+     212
+    ]
+   ]
+  },
+  "h_cultivation_noisy": {
+   "text": "H 0\nT 0\nH 0\nS 0\nH 0\nH 1\nX_ERROR(0.03) 0 1\nZ_ERROR(0.02) 0\nCH 1 0\nMX 1\nDETECTOR rec[-1]\nH 2\nX_ERROR(0.03) 0 2\nZ_ERROR(0.02) 0\nCH 2 0\nMX 2\nDETECTOR rec[-1]\nH 3\nX_ERROR(0.03) 0 3\nZ_ERROR(0.02) 0\nCH 3 0\nMX 3\nDETECTOR rec[-1]\n",
+   "num_detectors": 3,
+   "num_observables": 0,
+   "xdem": "xdem 1 detectors 3 observables 0 gauge 4 hidden 0 tc 9\n# xdem absorbed faults=0 mass=0\naxis Q0 img D0 D1 D2 gauge g0\naxis Q1 img D1 D2 gauge g1\naxis Q2 img D2 gauge g2\naxis Q3 gauge g3\nerror(0.029999999999999999) D0 D1 D2 x Q0 Q1 Q2 Q3 rot -Q0 +Q3\nerror(0.029999999999999999) x Q1 Q2 Q3 rot +Q3\nerror(0.02) x Q0 Q1 Q2 Q3 rot -Q0 +Q3\nerror(0.029999999999999999) D1 D2 x Q0 Q1 Q2 Q3 rot -Q1 +Q3\nerror(0.029999999999999999) x Q2 Q3 rot +Q3\nerror(0.02) x Q0 Q1 Q2 Q3 rot -Q1 +Q3\nerror(0.029999999999999999) D2 x Q0 Q1 Q2 Q3 rot -Q2 +Q3\nerror(0.029999999999999999) x Q3 rot +Q3\nerror(0.02) x Q0 Q1 Q2 Q3 rot -Q2 +Q3\n",
+   "law": [
+    [
+     0,
+     0.9268593749999992
+    ],
+    [
+     1,
+     0.0006093749999999989
+    ],
+    [
+     2,
+     0.0006093749999999995
+    ],
+    [
+     3,
+     0.0006093749999999989
+    ],
+    [
+     4,
+     0.02376562500000002
+    ],
+    [
+     5,
+     1.5625000000000004e-05
+    ],
+    [
+     6,
+     0.023765625000000026
+    ],
+    [
+     7,
+     0.023765625000000002
+    ]
+   ],
+   "counts": [
+    [
+     0,
+     185453
+    ],
+    [
+     1,
+     136
+    ],
+    [
+     2,
+     127
+    ],
+    [
+     3,
+     118
+    ],
+    [
+     4,
+     4638
+    ],
+    [
+     5,
+     4
+    ],
+    [
+     6,
+     4776
+    ],
+    [
+     7,
+     4748
+    ]
+   ]
+  },
+  "two_ch_readout": {
+   "text": "H 0\nT 0\nH 0\nS 0\nH 0\nH 1\nH 2\nDEPOLARIZE1(0.05) 0 1\nCH 1 0\nDEPOLARIZE1(0.04) 0\nCH 2 0\nX_ERROR(0.03) 2\nMX 1\nMX 2\nDETECTOR rec[-2]\nDETECTOR rec[-1]\nH 0\nS_DAG 0\nH 0\nT_DAG 0\nH 0\nM 0\nDETECTOR rec[-1]\n",
+   "num_detectors": 3,
+   "num_observables": 0,
+   "xdem": "xdem 1 detectors 3 observables 0 gauge 3 hidden 0 tc 10\n# xdem absorbed faults=0 mass=0\naxis Q0 img D0 D1 D2 gauge g0\naxis Q1 img D1 D2 gauge g1\naxis Q2 img D2 gauge g2\nerror(0.016954108460352047) D0 D1 D2\nerror(0.016954108460352047) D0 D1 D2 x Q0 Q1 Q2 rot +Q0\nerror(0.016954108460352047) x Q0 Q1 Q2 rot +Q0\nerror(0.016954108460352047) D0\nerror(0.016954108460352047) D0 x Q1 Q2\nerror(0.016954108460352047) x Q1 Q2\nerror(0.013516016022452526) D1 D2\nerror(0.013516016022452526) D1 D2 x Q0 Q1 Q2 rot +Q1\nerror(0.013516016022452526) x Q0 Q1 Q2 rot +Q1\nerror(0.029999999999999999) x Q0 Q1\n",
+   "law": [
+    [
+     0,
+     0.9095555555555572
+    ],
+    [
+     1,
+     0.032222222222222256
+    ],
+    [
+     6,
+     0.025999999999999992
+    ],
+    [
+     7,
+     0.032222222222222235
+    ]
+   ]
+  },
+  "tpp": {
+   "text": "RX 0\nRY 1\nR 2\nRX 3\nDEPOLARIZE1(0.04) 0 1 2 3\nTPP X0*Y1*Z2\nX_ERROR(0.03) 0 1 2 3\nMX 0\nMY 1\nM 2\nMX 3\nDETECTOR rec[-4]\nDETECTOR rec[-3]\nDETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "num_detectors": 3,
+   "num_observables": 1,
+   "xdem": "xdem 1 detectors 3 observables 1 gauge 0 hidden 1 tc 6\n# xdem absorbed faults=6 mass=0.11333333333333334\naxis Q0 hidden h0\nerror(0.026666666666666668) D0 x Q0 rot +Q0\nerror(0.026666666666666668) D1 x Q0 rot +Q0\nerror(0.026666666666666668) D2 x Q0 rot +Q0\nerror(0.026666666666666668) L0\nerror(0.029999999999999999) D1 x Q0\nerror(0.029999999999999999) D2 x Q0\n",
+   "law": [
+    [
+     0,
+     0.8459126746105681
+    ],
+    [
+     1,
+     0.023175689715358026
+    ],
+    [
+     2,
+     0.04929616687091358
+    ],
+    [
+     3,
+     0.0013505799142716052
+    ],
+    [
+     4,
+     0.04929616687091358
+    ],
+    [
+     5,
+     0.001350579914271605
+    ],
+    [
+     6,
+     0.0028727694253827163
+    ],
+    [
+     7,
+     7.870601165432101e-05
+    ],
+    [
+     8,
+     0.023175689715358026
+    ],
+    [
+     9,
+     0.000634950403160494
+    ],
+    [
+     10,
+     0.0013505799142716052
+    ],
+    [
+     11,
+     3.700218943209878e-05
+    ],
+    [
+     12,
+     0.0013505799142716052
+    ],
+    [
+     13,
+     3.700218943209877e-05
+    ],
+    [
+     14,
+     7.870601165432101e-05
+    ],
+    [
+     15,
+     2.1563290864197534e-06
+    ]
+   ]
+  },
+  "tpp_dag": {
+   "text": "RX 0\nRY 1\nR 2\nRX 3\nDEPOLARIZE1(0.04) 0 1 2 3\nTPP_DAG X0*Y1*Z2\nX_ERROR(0.03) 0 1 2 3\nMX 0\nMY 1\nM 2\nMX 3\nDETECTOR rec[-4]\nDETECTOR rec[-3]\nDETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "num_detectors": 3,
+   "num_observables": 1,
+   "xdem": "xdem 1 detectors 3 observables 1 gauge 0 hidden 1 tc 6\n# xdem absorbed faults=6 mass=0.11333333333333334\naxis Q0 hidden h0\nerror(0.026666666666666668) D0 x Q0 rot -Q0\nerror(0.026666666666666668) D1 x Q0 rot -Q0\nerror(0.026666666666666668) D2 x Q0 rot -Q0\nerror(0.026666666666666668) L0\nerror(0.029999999999999999) D1 x Q0\nerror(0.029999999999999999) D2 x Q0\n",
+   "law": [
+    [
+     0,
+     0.8459126746105681
+    ],
+    [
+     1,
+     0.023175689715358026
+    ],
+    [
+     2,
+     0.04929616687091358
+    ],
+    [
+     3,
+     0.0013505799142716052
+    ],
+    [
+     4,
+     0.04929616687091358
+    ],
+    [
+     5,
+     0.001350579914271605
+    ],
+    [
+     6,
+     0.0028727694253827163
+    ],
+    [
+     7,
+     7.870601165432101e-05
+    ],
+    [
+     8,
+     0.023175689715358026
+    ],
+    [
+     9,
+     0.000634950403160494
+    ],
+    [
+     10,
+     0.0013505799142716052
+    ],
+    [
+     11,
+     3.700218943209878e-05
+    ],
+    [
+     12,
+     0.0013505799142716052
+    ],
+    [
+     13,
+     3.700218943209877e-05
+    ],
+    [
+     14,
+     7.870601165432101e-05
+    ],
+    [
+     15,
+     2.1563290864197534e-06
+    ]
+   ]
+  },
+  "tpp_negated": {
+   "text": "RX 0\nRY 1\nR 2\nRX 3\nDEPOLARIZE1(0.04) 0 1 2 3\nTPP !X0*Y1*Z2\nX_ERROR(0.03) 0 1 2 3\nMX 0\nMY 1\nM 2\nMX 3\nDETECTOR rec[-4]\nDETECTOR rec[-3]\nDETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "num_detectors": 3,
+   "num_observables": 1,
+   "xdem": "xdem 1 detectors 3 observables 1 gauge 0 hidden 1 tc 6\n# xdem absorbed faults=6 mass=0.11333333333333334\naxis Q0 hidden h0\nerror(0.026666666666666668) D0 x Q0 rot -Q0\nerror(0.026666666666666668) D1 x Q0 rot -Q0\nerror(0.026666666666666668) D2 x Q0 rot -Q0\nerror(0.026666666666666668) L0\nerror(0.029999999999999999) D1 x Q0\nerror(0.029999999999999999) D2 x Q0\n",
+   "law": [
+    [
+     0,
+     0.8459126746105681
+    ],
+    [
+     1,
+     0.023175689715358026
+    ],
+    [
+     2,
+     0.04929616687091358
+    ],
+    [
+     3,
+     0.0013505799142716052
+    ],
+    [
+     4,
+     0.04929616687091358
+    ],
+    [
+     5,
+     0.001350579914271605
+    ],
+    [
+     6,
+     0.0028727694253827163
+    ],
+    [
+     7,
+     7.870601165432101e-05
+    ],
+    [
+     8,
+     0.023175689715358026
+    ],
+    [
+     9,
+     0.000634950403160494
+    ],
+    [
+     10,
+     0.0013505799142716052
+    ],
+    [
+     11,
+     3.700218943209878e-05
+    ],
+    [
+     12,
+     0.0013505799142716052
+    ],
+    [
+     13,
+     3.700218943209877e-05
+    ],
+    [
+     14,
+     7.870601165432101e-05
+    ],
+    [
+     15,
+     2.1563290864197534e-06
+    ]
+   ]
+  },
+  "tpp_dag_negated": {
+   "text": "RX 0\nRY 1\nR 2\nRX 3\nDEPOLARIZE1(0.04) 0 1 2 3\nTPP_DAG X0*!Y1*Z2\nX_ERROR(0.03) 0 1 2 3\nMX 0\nMY 1\nM 2\nMX 3\nDETECTOR rec[-4]\nDETECTOR rec[-3]\nDETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "num_detectors": 3,
+   "num_observables": 1,
+   "xdem": "xdem 1 detectors 3 observables 1 gauge 0 hidden 1 tc 6\n# xdem absorbed faults=6 mass=0.11333333333333334\naxis Q0 hidden h0\nerror(0.026666666666666668) D0 x Q0 rot +Q0\nerror(0.026666666666666668) D1 x Q0 rot +Q0\nerror(0.026666666666666668) D2 x Q0 rot +Q0\nerror(0.026666666666666668) L0\nerror(0.029999999999999999) D1 x Q0\nerror(0.029999999999999999) D2 x Q0\n",
+   "law": [
+    [
+     0,
+     0.8459126746105681
+    ],
+    [
+     1,
+     0.023175689715358026
+    ],
+    [
+     2,
+     0.04929616687091358
+    ],
+    [
+     3,
+     0.0013505799142716052
+    ],
+    [
+     4,
+     0.04929616687091358
+    ],
+    [
+     5,
+     0.001350579914271605
+    ],
+    [
+     6,
+     0.0028727694253827163
+    ],
+    [
+     7,
+     7.870601165432101e-05
+    ],
+    [
+     8,
+     0.023175689715358026
+    ],
+    [
+     9,
+     0.000634950403160494
+    ],
+    [
+     10,
+     0.0013505799142716052
+    ],
+    [
+     11,
+     3.700218943209878e-05
+    ],
+    [
+     12,
+     0.0013505799142716052
+    ],
+    [
+     13,
+     3.700218943209877e-05
+    ],
+    [
+     14,
+     7.870601165432101e-05
+    ],
+    [
+     15,
+     2.1563290864197534e-06
+    ]
+   ]
+  },
+  "tpp_spp": {
+   "text": "RX 0 1\nTPP X0*X1\nDEPOLARIZE1(0.05) 0 1\nSPP Z0*Z1\nDEPOLARIZE1(0.04) 0\nSPP_DAG Z0*Z1\nZ_ERROR(0.03) 1\nTPP_DAG X0*X1\nMX 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+   "num_detectors": 2,
+   "num_observables": 0,
+   "xdem": "xdem 1 detectors 2 observables 0 gauge 0 hidden 1 tc 3\n# xdem absorbed faults=2 mass=0.033333333333333333\naxis Q0 hidden h0\nerror(0.04594828162095569) D0 x Q0 rot -Q0\nerror(0.073191384723698336) D1 x Q0 rot -Q0\nerror(0.013516016022452526) D0 D1\n",
+   "law": [
+    [
+     0,
+     0.8723176296296297
+    ],
+    [
+     1,
+     0.04295348148148148
+    ],
+    [
+     2,
+     0.06946014814814812
+    ],
+    [
+     3,
+     0.015268740740740739
+    ]
+   ]
+  },
+  "spp_negated": {
+   "text": "RY 0\nR 1\nTPP Y0*Z1\nX_ERROR(0.05) 0 1\nSPP !X0*X1\nZ_ERROR(0.04) 0 1\nSPP_DAG !X0*X1\nTPP_DAG Y0*Z1\nMY 0\nM 1\nDETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]\n",
+   "num_detectors": 1,
+   "num_observables": 1,
+   "xdem": "xdem 1 detectors 1 observables 1 gauge 0 hidden 1 tc 3\n# xdem absorbed faults=0 mass=0\naxis Q0 hidden h0\nerror(0.050000000000000003) D0 x Q0 rot -Q0\nerror(0.085999999999999993) L0 x Q0 rot -Q0\nerror(0.040000000000000001) D0 L0\n",
+   "law": [
+    [
+     0,
+     0.8337399999999999
+    ],
+    [
+     1,
+     0.04714
+    ],
+    [
+     2,
+     0.08025999999999998
+    ],
+    [
+     3,
+     0.03886
+    ]
+   ]
+  }
+ }
+}
