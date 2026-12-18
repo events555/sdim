@@ -425,7 +425,14 @@ The Pauli alternatives of a channel that also has Clifford alternatives are solv
 
 ### xtim's xdem files at q = 2
 
-`read_xdem` reads an xdem file of xtim (`xdem 1`), a plain Stim DEM or a `stim.DetectorErrorModel` into an `XdemModel`, and `XdemModel.from_file(path)` reads one from disk. The reader follows xtim's rules and refuses what xtim refuses, with xtim's message. `law(lines)` gives the law of the detectors and observables when exactly those lines fire, as xtim's `XdemSampler.law` does. It reads the file alone (section 23 of `MAGIC.md`). `sample(shots, seed=..., threads=...)` samples the file exactly, with rows that do not depend on the number of threads, and `to_text()` writes it back byte for byte. The file below is xtim's for one qubit through `T`, `T_DAG`, `T`, `T_DAG` with an X error before each gate. Line 1 alone makes the detector a fair coin, and lines 1 and 3 together cancel their rotations:
+`read_xdem` reads an xdem file of xtim (`xdem 1`), a plain Stim DEM or a `stim.DetectorErrorModel` into an `XdemModel`, and `XdemModel.from_file(path)` reads one from disk. The reader follows xtim's rules and refuses what xtim refuses, with xtim's message. `law(lines)` gives the law of the detectors and observables when exactly those lines fire, as xtim's `XdemSampler.law` does. It reads the file alone (section 23 of `MAGIC.md`). `sample(shots, seed=..., threads=...)` samples the file exactly, with rows that do not depend on the number of threads, and `to_text()` writes it back byte for byte.
+
+`sample(..., bit_packed=True)` gives the same rows as two `uint8` arrays packed separately,
+least significant bit first. Detector 8 is bit 0 of the second detector byte, and observable 0
+always starts a new byte. Unused bits are zero. Postselection still takes detector indices
+or a boolean mask, not a packed mask.
+
+The file below is xtim's for one qubit through `T`, `T_DAG`, `T`, `T_DAG` with an X error before each gate. Line 1 alone makes the detector a fair coin, and lines 1 and 3 together cancel their rotations:
 
 ```python
 from sdim.magic import read_xdem
@@ -441,11 +448,6 @@ print(xdem.law([1]).coins.tolist())      # [[1]]
 print(xdem.law([1, 3]).coins.tolist())   # []
 xdets, xobs = xdem.sample(1000, seed=1)
 ```
-
-`xdem.sample(1000, seed=1, bit_packed=True)` gives the same rows as two `uint8` arrays
-packed separately, least significant bit first. Detector 8 is bit 0 of the second
-detector byte, and observable 0 always starts a new byte. Unused bits are zero.
-Postselection still takes detector indices or a boolean mask, not a packed mask.
 
 `from_file(path, sampler_only=True)` keeps the lines as flat arrays and objects only for the lines with `x`, `rot` or `late`. Every method gives the same bytes as the full load. On a file of 260,772 lines the peak memory after the load drops from 244 MB to 42 MB. `to_model()` gives sdim's model at q = 2 with the same law for every set of lines, and `to_dem()` gives the lines of a file without rotations as a `DetectorErrorModel`. sdim writes the file of a circuit with `detector_error_model_text(circuit, format="xdem")`, and with `provenance=True` it adds xtim's provenance comments, which `read_provenance(text)` reads. The reader runs in Python, and the sampler computes the laws of its shots in a numba kernel. On xtim's `cultivation_d5` file the sampler takes 0.76 s for 100,000 shots on one thread and 0.31 s on 4, where xtim takes 0.02 s.
 
