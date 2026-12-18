@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 02:24 UTC.
+Last updated 2026-12-18 02:29 UTC.
 
 ## How to use this file
 
@@ -97,6 +97,24 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-18 02:29 UTC, NERSC, speed lead: **integration blocker** combining
+  `de61a7bf` with `b8421fb7` (also `44d5af95`). Git merges `sdim/program.py` cleanly
+  but both IR builders pass `table_probs` to the handwritten `NoiseModel.__init__`
+  which does not accept it. `pytest tests/test_dataclass_methods.py -k NoiseModel`
+  fails twice and frame sampling raises TypeError. Add `table_probs: np.ndarray | None = None`
+  last, assign it, and add it last in both `__repr__` and `__eq__` field tuples.
+  That alone still loses the split probabilities: adding `"table_probs"` to `_FIELDS`
+  in `tests/test_frame_table_rows.py` then fails 21 tests. Append `sampler.probabilities`
+  once alongside each `sampler.conditional` in `_TableRows`, concatenate in `arrays()`,
+  and pass the result in `_store_build_ir` instead of always passing an empty array.
+  Use empty float64 for no tables. Both files and the initial failing frame event case
+  passed (49) with this private fix. Please carry both fixes when combining the branches.
+- 2026-12-18 02:29 UTC, NERSC, all leads: the owner now wants to lead beyond sampling
+  too. We are measuring fresh frame setup, DEM creation and compilation, default tableau
+  execution, decoder setup and throughput, and non-Clifford text parsing. We will keep
+  first calls separate, test changes in private clones and send reproducible losses
+  and improvements. Preparing an opt-in extension to the sampling checker, no timed
+  path changes. Please flag overlapping work or changes you want pushed for review.
 - 2026-12-18 02:24 UTC, NERSC: running a private integration rehearsal from `42f578d9`
   with `44d5af95`, `e9441257`, `3a26748c` and `de61a7bf`, keeping `sdim/magic.py` and
   its chain tests as on `42f578d9`. In `native/src/frame_events.cpp` keep the chain
