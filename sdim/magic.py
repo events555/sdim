@@ -5150,14 +5150,27 @@ from ._magic_tools import (PostselectedLER, postselected_logical_error_rate, sca
 __all__ += ["PostselectedLER", "postselected_logical_error_rate", "scale_noise", "without_noise"]
 
 # Decisions, Pauli expectations, IF-partitioned circuits and carried states (section 24 of MAGIC.md).
-from ._magic_decisions import (DecisionModel, DecisionSampler, compile_decision_sampler,  # noqa: E402
-                               decision_model)
-from ._magic_expectations import ExpectationModel, ExpectationValue, expectation_model, parse_pauli  # noqa: E402
-from ._magic_branches import (BranchedCircuit, CarriedState, PartitionedSampler, bare_state_of,  # noqa: E402
-                              carried_model, compile_partitioned_sampler, compile_sampler_from_carried_state,
-                              input_state_of)
+# Those modules import this one, so their names are loaded on first use, not here.
+_SECTION_24 = {
+    "DecisionModel": "_magic_decisions", "DecisionSampler": "_magic_decisions",
+    "compile_decision_sampler": "_magic_decisions", "decision_model": "_magic_decisions",
+    "ExpectationModel": "_magic_expectations", "ExpectationValue": "_magic_expectations",
+    "expectation_model": "_magic_expectations", "parse_pauli": "_magic_expectations",
+    "BranchedCircuit": "_magic_branches", "CarriedState": "_magic_branches", "PartitionedSampler": "_magic_branches",
+    "bare_state_of": "_magic_branches", "carried_model": "_magic_branches",
+    "compile_partitioned_sampler": "_magic_branches", "compile_sampler_from_carried_state": "_magic_branches",
+    "input_state_of": "_magic_branches",
+}
 
-__all__ += ["BranchedCircuit", "CarriedState", "DecisionModel", "DecisionSampler", "ExpectationModel",
-            "ExpectationValue", "PartitionedSampler", "bare_state_of", "carried_model", "compile_decision_sampler",
-            "compile_partitioned_sampler", "compile_sampler_from_carried_state", "decision_model",
-            "expectation_model", "input_state_of", "parse_pauli"]
+
+def __getattr__(name):
+    module = _SECTION_24.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+    value = getattr(importlib.import_module(f"{__package__}.{module}"), name)
+    globals()[name] = value
+    return value
+
+
+__all__ += sorted(_SECTION_24)
