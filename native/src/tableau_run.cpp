@@ -1102,6 +1102,10 @@ nb::object BitsShot::run_reference(Program program, ConstVector codes, I64 cap, 
 // `measured` by operation index (None where an operation is not in it), read before `measured`.
 // Lists of lists are read in place; anything else as Python reads it. With defer_rounds the
 // caller supplied private lists: keep the actual objects and wrap each in [result] on first read.
+// With `fast`, the results after the first get their four fields by PyObject_GenericSetAttr in the
+// order of the dataclass's fields, which is what its __init__ does with the class's
+// object.__setattr__ (the caller checked both), without a Python frame per result: the same
+// attributes in the same order, so the same __dict__, equality, repr and pickle.
 template <typename Det>
 nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle table, const I64* op,
                    const I64* value, const Det* is_det, I64 count, nb::handle results, bool defer_rounds = false) {
@@ -1123,7 +1127,14 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
     // fields, they would leave no room for the field names, and every instance from then on would
     // hold a dict of its own.
     std::vector<nb::object> made;
-    if (fast) init = cls.attr("__init__");
+    static PyObject* field_names[4] = {
+        PyUnicode_InternFromString("qudit_index"), PyUnicode_InternFromString("deterministic"),
+        PyUnicode_InternFromString("measurement_value"), PyUnicode_InternFromString("stabilizer_tableau")};
+    if (fast) {
+        init = cls.attr("__init__");
+        for (PyObject* name : field_names)
+            if (name == nullptr) throw nb::python_error();
+    }
     PyObject* tab = table.is_valid() && PyList_CheckExact(table.ptr()) ? table.ptr() : nullptr;
     PyObject* res = results.ptr();
     for (I64 k = 0; k < count; ++k) {
@@ -1150,9 +1161,15 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
             if (k == 0) result = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
             else result = std::move(made[static_cast<size_t>(k)]);
             if (!result.is_valid()) throw nb::python_error();
-            PyObject* args[] = {result.ptr(), qudit.ptr(), d, v.ptr(), Py_None};
-            nb::object done = nb::steal(PyObject_Vectorcall(init.ptr(), args, 5, nullptr));
-            if (!done.is_valid()) throw nb::python_error();
+            if (k == 0) {
+                PyObject* args[] = {result.ptr(), qudit.ptr(), d, v.ptr(), Py_None};
+                nb::object done = nb::steal(PyObject_Vectorcall(init.ptr(), args, 5, nullptr));
+                if (!done.is_valid()) throw nb::python_error();
+            } else {
+                PyObject* fields[4] = {qudit.ptr(), d, v.ptr(), Py_None};
+                for (int f = 0; f < 4; ++f)
+                    if (PyObject_GenericSetAttr(result.ptr(), field_names[f], fields[f]) < 0) throw nb::python_error();
+            }
             if (k == 0 && count > 1) {
                 made.resize(static_cast<size_t>(count));
                 for (I64 j = 1; j < count; ++j) {

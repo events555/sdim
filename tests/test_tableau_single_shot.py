@@ -137,3 +137,24 @@ def test_repeated_shots_on_one_circuit_are_pinned():
                 expected = Program(CIRCUITS[name]()).simulate(shots=1)
                 assert [(r.qudit_index, r.deterministic, r.measurement_value) for r in results] == \
                        [(r.qudit_index, r.deterministic, r.measurement_value) for r in expected]
+
+
+@pytest.mark.parametrize("name", ["clifford q=2 wide", "clifford q=5", "repetition q=3"])
+def test_results_are_the_dataclass_s_own(name):
+    """Each result of a shot is what MeasurementResult(...) makes: vars, ==, repr, pickle, setattr, GC."""
+    import gc
+    import pickle
+    from sdim.program import MeasurementResult
+    random.seed(5)
+    results = Program(CIRCUITS[name]()).simulate(shots=1)
+    assert len(results) > 1
+    for r in results:
+        made = MeasurementResult(r.qudit_index, r.deterministic, r.measurement_value)
+        assert type(r) is MeasurementResult and vars(r) == vars(made) and list(vars(r)) == list(vars(made))
+        assert r == made and repr(r) == repr(made) and str(r) == str(made)
+        assert pickle.dumps(r) == pickle.dumps(made) and pickle.loads(pickle.dumps(r)) == made
+        assert gc.is_tracked(r) == gc.is_tracked(made)
+    results[1].extra = 3
+    results[1].stabilizer_tableau = "kept"
+    assert vars(results[1])["extra"] == 3 and results[1].stabilizer_tableau == "kept"
+    assert list(vars(results[1])) == ["qudit_index", "deterministic", "measurement_value", "stabilizer_tableau", "extra"]
