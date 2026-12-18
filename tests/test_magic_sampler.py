@@ -8,8 +8,10 @@ The references are as follows:
   of the coins it reads) must equal the statevector law with those faults forced, point for point
   and with equal weights. Samples of the whole noisy circuit must pass a chi-square test against
   the statevector's noisy law;
-- `sdim.dem.CompiledDemSampler`, which must give the same rows for the same seed on every model
-  in which no fault rotates an axis, at small and at large q;
+- the block walk of `sdim.dem` (`_draw_blocks`), whose rows the sampler must give for the same
+  seed on every model in which no fault rotates an axis, at small and at large q, and
+  `sdim.dem.CompiledDemSampler`, whose law it must then sample: the exact law of the detector
+  error model of the rows f;
 - `MagicModel.law` at large q, without enumeration: the per-shot code is affine in the coins, so
   its law is the coset spanned by its values at the unit coins;
 - samples at large q, which must lie in the coset of the model's law and have uniform coins.
@@ -30,6 +32,7 @@ import sdim.dem as dem_module
 from sdim import magic
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 
+from . import _law
 from . import _statevector as sv
 from .test_magic_analysis import memory_circuit, random_circuit
 from .test_magic_model import add_noise, gate_paulis, noisy, noisy_memory, oracle_circuits, points
@@ -54,6 +57,18 @@ def rows_dem(model) -> DetectorErrorModel:
         mechanisms.append(ErrorMechanism(float(model.probability[m]), gens, model.source(m), table))
     return DetectorErrorModel(an.dimension, an.num_detectors, an.num_observables, mechanisms,
                               an.detector_labels, an.observable_labels)
+
+
+def block_walk_rows(dem, seed, shots, dtype=np.int64) -> tuple:
+    """
+    The rows of the block walk of `sdim.dem` (`_draw_blocks`), which MagicSampler runs, for a model
+    and a seed: blocks of 256 shots, block c from the state of `_BlockStream(seed)`.
+    """
+    dtype = dem_module._sample_dtype(dtype, dem.dimension)
+    det = np.zeros((shots, dem.num_detectors), dtype=dtype)
+    obs = np.zeros((shots, dem.num_observables), dtype=dtype)
+    dem_module._draw_blocks(dem_module._sampler_arrays(dem), dem_module._BlockStream(seed), 0, det, obs)
+    return det, obs
 
 
 def live_tau_entries(sampler) -> int:
@@ -175,7 +190,7 @@ def noisy_law(circuit) -> np.ndarray:
 # ------------------------------------------------------------------------------ the walk of sdim.dem
 @pytest.mark.parametrize("d", SMALL + LARGE)
 def test_t_free_circuits_give_the_rows_of_sdim_dem(d):
-    """Without T gates the sampler draws the rows of the compiled DEM sampler, for the same seed, at every q."""
+    """Without T gates the sampler draws the rows of the block walk of `sdim.dem`, for the same seed, at every q."""
     count = 0
     for seed in range(120):
         rng = np.random.default_rng(9000 + seed)
@@ -188,14 +203,14 @@ def test_t_free_circuits_give_the_rows_of_sdim_dem(d):
         except ValueError:
             continue
         for dtype in (np.int64, "auto"):
-            expect = dem.compile_sampler(seed=seed, dtype=dtype).sample(700)
+            expect = block_walk_rows(dem, seed, 700, dtype)
             got = magic.compile_sampler(circuit, seed=seed, dtype=dtype).sample(700)
             assert got[0].dtype == expect[0].dtype
             assert np.array_equal(got[0], expect[0]) and np.array_equal(got[1], expect[1]), circ.name
         count += 1
     assert count >= 10
     circuit = noisy_memory(d, 5, 4, magic_layer=False)
-    expect = DetectorErrorModel.from_circuit(circuit).compile_sampler(seed=3).sample(5000)
+    expect = block_walk_rows(DetectorErrorModel.from_circuit(circuit), 3, 5000)
     got = magic.compile_sampler(circuit, seed=3).sample(5000)
     assert np.array_equal(got[0], expect[0]) and np.array_equal(got[1], expect[1])
     assert expect[0].any()
@@ -228,21 +243,71 @@ def without_rotating_noise(d, length, rounds, where):
 @pytest.mark.parametrize("where", ("z", "after"))
 def test_without_rotating_faults_the_rows_are_those_of_sdim_dem(d, where):
     """
-    A circuit with a T layer whose faults rotate no live axis draws the rows of the compiled DEM
-    sampler of its rows f, for the same seed, also in several calls and with a narrow dtype.
+    A circuit with a T layer whose faults rotate no live axis draws the rows of the block walk of
+    `sdim.dem` on the model of its rows f, for the same seed, also in several calls and with a
+    narrow dtype.
     """
     circuit = without_rotating_noise(d, 5, 6, where)
     model = magic.model(circuit)
     sampler = magic.compile_sampler(model, seed=11)
     assert model.analysis.num_axes == 10 and live_tau_entries(sampler) == 0
     dem = rows_dem(model)
-    expect = dem.compile_sampler(seed=11).sample(3000)
+    expect = block_walk_rows(dem, 11, 3000)
     parts = [sampler.sample(k) for k in (1, 255, 300, 2444)]
     got = tuple(np.concatenate([p[i] for p in parts]) for i in range(2))
     assert np.array_equal(got[0], expect[0]) and np.array_equal(got[1], expect[1])
     assert expect[0].any()
     narrow = magic.compile_sampler(model, seed=11, dtype="auto").sample(3000)
     assert np.array_equal(narrow[0].astype(np.int64), expect[0])
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_without_rotating_faults_the_law_is_that_of_compile_sampler(d):
+    """
+    MagicSampler and `DetectorErrorModel.compile_sampler` draw from streams of their own, and on a
+    model whose faults rotate no live axis they sample one law: the exact law of the detector
+    error model of the rows f, which is the exact law of the circuit's own model. Exactly: every
+    fault of every mechanism reads no coin and gives the sum of its rows f, and the two models'
+    laws, enumerated, are equal. Then the samples of both samplers pass a chi-square test against
+    that law.
+    """
+    tested = 0
+    for seed in range(120):
+        rng = np.random.default_rng(9000 + seed)
+        circ = random_circuit(d, 3000 + seed, magic_gates=False)
+        if not circ.detectors:
+            continue
+        circuit, _ = noisy(circ, rng)
+        try:
+            circuit_dem = DetectorErrorModel.from_circuit(circuit)
+        except ValueError:
+            continue
+        model = magic.model(circuit)
+        an = model.analysis
+        n = an.num_detectors + an.num_observables
+        if model.num_mechanisms < 2 or d ** n > 4096:
+            continue
+        sampler = magic.compile_sampler(model, seed=seed)
+        assert live_tau_entries(sampler) == 0
+        for m in range(model.num_mechanisms):
+            rows = model.rows(m)
+            f = [dense(model.f(r), n, d) for r in rows]
+            coefs = list(itertools.product(range(d), repeat=len(rows)))
+            if len(coefs) > 400:
+                coefs = [tuple(c) for c in rng.integers(d, size=(400, len(rows))).tolist()]
+            for c in coefs:
+                x, columns = sampler._shot([(m, list(c))])
+                assert not columns, (m, c)
+                assert x.tolist() == [sum(a * row[j] for a, row in zip(c, f)) % d for j in range(n)], (m, c)
+        law = _law.dem_law(rows_dem(model))
+        assert np.allclose(law, _law.dem_law(circuit_dem), rtol=0.0, atol=1e-12)
+        for name, rows_of in (("MagicSampler", sampler), ("compile_sampler", circuit_dem.compile_sampler(seed=seed))):
+            det, obs = rows_of.sample(60_000)
+            assert _law.chi_square_test(det, obs, law).passed, (name, seed)
+        tested += 1
+        if tested == 4:
+            break
+    assert tested == 4
 
 
 # ------------------------------------------------------------------------------ the statevector oracle

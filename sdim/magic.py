@@ -3901,15 +3901,15 @@ class MagicSampler:
        all mod q. A shot without terms is the plain shift F. Chain entries that reach no axis
        with a non-empty row img are dropped when the sampler is compiled.
 
-    Seeding and threads are those of `sdim.dem.CompiledDemSampler`: shots come in blocks of 256,
-    block c drawn from a xoshiro256** state that depends on the seed and c alone, made by
+    Seeding and threads are those of the block walk of `sdim.dem` (`_draw_blocks`): shots come in
+    blocks of 256, block c drawn from a xoshiro256** state that depends on the seed and c alone, made by
     SplitMix64 from the seed's SeedSequence. Consecutive calls continue one stream, a call that
     ends inside a block keeps the rest of the block for the next call, and the rows do not depend
     on the number of threads or on how the shots are split between calls. On a model in which no
     fault rotates an axis with a non-empty row img (a circuit without T gates, say) the sampler
-    draws exactly what `CompiledDemSampler` draws from the detector error model of the rows f
-    with the same seed, row for row. A shot with a rotated axis draws its coins from the same
-    stream after its faults.
+    draws exactly what that walk draws from the detector error model of the rows f with the same
+    seed, row for row, which has the law that `CompiledDemSampler` samples from its own stream. A
+    shot with a rotated axis draws its coins from the same stream after its faults.
 
     Cost. Compiling is linear in the rows, entries and mechanisms of the model and in the
     entries of img and kappa, plus the entries of the rows kappa' that it writes. A shot costs
