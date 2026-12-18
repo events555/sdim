@@ -124,8 +124,9 @@ def rows_of_lines(text: str, op, prov: dict):
     The map from xtim's line ids to sdim's rows {row: coefficient}, by each line's first fault.
 
     `prov[line]` is (qubits, Pauli, Stim line of the noise channel) from xtim's provenance comments.
-    The fault is found among the N1 instructions that `from_stim` makes of that Stim line, and its X
-    and Z parts are the rows of kind 0 and 1 at that instruction and qubit.
+    The fault is found among the N1 (one qubit) or N2 (two qubits, xtim's word over both) instructions
+    that `from_stim` makes of that Stim line, and its X and Z parts on each qubit are the rows of kind
+    0 and 1 at that instruction and qubit.
     """
     from sdim import stim_io
 
@@ -142,15 +143,18 @@ def rows_of_lines(text: str, op, prov: dict):
 
     def line_rows(line) -> dict:
         qubits, pauli, source = prov[str(line)]
-        (q,) = qubits
         a, b = span[source]
-        (i,) = [j for j in range(a, b) if circuit.operations[j].name == "N1" and circuit.operations[j].qudit_index == q]
+        ops = circuit.operations
+        name = "N1" if len(qubits) == 1 else "N2"
+        (i,) = [j for j in range(a, b) if ops[j].name == name and ops[j].qudit_index == qubits[0]
+                and (len(qubits) == 1 or ops[j].target_index == qubits[1])]
         out = {}
-        for kind, char in ((0, "X"), (1, "Z")):
-            if char in pauli or pauli == "Y":
-                r = rows_at.get((i, q, kind))
-                if r is not None:
-                    out[r] = out.get(r, 0) ^ 1
+        for q, letter in zip(qubits, pauli):
+            for kind, char in ((0, "X"), (1, "Z")):
+                if letter in (char, "Y"):
+                    r = rows_at.get((i, q, kind))
+                    if r is not None:
+                        out[r] = out.get(r, 0) ^ 1
         return out
 
     def rows_of(ids) -> dict:

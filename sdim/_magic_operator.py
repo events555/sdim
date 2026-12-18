@@ -50,7 +50,7 @@ _DIAG = 1000
 _FEEDBACK_OPS = (1001, 1002)
 
 
-_H, _H_INV, _CNOT, _CNOT_INV, _CZ, _CZ_INV, _M, _M_X = 5, 6, 9, 10, 11, 12, 14, 15
+_H, _H_INV, _CNOT, _CNOT_INV, _CZ, _CZ_INV, _M, _M_X, _RESET = 5, 6, 9, 10, 11, 12, 14, 15, 16
 
 
 def _reversed_sweep(sweep):
@@ -123,10 +123,12 @@ def _reversed_sweep(sweep):
     if n_slots:
         for op in np.flatnonzero(((gid == _M) | (gid == _M_X)) & (qb >= 0) & ~is_axis).tolist():
             nu, f = int(qa[op]), n_qudits + int(qb[op])
+            # The sweep goes back over a block from its end, so the RESET last in time order clears f_r
+            # first: at q = 2 an earlier record can use the same slot (`_magic_qubit`).
             if gid[op] == _M:
-                blocks[op] = [(_CNOT_INV, nu, f)]
+                blocks[op] = [(_CNOT_INV, nu, f), (_RESET, f, -1)]
             else:
-                blocks[op] = [(_H_INV, nu, -1), (_CNOT_INV, nu, f), (_H, nu, -1)]
+                blocks[op] = [(_H_INV, nu, -1), (_CNOT_INV, nu, f), (_H, nu, -1), (_RESET, f, -1)]
     length = np.ones(n_ops, dtype=np.int64)
     for op, block in blocks.items():
         length[op] = len(block)

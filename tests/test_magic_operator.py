@@ -321,7 +321,7 @@ _OPERATOR_FIELDS = ("strict_ptr", "strict_axis", "strict_value", "pivots", "kapp
                     "chi_value", "late_axis", "late_mechanism")
 
 
-@pytest.mark.parametrize("d", SMALL + LARGE)
+@pytest.mark.parametrize("d", (2,) + tuple(SMALL) + tuple(LARGE))
 @pytest.mark.parametrize("build", [feedback.active_reset, feedback.teleport, teleport_by_mx])
 def test_operator_model_with_feedback_is_that_of_the_coherent_circuit(d, build):
     """
