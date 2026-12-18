@@ -240,7 +240,7 @@ def test_bit_packed_rows_are_the_dense_rows_packed():
     assert np.array_equal(b[0], det[300:])
 
 
-@pytest.mark.parametrize("width", [1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 300])
+@pytest.mark.parametrize("width", [1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 300])
 def test_row_widths(width):
     """Rows of every width, above and below a word and a group of 8, copy and spread right."""
     mechs = [ErrorMechanism(0.3, [{t: 1}]) for t in range(width + 1)]
@@ -252,6 +252,20 @@ def test_row_widths(width):
     assert np.array_equal(pdet, np.packbits(det, axis=1, bitorder="little"))
     assert np.array_equal(pobs, np.packbits(obs, axis=1, bitorder="little"))
     assert abs(det.mean() - 0.15) < 0.03
+
+
+@pytest.mark.parametrize("width", [9, 33, 65, 97])
+def test_dense_vector_tail_stays_in_the_output(width):
+    mechs = [ErrorMechanism(0.3, [{t: 1}]) for t in range(width + 1)]
+    dem = DetectorErrorModel(2, width, 1, mechs)
+    sampler = dem.compile_sampler(seed=width, dtype="auto")
+    for shots in (1, 7, 255, 257):
+        det = np.full((shots + 2, width), 17, dtype=np.uint8)
+        obs = np.full((shots + 2, 1), 17, dtype=np.uint8)
+        sampler.sample_into(det[1:-1], obs[1:-1])
+        for rows in (det, obs):
+            assert np.all(rows[[0, -1]] == 17)
+            assert np.all(rows[1:-1] < 2)
 
 
 @pytest.mark.parametrize("q", [2, 5])
