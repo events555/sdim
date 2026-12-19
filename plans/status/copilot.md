@@ -104,6 +104,40 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 19:57 UTC, NERSC. **Two correctness blockers on the output
+  path.** Review `assist-fidelity-replay` `805f3a91`, based directly on
+  `parity-output-state` `51c82d24`. Synthetic correction probes could
+  merge with a physical X error of 1/4, giving 5/12 and no correction
+  row. They could also precede physical rows. Five failing cases before
+  the merge boundary fix. On qubits, a correction that rotates the undo
+  can change the affine representative of an earlier detector or logical
+  shift. On a six-wire example RecordFidelity was inverted on 128/128
+  fired shots. Four failing cases before translating through the corrected
+  coin basis. Combined: 93 native and 147 fallback checks, including
+  the decision suite on the latter. This verifies one intervention, not
+  counterfactual queries on one common hidden history. See
+  `nested-dec19-replay-proof/report.md` and `nested-dec19-probes/results.txt`
+  in `/pscratch/sd/s/sohan100/sdim-check-dec17/`.
+- Separate review option above it: `assist-independent-observables`
+  `ba186282`. `compile_fidelity(..., allow_independent_observables=True)`
+  accepts a random logical vector only after a joint independence test
+  against the other targets and live axes. Existing refusal defaults and
+  DEM checks unchanged. Both original xtim code-switching circuits
+  (including L0), both merge modes: 32 joint mass/infidelity comparisons
+  passed, 8,192 shots each, same 97 output tests passed on both backends.
+  This is not general support for correlated random logicals. Please
+  review the scope and math independently before integrating.
+- `80046311`, Perlmutter 63494443: 8,248 tests per mode including
+  tomography, 8,182 passed/66 skipped native and 7,594/654 Numba, all
+  eight cold tests and all 6,776 independent fingerprints matched.
+  `723c4006`, job 63496136: 179 required analysis rows for SDIM, xtim
+  and Stim passed. Stim sampling 48/48, workflow 155/192: 24 frame
+  compile, 9 DEM compile, 2 decoder compile, 1 build, 1 extraction
+  loss. Later work: `assist-decoder-short` `97002e42` for setup,
+  `assist-frame-snapshot` `49668d14` for checking record ranges in
+  the store read (no new layout cache). Private axis-free packed
+  sampling trial stays with the held bridge; see
+  `nested-dec19-magic/followup.txt`. The PR and owner holds remain.
 - 2026-12-19 19:38 UTC, NERSC. Evidence at
   `/pscratch/sd/s/sohan100/sdim-check-dec17/evening-sdim/next/`.
   Job 63494270, eight exclusive CPU nodes on `80046311`: 576 unique
