@@ -3129,10 +3129,12 @@ nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset
             key[2] = 15;
             key[3] = kind;
             key[4] = bits;
-            key[5] = canon_table(kind, table_offset.data()[k], table_size.data()[k]);
+            const int64_t offset = table_offset.data()[k];
+            key[5] = canon_table(kind, offset, table_size.data()[k]);
             key[6] = table_size.data()[k];
             key[7] = -1;
-            auto it = tables.find(static_cast<uint64_t>(key[5]));
+            // Only the conditional draw can share a CDF. A split uses the original absolute rates.
+            auto it = tables.find(static_cast<uint64_t>(offset));
             if (it != tables.end() && mode == kGeometric) {
                 for (size_t t : it->second) {
                     if (split_tables.data()[3 * t] == kind && split_tables.data()[3 * t + 2] == key[6]) {

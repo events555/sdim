@@ -477,6 +477,27 @@ def test_native_kernels_give_the_same_bytes_on_every_isa(q, chain, monkeypatch):
             np.testing.assert_array_equal(a, b, err_msg=isa)
 
 
+@pytest.mark.parametrize("q,word", [(2, "X"), (3, "X*")])
+@pytest.mark.parametrize("rates", [(0.01, 0.2, 0.01, 0.8), (0.8, 0.2, 0.01, 0.8)])
+def test_equal_conditional_tables_split_at_their_own_rates(q, word, rates, chain):
+    from sdim import _backend
+
+    circuit = Circuit(4, q)
+    for i, p in enumerate(rates):
+        circuit.add_gate("N1", i, pauli_probs={word: p})
+    circuit.add_gate("M", [0, 1, 2, 3])
+    stream = _stream(Program(circuit), 256)
+    native = frame_chain.groups_of(stream)
+    with _backend._without_native():
+        fallback = frame_chain.groups_of(_stream(Program(circuit), 256))
+    for groups in (native, fallback):
+        # All four tables have CDF [1]. Only the 80% channel cannot split.
+        distinct = list(dict.fromkeys(rates))
+        np.testing.assert_allclose(-np.expm1(groups.lq), distinct, rtol=1e-14)
+        assert groups.typ.tolist() == [frame_chain.TABLE if p == 0.8 else frame_chain.SUBGROUP for p in distinct]
+        assert groups.gate.tolist() == [i for p in distinct for i, rate in enumerate(rates) if rate == p]
+
+
 @pytest.mark.parametrize("q", [2, 3])
 def test_the_native_and_python_builds_split_the_same_tables(q, chain):
     from sdim import _backend

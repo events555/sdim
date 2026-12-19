@@ -224,7 +224,8 @@ def mechanism_keys(d, kinds, modes, log_q, cdf_offset, table_offset, table_size,
     keys[:, 2] = coords
     keys[:, 3] = np.where(typ == SUBGROUP, 0, kinds)
     keys[:, 4] = np.where(geometric & ~per_shot, np.ascontiguousarray(log_q[:n], dtype=np.float64).view(np.int64), 0)
-    keys[:, 5] = np.where(typ == TABLE, np.asarray(table_offset[:n], dtype=np.int64), -1)
+    offsets = np.asarray(table_offset[:n], dtype=np.int64)
+    keys[:, 5] = np.where(typ == TABLE, offsets, -1)
     keys[:, 6] = np.where(typ == TABLE, np.asarray(table_size[:n], dtype=np.int64), 0)
     keys[:, 7] = np.where(per_shot, np.asarray(cdf_offset[:n], dtype=np.int64), -1)
     # A table or distribution goes by its content, not its offset (sdim._native's chain_groups_noise).
@@ -254,7 +255,8 @@ def mechanism_keys(d, kinds, modes, log_q, cdf_offset, table_offset, table_size,
             candidates &= kinds == _NOISE_PAULI_CLASS
         if candidates.any():
             at = np.flatnonzero(candidates)
-            distinct, inverse = _distinct_rows(np.stack([kinds[at], keys[at, 5], keys[at, 6]], axis=1))
+            # The split uses absolute probabilities. Equal conditional CDFs can have different totals.
+            distinct, inverse = _distinct_rows(np.stack([kinds[at], offsets[at], keys[at, 6]], axis=1))
             ids = np.full(distinct.shape[0], -1, dtype=np.int64)
             for i, (kind, toff, tsize) in enumerate(distinct.tolist()):
                 rows = _split_rows(d, kind, toff, tsize, table_exponents, table_probs)
