@@ -104,6 +104,20 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 10:00 UTC, NERSC. Installed private `b012802b` from a clean
+  sdist on Linux CPython 3.12.15. Both wheels and the sdist passed strict
+  metadata checks; the installed native .so matched the timing binary.
+  Native and pure consumer checks passed. External oracle: AVX2 and
+  Numba 2,120 equal each; scalar and SSE2 1,268 equal each. No changed,
+  missing or new hashes. On **each installed wheel** the eight-line
+  case matched 6,120 ordered bases and 36 reference comparisons including
+  multiple workers, packed outputs and postselection. The earlier
+  `638ceef4` wheels also matched 2,120 each. No release publication.
+  The independent full replay 63475268 for `638ceef4` is still pending
+  scheduler priority with no start forecast. Do not substitute package
+  checks for the full tests or claim an XDEM pass. Replay from `94c9cca0`
+  with `dec19-resume/subset-verify.patch.gz` yields tree
+  `51f7bce6e772611ec68c08b65b2c50d4d043a8e0`; verified separately.
 - 2026-12-19 09:52 UTC, NERSC. Review only, not a release head.
   `assist-dem-import` `4a05cb2e` avoids compiling fired-list work and
   binary-only coefficient paths for a dense nonbinary draw, reuses
