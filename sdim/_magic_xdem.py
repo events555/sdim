@@ -279,12 +279,15 @@ class XdemModel:
         memo["kernel"] = tables
         return tables
 
-    def _arrays(self) -> tuple:
-        """(p, special, ptr, idx): the probabilities, the mask of `_special_lines`, and the sorted targets as CSR."""
+    def _arrays(self, *, omit_empty_mask=False) -> tuple:
+        """Probabilities, special-line mask (optionally None if all plain), and CSR target pointers and indices."""
         n = len(self.lines)
-        special = np.zeros(n, dtype=bool)
-        for i, _ in self._special_lines():
-            special[i] = True
+        fields = self._special_lines()
+        special = None
+        if fields or not omit_empty_mask:
+            special = np.zeros(n, dtype=bool)
+            for i, _ in fields:
+                special[i] = True
         if isinstance(self.lines, _LineTable):
             return self.lines.p, special, self.lines.ptr, self.lines.idx
         p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
@@ -601,7 +604,7 @@ class XdemModel:
         return DetectorErrorModel(2, self.num_detectors, self.num_observables, mechanisms)
 
     # -------------------------------------------------------------- sampling
-    def sample(self, shots: int, *, seed=None, postselect=None, threads=None):
+    def sample(self, shots: int, *, seed=None, postselect=None, threads=None, bit_packed: bool = False):
         """
         Exact samples of the detectors and observables of the file, relative to their noiseless values.
 
@@ -625,10 +628,13 @@ class XdemModel:
                 which a masked detector is 1 are discarded.
             threads (int, optional): The threads that draw the blocks: None or 1 for the calling
                 thread only.
+            bit_packed (bool): Pack detectors and observables separately, with column j in bit
+                j % 8 of byte j // 8 and unused bits zero. Defaults to False.
 
         Returns:
-            tuple: (dets, obs), uint8 arrays of shape (shots, D) and (shots, O). With `postselect`,
-                the kept shots and a third item, a dict with `attempts`, `passed` and `discarded`.
+            tuple: (dets, obs), uint8 arrays of shape (shots, D) and (shots, O), or widths
+                ceil(D / 8) and ceil(O / 8) when packed. With `postselect`, the kept shots
+                and a third item, a dict with `attempts`, `passed` and `discarded`.
         """
         shots = int(shots)
         if shots < 0:
@@ -638,17 +644,36 @@ class XdemModel:
         root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         rng = np.random.default_rng(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
         nd, n = self.num_detectors, self.num_detectors + self.num_observables
-        out = np.zeros((shots, n), dtype=np.uint8)
-        p, extended, ptr, idx = self._arrays()
-        fs, fl = _fired(rng, shots, p)
-        if len(fs):
-            from ._magic_xdem_kernel import apply_coins, block_laws, xor_plain
+        if bit_packed:
+            dets = np.zeros((shots, (nd + 7) // 8), dtype=np.uint8)
+            obs = np.zeros((shots, (self.num_observables + 7) // 8), dtype=np.uint8)
+        else:
+            out = np.zeros((shots, n), dtype=np.uint8)
+            dets, obs = out[:, :nd], out[:, nd:]
+        p, extended, ptr, idx = self._arrays(omit_empty_mask=bit_packed)
+        rows = ()
+        if extended is None and len(p) * shots < 2 ** 62:
+            fs, first = _fired(rng, shots, p, ranges=True)
+            if len(fs):
+                from ._magic_xdem_kernel import xor_plain_ranges
+                xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx)
+        else:
+            fs, fl = _fired(rng, shots, p)
+            if len(fs):
+                from ._magic_xdem_kernel import xor_plain
 
-            special = np.zeros(shots, dtype=bool)
-            special[fs[extended[fl]]] = True
-            xor_plain(out, fs, fl, special, ptr, idx)
-            rows = np.flatnonzero(special)
-        if len(fs) and len(rows):
+                special = None
+                if extended is not None:
+                    special = np.zeros(shots, dtype=bool)
+                    special[fs[extended[fl]]] = True
+                    rows = np.flatnonzero(special)
+                if bit_packed:
+                    xor_plain(dets, fs, fl, special, ptr, idx, nd, obs)
+                else:
+                    xor_plain(out, fs, fl, special, ptr, idx)
+        if len(rows):
+            from ._magic_xdem_kernel import apply_coins, block_laws
+
             # _fired is in file order. Stable grouping preserves it even for plain lines
             # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
             if shots <= 4 * len(fs):
@@ -698,13 +723,19 @@ class XdemModel:
                 with ThreadPoolExecutor(max_workers=threads) as pool_ex:
                     done = list(pool_ex.map(draw, keys))
             if n:
-                words = np.concatenate(done).astype("<u8")
-                out[rows] = np.unpackbits(
-                    words.view(np.uint8).reshape(len(rows), -1), axis=1, count=n, bitorder="little")
-        dets, obs = out[:, :nd], out[:, nd:]
+                data = np.concatenate(done).astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
+                if bit_packed:
+                    _split_packed(data, rows, nd, dets, obs)
+                else:
+                    out[rows] = np.unpackbits(data, axis=1, count=n, bitorder="little")
         if mask is None:
             return dets, obs
-        keep = ~(dets[:, mask] != 0).any(axis=1)
+        if bit_packed:
+            bits = np.packbits(mask, bitorder="little")
+            columns = np.flatnonzero(bits)
+            keep = ~(dets[:, columns] & bits[columns]).any(axis=1)
+        else:
+            keep = ~(dets[:, mask] != 0).any(axis=1)
         counts = {"attempts": shots, "passed": int(keep.sum()), "discarded": int(shots - keep.sum())}
         return dets[keep], obs[keep], counts
 
@@ -785,6 +816,21 @@ class XdemModel:
         return "\n".join(out) + "\n"
 
 
+def _split_packed(data, rows, nd, dets, obs):
+    """Split the law's contiguous bitset at bit nd, including a possible shared byte."""
+    start, shift = divmod(nd, 8)
+    dets[rows] = data[:, :dets.shape[1]]
+    if shift:
+        dets[rows, -1] &= (1 << shift) - 1
+    width = obs.shape[1]
+    if width:
+        values = data[:, start:start + width] >> shift
+        if shift:
+            carry = data[:, start + 1:start + 1 + width]
+            values[:, :carry.shape[1]] |= carry << (8 - shift)
+        obs[rows] = values
+
+
 def _check_threads(threads):
     """A `threads` argument: None or a positive integer."""
     if threads is None:
@@ -800,34 +846,48 @@ def _check_threads(threads):
     return threads
 
 
-def _fired(rng, shots: int, p: np.ndarray) -> tuple:
+def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
     """
     (shots, lines) of every firing, each line firing in each shot independently with its probability.
 
     Line i fires in k_i ~ Binomial(shots, p_i) shots, a uniform k_i-subset. The subsets of all lines
     are drawn at once, with repeats allowed, and a line whose draw repeats a shot is drawn again with
     `Generator.choice` without replacement. A draw without repeats is a uniform subset, so every
-    line's subset is uniform. Returned sorted by line, then in draw order.
+    line's subset is uniform. Returned sorted by line, then in draw order. With `ranges`,
+    return the start of each line and the end of the last instead of one line ID per hit.
     """
     if not len(p) or not shots:
-        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+        return np.zeros(0, dtype=np.int64), np.zeros(len(p) + 1 if ranges else 0, dtype=np.int64)
     counts = rng.binomial(shots, p)
-    fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
-    fs = rng.integers(0, shots, size=len(fl), dtype=np.int64)
-    if len(fl) > 1:
+    if ranges:
+        first = np.empty(len(p) + 1, dtype=np.int64)
+        first[0] = 0
+        np.cumsum(counts, out=first[1:])
+        n = int(first[-1])
+    else:
+        fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
+        n = len(fl)
+    fs = rng.integers(0, shots, size=n, dtype=np.int64)
+    if n > 1:
         # Keep the scratch space proportional to firings, even for very sparse files.
-        if shots <= 4 * len(fl):
+        if ranges and shots <= 4 * n:
+            from ._magic_xdem_kernel import repeated_ranges
+            bad = repeated_ranges(fs, first, shots)
+        elif shots <= 4 * n:
             from ._magic_xdem_kernel import repeated_lines
             bad = repeated_lines(fs, fl, shots, len(p))
         else:
+            if ranges:
+                fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
             order = np.argsort(fl * shots + fs) if len(p) * shots < 2 ** 62 else np.lexsort((fs, fl))
             repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
             bad = np.unique(fl[order[1:][repeat]])
         if len(bad):
-            first = np.r_[0, np.cumsum(counts)]
+            if not ranges:
+                first = np.r_[0, np.cumsum(counts)]
             for i in bad.tolist():
                 fs[first[i]:first[i + 1]] = rng.choice(shots, size=int(counts[i]), replace=False)
-    return fs, fl
+    return fs, first if ranges else fl
 
 
 def _g17(x: float) -> str:

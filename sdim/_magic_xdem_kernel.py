@@ -17,14 +17,58 @@ from ._lazy_jit import _kernel, njit
 
 
 @_kernel(nogil=True, boundscheck=True)
-def xor_plain(out, fs, fl, special, ptr, idx):
-    """XOR targets directly from CSR, leaving every line of a special shot to block_laws."""
+def xor_plain(out, fs, fl, special, ptr, idx, nd=0, obs=None):
+    """XOR plain shots into dense or packed rows. Without a special mask, every shot is plain."""
     for i in range(len(fs)):
         shot = fs[i]
-        if not special[shot]:
+        if special is None or not special[shot]:
             line = fl[i]
             for j in range(ptr[line], ptr[line + 1]):
-                out[shot, idx[j]] ^= 1
+                t = idx[j]
+                if obs is None:
+                    out[shot, t] ^= 1
+                elif t < nd:
+                    out[shot, t >> 3] ^= np.uint8(1 << (t & 7))
+                else:
+                    t -= nd
+                    obs[shot, t >> 3] ^= np.uint8(1 << (t & 7))
+
+
+@_kernel(nogil=True, boundscheck=True)
+def repeated_ranges(fs, first, shots):
+    """Find one redraw per line with repeated shots, in the original file order."""
+    last = np.full(shots, -1, dtype=np.int64)
+    bad = np.empty(min(len(first) - 1, len(fs) // 2), dtype=np.int64)
+    n = 0
+    for line in range(len(first) - 1):
+        for j in range(first[line], first[line + 1]):
+            s = fs[j]
+            if last[s] == line:
+                bad[n] = line
+                n += 1
+                break
+            last[s] = line
+    return bad[:n]
+
+
+@_kernel(nogil=True, boundscheck=True)
+def xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx):
+    """For each plain target, apply its bit to the line's entire range of shots."""
+    for line in range(len(first) - 1):
+        a, b = first[line], first[line + 1]
+        if a == b:
+            continue
+        for j in range(ptr[line], ptr[line + 1]):
+            t = idx[j]
+            if t < nd:
+                mask = np.uint8(1 << (t & 7))
+                for k in range(a, b):
+                    dets[fs[k], t >> 3] ^= mask
+            else:
+                t -= nd
+                mask = np.uint8(1 << (t & 7))
+                for k in range(a, b):
+                    obs[fs[k], t >> 3] ^= mask
 
 
 @_kernel(nogil=True, boundscheck=True)
