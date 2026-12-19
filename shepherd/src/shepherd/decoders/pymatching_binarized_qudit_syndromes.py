@@ -246,15 +246,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     def _load_native(self, found) -> bool:
         """`_build_native` from what `graph_columns` gave for this decoder's edges."""
-        batch, has_edge = found[0], found[8]
+        batch, nodes, has_edge = found[0], found[4], found[8]
         no = self.num_observables
         matching = _native_columns_graph(found, self.edge_weight)
         if batch:
             matching.ensure_num_fault_ids(no if self.fast else max(no, _BATCH_MIN_FAULT_IDS))
         self._batch = batch
         self._matching = matching
-        self._num_nodes = matching.num_detectors
-        self._matchable = has_edge[:self._num_nodes]
+        self._num_nodes = nodes
+        self._matchable = has_edge if nodes == self.num_detectors else has_edge[:nodes]
         return True
 
     def __getattr__(self, name: str):
@@ -1819,8 +1819,9 @@ class MatchingDecoder(Decoder, name="pymatching"):
         fast = bool(fast)
         # `fast` enters the settings only when it is True, so that the default keeps the
         # fingerprint and the results rows it had before the setting existed.
-        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes, edges=edges,
-                         **({"fast": True} if fast else {}))
+        super().__init__(hyperedges=hyperedges, matching_passes=matching_passes, edges=edges)
+        if fast:
+            self.params["fast"] = True
         self.hyperedges = hyperedges
         self.matching_passes = matching_passes
         self.edges = edges
