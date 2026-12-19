@@ -659,6 +659,16 @@ class XdemModel:
             blocks = rows >> 8
             edges = np.flatnonzero(np.r_[True, blocks[1:] != blocks[:-1], True]).tolist()
             tables = self._kernel_tables()
+            from ._backend import _native
+
+            # The native mixer extends the four-word pool of (1,) by one 32-bit block ID.
+            coin_bits = getattr(_native(), "xdem_coin_bits", None)
+            if (coin_bits is not None and type(rng.bit_generator) is np.random.PCG64
+                    and type(root.entropy) is int and root.entropy.bit_length() <= 128 and not root.spawn_key
+                    and blocks.dtype == np.int64 and blocks[-1] < 2 ** 32):
+                prefix = np.random.SeedSequence(root.entropy, spawn_key=(1,)).pool
+            else:
+                coin_bits = None
 
             # Group sparse blocks for the law kernel, never for the random streams.
             groups = [0]
@@ -675,6 +685,8 @@ class XdemModel:
                 offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
                 if not len(coins):
                     return offsets
+                if coin_bits is not None:
+                    return apply_coins(offsets, coin_ptr, coins, coin_bits(prefix, blocks[a:b], coin_ptr))
                 pools = []
                 for i in range(first, stop):
                     count = int(coin_ptr[edges[i + 1] - a] - coin_ptr[edges[i] - a])
