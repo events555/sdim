@@ -1639,6 +1639,67 @@ private:
 
 constexpr uint64_t kChainGolden = 0x9E3779B97F4A7C15ull;
 
+#if SDIM_FE_X86
+// The four independent skip lanes of one group, transposed once per walk.
+struct ChainLanes {
+    uint64_t s[4][4];
+
+    explicit ChainLanes(const Rng* lanes) {
+        for (int i = 0; i < 4; ++i) {
+            s[0][i] = lanes[i].s0;
+            s[1][i] = lanes[i].s1;
+            s[2][i] = lanes[i].s2;
+            s[3][i] = lanes[i].s3;
+        }
+    }
+
+    SDIM_FE_TARGET("avx2")
+    void draw(uint64_t* raw, int n) {
+        __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s[0]));
+        __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s[1]));
+        __m256i c = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s[2]));
+        __m256i d = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s[3]));
+        for (int i = 0; i < n; i += 4) {
+            const __m256i m = _mm256_add_epi64(b, _mm256_slli_epi64(b, 2));
+            const __m256i r = _mm256_or_si256(_mm256_slli_epi64(m, 7), _mm256_srli_epi64(m, 57));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(raw + i), _mm256_add_epi64(r, _mm256_slli_epi64(r, 3)));
+            const __m256i t = _mm256_slli_epi64(b, 17);
+            c = _mm256_xor_si256(c, a);
+            d = _mm256_xor_si256(d, b);
+            b = _mm256_xor_si256(b, c);
+            a = _mm256_xor_si256(a, d);
+            c = _mm256_xor_si256(c, t);
+            d = _mm256_or_si256(_mm256_slli_epi64(d, 45), _mm256_srli_epi64(d, 19));
+        }
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(s[0]), a);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(s[1]), b);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(s[2]), c);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(s[3]), d);
+    }
+};
+
+// A batch can use integer gaps when every quotient fits and is clear of both
+// integer boundaries. Otherwise the original skip test handles the whole batch.
+SDIM_FE_TARGET("avx2")
+bool chain_gaps_avx2(const double* ln, int32_t* gaps, int n, double inv) {
+    const __m256d scale = _mm256_set1_pd(inv);
+    const __m256d margin = _mm256_set1_pd(kMargin);
+    const __m256d one = _mm256_set1_pd(1.0);
+    __m256d valid = _mm256_castsi256_pd(_mm256_set1_epi64x(-1));
+    for (int i = 0; i < n; i += 4) {
+        const __m256d x = _mm256_mul_pd(_mm256_loadu_pd(ln + i), scale);
+        const __m256d delta = _mm256_mul_pd(_mm256_sub_pd(x, scale), margin);
+        const __m128i g = _mm256_cvttpd_epi32(x);
+        const __m256d f = _mm256_cvtepi32_pd(g);
+        const __m256d lo = _mm256_sub_pd(x, f);
+        const __m256d hi = _mm256_sub_pd(_mm256_add_pd(f, one), x);
+        valid = _mm256_and_pd(valid, _mm256_cmp_pd(_mm256_min_pd(lo, hi), delta, _CMP_GT_OQ));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(gaps + i), g);
+    }
+    return _mm256_movemask_pd(valid) == 15;
+}
+#endif
+
 SDIM_FE_INLINE uint64_t chain_mix(uint64_t z) {
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
@@ -1950,7 +2011,6 @@ private:
                         uint8_t* orows) const {
         const int64_t npos = G.n * width;
         const double inv = G.inv;
-        const double ainv = inv < 0 ? -inv : inv;
         const int64_t nout = G.nout;
         const uint64_t rej = G.rej;
         const bool subgroup = G.typ == kSubgroup;
@@ -1961,49 +2021,49 @@ private:
         // A batch's events, (position, draw), found before any is applied, so that each event's
         // record is fetched a few events ahead (the records are far apart in a large circuit).
         int64_t epos[64];
-        uint64_t eraw[64];
+        int32_t gaps[64];
         constexpr int kAhead = 6;
         int batch = 16;
         bool done = false;
+#if SDIM_FE_X86
+        ChainLanes vector_lanes(lanes);
+#endif
         while (!done) {
-            Rng l0 = lanes[0], l1 = lanes[1], l2 = lanes[2], l3 = lanes[3];
-            for (int i = 0; i < batch; i += 4) {
-                raw[i] = l0.next();
-                raw[i + 1] = l1.next();
-                raw[i + 2] = l2.next();
-                raw[i + 3] = l3.next();
+            bool fast = false;
+#if SDIM_FE_X86
+            if (isa_ == Isa::avx2 || isa_ == Isa::avx512) {
+                vector_lanes.draw(raw, batch);
+                ln_batch_avx2(T_, raw, ln, batch);
+                // log(u) is in [-53 log(2), 0]. Keep even the largest gap below INT32_MAX.
+                fast = inv >= -33554432.0 && inv < 0 && chain_gaps_avx2(ln, gaps, batch, inv);
+            } else
+#endif
+            {
+                for (int i = 0; i < batch; i += 4) {
+                    for (int j = 0; j < 4; ++j) raw[i + j] = lanes[j].next();
+                }
+                ln_batch_scalar(T_, raw, ln, batch);
             }
-            lanes[0] = l0;
-            lanes[1] = l1;
-            lanes[2] = l2;
-            lanes[3] = l3;
-            ln_batch(raw, ln, batch);
             int ne = 0;
             for (int i = 0; i < batch; ++i) {
                 const int64_t room = npos - 1 - x;
-                const double xx = ln[i] * inv;
-                const double delta = (xx + ainv) * kMargin;
-                if (xx - delta >= static_cast<double>(room)) {
-                    done = true;
-                    break;
-                }
-                int64_t gi = static_cast<int64_t>(xx);
-                const double f = static_cast<double>(gi);
-                if (SDIM_FE_UNLIKELY(!(xx - f > delta && (f + 1.0) - xx > delta))) {
-                    const double gap = skip_exact(T_, skip_n(raw[i]), G.lk);
+                int64_t gi;
+                if (fast) {
+                    gi = gaps[i];
+                } else {
+                    const double gap = skip(T_, skip_n(raw[i]), ln[i], &G.lk, inv, room);
                     if (gap >= static_cast<double>(room)) {
                         done = true;
                         break;
                     }
                     gi = static_cast<int64_t>(gap);
-                } else if (gi >= room) {
+                }
+                if (gi >= room) {
                     done = true;
                     break;
                 }
                 x += 1 + gi;
-                epos[ne] = x;
-                eraw[ne] = raw[i];
-                ++ne;
+                epos[ne++] = x;
             }
             const CMech* recs = recs_.data() + G.m0;
             for (int e = 0; e < ne && e < kAhead && far_; ++e) {
@@ -2028,7 +2088,7 @@ private:
                     if (nout == 1) {
                         v = 1;
                     } else {
-                        const uint64_t m = (eraw[e] & 2047) * static_cast<uint64_t>(nout);
+                        const uint64_t m = (raw[e] & 2047) * static_cast<uint64_t>(nout);
                         v = (m & 2047) >= rej ? static_cast<int64_t>(m >> 11) + 1 : aux.below(static_cast<uint64_t>(nout)) + 1;
                     }
                 } else {
@@ -2075,16 +2135,6 @@ private:
             const int64_t j = x / width;
             toggle(G.m0 + j, static_cast<uint64_t>(v), x - j * width, drows, orows, G.nwin);
         }
-    }
-
-    void ln_batch(const uint64_t* raw, double* ln, int n) const {
-#if SDIM_FE_X86
-        if (isa_ == Isa::avx2 || isa_ == Isa::avx512) {
-            ln_batch_avx2(T_, raw, ln, n);
-            return;
-        }
-#endif
-        ln_batch_scalar(T_, raw, ln, n);
     }
 
     Out out_of(nb::ndarray<>& a, int64_t cols, bool packed, int64_t rows) {
