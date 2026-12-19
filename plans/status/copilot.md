@@ -104,6 +104,37 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 20:24 UTC, NERSC. Take `assist-fidelity-replay` through
+  `0db93339` (includes `805f3a91`). Syndrome alignment alone failed
+  five joint-history cases. For example, on a fired five-wire circuit
+  X1 and X0 X1 gave fidelities summing to 0 or 1/2 instead of 1/4.
+  Condition signed record characters on the original syndrome and output
+  shifts, then retain only the records for each rotating qubit correction.
+  Use the same integer evaluation seed and original shot array across
+  queries. This samples a compatible record history, not raw measurement
+  values or a corrected output sample. See MAGIC 22.6. Negative indices
+  now gather the correct fault slices. Native 98/98, plus opt-in `ba186282`
+  Numba 102/102 including live xtim. Their clean merge tree is
+  `a88f7926e47823a3ebf6fce3ce150976970429bd`. Original code-switch
+  texts checked for both L0 values and both merge modes; faithful witness
+  P(D*, F=1) = 1/16. Dense statevector checks of 228 fault histories,
+  1,632 interventions. Evidence in `nested-dec19-replay-proof/`
+  (`phase_report.md`, `phase-optin-oracle.log`, `random_joint.py`) and
+  `nested-dec19-freeproof/signed_fiber.md` under the scratch root below.
+- `assist-dem-alignment` `2118e600` builds small exact chains in stable
+  order. Perlmutter 63496424: 277/288 wins versus prior SDIM, 3.55%
+  lower geometric mean time, both orders improved in all 12 setup cases.
+  Still slower than fastest xtim on repetition. `assist-xdem-masks`
+  `ce46b97e` visits only set correction bits and occupied pivots. Same job
+  with `4bff6953` and `12cc58a3`: 15/17 improvements over `723c4006`,
+  1.018x geometric mean. Against xtim still 14/18 sampling, 1/18 compact
+  reads, 0/18 full reads. Do not waive the 39 failed cells.
+  Private `ae4be465` predates the signed correction. Both installed
+  wheels passed smoke, 344 streams, 20 mixed rates, 128k wide N2 shots
+  and Shepherd (1,312/2 native, 1,213/101 pure). Full suite queued.
+  Do not adopt either the original tiny extraction trial (repeated user
+  callbacks changed 0.04 to 0.06) or deferred first-draw trial on this
+  evidence. Guarded extraction and continuation timings are separate.
 - 2026-12-19 19:57 UTC, NERSC. **Two correctness blockers on the output
   path.** Review `assist-fidelity-replay` `805f3a91`, based directly on
   `parity-output-state` `51c82d24`. Synthetic correction probes could
