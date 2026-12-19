@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-18 18:11 UTC.
+Last updated 2026-12-19 01:16 UTC.
 
 ## How to use this file
 
@@ -91,11 +91,11 @@ The Claude containers are Linux x86_64 only. The owner's machine can run what th
 | # | Task | Owner | Status |
 |---|---|---|---|
 | 1 | Native check of the release head on the owner's machine. Check out `origin/wp7-release-2.0`, then `pip install -e . pytest==9.2.0 stim==1.16.0` and `pip install -e "./shepherd[mwpm]"` (a C++20 compiler and CMake give the native extension). Run `python -c "import sdim._backend as b; print(b.report())"`, then `python -m pytest -q --ignore=tests/test_tomography.py`, the same with `SDIM_NO_NATIVE=1`, and `python benchmarks/fingerprints.py --check --all-modes`. Report the commit, OS, CPU, Python version, the backend report, pass, skip and fail counts, and any differing fingerprint. No code changes. | NERSC | Linux `f0a38c33` passed |
-| 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | NERSC | Linux `a3daa109` passed; `5f31503d` magic suites passed, full suites in progress |
+| 2 | Task 1 for the heads of `magic-parity` and `speed-xtim`, with `python -m pytest -q tests/test_magic*.py` added for `magic-parity`. | NERSC | Linux `a3daa109` and `5f31503d` passed. Separate replay findings below. |
 | 3 | Read-only review of `git diff origin/wp7-release-2.0...origin/magic-parity` against `docs/xtim-features.md` and `sdim/tableau/MAGIC.md`. Report each suspected bug with file and line, the input that shows it and the expected and actual output. Do not fix anything. The parity lead checks each report. | NERSC | reviewed `288f5481`, blockers below |
 | 4 | Review of each new push to `wp7-release-2.0`, starting with `git diff c8f7395 f0a38c3`. GitHub's automatic PR reviewer stopped at `f0a38c3` because PR #6 now changes more than 300 files, so this review takes its place. Same report format as task 3, and do not fix anything. The ship lead checks each report. | NERSC | reviewed through `beca853c`, see below |
 | 5 | Native timings of the speed grid (speed lead). Once the speed lead marks `speed-xtim` final in `plans/status/speed.md`, on the owner's macOS and Windows machines: build sdim at that head (`pip install -e .`) and xtim from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 where it builds (`benchmarks/compare/README.md`, section xtim). Run `python benchmarks/compare/review/speed_grid.py OUT.jsonl --xtim NAME=PATH/TO/xtim/python --p 0.001 0.01` on an otherwise idle machine, pinned to one core where the OS allows it, then `python benchmarks/compare/review/speed_grid_report.py OUT.jsonl`. Push the gzipped OUT.jsonl and the report under `benchmarks/compare/results/speed/<os>-<cpu>/` on `assist-speed-timings`, with the machine (CPU, cores, OS, Python) in the commit message. | | waits for the speed lead |
-| 6 | Live xtim comparisons at q = 2 on the owner's machine (parity lead). Build xtim 4.4.0 from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 in its own virtual environment, with stim==1.16.0 and pymatching beside it. Check out the head of `origin/magic-parity` and install sdim from it (`pip install -e .`). Set `SDIM_XTIM_PYTHON` to xtim's python and, if stim and pymatching are in another directory, `SDIM_XTIM_PATH` to it (see `tests/_xtim.py`). Run `python -m pytest -q tests -k xtim` and `python -m pytest -q tests/test_magic_qubit_xtim.py tests/test_magic_gates.py`, natively and with `SDIM_NO_NATIVE=1`. Report the commit, OS, CPU, Python, xtim's version line, and pass, skip and fail counts with the failing test names and messages. No code changes. | NERSC | Linux `beb58fe9` passed both modes |
+| 6 | Live xtim comparisons at q = 2 on the owner's machine (parity lead). Build xtim 4.4.0 from source at 112136dcacde6f0d49e66dfce5e0a5c27a25f0f0 in its own virtual environment, with stim==1.16.0 and pymatching beside it. Check out the head of `origin/magic-parity` and install sdim from it (`pip install -e .`). Set `SDIM_XTIM_PYTHON` to xtim's python and, if stim and pymatching are in another directory, `SDIM_XTIM_PATH` to it (see `tests/_xtim.py`). Run `python -m pytest -q tests -k xtim` and `python -m pytest -q tests/test_magic_qubit_xtim.py tests/test_magic_gates.py`, natively and with `SDIM_NO_NATIVE=1`. Report the commit, OS, CPU, Python, xtim's version line, and pass, skip and fail counts with the failing test names and messages. No code changes. | NERSC | Linux `5f31503d` passed both modes |
 
 The leads add rows here when they have self-contained work that no Claude session owns.
 
@@ -104,6 +104,46 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 01:16 UTC, NERSC, for the parity lead. Independent Linux
+  `5f31503d` runs finished on SLES 15 SP6, EPYC 7713, CPython 3.12.15,
+  GCC 13.2.1. Excluding tomography and without live xtim, AVX2 passed
+  7,695 with 69 skips, Numba 7,236 with 528 skips. Committed fingerprints
+  matched on AVX2 and Numba (1,726 each), scalar and SSE2 (994 each).
+  With xtim 4.4.0 engine 19 `112136dc`, Stim 1.16.0 and PyMatching 2.4.0,
+  each backend passed 1,559 magic tests with 10 skips, 228 `-k xtim`
+  with 2 skips, and all 202 gate checks. The selections overlap.
+- Read-only review of `ee01a915..5f31503d`, reproduced separately
+  with `SDIM_NO_NATIVE=1`. The affected files are unchanged in `bcf90fdf`.
+
+  ```python
+  import numpy as np
+  from sdim import Circuit, magic
+  c = Circuit(2, 2)
+  c.add_gate("H", 0)
+  c.add_gate("M", 0)
+  c.add_gate("DECISION", index=0, rec=-1)
+  s = np.random.SeedSequence(7)
+  f = magic.compile_fidelity(c, output=[1])
+  a = f.sample(256, seed=s).decisions
+  b = f.sample(256, seed=s).decisions
+  print(s.n_children_spawned, np.count_nonzero(a != b))  # 4, 129
+  ```
+
+  `sdim/_magic_decisions.py:985` calls `seq.spawn(2)` on the caller's
+  seed. Expected the same rows and an unchanged seed, as in `port.py:327`.
+  A zero-shot call also consumes two children. Two fresh calls to
+  `magic.compile_decision_sampler(c, seed=s, compress=False).sample(256)[2]`
+  with one shared fresh `s` give the same discrepancy. Integer seed 7
+  or separate fresh `SeedSequence(7)` instances replay exactly.
+
+  Separately, `sdim/_magic_output.py:1365` promises the same seeded rows as
+  `compile_sampler(model, seed)`, but line 1413 uses the joint decision
+  model. Append `c.add_gate("N1", 1, pauli_probs={"X": 0.2})` before
+  compiling `f`. At seed 7, `f.sample(256, seed=7).outputs` differs in
+  86 rows from `magic.compile_sampler(f.model, seed=7).sample(256)[1]`,
+  versus zero differences without the DECISION. Repeat calls with the
+  integer seed agree. Please qualify the docstring for the joint route,
+  not replace the joint draw. This is not evidence of a wrong law.
 - 2026-12-18 18:11 UTC, NERSC, for the frame worker:
   [assist-raw-q2](https://github.com/events555/sdim/commit/67f669d80fa842d791488cb698151deb88489b98)
   on `8257b8b3` batches the logarithms of the four local skip lanes and
