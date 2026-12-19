@@ -651,20 +651,29 @@ class XdemModel:
             out = np.zeros((shots, n), dtype=np.uint8)
             dets, obs = out[:, :nd], out[:, nd:]
         p, extended, ptr, idx = self._arrays(omit_empty_mask=bit_packed)
-        fs, fl = _fired(rng, shots, p)
-        if len(fs):
-            from ._magic_xdem_kernel import apply_coins, block_laws, xor_plain
+        rows = ()
+        if extended is None and len(p) * shots < 2 ** 62:
+            fs, first = _fired(rng, shots, p, ranges=True)
+            if len(fs):
+                from ._magic_xdem_kernel import xor_plain_ranges
+                xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx)
+        else:
+            fs, fl = _fired(rng, shots, p)
+            if len(fs):
+                from ._magic_xdem_kernel import xor_plain
 
-            special = None
-            if extended is not None:
-                special = np.zeros(shots, dtype=bool)
-                special[fs[extended[fl]]] = True
-            if bit_packed:
-                xor_plain(dets, fs, fl, special, ptr, idx, nd, obs)
-            else:
-                xor_plain(out, fs, fl, special, ptr, idx)
-            rows = () if special is None else np.flatnonzero(special)
-        if len(fs) and len(rows):
+                special = None
+                if extended is not None:
+                    special = np.zeros(shots, dtype=bool)
+                    special[fs[extended[fl]]] = True
+                    rows = np.flatnonzero(special)
+                if bit_packed:
+                    xor_plain(dets, fs, fl, special, ptr, idx, nd, obs)
+                else:
+                    xor_plain(out, fs, fl, special, ptr, idx)
+        if len(rows):
+            from ._magic_xdem_kernel import apply_coins, block_laws
+
             # _fired is in file order. Stable grouping preserves it even for plain lines
             # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
             selected = special[fs]
@@ -819,29 +828,44 @@ def _check_threads(threads):
     return threads
 
 
-def _fired(rng, shots: int, p: np.ndarray) -> tuple:
+def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
     """
     (shots, lines) of every firing, each line firing in each shot independently with its probability.
 
     Line i fires in k_i ~ Binomial(shots, p_i) shots, a uniform k_i-subset. The subsets of all lines
     are drawn at once, with repeats allowed, and a line whose draw repeats a shot is drawn again with
     `Generator.choice` without replacement. A draw without repeats is a uniform subset, so every
-    line's subset is uniform. Returned sorted by line, then in draw order.
+    line's subset is uniform. Returned sorted by line, then in draw order. With `ranges`,
+    return the start of each line and the end of the last instead of one line ID per hit.
     """
     if not len(p) or not shots:
-        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+        return np.zeros(0, dtype=np.int64), np.zeros(len(p) + 1 if ranges else 0, dtype=np.int64)
     counts = rng.binomial(shots, p)
-    fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
-    fs = rng.integers(0, shots, size=len(fl), dtype=np.int64)
-    if len(fl) > 1:
-        order = np.argsort(fl * shots + fs) if len(p) * shots < 2 ** 62 else np.lexsort((fs, fl))
-        repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
-        bad = np.unique(fl[order[1:][repeat]])
+    if ranges:
+        first = np.empty(len(p) + 1, dtype=np.int64)
+        first[0] = 0
+        np.cumsum(counts, out=first[1:])
+        n = int(first[-1])
+    else:
+        fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
+        n = len(fl)
+    fs = rng.integers(0, shots, size=n, dtype=np.int64)
+    if n > 1:
+        if ranges and shots <= 4 * n:
+            from ._magic_xdem_kernel import repeated_ranges
+            bad = repeated_ranges(fs, first, shots)
+        else:
+            if ranges:
+                fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
+            order = np.argsort(fl * shots + fs) if len(p) * shots < 2 ** 62 else np.lexsort((fs, fl))
+            repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
+            bad = np.unique(fl[order[1:][repeat]])
         if len(bad):
-            first = np.r_[0, np.cumsum(counts)]
+            if not ranges:
+                first = np.r_[0, np.cumsum(counts)]
             for i in bad.tolist():
                 fs[first[i]:first[i + 1]] = rng.choice(shots, size=int(counts[i]), replace=False)
-    return fs, fl
+    return fs, first if ranges else fl
 
 
 def _g17(x: float) -> str:

@@ -337,6 +337,17 @@ def test_packed_samples_split_at_the_detector_boundary(nd, no):
         assert packed[2:] == plain[2:]
 
 
+@pytest.mark.parametrize("shots", [0, 1, 257, 10000])
+def test_plain_ranges_keep_firing_order_and_redraw_state(shots):
+    p = np.array([0., .1, 1., 0., .5, 1., .001])
+    a, b = np.random.default_rng(43), np.random.default_rng(43)
+    fs, fl = mx._fired(a, shots, p)
+    hits, first = mx._fired(b, shots, p, ranges=True)
+    np.testing.assert_array_equal(hits, fs)
+    np.testing.assert_array_equal(np.repeat(np.arange(len(p)), np.diff(first)), fl)
+    assert a.bit_generator.state == b.bit_generator.state
+
+
 def test_plain_lines_sample_the_exact_law():
     """The vectorized XOR of the plain lines against the exact law, with overlapping targets and p = 1."""
     model = mx.read_xdem("error(0.3) D0 D1\nerror(0.2) D1 D2 L0\nerror(0.4) D0 L0\nerror(1) D2\nerror(0) D0\n")

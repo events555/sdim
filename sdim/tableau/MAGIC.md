@@ -2239,6 +2239,10 @@ The sampler draws the fired lines of all $N$ shots at once, as follows.
 2. Each line draws $k_i$ shots uniformly with repeats, all lines in one call.
 3. A line whose draw repeats a shot draws its $k_i$ shots again, without repeats.
 
+When packing a plain file the sampler can keep one contiguous range of shots per line,
+rather than an expanded line index for every firing. It checks the same uniform draws for
+repeats and redraws the affected lines in file order before applying any target flips.
+
 A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their targets. Every other shot draws from the law of its fired lines (Theorem 19.1), and the sampler computes each law once. The fired lines come from the first child of the seed's `SeedSequence`, and the coins of the shots $256b, \dots, 256b + 255$ from a generator of the seed and $b$ alone. The blocks run on `threads` threads, so the rows do not depend on the thread count. The law of each such shot is computed by a numba kernel (`sdim._magic_xdem_kernel`) on bit sets of 64-bit words, which releases the interpreter lock. It returns the coin space in reduced row echelon form and the offset reduced by it, which are unique, so it gives the law of `law` word for word (`test_compiled_laws_are_the_python_laws`, and a model whose shots rotate more than 64 axes). It keeps the coin space (19.11) and the vector $y$ of (19.12) for each set of odd axes, since both depend on that set only.
 
 **Proposition 23.3.** The lines fire independently, each in each shot with its own probability.
