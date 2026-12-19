@@ -652,6 +652,7 @@ class XdemModel:
             dets, obs = out[:, :nd], out[:, nd:]
         p, extended, ptr, idx = self._arrays(omit_empty_mask=bit_packed)
         rows = ()
+        subsets = None
         if extended is None and len(p) * shots < 2 ** 62:
             fs, first = _fired(rng, shots, p, ranges=True)
             if len(fs):
@@ -659,7 +660,11 @@ class XdemModel:
                 xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx)
         else:
             fs, fl = _fired(rng, shots, p)
-            if len(fs):
+            if (len(p) <= 8 and n <= 64 and self.num_gauge <= 16 and len(fs) >= 4096
+                    and extended is not None and extended.all() and _index_by_shot(shots, len(fs))):
+                from ._magic_xdem_kernel import group_subsets
+                rows, subsets, cuts, sl = group_subsets(fs, fl, shots)
+            elif len(fs):
                 from ._magic_xdem_kernel import xor_plain
 
                 special = None
@@ -674,9 +679,13 @@ class XdemModel:
         if len(rows):
             from ._magic_xdem_kernel import apply_coins, block_laws
 
+            tables = self._kernel_tables()
             # _fired is in file order. Stable grouping preserves it even for plain lines
             # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
-            if _index_by_shot(shots, len(fs)):
+            if subsets is not None:
+                from ._magic_xdem_kernel import subset_laws
+                laws = block_laws(cuts, sl, *tables)
+            elif _index_by_shot(shots, len(fs)):
                 from ._magic_xdem_kernel import group_lines
                 cuts, sl = group_lines(fs, fl, special, rows)
             else:
@@ -687,8 +696,6 @@ class XdemModel:
                 cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
             blocks = rows >> 8
             edges = np.flatnonzero(np.r_[True, blocks[1:] != blocks[:-1], True]).tolist()
-            tables = self._kernel_tables()
-
             # A single worker can handle more one-word rows together. At
             # most 16 coins per row keeps the coin array within 256 KiB.
             limit = 2048 if n <= 64 and self.num_gauge <= 16 and (threads or 1) == 1 else 256
@@ -701,9 +708,12 @@ class XdemModel:
             def draw(k: int) -> np.ndarray:
                 first, stop = groups[k], groups[k + 1]
                 a, b = edges[first], edges[stop]
-                shot_ptr = cuts[a:b + 1] - cuts[a]
-                shot_lines = sl[cuts[a]:cuts[b]]
-                offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
+                if subsets is not None:
+                    offsets, coin_ptr, coins = subset_laws(subsets[a:b], *laws)
+                else:
+                    shot_ptr = cuts[a:b + 1] - cuts[a]
+                    shot_lines = sl[cuts[a]:cuts[b]]
+                    offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
                 if not len(coins):
                     return offsets
                 pools = []

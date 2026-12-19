@@ -35,6 +35,51 @@ def xor_plain(out, fs, fl, special, ptr, idx, nd=0, obs=None):
 
 
 @_kernel(nogil=True, boundscheck=True)
+def group_subsets(fs, fl, shots):
+    """For up to eight lines, index the distinct fired subsets in file order."""
+    keys = np.zeros(shots, dtype=np.uint8)
+    for i in range(len(fs)):
+        keys[fs[i]] |= np.uint8(1 << fl[i])
+    rows = np.flatnonzero(keys)
+    ids = np.empty(len(rows), dtype=np.uint8)
+    lookup = np.full(256, -1, dtype=np.int64)
+    cuts = np.empty(257, dtype=np.int64)
+    lines = np.empty(256 * 8, dtype=np.int64)
+    cuts[0] = 0
+    count = end = 0
+    for i, shot in enumerate(rows):
+        key = keys[shot]
+        if lookup[key] < 0:
+            lookup[key] = count
+            for line in range(8):
+                if key & (1 << line):
+                    lines[end] = line
+                    end += 1
+            count += 1
+            cuts[count] = end
+        ids[i] = lookup[key]
+    return rows, ids, cuts[:count + 1], lines[:end]
+
+
+@_kernel(nogil=True, boundscheck=True)
+def subset_laws(ids, offsets, ptr, coins):
+    """Expand one-word laws, leaving the actual draws to each original block."""
+    out = np.empty((len(ids), 1), dtype=np.uint64)
+    cuts = np.empty(len(ids) + 1, dtype=np.int64)
+    cuts[0] = 0
+    for i in range(len(ids)):
+        key = int(ids[i])
+        out[i, 0] = offsets[key, 0]
+        cuts[i + 1] = cuts[i] + (ptr[key + 1] - ptr[key])
+    basis = np.empty((cuts[-1], 1), dtype=np.uint64)
+    for i in range(len(ids)):
+        key = int(ids[i])
+        for j in range(ptr[key + 1] - ptr[key]):
+            basis[cuts[i] + j, 0] = coins[ptr[key] + j, 0]
+    return out, cuts, basis
+
+
+@_kernel(nogil=True, boundscheck=True)
 def repeated_ranges(fs, first, shots):
     """Find one redraw per line with repeated shots, in the original file order."""
     last = np.full(shots, -1, dtype=np.int64)

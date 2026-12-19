@@ -303,6 +303,17 @@ def test_compiled_laws_with_many_odd_axes():
     _kernel_matches_python(model, sets)
 
 
+def test_repeated_subsets_keep_their_block_coins(monkeypatch):
+    model = mx.XdemModel.from_file(TESTDATA / "xdem" / "tdag_cycle.xdem", sampler_only=True)
+    seed = np.random.SeedSequence(93, spawn_key=(5,))
+    got = model.sample(16385, seed=seed, threads=2, bit_packed=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(mx, "_index_by_shot", lambda shots, hits: False)
+        expected = model.sample(16385, seed=seed)
+    for packed, raw in zip(got, expected):
+        np.testing.assert_array_equal(packed, np.packbits(raw, axis=1, bitorder="little"))
+
+
 def test_rows_do_not_depend_on_the_threads(tmp_path):
     """
     The same seed gives the same rows with 1, 2 or 4 threads and with None, on a file with
