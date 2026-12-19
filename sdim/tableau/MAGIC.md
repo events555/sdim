@@ -2238,7 +2238,9 @@ immediately after an `xdem 1` header. It accepts strictly increasing target colu
 At the first unsupported batch, the Python reader resumes at that batch's first line. It
 handles shifts, repeated targets, axes, comments and diagnostics with the original line numbers.
 The full reader also uses the native parser when every instruction after the header is a
-plain error of this form. It still builds a separate mutable `XdemLine` for every error.
+plain error of this form. For canonical, comment-free input it first tries the raw lines,
+numbering them only if the native parser declines. It still builds a separate mutable
+`XdemLine` for every error.
 
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 

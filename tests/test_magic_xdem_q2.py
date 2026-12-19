@@ -605,6 +605,15 @@ def test_full_plain_file_preserves_distinct_lines_and_final_target():
     assert model.to_text().endswith(" D0 D2 L0\n")
 
 
+def test_full_plain_prefix_preserves_late_syntax_and_line_numbers():
+    prefix = "xdem 1 detectors 3 observables 1 gauge 0 hidden 0 tc 1\nerror(0.5) D0 L0\n\n"
+    model = mx.read_xdem(prefix + "repeat 2 {\n  error(0.25) D2 D1 D2\n}\n")
+    assert [line.targets for line in model.lines] == [{0, 3}, {1}, {1}]
+    with pytest.raises(mx.XdemError, match="line 4: non-canonical integer '01'"):
+        mx.read_xdem(prefix + "error(0.25) D01")
+    assert mx.read_xdem(prefix + "# xdem absorbed faults=2 mass=0.25\n").absorbed == (2, 0.25)
+
+
 def test_rotating_fields_keep_both_signs_and_respect_detector_shifts():
     header = ("xdem 1 detectors 3 observables 1 gauge 2 hidden 0 tc 1\n"
               "axis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\n")

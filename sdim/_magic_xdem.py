@@ -1035,6 +1035,21 @@ class _Reader:
         return int(digits)
 
     # -------------------------------------------------------------- the whole file
+    def finish_plain(self, buffers) -> "XdemModel":
+        """Build independent mutable lines from the native reader's validated columns."""
+        from .dem import _gc_paused
+
+        p, ptr, idx = (memoryview(buf).cast(fmt) for buf, fmt in zip(buffers, "dqq"))
+        start = 0
+        # These plain lines cannot form cycles. Avoid repeatedly
+        # tracing the growing list while constructing its objects.
+        with _gc_paused():
+            for prob, stop in zip(p, ptr):
+                self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
+                start = stop
+        self.n_lines = len(self.lines)
+        return self.finish()
+
     def read(self, items: list) -> "XdemModel":
         first = 0
         if items and _split(items[0][1])[0] == "xdem":
@@ -1048,18 +1063,10 @@ class _Reader:
                     bodies = tuple(b for _, b in itertools.islice(items, 1, None))
                     buffers = parse(bodies, self.nd, self.no, 0)
                     if buffers is not None:
-                        from .dem import _gc_paused
+                        return self.finish_plain(buffers)
+        return self.read_blocks(items, first)
 
-                        p, ptr, idx = (memoryview(buf).cast(fmt) for buf, fmt in zip(buffers, "dqq"))
-                        start = 0
-                        # These plain lines cannot form cycles. Avoid repeatedly
-                        # tracing the growing list while constructing its objects.
-                        with _gc_paused():
-                            for prob, stop in zip(p, ptr):
-                                self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
-                                start = stop
-                        self.n_lines = len(self.lines)
-                        return self.finish()
+    def read_blocks(self, items: list, first: int) -> "XdemModel":
         # blocks: `repeat N {` opens (a line of its own, as Stim writes it), a line `}` closes
         n = len(items)
         count = [-1] * n
@@ -1551,7 +1558,25 @@ def read_xdem(text) -> XdemModel:
         raise TypeError(f"read_xdem expects xdem or DEM text (str) or a stim.DetectorErrorModel, "
                         f"got {type(text).__name__}")
     reader = _Reader()
-    items = _items(text.split("\n"), reader)
+    lines = text.split("\n")
+    # Canonical plain files need no numbered bodies. Comments can carry absorbed metadata.
+    if (type(text) is str and len(lines) > 1 and lines[0].startswith("xdem 1 ")
+            and lines[1].startswith("error(") and "#" not in text and "\r" not in text):
+        from ._backend import _native
+
+        parse = getattr(_native(), "plain_xdem", None)
+        if parse is not None:
+            reader.start(1, _body(lines[0]))
+            end = len(lines) if lines[-1] else len(lines) - 1
+            buffers = parse(tuple(itertools.islice(lines, 1, end)), reader.nd, reader.no, 0)
+            if buffers is not None:
+                del lines
+                return reader.finish_plain(buffers)
+    items = _items(lines, reader)
+    del lines
+    if reader.ext:
+        # The header is valid. Keep original line numbers without retrying the full batch.
+        return reader.read_blocks(items, 1)
     if items and _split(items[0][1])[0] == "DIMENSION":
         raise XdemError(f"line {items[0][0]}: this is sdim's own model text (qxdem), not an xdem file or a Stim DEM: "
                         "read it with MagicDetectorErrorModel.from_text or read_from_file")
