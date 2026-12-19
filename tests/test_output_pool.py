@@ -342,6 +342,34 @@ def _circuit(q, n=9, rounds=5, p=0.02):
     return c
 
 
+def test_recycled_detector_pages_preserve_seeded_rows(pool, monkeypatch):
+    from sdim import Program
+
+    program = Program(_circuit(2, p=0.001))
+    seen = []
+    alloc = _backend.output_empty_warm
+
+    def take(shape, dtype):
+        array, warm = alloc(shape, dtype)
+        seen.append(warm)
+        return array, warm
+
+    monkeypatch.setattr(_backend, "output_empty_warm", take)
+    pool._output_pool_poison(0xAB)
+
+    def sample():
+        random.seed(51)
+        np.random.seed(51)
+        return tuple(row.tobytes() for row in program.sample_detectors(100003, dtype="auto"))
+
+    expected = sample()
+    assert sample() == expected
+    assert seen == [False, True]
+    with _backend._without_pool():
+        assert sample() == expected
+    assert not seen[-1]
+
+
 def _sample_all(q=2, shots=20000):
     """Bytes of every sampler kind on the test circuit at dimension q, under fixed seeds."""
     from sdim import Program

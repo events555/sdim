@@ -3579,7 +3579,7 @@ class _ArraySampler:
     gets are zeros on entry (the DEM sampler adds into them).
     """
 
-    def __init__(self, source, compute, widths, dtype: np.dtype, piece: int, zeroed: bool = False):
+    def __init__(self, source, compute, widths, dtype: np.dtype, piece: int, zeroed: bool = False, *, warm_output=False):
         self.source = source
         self.compute = compute
         self.widths = widths
@@ -3587,14 +3587,22 @@ class _ArraySampler:
         self.piece = piece
         # Without `zeroed`, compute writes every value of the rows it gets.
         self.alloc = _backend.output_zeros if zeroed else _backend.output_empty
+        self.warm_output = warm_output
         self.shots = source.shots
         self.returned = 0
         self.rest = None
 
     def take(self, count: int) -> tuple:
-        outs = tuple(self.alloc((count, width), dtype=self.dtype) for width in self.widths)
         source = self.source
-        if self.rest is None and 0 < count <= self.piece and count == source.shots - source.position:
+        whole = self.rest is None and 0 < count <= self.piece and count == source.shots - source.position
+        if whole and self.warm_output:
+            det, warm = _backend.output_empty_warm((count, self.widths[0]), self.dtype)
+            outs = det, self.alloc((count, self.widths[1]), dtype=self.dtype)
+            self.compute(source.next(count), outs, warm)
+            self.returned += count
+            return outs
+        outs = tuple(self.alloc((count, width), dtype=self.dtype) for width in self.widths)
+        if whole:
             # All the remaining shots in one piece: what the loop below does for them.
             self.compute(source.next(count), outs)
             self.returned += count
@@ -5554,7 +5562,8 @@ class Program:
             chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, alignment)
         else:
             piece = min(piece, max(alignment, chunk_size // alignment * alignment))
-        sampler = sampler_type(source, compute, widths, dtype, piece)
+        sampler = sampler_type(source, compute, widths, dtype, piece,
+                               warm_output=events is not None and dimension == 2 and dtype.itemsize == 1)
         sampler.chunk_size = chunk_size
         return sampler
 
