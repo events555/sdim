@@ -625,6 +625,23 @@ def test_full_plain_file_preserves_distinct_lines_and_final_target():
     assert model.to_text().endswith(" D0 D2 L0\n")
 
 
+def test_native_plain_lines_validate_ranges_and_keep_mutable_fields_independent():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    probs, ends, cols = native.plain_xdem(("error(0.25) D1 L0", "error(0.25) D1 L0"), 2, 1, 0)
+    lines = native.plain_xdem_lines(probs, ends, cols, mx.XdemLine)
+    lines[0].late[0] = 1
+    lines[0].rot[0] = -1
+    assert lines[1] == mx.XdemLine(0.25, frozenset({1, 2}))
+    for bad in (ends[:-1], np.array([3, 1], dtype=np.int64).tobytes(),
+                np.array([-1, 4], dtype=np.int64).tobytes(), np.array([5, 4], dtype=np.int64).tobytes()):
+        with pytest.raises(ValueError, match="plain_xdem_lines"):
+            native.plain_xdem_lines(probs, bad, cols, mx.XdemLine)
+
+
 def test_full_plain_prefix_preserves_late_syntax_and_line_numbers():
     prefix = "xdem 1 detectors 3 observables 1 gauge 0 hidden 0 tc 1\nerror(0.5) D0 L0\n\n"
     model = mx.read_xdem(prefix + "repeat 2 {\n  error(0.25) D2 D1 D2\n}\n")

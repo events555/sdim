@@ -1037,16 +1037,21 @@ class _Reader:
     # -------------------------------------------------------------- the whole file
     def finish_plain(self, buffers) -> "XdemModel":
         """Build independent mutable lines from the native reader's validated columns."""
+        from ._backend import _native
         from .dem import _gc_paused
 
-        p, ptr, idx = (memoryview(buf).cast(fmt) for buf, fmt in zip(buffers, "dqq"))
-        start = 0
+        expand = getattr(_native(), "plain_xdem_lines", None)
         # These plain lines cannot form cycles. Avoid repeatedly
         # tracing the growing list while constructing its objects.
         with _gc_paused():
-            for prob, stop in zip(p, ptr):
-                self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
-                start = stop
+            if expand is not None:
+                self.lines = expand(*buffers, XdemLine)
+            else:
+                p, ptr, idx = (memoryview(buf).cast(fmt) for buf, fmt in zip(buffers, "dqq"))
+                start = 0
+                for prob, stop in zip(p, ptr):
+                    self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
+                    start = stop
         self.n_lines = len(self.lines)
         if not self.ext:
             return XdemModel(self.nd, self.no, tc=self.n_lines, lines=self.lines, extended=False,

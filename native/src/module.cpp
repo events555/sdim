@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -529,12 +530,55 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
     return nb::make_tuple(bytes(prob), bytes(ptr), bytes(idx));
 }
 
+// Expand the full reader's validated buffers without making a memoryview slice per line.
+nb::list plain_xdem_lines(nb::bytes probabilities, nb::bytes ends, nb::bytes columns, nb::handle line_type) {
+    const size_t n = probabilities.size() / sizeof(double);
+    const size_t count = columns.size() / sizeof(int64_t);
+    if (probabilities.size() % sizeof(double) || ends.size() != n * sizeof(int64_t) ||
+        columns.size() % sizeof(int64_t)) {
+        throw nb::value_error("plain_xdem_lines: inconsistent buffer sizes");
+    }
+    const char* p = probabilities.c_str();
+    const char* ptr = ends.c_str();
+    const char* idx = columns.c_str();
+    nb::list lines;
+    // Reuse immutable column numbers across rows without allocating by a
+    // potentially sparse declared detector width.
+    std::vector<nb::object> numbers(std::min<size_t>(n, 65536));
+    size_t at = 0;
+    for (size_t i = 0; i < n; ++i) {
+        int64_t stop;
+        std::memcpy(&stop, ptr + i * sizeof(stop), sizeof(stop));
+        if (stop < 0 || static_cast<size_t>(stop) < at || static_cast<size_t>(stop) > count)
+            throw nb::value_error("plain_xdem_lines: invalid target range");
+        nb::object targets = nb::steal(PyFrozenSet_New(nullptr));
+        if (!targets.is_valid()) throw nb::python_error();
+        for (; at < static_cast<size_t>(stop); ++at) {
+            int64_t col;
+            std::memcpy(&col, idx + at * sizeof(col), sizeof(col));
+            nb::object temp;
+            nb::object& value = static_cast<uint64_t>(col) < numbers.size() ? numbers[col] : temp;
+            if (!value.is_valid()) value = nb::steal(PyLong_FromLongLong(col));
+            if (!value.is_valid() || PySet_Add(targets.ptr(), value.ptr()) < 0) throw nb::python_error();
+        }
+        double prob;
+        std::memcpy(&prob, p + i * sizeof(prob), sizeof(prob));
+        nb::float_ weight(prob);
+        PyObject* args[] = {weight.ptr(), targets.ptr()};
+        nb::object line = nb::steal(PyObject_Vectorcall(line_type.ptr(), args, 2, nullptr));
+        if (!line.is_valid() || PyList_Append(lines.ptr(), line.ptr()) < 0) throw nb::python_error();
+    }
+    if (at != count) throw nb::value_error("plain_xdem_lines: unused targets");
+    return lines;
+}
+
 }  // namespace
 
 NB_MODULE(_native, m) {
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem<false>);
+    m.def("plain_xdem_lines", &plain_xdem_lines);
     m.def("plain_dem", [](nb::tuple lines, int nd, int no) { return plain_xdem<true>(lines, nd, no, 0); });
     m.def("xdem_axis", &xdem_axis);
     m.def("xdem_error", &xdem_error);
