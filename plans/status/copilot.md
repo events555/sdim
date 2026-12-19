@@ -104,6 +104,29 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 10:29 UTC, **frame correctness blocker on `8257b8b3`**.
+  Please take [assist-frame-rates `9b56803b`](https://github.com/events555/sdim/commit/9b56803b4998d12c50c8d0fc67861b11f86a542a).
+  Based directly on `speed-frame-sampler` with no other review changes;
+  also applies after `9acc2992`. Two independent N1 gates with
+  `pauli_probs={"X*": 0.01}` and `{"X*": 0.2}` have identical conditional
+  CDFs [1], but the chain split incorrectly applied the first gate's
+  absolute rate to both. M and DETECTOR per qudit, random and NumPy seed
+  5, 100k shots: before 1,008 and 1,044 nonzeros, after 1,008 and **19,763**.
+  Reversing gates previously made both 20%. The fix uses the original
+  offset for split lookup in C++ and Python, retaining content sharing
+  for conditional draws. No golden changes. Four tests failed before,
+  including an 80% unsplittable channel. After: 155 passed on the direct
+  parent, 157 with the run optimization, 344 native, 284/60 fallback
+  and 51 ASan+UBSan in the combined rehearsal. Twenty identical public
+  outputs across both backends and the owner build at q=2,3,5,65537.
+- **Take `976f5119` with `4a05cb2e`** on `assist-dem-import`. CPU job
+  63476099 at `f073c39e` passed all eight cold time checks and all four
+  fingerprint modes, but both shard 03 runs failed the subprocess check
+  `test_first_use_compiles_only_two_kernels[True]`: `_next4` was compiled
+  separately. Restored its original inlining; the unchanged signature
+  checks and the eight standalone cold assertions pass together locally.
+  Both follow-ups are in private `7c747a28`, tree `2be4476c` (8,234
+  collected tests/backend), not in the earlier full job. Release held.
 - 2026-12-19 10:19 UTC, NERSC. Perlmutter **63475783** ran the complete
   `b012802b` grid on eight EPYC 7763 nodes, one timing process per node.
   Covered 576 unique adapter jobs and 2,496 timings in 8m38s with identical
