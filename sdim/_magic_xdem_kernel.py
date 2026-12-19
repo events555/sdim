@@ -166,6 +166,20 @@ def _half_weight(kappa, k):
     return y
 
 
+@njit(inline="always")
+def _xor_image(dst, img, a):
+    """Avoid array expressions for the common one- and two-word readouts."""
+    words = img.shape[1]
+    if words == 1:
+        dst[0] ^= img[a, 0]
+    elif words == 2:
+        dst[0] ^= img[a, 0]
+        dst[1] ^= img[a, 1]
+    else:
+        for w in range(words):
+            dst[w] ^= img[a, w]
+
+
 @_kernel(nogil=True)
 def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, x_axis, img, gauge, sign):
     """
@@ -196,7 +210,6 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     flipped = np.empty(n_axes, dtype=np.int64)
     in_flipped = np.zeros(n_axes, dtype=np.bool_)
     gw = gauge.shape[1]
-    order = np.empty(n_axes, dtype=np.int64)
     odd = np.empty(n_axes, dtype=np.int64)
     rows = np.zeros((gw * 64, words), dtype=np.uint64)
     used = np.zeros(gw * 64, dtype=np.bool_)
@@ -231,13 +244,10 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                     in_flipped[a] = True
                     flipped[n_flipped] = a
                     n_flipped += 1
-        # the odd axes in increasing order, and the even ones with exponent 2
-        order[:n_touched] = touched[:n_touched]
-        if n_touched > 1:
-            order[:n_touched].sort()
+        # Only odd axes need canonical order; even contributions commute.
         n_odd = 0
         for i in range(n_touched):
-            a = order[i]
+            a = touched[i]
             e = eta[a]
             if e == 0:
                 continue
@@ -249,11 +259,22 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
             if not nonzero:
                 continue
             if e == 2:
-                F ^= img[a]
+                _xor_image(F, img, a)
             else:
                 odd[n_odd] = a
                 n_odd += 1
         if n_odd:
+            if n_odd > 16:
+                odd[:n_odd].sort()
+            else:
+                # Avoid allocating sort workspace for small, often sorted lists.
+                for i in range(1, n_odd):
+                    a = odd[i]
+                    j = i
+                    while j and odd[j - 1] > a:
+                        odd[j] = odd[j - 1]
+                        j -= 1
+                    odd[j] = a
             # coins: per gauge column k, the sum of img over the odd axes with kappa_ak = 1
             for i in range(n_odd):
                 a = odd[i]
@@ -264,7 +285,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                         while not (x >> np.uint64(b)) & np.uint64(1):
                             b += 1
                         k = w * 64 + b
-                        rows[k] ^= img[a]
+                        _xor_image(rows[k], img, a)
                         used[k] = True
                         x &= x - np.uint64(1)
             # Reduce in place. Keep only row indices in pivot order; dependent rows
@@ -309,7 +330,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                 h = ((-eta[a]) % 4) >> 1
                 yi = 1 if _bit(y, i) else 0
                 if (h + sign[a] + yi) & 1:
-                    F ^= img[a]
+                    _xor_image(F, img, a)
             start = coin_ptr[s]
             while start + k > cap:
                 cap *= 2
