@@ -2255,6 +2255,11 @@ set bits from low to high preserves file order. Up to 2,048 distinct nonempty ma
 share their computed laws, never their random draws. If another distinct mask appears,
 the sampler groups the original firings instead, without redrawing them.
 
+For 65 to 1,023 lines at a mean of at most one firing per shot, the sampler can
+instead store up to six one-based line numbers in a word. It visits lines in reverse
+order to leave the earliest in the low ten bits. A seventh firing in any shot or
+more than 8,192 distinct nonempty sets sends the same draws to the general grouping.
+
 A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their targets. Every other shot draws from the law of its fired lines (Theorem 19.1), and the sampler computes each law once. The fired lines come from the first child of the seed's `SeedSequence`, and the coins of the shots $256b, \dots, 256b + 255$ from a generator of the seed and $b$ alone. The blocks run on `threads` threads, so the rows do not depend on the thread count. The law of each such shot is computed by a numba kernel (`sdim._magic_xdem_kernel`) on bit sets of 64-bit words, which releases the interpreter lock. It returns the coin space in reduced row echelon form and the offset reduced by it, which are unique, so it gives the law of `law` word for word (`test_compiled_laws_are_the_python_laws`, and a model whose shots rotate more than 64 axes). It keeps the coin space (19.11) and the vector $y$ of (19.12) for each set of odd axes, since both depend on that set only.
 
 **Proposition 23.3.** The lines fire independently, each in each shot with its own probability.

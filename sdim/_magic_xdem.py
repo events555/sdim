@@ -663,8 +663,9 @@ class XdemModel:
                     xor_plain_ranges(out, None, nd, fs, first, ptr, idx)
         else:
             # Large batches of short models can share the laws of repeated line sets, never the draws.
-            if (len(p) <= 64 and n <= 64 and self.num_gauge <= 16 and shots >= 4096
-                    and extended is not None and extended.any() and shots * p.sum() >= 4096):
+            if (len(p) <= 1023 and n <= 64 and self.num_gauge <= 16 and shots >= 4096
+                    and extended is not None and extended.any() and shots * (rate := p.sum()) >= 4096
+                    and (len(p) <= 64 or rate <= 1)):
                 fs, first = _fired(rng, shots, p, ranges=True)
                 if len(fs) >= 4096 and _index_by_shot(shots, len(fs)):
                     from ._magic_xdem_kernel import group_subsets

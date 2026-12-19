@@ -46,19 +46,36 @@ def group_subsets(fs, first, masks):
     shots = len(masks)
     active = np.zeros((shots + 63) >> 6, dtype=np.uint64)
     one = np.uint64(1)
-    for line in range(len(first) - 1):
-        bit = one << np.uint64(line)
-        for j in range(first[line], first[line + 1]):
-            shot = fs[j]
-            masks[shot] |= bit
-            active[shot >> 6] |= one << np.uint64(shot & 63)
+    n = len(first) - 1
+    if n > 1023:
+        return None
+    if n > 64:
+        # Six nonzero 10-bit IDs fit in a word. Push the last line first
+        # so reading from the low end recovers the original file order.
+        for line in range(n - 1, -1, -1):
+            for j in range(first[line], first[line + 1]):
+                shot = fs[j]
+                key = np.uint64(masks[shot])
+                if key >> np.uint64(50):
+                    return None
+                masks[shot] = (key << np.uint64(10)) | np.uint64(line + 1)
+                active[shot >> 6] |= one << np.uint64(shot & 63)
+    else:
+        for line in range(n):
+            bit = one << np.uint64(line)
+            for j in range(first[line], first[line + 1]):
+                shot = fs[j]
+                masks[shot] |= bit
+                active[shot >> 6] |= one << np.uint64(shot & 63)
     rows = np.empty(min(shots, len(fs)), dtype=np.int64)
     ids = np.empty(len(rows), dtype=np.uint16)
     # Zero is never an active subset. Keep this table at most half full.
-    seen = np.zeros(4096, dtype=np.uint64)
-    lookup = np.empty(4096, dtype=np.uint16)
-    cuts = np.empty(2049, dtype=np.int64)
-    lines = np.empty(min(len(fs), 2048 * 64), dtype=np.int64)
+    bits = 14 if n > 64 else 12
+    size = 1 << bits
+    seen = np.zeros(size, dtype=np.uint64)
+    lookup = np.empty(size, dtype=np.uint16)
+    cuts = np.empty(size // 2 + 1, dtype=np.int64)
+    lines = np.empty(min(len(fs), (size // 2) * (6 if n > 64 else 64)), dtype=np.int64)
     cuts[0] = 0
     total = count = end = 0
     for group, mask in enumerate(active):
@@ -66,17 +83,21 @@ def group_subsets(fs, first, masks):
             shot = (group << 6) + _subset_bit(mask)
             mask &= mask - one
             key = np.uint64(masks[shot])
-            slot = np.int64((key * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(52))
+            slot = np.int64((key * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(64 - bits))
             while seen[slot] and seen[slot] != key:
-                slot = (slot + 1) & 4095
+                slot = (slot + 1) & (size - 1)
             if not seen[slot]:
-                if count == 2048:
+                if count == size // 2:
                     return None
                 seen[slot] = key
                 lookup[slot] = count
                 while key:
-                    lines[end] = _subset_bit(key)
-                    key &= key - one
+                    if n > 64:
+                        lines[end] = (key & np.uint64(1023)) - one
+                        key >>= np.uint64(10)
+                    else:
+                        lines[end] = _subset_bit(key)
+                        key &= key - one
                     end += 1
                 count += 1
                 cuts[count] = end

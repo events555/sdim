@@ -322,7 +322,23 @@ def test_subset_index_preserves_high_bits_and_declines_excess_distinct_laws():
         assert [stored[i] for i in ids] == keys[rows].tolist()
 
 
-@pytest.mark.parametrize("name", ["tdag_cycle", "toy2obs", "rm15rep"])
+def test_sparse_line_ids_keep_file_order_and_decline_an_overfull_shot():
+    from sdim._magic_xdem_kernel import group_subsets
+
+    active = [0, 64, 127, 256, 512, 1022]
+    counts = np.zeros(1023, dtype=np.int64)
+    counts[active] = 2
+    counts[65] = 1
+    first = np.r_[0, np.cumsum(counts)]
+    hits = np.insert(np.tile([64, 0], len(active)), first[65], 1)
+    rows, ids, cuts, lines = group_subsets(hits, first, np.zeros(65, dtype=np.uint64))
+    assert rows.tolist() == [0, 1, 64]
+    assert [lines[cuts[i]:cuts[i + 1]].tolist() for i in ids] == [active, [65], active]
+    hits[first[65]] = 64
+    assert group_subsets(hits, first, np.zeros(65, dtype=np.uint64)) is None
+
+
+@pytest.mark.parametrize("name", ["tdag_cycle", "toy2obs", "rm15rep", "cultivation_d3_faithful"])
 def test_repeated_subsets_keep_their_block_coins(monkeypatch, name):
     model = mx.XdemModel.from_file(TESTDATA / "xdem" / f"{name}.xdem", sampler_only=True)
     seed = np.random.SeedSequence(93, spawn_key=(5,))
