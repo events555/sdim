@@ -16,6 +16,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "axpy_mod.hpp"
@@ -431,9 +433,25 @@ const char* xdem_probability(std::string_view text, double& p) {
     return stop + 1;
 }
 
+struct XdemErrorReader {
+    struct Fields {
+        int axes;
+        nb::object x, rot, late;
+    };
+    std::unordered_map<std::string, Fields> suffixes;
+
+    nb::object read(nb::handle line, int nd, int no, int axes);
+};
+
+nb::object copy_rotations(nb::handle dict) {
+    nb::object copy = nb::steal(PyDict_Copy(dict.ptr()));
+    if (!copy.is_valid()) throw nb::python_error();
+    return copy;
+}
+
 // An error(p) in a file with axes, with no detector shift.
 // Only strictly increasing targets and fields separated by single spaces.
-nb::object xdem_error(nb::handle line, int nd, int no, int axes) {
+nb::object XdemErrorReader::read(nb::handle line, int nd, int no, int axes) {
     if (nd < 0 || no < 0 || no > INT32_MAX - nd || axes <= 0 ||
         !PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return nb::none();
     Py_ssize_t size;
@@ -445,6 +463,7 @@ nb::object xdem_error(nb::handle line, int nd, int no, int axes) {
     const char* end = data + size;
     nb::list targets, x;
     nb::dict rot, late;
+    std::string suffix;
     int field = 0, prev = -1;
     while (at < end) {
         if (*at++ != ' ' || at == end) return nb::none();
@@ -452,6 +471,16 @@ nb::object xdem_error(nb::handle line, int nd, int no, int axes) {
         int next = rest.starts_with("x ") ? 1 : rest.starts_with("rot ") ? 2 : rest.starts_with("late ") ? 3 : 0;
         if (next) {
             if (next <= field || (field && prev < 0)) return nb::none();
+            // A repeated X field can carry long rotation lists. Only reuse an
+            // exact, already validated suffix, never the mutable dictionaries.
+            if (next == 1 && rest.size() >= 64 && rest.size() <= 4096) {
+                suffix.assign(rest);
+                auto it = suffixes.find(suffix);
+                if (it != suffixes.end() && it->second.axes == axes) {
+                    const Fields& f = it->second;
+                    return nb::make_tuple(p, targets, f.x, copy_rotations(f.rot), copy_rotations(f.late));
+                }
+            }
             field = next;
             prev = -1;
             at += field == 1 ? 1 : field == 2 ? 3 : 4;
@@ -476,6 +505,12 @@ nb::object xdem_error(nb::handle line, int nd, int no, int axes) {
             else (field == 2 ? rot : late)[nb::int_(j)] = sign;
         }
         prev = j;
+    }
+    if (!suffix.empty() && suffixes.size() < 512) {
+        nb::object frozen = nb::steal(PyFrozenSet_New(x.ptr()));
+        if (!frozen.is_valid()) throw nb::python_error();
+        suffixes.try_emplace(std::move(suffix), Fields{axes, frozen, copy_rotations(rot), copy_rotations(late)});
+        return nb::make_tuple(p, targets, frozen, rot, late);
     }
     return nb::make_tuple(p, targets, x, rot, late);
 }
@@ -581,7 +616,7 @@ NB_MODULE(_native, m) {
     m.def("plain_xdem_lines", &plain_xdem_lines);
     m.def("plain_dem", [](nb::tuple lines, int nd, int no) { return plain_xdem<true>(lines, nd, no, 0); });
     m.def("xdem_axis", &xdem_axis);
-    m.def("xdem_error", &xdem_error);
+    nb::class_<XdemErrorReader>(m, "XdemErrorReader").def(nb::init<>()).def("__call__", &XdemErrorReader::read);
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_compile(m);
     sdim_native::bind_dem_build(m);

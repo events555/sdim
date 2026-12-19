@@ -1175,7 +1175,7 @@ class _Reader:
         from ._backend import _native
         native = _native()
         self._axis = getattr(native, "xdem_axis", None)
-        self._error = getattr(native, "xdem_error", None)
+        self._error = native.XdemErrorReader() if hasattr(native, "XdemErrorReader") else None
 
     # -------------------------------------------------------------- one line
     def handle(self, no: int, body: str) -> None:

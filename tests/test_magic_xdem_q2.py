@@ -660,3 +660,22 @@ def test_rotating_fields_keep_both_signs_and_respect_detector_shifts():
     assert model.lines[1].targets == frozenset([1, 3])
     with pytest.raises(mx.XdemError, match="line 4: axis Q1 repeated in rot"):
         mx.read_xdem(header + line.replace("-Q0 +Q1", "-Q1 +Q1"))
+
+
+def test_repeated_native_suffix_validates_prefix_and_owns_rotations():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    parse = native.XdemErrorReader()
+    suffix = " x Q0 Q1 Q2 Q3 Q4 Q5 Q6 Q7 rot -Q0 +Q1 -Q2 +Q3 late +Q4 -Q5 +Q6 -Q7"
+    first = parse("error(0.1) D0" + suffix, 2, 1, 8)
+    first[3].clear()
+    second = parse("error(0.2) D1 L0" + suffix, 2, 1, 8)
+    second[4].clear()
+    assert second[:2] == (0.2, [1, 2])
+    assert second[3] == {0: -1, 1: 1, 2: -1, 3: 1}
+    assert parse("error(0.3)" + suffix, 2, 1, 8)[4] == {4: 1, 5: -1, 6: 1, 7: -1}
+    assert parse("error(0.2) D2" + suffix, 2, 1, 8) is None
+    assert parse("error(0.2) D1" + suffix, 2, 1, 7) is None
