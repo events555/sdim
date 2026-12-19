@@ -518,6 +518,24 @@ def test_the_native_and_python_builds_split_the_same_tables(q, chain):
     assert (arrays[0][3] == frame_chain.SUBGROUP).all()
 
 
+@pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
+def test_geometric_runs_keep_table_and_probability_boundaries(chain):
+    from sdim import _backend
+
+    circuit = Circuit(3, 2)
+    for word in ("X", "Z", "X"):
+        circuit.add_gate("N1", [0, 1, 2], pauli_probs={word: 0.03})
+    for p in (0.01, 0.0, 0.02, 0.01):
+        circuit.add_gate("N1", [0, 1, 2], prob=p)
+    circuit.add_gate("M", [0, 1, 2])
+    stream = _stream(Program(circuit), 100)
+    native = frame_chain.groups_of(stream)
+    with _backend._without_native():
+        reference = frame_chain.groups_of(_stream(Program(circuit), 100))
+    for actual, expected in zip(native.arrays, reference.arrays):
+        np.testing.assert_array_equal(actual, expected)
+
+
 def test_equal_noise_draws_the_same_however_it_is_held(chain):
     # Two equal prob_dist lists (and pauli_probs dicts) held apart or shared: the groups go by
     # content, so the stream is the same.

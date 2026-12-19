@@ -3236,11 +3236,29 @@ nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset
             key[6] = 0;
             key[7] = -1;
         }
-        if (split < 0) {
-            groups.add(key, k);
-        } else {
-            groups.add_split(split_rows.data(), split_start.data()[split], split_start.data()[split + 1], k);
+        // Equal consecutive geometric gates repeat the same lookup. Compare raw
+        // offsets so a new table still participates in content canonicalization.
+        int64_t end = k + 1;
+        if (mode == kGeometric) {
+            const bool table = kind == kPauliTable || kind == kPauliClass;
+            while (end < n && modes.data()[end] == mode && kinds.data()[end] == kind &&
+                   !std::memcmp(log_q.data() + end, &bits, sizeof(bits)) &&
+                   (!table || (table_offset.data()[end] == table_offset.data()[k] &&
+                               table_size.data()[end] == key[6]))) {
+                ++end;
+            }
         }
+        if (split < 0) {
+            if (!mode) continue;
+            const size_t id = groups.group(key);
+            auto& members = groups.members[id];
+            for (int64_t i = k; i < end; ++i) members.push_back(i);
+        } else {
+            for (int64_t i = k; i < end; ++i) {
+                groups.add_split(split_rows.data(), split_start.data()[split], split_start.data()[split + 1], i);
+            }
+        }
+        k = end - 1;
     }
     return groups.finish();
 }
