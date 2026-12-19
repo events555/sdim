@@ -1020,7 +1020,7 @@ class _Reader:
             self.p, self.ptr, self.idx, self.special = array("d"), array("q", [0]), array("q"), {}
         self.n_lines = 0
         self.checks = None          # (refusal of the header rank, kernel of (kappa | sigma)), made once
-        self.good_tau: set = set()
+        self.good_x: set = set()
         self.bad_operator = None    # the first refusal of an x field, raised by `finish` as xtim's order has it
 
     # -------------------------------------------------------------- numbers
@@ -1134,10 +1134,23 @@ class _Reader:
             _refuse(no, f"{val[0] + val[1]} readout columns exceed 2^31 - 1")
         self.nd, self.no, self.r, self.m, self.tc = val
         from ._backend import _native
-        self._fields = getattr(_native(), "xdem_fields", None)
+        native = _native()
+        self._axis = getattr(native, "xdem_axis", None)
+        self._error = getattr(native, "xdem_error", None)
 
     # -------------------------------------------------------------- one line
     def handle(self, no: int, body: str) -> None:
+        if self.axes and not self.shift and self._error is not None:
+            fields = self._error(body, self.nd, self.no, len(self.axes))
+            if fields is not None:
+                return self._add_error(no, *fields)
+        if self.ext and not self.seen_error and not self.shift and self._axis is not None:
+            axis = self._axis(body, len(self.axes), self.nd, self.no, self.r, self.m)
+            if axis is not None:
+                sign, img, gauge, hidden = axis
+                self.axes.append(XdemAxis(sign, frozenset(img), frozenset(gauge), frozenset(hidden)))
+                self.axis_line.append(no)
+                return
         head = _HEAD.match(body)
         if head is None:
             _refuse(no, f"unparseable line '{body}'")
@@ -1295,10 +1308,6 @@ class _Reader:
         p = numbers[0]
         if not 0.0 <= p <= 1.0:
             _refuse(no, f"error probability {args.strip(_WS)} outside [0, 1]")
-        if self.axes and not self.shift and simple and name == "error" and self._fields is not None:
-            fields = self._fields(rest, self.nd, self.no, len(self.axes))
-            if fields is not None:
-                return self._add_error(no, p, *fields)
         tok = _split(rest)
         nt = 0
         for k in tok:
@@ -1398,16 +1407,18 @@ class _Reader:
 
     def _add_error(self, no, p, targets, x, rot, late):
         self.seen_error = True
-        if x and self.axes:
-            self.check_operator(no, x)
-        line = XdemLine(p, frozenset(targets), frozenset(x), rot, late)
-        if not self.compact:
-            self.lines.append(line)
-        else:
-            if x or rot or late:
+        if not self.compact or x or rot or late:
+            line = XdemLine(p, frozenset(targets), frozenset(x), rot, late)
+            if x and line.x not in self.good_x:
+                self.check_operator(no, line.x)
+            if self.compact:
                 self.special[len(self.p)] = line
+            else:
+                self.lines.append(line)
+        if self.compact:
             self.p.append(p)
-            self.idx.extend(sorted(targets))
+            # Native targets are already strictly increasing; Python reduces parity in a set.
+            self.idx.extend(targets if isinstance(targets, list) else sorted(targets))
             self.ptr.append(len(self.idx))
         self.n_lines += 1
 
@@ -1445,13 +1456,11 @@ class _Reader:
                 kernel.append(comb)
         self.checks = (rank_refusal, kernel)
 
-    def check_operator(self, no: int, x: list) -> None:
+    def check_operator(self, no: int, x: frozenset) -> None:
         """Whether an x field solves (kappa | sigma) . chi = tau: tau is even on every relation of the rows."""
         if self.bad_operator is not None:
             return
         tau = _bits(x)
-        if tau in self.good_tau:
-            return
         if self.checks is None:
             self.make_checks()
         for comb in self.checks[1]:
@@ -1459,7 +1468,7 @@ class _Reader:
                 self.bad_operator = (no, "x field is not an operator (it anticommutes with an odd number of the axes "
                                          f"{_axis_list(comb)}, whose gauge and hidden-syndrome parts sum to 0)")
                 return
-        self.good_tau.add(tau)
+        self.good_x.add(x)
 
     def finish(self) -> "XdemModel":
         n = self.n_lines

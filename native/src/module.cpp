@@ -373,15 +373,74 @@ bool xdem_index(const char*& at, const char* end, int limit, int& value) {
     return true;
 }
 
-// The suffix of error(p) in a file with axes, with no detector shift.
-// Only strictly increasing targets and fields separated by single spaces.
-nb::object xdem_fields(nb::handle suffix, int nd, int no, int axes) {
-    if (nd < 0 || no < 0 || no > INT32_MAX - nd || axes <= 0 ||
-        !PyUnicode_CheckExact(suffix.ptr()) || !PyUnicode_IS_ASCII(suffix.ptr())) return nb::none();
+// Canonical axes before any detector shift or error. Decline the whole
+// line on a miss, leaving order, bounds and spelling diagnostics to Python.
+nb::object xdem_axis(nb::handle line, int expected, int nd, int no, int gauge, int hidden) {
+    if (nd < 0 || no < 0 || no > INT32_MAX - nd ||
+        !PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return nb::none();
     Py_ssize_t size;
-    const char* at = PyUnicode_AsUTF8AndSize(suffix.ptr(), &size);
+    const char* at = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
     if (!at) throw nb::python_error();
     const char* end = at + size;
+    if (!std::string_view(at, size).starts_with("axis Q")) return nb::none();
+    at += 6;
+    int id;
+    if (!xdem_index(at, end, INT32_MAX, id) || id != expected) return nb::none();
+    int sign = std::string_view(at, end - at).starts_with(" sign -");
+    if (sign) at += 7;
+    nb::list img, g, h;
+    int field = 0, prev = -1;
+    while (at < end) {
+        if (*at++ != ' ' || at == end) return nb::none();
+        const std::string_view rest(at, end - at);
+        int next = rest.starts_with("img ") ? 1 : rest.starts_with("gauge ") ? 2 : rest.starts_with("hidden ") ? 3 : 0;
+        if (next) {
+            if (next <= field || (field && prev < 0)) return nb::none();
+            field = next;
+            prev = -1;
+            at += field == 1 ? 3 : field == 2 ? 5 : 6;
+            continue;
+        }
+        const char kind = *at++;
+        int j;
+        if (field == 1 && (kind == 'D' || kind == 'L')) {
+            if (!xdem_index(at, end, kind == 'D' ? nd : no, j)) return nb::none();
+            if (kind == 'L') j += nd;
+        } else if ((field == 2 && kind == 'g') || (field == 3 && kind == 'h')) {
+            if (!xdem_index(at, end, field == 2 ? gauge : hidden, j)) return nb::none();
+        } else return nb::none();
+        if (j <= prev) return nb::none();
+        (field == 1 ? img : field == 2 ? g : h).append(j);
+        prev = j;
+    }
+    if (prev < 0) return nb::none();
+    return nb::make_tuple(sign, img, g, h);
+}
+
+// Parse only digit-led probabilities. Use Python's decimal rounding and
+// leave other spellings, out-of-range values and diagnostics to the reader.
+const char* xdem_probability(std::string_view text, double& p) {
+    if (text.size() <= 6 || !text.starts_with("error(") || text[6] < '0' || text[6] > '9')
+        return nullptr;
+    char* stop;
+    p = PyOS_string_to_double(text.data() + 6, &stop, nullptr);
+    if (PyErr_Occurred()) throw nb::python_error();
+    if (!(p >= 0 && p <= 1) || stop >= text.data() + text.size() || *stop != ')') return nullptr;
+    return stop + 1;
+}
+
+// An error(p) in a file with axes, with no detector shift.
+// Only strictly increasing targets and fields separated by single spaces.
+nb::object xdem_error(nb::handle line, int nd, int no, int axes) {
+    if (nd < 0 || no < 0 || no > INT32_MAX - nd || axes <= 0 ||
+        !PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return nb::none();
+    Py_ssize_t size;
+    const char* data = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
+    if (!data) throw nb::python_error();
+    double p;
+    const char* at = xdem_probability({data, static_cast<size_t>(size)}, p);
+    if (!at) return nb::none();
+    const char* end = data + size;
     nb::list targets, x;
     nb::dict rot, late;
     int field = 0, prev = -1;
@@ -416,7 +475,7 @@ nb::object xdem_fields(nb::handle suffix, int nd, int no, int axes) {
         }
         prev = j;
     }
-    return nb::make_tuple(targets, x, rot, late);
+    return nb::make_tuple(p, targets, x, rot, late);
 }
 
 // A batch of plain XDEM errors with strictly increasing columns. Decline the
@@ -431,16 +490,11 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
         const char* data = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
         if (!data) throw nb::python_error();
         std::string_view text(data, static_cast<size_t>(size));
-        if (size <= 6 || !text.starts_with("error(") || text[6] < '0' || text[6] > '9')
-            return nb::none();
+        double p;
+        const char* at = xdem_probability(text, p);
+        if (!at) return nb::none();
         const char* end = data + size - text.ends_with('\n');
-        char* stop;
-        // Python's float conversion, including its rounding of long decimals.
-        double p = PyOS_string_to_double(data + 6, &stop, nullptr);
-        if (PyErr_Occurred()) throw nb::python_error();
-        if (!(p >= 0 && p <= 1) || stop >= end || *stop != ')') return nb::none();
         int prev = -1;
-        const char* at = stop + 1;
         do {
             if (end - at < 3 || *at != ' ' || (at[1] != 'D' && at[1] != 'L')) return nb::none();
             bool det = at[1] == 'D';
@@ -466,7 +520,8 @@ NB_MODULE(_native, m) {
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem);
-    m.def("xdem_fields", &xdem_fields);
+    m.def("xdem_axis", &xdem_axis);
+    m.def("xdem_error", &xdem_error);
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_compile(m);
     sdim_native::bind_dem_build(m);
