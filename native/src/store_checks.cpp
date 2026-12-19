@@ -127,6 +127,36 @@ bool plain_value(PyObject* v) {
     return v == Py_None || PyLong_CheckExact(v) || PyFloat_CheckExact(v) || PyUnicode_CheckExact(v) || PyBool_Check(v);
 }
 
+// A deepcopy of a Pauli table normally shares its immutable keys and weights.
+// Check both levels in insertion order without calling any user comparison.
+bool same_plain_items(PyObject* a, PyObject* b, bool nested) {
+    if (!PyDict_CheckExact(a) || !PyDict_CheckExact(b) || PyDict_GET_SIZE(a) != PyDict_GET_SIZE(b)) return false;
+    Py_ssize_t i = 0, j = 0;
+    PyObject *key, *value, *old_key, *old_value;
+    while (PyDict_Next(a, &i, &key, &value)) {
+        if (!PyDict_Next(b, &j, &old_key, &old_value) || key != old_key) return false;
+        if (!PyUnicode_CheckExact(key)) {
+            if (!nested || !PyTuple_CheckExact(key)) return false;
+            for (Py_ssize_t k = 0; k < PyTuple_GET_SIZE(key); ++k) {
+                PyObject* coord = PyTuple_GET_ITEM(key, k);
+                if (!PyLong_CheckExact(coord) && !PyUnicode_CheckExact(coord)) return false;
+            }
+        }
+        if (value == old_value && plain_value(value)) continue;
+        if (nested || !same_plain_items(value, old_value, true)) return false;
+    }
+    return true;
+}
+
+bool same_nested_params(nb::list params, nb::list copies) {
+    const Py_ssize_t n = PyList_GET_SIZE(params.ptr());
+    if (n != PyList_GET_SIZE(copies.ptr())) return false;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        if (!same_plain_items(PyList_GET_ITEM(params.ptr(), i), PyList_GET_ITEM(copies.ptr(), i), false)) return false;
+    }
+    return true;
+}
+
 // The params dict (item 4) of block i of a store's blocks, or nullptr where the block is not a tuple
 // of at least 5 items whose item 4 is an exact dict.
 PyObject* block_params(PyObject* blocks, Py_ssize_t i) {
@@ -241,6 +271,7 @@ bool store_params_same(nb::list blocks, Py_ssize_t count, nb::list snapshot) {
 }  // namespace
 
 void bind_store_checks(nb::module_& m) {
+    m.def("same_nested_params", &same_nested_params, "params"_a, "copies"_a);
     m.def("store_params_snapshot", &store_params_snapshot, "blocks"_a, "count"_a,
           "The sizes, keys and values of the plain params dicts of the first count blocks of a store, or None.");
     m.def("store_params_same", &store_params_same, "blocks"_a, "count"_a, "snapshot"_a,

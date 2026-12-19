@@ -4219,8 +4219,13 @@ class _FrameCache:
         # Params dicts of plain values compare with == in C, the others value by value, and those of a
         # store that store_params lists in sdim._native (see snapshot_and_kind).
         plain, plain_copies, other, other_copies = self.params_by_kind
-        if not (plain == plain_copies and all(map(_same_value, other, other_copies))):
+        if plain != plain_copies:
             return False
+        if other:
+            same_nested = getattr(_backend._native(), "same_nested_params", None)
+            if same_nested is None or not same_nested(other, other_copies):
+                if not all(map(_same_value, other, other_copies)):
+                    return False
         if self.store_params:
             same = _backend._native().store_params_same
             for (fields, count), held in zip(self.fields, self.store_params):

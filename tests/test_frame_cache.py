@@ -240,6 +240,36 @@ def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch)
     assert built and all(m is not None for m in built)
 
 
+@pytest.mark.skipif(_native() is None, reason="needs sdim._native")
+def test_cached_pauli_tables_still_notice_nested_edits(monkeypatch):
+    from sdim.circuit import operations_of
+
+    c = Circuit(1, 2)
+    c.add_gate("N1", 0, pauli_probs={("*", 0): 0.125, (0, "*"): 0.25})
+    c.add_gate("M", 0)
+    table = operations_of(c).blocks[0][4]["pauli_probs"]
+    program = Program(c)
+    program.sample_measurements(64)
+    program.sample_measurements(64)
+    cache = program._frame_cache
+    assert cache is not None
+    with monkeypatch.context() as m:
+        def slow_path(*args):
+            raise AssertionError("unchanged plain Pauli weights used Python comparison")
+
+        m.setattr(sdim_program, "_same_value", slow_path)
+        assert cache.same_circuits([c])
+    table[("*", 0)] = 0.5
+    assert not cache.same_circuits([c])
+    table[("*", 0)] = np.float64(0.125)
+    assert not cache.same_circuits([c])
+    table[("*", 0)] = 0.125
+    assert cache.same_circuits([c])
+    first = next(iter(table))
+    table[first] = table.pop(first)
+    assert not cache.same_circuits([c])
+
+
 def test_all_plain_params_check():
     """_all_plain, which the cache's snapshot takes for thousands of params dicts, is all(_plain_params)."""
     import collections
