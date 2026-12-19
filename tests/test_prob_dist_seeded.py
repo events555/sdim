@@ -4,7 +4,8 @@ throwaway generator that validates prob_dist (sdim.program._prob_dist_validator)
 It is made at its first use now. It draws nothing (size=0) and feeds no sample, so the samples and
 the generators' states after them are the same under every seed and call order, also when several
 threads build and sample such programs at once. Each check runs in a fresh interpreter, where the
-validator is made during the run.
+validator is made during the run. The pinned rows use the original frame stream. On the
+current stream, compare lazy and eager validator initialization directly.
 """
 
 import json
@@ -13,6 +14,7 @@ import subprocess
 import sys
 
 import sdim
+import pytest
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
 
@@ -20,6 +22,10 @@ _PROBE = r'''
 import json, random, threading
 import numpy as np
 import sdim
+
+if EAGER:
+    from sdim import program
+    program._prob_dist_validator()
 
 def circuit():
     d = 3
@@ -69,16 +75,26 @@ print(json.dumps(out))
 '''
 
 
-def _run(threads: bool) -> dict:
+def _run(threads: bool, *, legacy: bool, eager: bool = False) -> dict:
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([_ROOT] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
-    out = subprocess.run([sys.executable, "-c", f"THREADS = {threads}\n" + _PROBE], env=env, capture_output=True,
+    env["SDIM_FRAME_CHAIN"] = "0" if legacy else "1"
+    probe = f"THREADS = {threads}\nEAGER = {eager}\n" + _PROBE
+    out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True,
                          text=True, cwd=os.path.dirname(_ROOT), timeout=600)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.splitlines()[-1])
 
 
+@pytest.mark.parametrize("threads", [False, True])
+def test_current_stream_does_not_depend_on_validator_initialization(threads):
+    lazy = _run(threads, legacy=False)
+    assert lazy == _run(threads, legacy=False, eager=True)
+    if threads:
+        assert len(lazy["threads"]) == 6
+
+
 def test_seeded_prob_dist_samples_keep_their_values():
-    assert _run(False) == {
+    assert _run(False, legacy=True) == {
         "frame": [[
             [0, 1, 2, 0],
             [2, 1, 1, 1],
@@ -136,4 +152,4 @@ _THREADS = [
 
 
 def test_prob_dist_programs_sampled_from_several_threads_keep_their_values():
-    assert _run(True) == {"threads": _THREADS}
+    assert _run(True, legacy=True) == {"threads": _THREADS}
