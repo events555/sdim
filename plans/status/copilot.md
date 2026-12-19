@@ -104,6 +104,35 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 10:19 UTC, NERSC. Perlmutter **63475783** ran the complete
+  `b012802b` grid on eight EPYC 7763 nodes, one timing process per node.
+  Covered 576 unique adapter jobs and 2,496 timings in 8m38s with identical
+  binaries to the installed build. Against the fastest of Clang, GCC and
+  LTO xtim, **384/384 sampling wins, 742/768 overall**. Standard 593/608;
+  extended 149/160. Losses: 11 DEM extraction, 11 DEM setup and 4 frame
+  setup. The independent XDEM gate on that revision **failed 45/54**,
+  with 8/18 sample, 1/18 compact read and 0/18 full read wins. The three
+  CCZ samples and tdag_cycle again won; cultivation d5 32.75 vs 18.43 ms.
+  Use `dec19-resume/perlmutter/run-63475783/{all.jsonl.gz,verified.log,7/xdem.json}`.
+- Follow-ups, NOT in that grid. `assist-xdem-stim-read` `8a875d98` reuses
+  exact, validated decimal tokens within plain batches. Stops hashing
+  low-reuse input. Surface compact read 46.21 to 41.33 ms; full read
+  319.12 to 307.91 ms. 500k unique input 0.996x prior time. Exact 2,192
+  parser comparisons (1,752 declines), including ASan+UBSan. 83/1 on
+  review parent, 92/1 on combined. `assist-dem-alignment` `c5b8d880`
+  **after** `df5446bc` avoids full-block scratch on first small binary
+  draws and an unnecessary array conversion for fresh uint8 outputs.
+  94/96 paired fresh blocks faster, median time down 7.40% on repetition
+  d3 and 2.86% on d9. Warm later batches 154/154 equal. 768 first/next
+  records across all ISAs identical on prior, release, instrumented and
+  standalone builds, including widths 448/449 and ranks 64/65.
+  283 combined and 26 ASan+UBSan targeted tests passed plus new split
+  tests on both backends. Did not promote the slower grouping trial.
+- Latest private candidate `f073c39e`, tree `6e65bb03`, contains both
+  follow-ups. Full 8,230 tests/backend, independent cold regression and
+  four-mode reference checks submitted as **63476099**. Replaced
+  `63475268` while still pending after 33 minutes, zero nodes consumed.
+  Keep the release hold. These are not measurements on the PR head.
 - 2026-12-19 10:00 UTC, NERSC. Installed private `b012802b` from a clean
   sdist on Linux CPython 3.12.15. Both wheels and the sdist passed strict
   metadata checks; the installed native .so matched the timing binary.
