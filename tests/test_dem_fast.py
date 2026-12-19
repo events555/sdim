@@ -268,6 +268,28 @@ def test_dense_vector_tail_stays_in_the_output(width):
             assert np.all(rows[1:-1] < 2)
 
 
+def test_streaming_half_vector_rows_keep_bits_and_odd_tail():
+    from sdim import _backend
+
+    if _backend.native_isa() not in ("avx2", "avx512"):
+        pytest.skip("requires native vector stores")
+    width = 80
+    shots = ((1 << 25) // width + 3) | 1  # Cross the streaming threshold and end on an unpaired row.
+    mechs = [ErrorMechanism(0.13, [{i: 1, width: 1}]) for i in (0, 15, 16, 31, 32, 63, 64, 79)]
+    dem = DetectorErrorModel(2, width, 1, mechs)
+    buf = np.full(shots * width + 128, 17, dtype=np.uint8)
+    start = 64 - buf.ctypes.data % 32
+    det = buf[start:start + shots * width].reshape(shots, width)
+    obs = np.empty((shots, 1), dtype=np.uint8)
+    sampler = dem.compile_sampler(seed=37, dtype="auto")
+    sampler._chain().draw(sampler._stream, 0, det, obs, False, warm=True)
+    packed = dem.compile_sampler(seed=37, dtype="auto").sample(shots, bit_packed=True)
+    assert (buf[:start] == 17).all() and (buf[start + det.size:] == 17).all()
+    for values, reference in zip((det, obs), packed):
+        assert values.max() <= 1
+        np.testing.assert_array_equal(np.packbits(values, axis=1, bitorder="little"), reference)
+
+
 @pytest.mark.parametrize("q", [2, 5])
 def test_rows_do_not_depend_on_the_number_of_threads(q, monkeypatch):
     import sdim.dem as dem_module

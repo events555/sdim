@@ -653,6 +653,21 @@ SDIM_CHAIN_TARGET("avx2") void spread_rows_avx2(const uint64_t* buf, int64_t str
             spread_vectors<0, true>(buf, stride, out, n, rows);
             return;
         }
+        // Two rows with half-vector tails fill whole vectors together.
+        // Join the middle halves without reading across the input padding.
+        if ((n & 31) == 16 && !(reinterpret_cast<uintptr_t>(out) & 31)) {
+            const int64_t full = n - 16;
+            for (; rows >= 2; rows -= 2, buf += 2 * stride, out += 2 * n) {
+                const auto* a = reinterpret_cast<const uint8_t*>(buf);
+                const auto* b = reinterpret_cast<const uint8_t*>(buf + stride);
+                for (int64_t t = 0; t < full; t += 32) spread32<true>(a + (t >> 3), out + t);
+                uint8_t middle[4];
+                std::memcpy(middle, a + (full >> 3), 2);
+                std::memcpy(middle + 2, b, 2);
+                spread32<true>(middle, out + full);
+                for (int64_t t = 0; t < full; t += 32) spread32<true>(b + 2 + (t >> 3), out + n + 16 + t);
+            }
+        }
         // All rows start and end on 8-byte boundaries. Stream the edges
         // too, rather than mixing ordinary and streaming stores to a line.
         for (int64_t s = 0; s < rows; ++s) {
