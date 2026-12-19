@@ -650,14 +650,17 @@ class XdemModel:
         else:
             out = np.zeros((shots, n), dtype=np.uint8)
             dets, obs = out[:, :nd], out[:, nd:]
-        p, extended, ptr, idx = self._arrays(omit_empty_mask=bit_packed)
+        p, extended, ptr, idx = self._arrays(omit_empty_mask=True)
         rows = ()
         subsets = None
         if extended is None and len(p) * shots < 2 ** 62:
             fs, first = _fired(rng, shots, p, ranges=True)
             if len(fs):
                 from ._magic_xdem_kernel import xor_plain_ranges
-                xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx)
+                if bit_packed:
+                    xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx)
+                else:
+                    xor_plain_ranges(out, None, nd, fs, first, ptr, idx)
         else:
             # Large batches of short models can share the laws of repeated line sets, never the draws.
             if (len(p) <= 64 and n <= 64 and self.num_gauge <= 16 and shots >= 4096

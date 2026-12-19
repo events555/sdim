@@ -387,6 +387,15 @@ def test_plain_ranges_keep_firing_order_and_redraw_state(shots):
     assert a.bit_generator.state == b.bit_generator.state
 
 
+def test_plain_byte_ranges_xor_each_hit_across_empty_lines():
+    from sdim._magic_xdem_kernel import xor_plain_ranges
+
+    rows = np.zeros((3, 12), dtype=np.uint8)
+    xor_plain_ranges(rows, None, 9, np.array([2, 1, 2]), np.array([0, 2, 2, 3]),
+                     np.array([0, 3, 4, 6]), np.array([0, 8, 11, 3, 8, 9]))
+    assert [np.flatnonzero(row).tolist() for row in rows] == [[], [0, 8, 11], [0, 9, 11]]
+
+
 def test_plain_lines_sample_the_exact_law():
     """The vectorized XOR of the plain lines against the exact law, with overlapping targets and p = 1."""
     model = mx.read_xdem("error(0.3) D0 D1\nerror(0.2) D1 D2 L0\nerror(0.4) D0 L0\nerror(1) D2\nerror(0) D0\n")

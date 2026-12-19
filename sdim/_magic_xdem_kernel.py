@@ -137,12 +137,18 @@ def repeated_ranges(fs, first, shots):
 
 @_kernel(nogil=True, boundscheck=True)
 def xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx):
-    """For each plain target, apply its bit to the line's entire range of shots."""
+    """Apply each line's range of hits to separate packed arrays or one combined byte array."""
     for line in range(len(first) - 1):
         a, b = first[line], first[line + 1]
         if a == b:
             continue
         lo, hi = ptr[line], ptr[line + 1]
+        if obs is None:
+            for k in range(a, b):
+                s = fs[k]
+                for j in range(lo, hi):
+                    dets[s, idx[j]] ^= 1
+            continue
         # For common detector-only lines, visit each shot row just once.
         if hi - lo == 2:
             x, y = idx[lo], idx[lo + 1]
