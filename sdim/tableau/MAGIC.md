@@ -2239,9 +2239,10 @@ The sampler draws the fired lines of all $N$ shots at once, as follows.
 2. Each line draws $k_i$ shots uniformly with repeats, all lines in one call.
 3. A line whose draw repeats a shot draws its $k_i$ shots again, without repeats.
 
-The draws are already grouped by line. For dense draws the sampler records the last line seen
-at each shot to find repeats in one pass. Sparse draws use the sorted pairs instead, so scratch
-space stays proportional to the number of firings. Both redraw each affected line once in file order.
+The draws are already grouped by line. When a shot index fits the scratch budget, the sampler
+records the last line seen at each shot to find repeats in one pass. Very sparse draws use
+sorted pairs instead. Both redraw each affected line once in file order. A worker may evaluate
+several blocks of short readouts together, but draws their coins from separate block streams.
 
 When packing a plain file the sampler can keep one contiguous range of shots per line,
 rather than an expanded line index for every firing. It checks the same uniform draws for

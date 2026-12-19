@@ -419,6 +419,22 @@ def test_sparse_blocks_keep_their_own_coins_across_empty_blocks(monkeypatch):
     np.testing.assert_array_equal(dets[:, 0], expected)
 
 
+def test_short_law_batches_keep_each_physical_blocks_coin_stream(monkeypatch):
+    model = mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
+                         "axis Q0 img D0 gauge g0\nerror(.1) x Q0 rot -Q0\n")
+    shots = 4099
+    rows = np.arange(0, shots, 7, dtype=np.int64)
+    monkeypatch.setattr(mx, "_fired", lambda rng, count, p: (rows, np.zeros_like(rows)))
+    expected = np.zeros(shots, dtype=np.uint8)
+    for block in np.unique(rows // 256):
+        hits = rows[rows // 256 == block]
+        rng = np.random.default_rng(np.random.SeedSequence(37, spawn_key=(1, int(block))))
+        expected[hits] = rng.integers(0, 2, size=len(hits), dtype=np.uint8)
+    for threads in (1, 3):
+        det, _ = model.sample(shots, seed=37, bit_packed=True, threads=threads)
+        np.testing.assert_array_equal(det[:, 0], expected)
+
+
 def test_live_laws_are_xtims():
     """With SDIM_XTIM_PYTHON set: xtim writes the file of each stored circuit again, and the laws of new random sets agree."""
     from . import _xtim

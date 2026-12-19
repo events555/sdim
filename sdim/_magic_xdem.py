@@ -676,7 +676,7 @@ class XdemModel:
 
             # _fired is in file order. Stable grouping preserves it even for plain lines
             # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
-            if shots <= 4 * len(fs):
+            if _index_by_shot(shots, len(fs)):
                 from ._magic_xdem_kernel import group_lines
                 cuts, sl = group_lines(fs, fl, special, rows)
             else:
@@ -689,10 +689,12 @@ class XdemModel:
             edges = np.flatnonzero(np.r_[True, blocks[1:] != blocks[:-1], True]).tolist()
             tables = self._kernel_tables()
 
-            # Group sparse blocks for the law kernel, never for the random streams.
+            # A single worker can handle more one-word rows together. At
+            # most 16 coins per row keeps the coin array within 256 KiB.
+            limit = 2048 if n <= 64 and self.num_gauge <= 16 and (threads or 1) == 1 else 256
             groups = [0]
             for k in range(1, len(edges) - 1):
-                if edges[k + 1] - edges[groups[-1]] > 256:
+                if edges[k + 1] - edges[groups[-1]] > limit:
                     groups.append(k)
             groups.append(len(edges) - 1)
 
@@ -846,6 +848,11 @@ def _check_threads(threads):
     return threads
 
 
+def _index_by_shot(shots: int, hits: int) -> bool:
+    """Prefer a linear scatter over sorting if its one-word-per-shot scratch stays small."""
+    return shots <= 4 * hits or (shots <= 1 << 17 and shots <= 32 * hits)
+
+
 def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
     """
     (shots, lines) of every firing, each line firing in each shot independently with its probability.
@@ -870,10 +877,11 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
     fs = rng.integers(0, shots, size=n, dtype=np.int64)
     if n > 1:
         # Keep the scratch space proportional to firings, even for very sparse files.
-        if ranges and shots <= 4 * n:
+        indexed = _index_by_shot(shots, n)
+        if ranges and indexed:
             from ._magic_xdem_kernel import repeated_ranges
             bad = repeated_ranges(fs, first, shots)
-        elif shots <= 4 * n:
+        elif indexed:
             from ._magic_xdem_kernel import repeated_lines
             bad = repeated_lines(fs, fl, shots, len(p))
         else:
