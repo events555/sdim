@@ -279,12 +279,15 @@ class XdemModel:
         memo["kernel"] = tables
         return tables
 
-    def _arrays(self) -> tuple:
-        """(p, special, ptr, idx): the probabilities, the mask of `_special_lines`, and the sorted targets as CSR."""
+    def _arrays(self, *, omit_empty_mask=False) -> tuple:
+        """Probabilities, special-line mask (optionally None if all plain), and CSR target pointers and indices."""
         n = len(self.lines)
-        special = np.zeros(n, dtype=bool)
-        for i, _ in self._special_lines():
-            special[i] = True
+        fields = self._special_lines()
+        special = None
+        if fields or not omit_empty_mask:
+            special = np.zeros(n, dtype=bool)
+            for i, _ in fields:
+                special[i] = True
         if isinstance(self.lines, _LineTable):
             return self.lines.p, special, self.lines.ptr, self.lines.idx
         p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
@@ -647,18 +650,20 @@ class XdemModel:
         else:
             out = np.zeros((shots, n), dtype=np.uint8)
             dets, obs = out[:, :nd], out[:, nd:]
-        p, extended, ptr, idx = self._arrays()
+        p, extended, ptr, idx = self._arrays(omit_empty_mask=bit_packed)
         fs, fl = _fired(rng, shots, p)
         if len(fs):
             from ._magic_xdem_kernel import apply_coins, block_laws, xor_plain
 
-            special = np.zeros(shots, dtype=bool)
-            special[fs[extended[fl]]] = True
+            special = None
+            if extended is not None:
+                special = np.zeros(shots, dtype=bool)
+                special[fs[extended[fl]]] = True
             if bit_packed:
                 xor_plain(dets, fs, fl, special, ptr, idx, nd, obs)
             else:
                 xor_plain(out, fs, fl, special, ptr, idx)
-            rows = np.flatnonzero(special)
+            rows = () if special is None else np.flatnonzero(special)
         if len(fs) and len(rows):
             # _fired is in file order. Stable grouping preserves it even for plain lines
             # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.

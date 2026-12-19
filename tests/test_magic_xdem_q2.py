@@ -343,6 +343,11 @@ def test_plain_lines_sample_the_exact_law():
     exact = model.exact_law()
     shots = 60_000
     dets, obs = model.sample(shots, seed=9)
+    kept = dets[:, 1] == 0
+    packed_dets, packed_obs, tally = model.sample(shots, seed=9, bit_packed=True, postselect=[1])
+    np.testing.assert_array_equal(packed_dets, np.packbits(dets[kept], axis=1, bitorder="little"))
+    np.testing.assert_array_equal(packed_obs, np.packbits(obs[kept], axis=1, bitorder="little"))
+    assert tally["passed"] == kept.sum()
     rows = np.concatenate([dets, obs], axis=1).astype(np.int64)
     keys = (rows << np.arange(rows.shape[1])).sum(axis=1)
     values, counts = np.unique(keys, return_counts=True)

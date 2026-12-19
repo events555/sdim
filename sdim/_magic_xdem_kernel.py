@@ -18,10 +18,10 @@ from ._lazy_jit import _kernel, njit
 
 @_kernel(nogil=True, boundscheck=True)
 def xor_plain(out, fs, fl, special, ptr, idx, nd=0, obs=None):
-    """XOR plain shots into a dense output, or into two packed arrays when obs is given."""
+    """XOR plain shots into dense or packed rows. Without a special mask, every shot is plain."""
     for i in range(len(fs)):
         shot = fs[i]
-        if not special[shot]:
+        if special is None or not special[shot]:
             line = fl[i]
             for j in range(ptr[line], ptr[line + 1]):
                 t = idx[j]
