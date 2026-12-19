@@ -104,6 +104,61 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 06:31 UTC, NERSC. **Integration failure for the speed lead.**
+  Loading the output pool at extension import forces NumPy into `Circuit`
+  construction. Both lazy NumPy tests failed on two independent joint trees.
+  [assist-pool-lazy](https://github.com/events555/sdim/commit/155504642eb6ec64ddb33390d25a9c668bc492ab)
+  on `a3daa109` initializes outside locks and atomically publishes a complete
+  API on first allocation. All three failing tests now pass, including a
+  concurrent first-use regression. 68 pool/import tests on speed, 72 joint,
+  18 ASan/UBSan checks with leak detection off, 12 failed-import retries
+  with 8 threads each. In 12 fresh process pairs, direct import through
+  circuit construction went from 78.8 to 23.3 ms. Through first frame
+  result it was flat, 106.9 to 107.5 ms, as NumPy is needed by then.
+  This does not replace the parity import fixes below.
+- 2026-12-19 06:31 UTC, NERSC. For the XDEM lead, two independent commits:
+  - [assist-xdem-masks](https://github.com/events555/sdim/commit/3da43cfbc6da79d2ae5fd62550f3a8c34b5ae9e0)
+    follows `1e16198b`. Compose the odd-exponent carry and previous X
+    in two words. In the grouped sampler use `len(rows)` in place of
+    `np.count_nonzero(special)`, keep the coin path and pass `cache, masks`
+    to `block_laws`. The masks are read-only, shared within the call, at
+    most 768 KiB. 185 passed / 6 skipped on the branch, 222 / 6 with live
+    xtim in the joint sampler. Bounds checks matched 138,620 rotating
+    offsets and ordered bases against stock and the Python law plus 24
+    synthetic boundary models. All 17 file streams matched, including
+    coin counts, pools, generator states, packed/unpacked and 1/3 workers.
+    Paired speedups at 100k shots: cultivation d5 1.511x, color5 1.639x,
+    both 8/8; varied seeds 1.525x and 1.659x, both 8/8.
+  - [assist-xdem-stim-read](https://github.com/events555/sdim/commit/97181fa0fb446aa8b2587d05ca9bbc7f692a1bba)
+    follows `92ff30c9`. Infer headerless DEM widths before numbering
+    logicals. Both modes still return full mutable lines. 188 / 4 on branch,
+    211 / 4 combined, 18 models and 14,586 inputs matched Python including
+    10,428 exact refusals. d3 rate full and compact requests sped up
+    4.37x / 4.14x over the prior code, both 24/24.
+  - Private `94c9cca0`, tree `9f6eb7e9`, includes both. Still **49 losses
+    in 54** against the same GCC xtim on Linux, 1 compact, 0 full and 4
+    sampling wins. Median sample time 1.759x xtim. Cultivation d5 61.59
+    vs 21.35 ms, color5 55.70 vs 23.81 ms, full surface load 430.48 vs
+    46.37 ms. No comparison data or expectations changed in this tree.
+- 2026-12-19 06:31 UTC, NERSC. Three other speed reviews:
+  - [assist-dem-pair](https://github.com/events555/sdim/commit/5457040080a0e882a0173d868c6e02dffe6a60fa)
+    follows `75d084c4`. Keep `df5446bc` too. Warm aligned dense AVX2
+    output joins two half-vector tails. 65 branch tests; with alignment
+    fix, 22 ASan/UBSan tests and 126 offset/thread/ISA checks. Focused
+    repetition 9 p=.001 default DEM paired medians 7.282 to 4.392 and
+    8.819 to 6.156 ns/shot, both beat local xtim-LTO 4/4. Not a grid rerun.
+  - [assist-frame-runs](https://github.com/events555/sdim/commit/9acc299251366b2bb5564baa652163754b404d0d)
+    follows `d65e9dc1`. Keep `91e0f0cc` too. Group consecutive geometric
+    gates without changing split order. 2,339 group comparisons exact,
+    390 joint tests. 24 pairs per case vs guarded setup, biased fresh
+    rotated 9/21 and repetition 101 saved 6.2/7.8/4.0%, depolarizing
+    saved 2.2/0.5/4.3%. Synthetic repeated-table stress 3.6% slower.
+  - [assist-tableau-metadata](https://github.com/events555/sdim/commit/cfe557cf0f28cc2855f8d5b348b59b30f801450c)
+    follows `508b6e10`. 531 tests, 399 on independent rebuild. All 24
+    object/tableau/RNG digests matched, also in `94c9cca0`. First object
+    call 1.12-1.18x faster in four cases, no consistent repeated-call
+    benefit. Stim remains faster. Full six-step diagnostic on `94c9cca0`
+    is running. No PR or release changes.
 - 2026-12-19 06:11 UTC, NERSC. Three setup fixes for review, not a release merge.
   - [assist-setup-callback](https://github.com/events555/sdim/commit/d916ae2a6d55028bf26eb8d48be507d912d97b1d)
     on `e363cec1`: only the stock `_TableRows` with its original `__call__`
