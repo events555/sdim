@@ -1525,6 +1525,35 @@ class _Reader:
                 return
         self.good_x.add(x)
 
+    def check_operators(self, start: int, first: dict) -> None:
+        """Check distinct X fields in order of first use, retaining the first bad line."""
+        if not first or self.bad_operator is not None:
+            return
+        if self.checks is None:
+            self.make_checks()
+        kernel = self.checks[1]
+        if not kernel:
+            return
+        if len(first) < 32 or len(kernel) > 64:
+            for x, i in first.items():
+                if x not in self.good_x:
+                    self.check_operator(start + i, x)
+            return
+        # Transpose up to 64 relations so one XOR per axis tests all of them.
+        columns = [0] * len(self.axes)
+        for j, row in enumerate(kernel):
+            while row:
+                bit = row & -row
+                columns[bit.bit_length() - 1] |= 1 << j
+                row ^= bit
+        for x, i in first.items():
+            syndrome = 0
+            for a in x:
+                syndrome ^= columns[a]
+            if syndrome:
+                self.check_operator(start + i, x)
+                break
+
     def finish(self) -> "XdemModel":
         n = self.n_lines
         if self.ext:
@@ -1629,7 +1658,9 @@ def read_xdem(text) -> XdemModel:
         try:
             if not reader.ext:
                 reader.start(1, _body(lines[0]))
-            return _read_flat(reader, itertools.islice(lines, 1, None), 2)
+            end = len(lines) if lines[-1] else len(lines) - 1
+            _read_flat(reader, itertools.islice(lines, 1, end), 2, end - 1)
+            return reader.finish()
         except XdemError:
             # The full reader checks absorbed metadata before reporting line errors.
             reader = _Reader()
@@ -1653,28 +1684,34 @@ def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
     reader = _Reader(compact=True)
     reader.start(first_no, first_body)
     parse = getattr(_native(), "plain_xdem", None)
-    if parse is not None:
-        # Only a prefix of plain errors: no shifts, axes or other state to replay.
-        while batch := fh.readlines(1 << 20):
-            buffers = parse(tuple(batch), reader.nd, reader.no, len(reader.idx))
-            if buffers is None:
-                fh = itertools.chain(batch, fh)
-                break
+    if parse is None:
+        _read_flat(reader, fh, first_no + 1)
+        return reader.finish()
+    while batch := fh.readlines(1 << 20):
+        buffers = parse(tuple(batch), reader.nd, reader.no, len(reader.idx)) if parse is not None else None
+        if buffers is not None:
             reader.p.frombytes(buffers[0])
             reader.ptr.frombytes(buffers[1])
             reader.idx.frombytes(buffers[2])
             reader.seen_error = True
             reader.n_lines += len(batch)
-            first_no += len(batch)
-    return _read_flat(reader, fh, first_no + 1)
+        else:
+            # Only a plain prefix is independent of shifts and axes.
+            parse = None
+            _read_flat(reader, batch, first_no + 1, len(batch))
+        first_no += len(batch)
+    return reader.finish()
 
 
-def _read_flat(reader: _Reader, lines, start: int) -> XdemModel:
+def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
     """Read an unrolled body into either the compact arrays or the eager list of lines."""
+    lines = iter(lines)
     for no, raw in enumerate(lines, start=start):
         # With axes, the native reader accepts only complete canonical errors.
         # A miss still needs normal comment, whitespace and repeat handling.
-        if reader.axes and not reader.shift and reader._error is not None:
+        if reader.axes and not reader.shift and reader._error is not None and raw.startswith("error("):
+            if start + count - no >= 16 and hasattr(reader._error, "batch"):
+                return _read_error_tail(reader, itertools.chain((raw,), lines), no)
             fields = reader._error(raw.removesuffix("\n"), reader.nd, reader.no, len(reader.axes))
             if fields is not None:
                 p, targets, x, rot, late = fields
@@ -1690,7 +1727,30 @@ def _read_flat(reader: _Reader, lines, start: int) -> XdemModel:
         if "{" in body or "}" in body:
             raise _Restart
         reader.handle(no, body)
-    return reader.finish()
+
+
+def _read_error_tail(reader: _Reader, lines, start: int) -> None:
+    """Batch errors for the current axes. Replay a noncanonical batch in file order."""
+    from .dem import _gc_paused
+
+    while batch := tuple(itertools.islice(lines, 4096)):
+        with _gc_paused():
+            result = reader._error.batch(batch, reader.nd, reader.no, len(reader.axes), XdemLine,
+                                         reader.compact, reader.n_lines, len(reader.idx) if reader.compact else 0)
+        if result is None:
+            return _read_flat(reader, itertools.chain(batch, lines), start)
+        records, first, p, ends, idx = result
+        reader.check_operators(start, first)
+        if reader.compact:
+            reader.special.update(records)
+            reader.p.frombytes(p)
+            reader.ptr.frombytes(ends)
+            reader.idx.frombytes(idx)
+        else:
+            reader.lines.extend(records)
+        reader.seen_error = True
+        reader.n_lines += len(batch)
+        start += len(batch)
 
 
 _PROVENANCE = re.compile(r"^# provenance (?:line (\d+)|none): (.*)$")

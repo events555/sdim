@@ -467,7 +467,9 @@ struct XdemErrorReader {
     };
     std::unordered_map<std::string, Fields> suffixes;
 
-    nb::object read(nb::handle line, int nd, int no, int axes);
+    nb::object read(nb::handle line, int nd, int no, int axes, XdemProbabilities* cache = nullptr);
+    nb::object batch(nb::tuple rows, int nd, int no, int axes, nb::handle line_type,
+                     bool compact, int64_t base, int64_t offset);
 };
 
 nb::object copy_rotations(nb::handle dict) {
@@ -478,16 +480,17 @@ nb::object copy_rotations(nb::handle dict) {
 
 // An error(p) in a file with axes, with no detector shift.
 // Only strictly increasing targets and fields separated by single spaces.
-nb::object XdemErrorReader::read(nb::handle line, int nd, int no, int axes) {
+nb::object XdemErrorReader::read(nb::handle line, int nd, int no, int axes, XdemProbabilities* cache) {
     if (nd < 0 || no < 0 || no > INT32_MAX - nd || axes <= 0 ||
         !PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return nb::none();
     Py_ssize_t size;
     const char* data = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
     if (!data) throw nb::python_error();
     double p;
-    const char* at = xdem_probability({data, static_cast<size_t>(size)}, p);
+    std::string_view text(data, static_cast<size_t>(size));
+    const char* at = xdem_probability(text, p, cache);
     if (!at) return nb::none();
-    const char* end = data + size;
+    const char* end = data + size - (cache && text.ends_with('\n'));
     nb::list targets, x;
     nb::dict rot, late;
     std::string suffix;
@@ -540,6 +543,48 @@ nb::object XdemErrorReader::read(nb::handle line, int nd, int no, int axes) {
         return nb::make_tuple(p, targets, frozen, rot, late);
     }
     return nb::make_tuple(p, targets, x, rot, late);
+}
+
+// The tuple owns the probability spellings until this batch returns. On a miss
+// discard the whole batch so Python can replay shifts, repeats and diagnostics.
+nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::handle line_type,
+                                  bool compact, int64_t base, int64_t offset) {
+    if (!PyTuple_CheckExact(rows.ptr()) || base < 0 || offset < 0 ||
+        rows.size() > static_cast<size_t>(INT64_MAX - base)) return nb::none();
+    XdemProbabilities probabilities;
+    nb::list lines;
+    nb::dict special, first;
+    std::vector<double> p;
+    std::vector<int64_t> ends, idx;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        auto fields = read(rows[i], nd, no, axes, &probabilities);
+        if (fields.is_none()) return nb::none();
+        auto field = [&](int k) { return PyTuple_GET_ITEM(fields.ptr(), k); };
+        PyObject *targets = field(1), *x = field(2), *rot = field(3), *late = field(4);
+        if (compact) {
+            p.push_back(PyFloat_AS_DOUBLE(field(0)));
+            for (nb::handle col : nb::borrow<nb::list>(targets)) {
+                if (offset == INT64_MAX) return nb::none();
+                idx.push_back(nb::cast<int>(col));
+                ++offset;
+            }
+            ends.push_back(offset);
+            if (!PyObject_IsTrue(x) && !PyDict_Size(rot) && !PyDict_Size(late)) continue;
+        }
+        nb::object frozen = PyFrozenSet_CheckExact(x) ? nb::borrow(x) : nb::steal(PyFrozenSet_New(x));
+        if (!frozen.is_valid()) throw nb::python_error();
+        nb::object flips = nb::steal(PyFrozenSet_New(targets));
+        if (!flips.is_valid()) throw nb::python_error();
+        if (PySet_Size(frozen.ptr()) && !first.contains(frozen)) first[frozen] = i;
+        PyObject* args[] = {field(0), flips.ptr(), frozen.ptr(), rot, late};
+        nb::object line = nb::steal(PyObject_Vectorcall(line_type.ptr(), args, 5, nullptr));
+        if (!line.is_valid()) throw nb::python_error();
+        if (compact) special[nb::int_(base + static_cast<int64_t>(i))] = line;
+        else lines.append(line);
+    }
+    auto bytes = [](const auto& v) { return nb::bytes(v.data(), v.size() * sizeof(v[0])); };
+    if (compact) return nb::make_tuple(special, first, bytes(p), bytes(ends), bytes(idx));
+    return nb::make_tuple(lines, first, nb::none(), nb::none(), nb::none());
 }
 
 // A headerless DEM gives only lower bounds from its declarations. Keep L
@@ -648,7 +693,11 @@ NB_MODULE(_native, m) {
     m.def("plain_xdem_lines", &plain_xdem_lines);
     m.def("plain_dem", [](nb::tuple lines, int nd, int no) { return plain_xdem<true>(lines, nd, no, 0); });
     m.def("xdem_axis", &xdem_axis);
-    nb::class_<XdemErrorReader>(m, "XdemErrorReader").def(nb::init<>()).def("__call__", &XdemErrorReader::read);
+    nb::class_<XdemErrorReader>(m, "XdemErrorReader").def(nb::init<>())
+        .def("__call__", [](XdemErrorReader& reader, nb::handle line, int nd, int no, int axes) {
+            return reader.read(line, nd, no, axes);
+        })
+        .def("batch", &XdemErrorReader::batch);
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_compile(m);
     sdim_native::bind_dem_build(m);

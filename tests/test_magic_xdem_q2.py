@@ -696,6 +696,56 @@ def test_rotating_fields_keep_both_signs_and_respect_detector_shifts():
         mx.read_xdem(header + line.replace("-Q0 +Q1", "-Q1 +Q1"))
 
 
+def test_native_rotating_batch_validates_late_rows_and_keeps_first_operator():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    parse = native.XdemErrorReader().batch
+    row = "error(0.25) D0 L0 x Q0 Q1 rot +Q0 late -Q1\n"
+    rows = (row, "error(0.125) D1\n", row)
+    lines, first, p, ends, idx = parse(rows, 2, 1, 2, mx.XdemLine, True, 7, 4)
+    assert first == {frozenset({0, 1}): 0}
+    assert list(lines) == [7, 9]
+    assert np.frombuffer(p, dtype=np.float64).tolist() == [0.25, 0.125, 0.25]
+    assert np.frombuffer(ends, dtype=np.int64).tolist() == [6, 7, 9]
+    assert np.frombuffer(idx, dtype=np.int64).tolist() == [0, 2, 1, 0, 2]
+    lines[7].rot.clear()
+    lines[7].late.clear()
+    assert lines[9].rot == {0: 1} and lines[9].late == {1: -1}
+    for bad in ("error(0.25) D2", "shift_detectors 1", row.replace("Q1 rot", "Q2 rot")):
+        assert parse(rows + (bad,), 2, 1, 2, mx.XdemLine, True, 0, 0) is None
+
+
+@pytest.mark.parametrize("lean", [False, True])
+def test_rotating_batch_preserves_line_numbers_and_replays_shift(tmp_path, lean):
+    path = tmp_path / "batch.xdem"
+    header = ("xdem 1 detectors 3 observables 0 gauge 1 hidden 0 tc 1\n"
+              "axis Q0 gauge g0\naxis Q1 gauge g0\n")
+    prefix = header + "error(0.5) D0 x Q0 Q1\n" * 4100
+    path.write_text(prefix + "shift_detectors 1\nerror(0.5) D0 x Q0 Q1\n")
+    model = mx.XdemModel.from_file(path, sampler_only=lean)
+    assert len(model.lines) == 4101 and model.lines[-1].targets == {1}
+    path.write_text(prefix + "error(0.25) x Q1\nerror(0.5) x Q0\n")
+    with pytest.raises(mx.XdemError, match="line 4104: x field is not an operator"):
+        mx.XdemModel.from_file(path, sampler_only=lean)
+
+
+@pytest.mark.parametrize("relations", [64, 65])
+def test_many_distinct_operators_report_the_first_violated_relation(relations):
+    header = "xdem 1 detectors 0 observables 0 gauge 6 hidden 0 tc 0\n"
+    axes = range(6 + relations)
+    text = header + "".join(f"axis Q{i} gauge g{i % 6}\n" for i in axes)
+    for mask in range(1, 33):
+        text += "error(0.25) x" + "".join(f" Q{i}" for i in axes if mask & (1 << (i % 6))) + "\n"
+    text += f"error(0.5) x Q{axes[-1]}\nerror(0.5) x Q0\n"
+    with pytest.raises(mx.XdemError, match=f"line {relations + 40}: x field is not an operator"):
+        mx.read_xdem(text)
+    with pytest.raises(mx.XdemError, match="outside \\[0, 1\\]"):
+        mx.read_xdem(text + "error(2) D0\n")
+
+
 def test_repeated_native_suffix_validates_prefix_and_owns_rotations():
     from sdim import _backend
 
