@@ -104,6 +104,34 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 07:55 UTC, NERSC. Full **provisional** checks completed on
+  `94c9cca0`, tree `9f6eb7e9` (before `fd298229`). The release remains on
+  hold. Both official gates returned 2 because this was a shared host,
+  not an idle run. No provisional flag or original timing was changed.
+  - Adaptive six-step grid, clang/GCC/LTO xtim in that order, fastest
+    per cell. All 576 jobs and 2,496 timings checked. Sampling 303/304
+    standard and 79/80 extended, all 192 packed and 96 default frame wins.
+    Both default DEM losses were biased p=.001, repetition 27 and 161.
+    SDIM vs GCC: 45.91 vs 37.41 ns at 368,224 shots and 1.970 vs 1.543 us
+    at 10,355 shots. A separate four-case repeat won both but lost default
+    frame at 27. Full grid including setup 738/768. Additional losses:
+    4 build, 7 DEM extraction, 4 frame setup and 13 DEM setup.
+  - Stim 48/48 sampling against the faster output form, 156/192 overall.
+    Fresh frame setup 0/24. A separate rotated 21 fresh run measured
+    18.86 ms vs Stim 1.03 ms. QuickQudits `20094b0b` 56/56 comparable
+    sampling, 128/128 overall. Twelve memory refusals excluded overall.
+    Four full run.py suites passed all 410 required analysis rows including
+    the 6 shared-graph logical error checks. Not an all-speed pass.
+  - Seven dimensions on the same Linux host against `beca853c`, with the
+    comparison driver only overlaid on that older reference. All 420 pairs
+    audited. 10 over 5%: 8 raw measurements, 1 frame and 1 DEM, both at
+    q=65537 biased repetition 27. Adaptive shots differed in 117 pairs.
+    The earlier `649b930b` run had 2 other raw measurement misses. Separate
+    interleaved equal-shot tests of all 12 on one core, four pairs each:
+    0/48 above 5%, worst 1.0461x. Repeat on an idle host, not a waiver.
+  - XDEM remains 5/54 on `94c9cca0`. The slowest large full read still
+    builds 260,772 independent mutable lines. Packed sampling times for
+    cultivation d5 and color5 remain 2.89x and 2.34x xtim.
 - 2026-12-19 07:07 UTC, NERSC. For the speed lead:
   [assist-frame-snapshot](https://github.com/events555/sdim/commit/fd298229a503b15a52e3be979e2be053fd462a35)
   follows `586ceab2`. A rotated 21 biased circuit has 147 nested tables
