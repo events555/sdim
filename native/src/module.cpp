@@ -7,6 +7,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <memory>
@@ -478,10 +479,12 @@ nb::object xdem_error(nb::handle line, int nd, int no, int axes) {
     return nb::make_tuple(p, targets, x, rot, late);
 }
 
-// A batch of plain XDEM errors with strictly increasing columns. Decline the
-// entire batch on other spellings, including targets needing parity reduction.
+// A headerless DEM gives only lower bounds from its declarations. Keep L
+// targets above every D until the last error has established the width.
+template <bool infer>
 nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
     if (nd < 0 || no < 0 || no > INT32_MAX - nd || offset < 0 || !lines.size()) return nb::none();
+    const int64_t logical_base = infer ? INT32_MAX : nd;
     std::vector<double> prob;
     std::vector<int64_t> ptr, idx;
     for (nb::handle line : lines) {
@@ -494,14 +497,18 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
         const char* at = xdem_probability(text, p);
         if (!at) return nb::none();
         const char* end = data + size - text.ends_with('\n');
-        int prev = -1;
+        int64_t prev = -1;
         do {
             if (end - at < 3 || *at != ' ' || (at[1] != 'D' && at[1] != 'L')) return nb::none();
             bool det = at[1] == 'D';
             at += 2;
             int j;
-            if (!xdem_index(at, end, det ? nd : no, j)) return nb::none();
-            int col = det ? j : nd + j;
+            if (!xdem_index(at, end, infer ? INT32_MAX : (det ? nd : no), j)) return nb::none();
+            if constexpr (infer) {
+                if (det) nd = std::max(nd, j + 1);
+                else no = std::max(no, j + 1);
+            }
+            const int64_t col = det ? j : logical_base + j;
             if (col <= prev || offset == INT64_MAX) return nb::none();
             idx.push_back(col);
             ++offset;
@@ -511,6 +518,14 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
         ptr.push_back(offset);
     }
     auto bytes = [](const auto& v) { return nb::bytes(v.data(), v.size() * sizeof(v[0])); };
+    if constexpr (infer) {
+        if (no > INT32_MAX - nd) return nb::none();
+        if (no) {
+            for (auto& col : idx)
+                if (col >= logical_base) col = col - logical_base + nd;
+        }
+        return nb::make_tuple(nd, no, bytes(prob), bytes(ptr), bytes(idx));
+    }
     return nb::make_tuple(bytes(prob), bytes(ptr), bytes(idx));
 }
 
@@ -519,7 +534,8 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
 NB_MODULE(_native, m) {
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
-    m.def("plain_xdem", &plain_xdem);
+    m.def("plain_xdem", &plain_xdem<false>);
+    m.def("plain_dem", [](nb::tuple lines, int nd, int no) { return plain_xdem<true>(lines, nd, no, 0); });
     m.def("xdem_axis", &xdem_axis);
     m.def("xdem_error", &xdem_error);
     sdim_native::bind_tableau_run(m);

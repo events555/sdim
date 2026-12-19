@@ -1048,7 +1048,29 @@ class _Reader:
                 self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
                 start = stop
         self.n_lines = len(self.lines)
+        if not self.ext:
+            return XdemModel(self.nd, self.no, tc=self.n_lines, lines=self.lines, extended=False,
+                             detector_coords=self.coords)
         return self.finish()
+
+    def plain_dem(self, lines: list, parse):
+        """Try an unshifted error prefix followed only by readout declarations."""
+        end = len(lines) if lines[-1] else len(lines) - 1
+        stop = end
+        while stop and lines[stop - 1].startswith(("detector(", "detector ", "logical_observable ")):
+            stop -= 1
+        try:
+            for i in range(stop, end):
+                self.handle(i + 1, lines[i])
+        except XdemError:
+            return None  # Replay in file order: an earlier error may be invalid too.
+        if self.max_det >= _INT_MAX or self.max_obs >= _INT_MAX:
+            return None
+        result = parse(tuple(itertools.islice(lines, stop)), self.max_det + 1, self.max_obs + 1)
+        if result is None:
+            return None
+        self.nd, self.no, *buffers = result
+        return self.finish_plain(buffers)
 
     def read(self, items: list) -> "XdemModel":
         first = 0
@@ -1557,8 +1579,17 @@ def read_xdem(text) -> XdemModel:
     if not isinstance(text, str):
         raise TypeError(f"read_xdem expects xdem or DEM text (str) or a stim.DetectorErrorModel, "
                         f"got {type(text).__name__}")
-    reader = _Reader()
     lines = text.split("\n")
+    if (type(text) is str and lines[0].startswith("error(")
+            and not any(c in text for c in "#\r{}")):
+        from ._backend import _native
+
+        parse = getattr(_native(), "plain_dem", None)
+        if parse is not None:
+            model = _Reader().plain_dem(lines, parse)
+            if model is not None:
+                return model
+    reader = _Reader()
     # Canonical plain files need no numbered bodies. Comments can carry absorbed metadata.
     if (type(text) is str and len(lines) > 1 and lines[0].startswith("xdem 1 ")
             and lines[1].startswith("error(") and "#" not in text and "\r" not in text):

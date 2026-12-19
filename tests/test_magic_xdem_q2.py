@@ -595,6 +595,26 @@ def test_sampler_only_plain_batches(tmp_path):
         mx.XdemModel.from_file(path, sampler_only=True)
 
 
+def test_plain_dem_numbers_logicals_after_all_detectors():
+    prefix = "error(0.25) L1\nerror(0.125) D5 L0\n"
+    model = mx.read_xdem(prefix)
+    assert [line.targets for line in model.lines] == [{7}, {5, 6}]
+    model = mx.read_xdem(prefix + "detector(2, 3) D8\nlogical_observable L3")
+    assert not model.extended and not model.sampler_only
+    assert (model.num_detectors, model.num_observables, model.tc) == (9, 4, 2)
+    assert model.detector_coords == {8: "2, 3"}
+    assert [line.targets for line in model.lines] == [{10}, {5, 9}]
+
+
+def test_plain_dem_decline_replays_in_input_order():
+    with pytest.raises(mx.XdemError, match="line 1: bad error target"):
+        mx.read_xdem("error(0.5) Dbad\ndetector(abc) D1")
+    with pytest.raises(mx.XdemError, match="line 2: 2147483648 readout columns"):
+        mx.read_xdem("error(0.5) L0\ndetector D2147483646")
+    model = mx.read_xdem("error(0.5) L0 D1 D1\nshift_detectors 2\nerror(0.25) D0")
+    assert [line.targets for line in model.lines] == [{3}, {2}]
+
+
 def test_full_plain_file_preserves_distinct_lines_and_final_target():
     text = ("xdem 1 detectors 3 observables 1 gauge 0 hidden 0 tc 2\n"
             "error(1e-20) D0 D2 L0\nerror(1e-20) D0 D2 L0")

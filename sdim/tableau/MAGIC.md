@@ -2240,7 +2240,10 @@ handles shifts, repeated targets, axes, comments and diagnostics with the origin
 The full reader also uses the native parser when every instruction after the header is a
 plain error of this form. For canonical, comment-free input it first tries the raw lines,
 numbering them only if the native parser declines. It still builds a separate mutable
-`XdemLine` for every error.
+`XdemLine` for every error. For headerless Stim DEMs consisting of canonical errors
+followed by optional detector and observable declarations, the reader counts columns
+from both sources before numbering the observables. Both load modes still return
+the full model, including detector coordinates.
 
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 
