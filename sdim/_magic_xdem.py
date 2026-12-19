@@ -1048,11 +1048,16 @@ class _Reader:
                     bodies = tuple(b for _, b in itertools.islice(items, 1, None))
                     buffers = parse(bodies, self.nd, self.no, 0)
                     if buffers is not None:
+                        from .dem import _gc_paused
+
                         p, ptr, idx = (memoryview(buf).cast(fmt) for buf, fmt in zip(buffers, "dqq"))
                         start = 0
-                        for prob, stop in zip(p, ptr):
-                            self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
-                            start = stop
+                        # These plain lines cannot form cycles. Avoid repeatedly
+                        # tracing the growing list while constructing its objects.
+                        with _gc_paused():
+                            for prob, stop in zip(p, ptr):
+                                self.lines.append(XdemLine(prob, frozenset(idx[start:stop])))
+                                start = stop
                         self.n_lines = len(self.lines)
                         return self.finish()
         # blocks: `repeat N {` opens (a line of its own, as Stim writes it), a line `}` closes
