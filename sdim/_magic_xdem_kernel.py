@@ -66,16 +66,15 @@ def _gauge_half_weight(word, active):
         gram[j], columns[j] = zero, zero
         # Track s = kappa u as we eliminate x = kappa.T s. The images
         # of dependencies span im(kappa) intersect ker(kappa.T), the radical.
-        while x:
+        # Test the low bit directly before indexing the pivot table.
+        while x and (x & (~x + one) & used):
             p = _low_bit(x)
-            bit = one << np.uint64(p)
-            if not (used & bit):
-                used |= bit
-                rows[p], images[p] = x, s
-                break
             x ^= rows[p]
             s ^= images[p]
         if x:
+            p = _low_bit(x)
+            used |= one << np.uint64(p)
+            rows[p], images[p] = x, s
             continue
         # Remove every prior pivot. In reverse insertion order each equation
         # then has just one unknown pivot; non-pivot coordinates stay zero.
@@ -588,9 +587,10 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                     k += 1
             if cache is not None and slot >= 0 and k <= _MAX_CACHED_RANK:
                 correction[0] = correction[1] = 0
-                for i in range(n_odd):
-                    if _bit(y, i):
-                        _xor_image(correction, img, odd[i])
+                bits = y[0]
+                while bits:
+                    _xor_image(correction, img, odd[_low_bit(bits)])
+                    bits &= bits - np.uint64(1)
                 cache[slot, 0] = lo
                 cache[slot, 1] = hi
                 for w in range(words):
