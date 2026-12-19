@@ -217,7 +217,7 @@ class XdemModel:
                 for no, raw in enumerate(fh, start=1):
                     body = _body(raw)
                     if body:
-                        if _split(body)[0] == "xdem":
+                        if body == "xdem" or body.startswith(("xdem ", "xdem\t")):
                             try:
                                 return _read_one_pass(fh, no, body)
                             except (_Restart, XdemError):
@@ -1190,21 +1190,28 @@ class _Reader:
         self.nd, self.no, self.r, self.m, self.tc = val
         from ._backend import _native
         native = _native()
+        if self.compact:
+            self._plain = getattr(native, "plain_xdem", None)
         self._axis = getattr(native, "xdem_axis", None)
         self._error = native.XdemErrorReader() if hasattr(native, "XdemErrorReader") else None
 
     # -------------------------------------------------------------- one line
+    def try_axis(self, no: int, body: str) -> bool:
+        axis = self._axis(body, len(self.axes), self.nd, self.no, self.r, self.m)
+        if axis is None:
+            return False
+        sign, img, gauge, hidden = axis
+        self.axes.append(XdemAxis(sign, frozenset(img), frozenset(gauge), frozenset(hidden)))
+        self.axis_line.append(no)
+        return True
+
     def handle(self, no: int, body: str) -> None:
         if self.axes and not self.shift and self._error is not None:
             fields = self._error(body, self.nd, self.no, len(self.axes))
             if fields is not None:
                 return self._add_error(no, *fields)
         if self.ext and not self.seen_error and not self.shift and self._axis is not None:
-            axis = self._axis(body, len(self.axes), self.nd, self.no, self.r, self.m)
-            if axis is not None:
-                sign, img, gauge, hidden = axis
-                self.axes.append(XdemAxis(sign, frozenset(img), frozenset(gauge), frozenset(hidden)))
-                self.axis_line.append(no)
+            if self.try_axis(no, body):
                 return
         head = _HEAD.match(body)
         if head is None:
@@ -1679,16 +1686,15 @@ def read_xdem(text) -> XdemModel:
 
 def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
     """The `sampler_only` read of an xdem file whose header is (first_no, first_body), from the open file `fh`."""
-    from ._backend import _native
-
     reader = _Reader(compact=True)
     reader.start(first_no, first_body)
-    parse = getattr(_native(), "plain_xdem", None)
+    parse = reader._plain
     if parse is None:
         _read_flat(reader, fh, first_no + 1)
         return reader.finish()
     while batch := fh.readlines(1 << 20):
-        buffers = parse(tuple(batch), reader.nd, reader.no, len(reader.idx)) if parse is not None else None
+        buffers = (parse(tuple(batch), reader.nd, reader.no, len(reader.idx))
+                   if parse is not None and batch[0].startswith("error(") else None)
         if buffers is not None:
             reader.p.frombytes(buffers[0])
             reader.ptr.frombytes(buffers[1])
@@ -1707,6 +1713,11 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
     """Read an unrolled body into either the compact arrays or the eager list of lines."""
     lines = iter(lines)
     for no, raw in enumerate(lines, start=start):
+        # The native axis parser validates the entire line. Replay misses with
+        # normal comment, spacing and repeat handling.
+        if (not reader.seen_error and reader.ext and not reader.shift and reader._axis is not None
+                and raw.startswith("axis Q") and reader.try_axis(no, raw.removesuffix("\n"))):
+            continue
         # With axes, the native reader accepts only complete canonical errors.
         # A miss still needs normal comment, whitespace and repeat handling.
         if reader.axes and not reader.shift and reader._error is not None and raw.startswith("error("):
