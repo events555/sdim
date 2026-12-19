@@ -2243,9 +2243,11 @@ A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their
 
 For large batches, shots with different fired lines can have the same set of odd axes.
 The compiled solver can reuse the half-weight correction and ordered coin basis after
-comparing both words of that set exactly. Each worker keeps at most 928 KiB for this
-table during a call. It recomputes the line-dependent shifts and signs, and draws fresh
-coins for each shot. A collision or an unsupported width falls back to the full solve.
+comparing both words of that set exactly. Each worker keeps at most 1,344 KiB for this
+table during a call: 8,192 entries of 21 words each. One word holds the rank and up
+to eight 7-bit pivots, including column 127. The solver recomputes line-dependent
+shifts and signs and draws fresh coins for each shot. A collision, a larger rank or an
+unsupported width falls back to the full solve.
 
 For at most 128 axes and 128 readouts, a large batch can also share three
 two-word masks per line: its own output shift, its odd axes $o$, and $x \oplus o$.
