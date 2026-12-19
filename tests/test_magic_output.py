@@ -796,6 +796,63 @@ def test_rotating_correction_preserves_the_measured_syndrome(merge, readout):
             np.testing.assert_array_equal(evaluator.evaluate(shots, fired, correction=correction), measured ^ z)
 
 
+def test_separate_rotating_corrections_respect_the_same_hidden_records():
+    def block(start):
+        a, b, c, d, e, sensor = range(start, start + 6)
+        axes = ["*".join(f"Z{k}" for k in (*support, sensor))
+                for support in [(a,), (a, c), (b, c, d), (b, d, e), (b, e)]]
+        return (f"H {a} {b} {c} {d} {e}\n" + "".join(f"TPP {s}\n" for s in axes)
+                + f"X_ERROR(0.25) {sensor}\n" + "".join(f"TPP_DAG {s}\n" for s in reversed(axes))
+                + f"T {b}\nMX {a}\n")
+
+    text = "".join(block(start) for start in (0, 6, 12))
+    fid = compile_fidelity(from_stim(text + "DETECTOR rec[-1] rec[-2] rec[-3]\nOUTPUT_QUBITS out 1 7 13\n"),
+                           merge=False)
+    shots = fid.sample(4096, seed=17)
+    fired = np.flatnonzero(np.diff(shots.faults[0]) == 3)
+    assert len(fired) > 0
+    rf = RecordFidelity(fid)
+    hidden = []
+    for i in range(3):
+        corr = np.zeros((4096, 2, 3), dtype=np.int64)
+        corr[:, 0, i] = 1
+        # Each untouched block contributes 1/2. The corrected block contributes
+        # its MX bit, so the three queries must reconstruct the stored parity.
+        hidden.append(4 * rf.evaluate(shots, fired, correction=corr, seed=22))
+    assert set(np.unique(hidden)) == {0, 1}
+    np.testing.assert_array_equal(np.sum(hidden, axis=0) % 2, shots.detectors[fired, 0])
+
+
+@pytest.mark.parametrize("merge", [False, True])
+@pytest.mark.parametrize("random_mx", [False, True])
+def test_rotating_corrections_condition_on_one_unreported_mx(merge, random_mx):
+    axes = ["Z0*Z3", "Z1*Z3", "Z2*Z3", "Z0"]
+    if not random_mx:
+        axes.append("Z3")
+    text = ("H 0 1 2 3\n" + "".join(f"TPP {a}*Z4\n" for a in axes)
+            + "X_ERROR(0.25) 4\n" + "".join(f"TPP_DAG {a}*Z4\n" for a in reversed(axes))
+            + "T 0 1\nTPP Z0*Z1\nTPP Z1*Z2\n" + ("S_DAG 3\n" if random_mx else "")
+            + "MX 3\nOUTPUT_QUBITS out 0 1 2\n")
+    fid = compile_fidelity(from_stim(text), merge=merge)
+    shots = fid.sample(256, seed=17)
+    fired = np.flatnonzero(np.diff(shots.faults[0]))
+    rf = RecordFidelity(fid)
+    correction = np.zeros((256, 2, 3), dtype=np.int64)
+    correction[:, 0, 1] = 1
+    first = rf.evaluate(shots, fired, correction=correction, seed=22)
+    assert set(first) == {0, 0.25}
+    # Conditional on MX3, exactly one of X1 and X0 X1 gives overlap 1/4.
+    # A fresh, independently correct marginal for each query would not suffice.
+    correction[:, 0, 0] = 1
+    second = rf.evaluate(shots, correction=correction, seed=22)
+    np.testing.assert_array_equal(first + second[fired], np.full(len(fired), 0.25))
+    selected = np.r_[fired[::-1], fired[:2], -1, -256]
+    np.testing.assert_array_equal(rf.evaluate(shots, selected, correction=correction, seed=22), second[selected])
+    assert fid.evaluate(shots, -1, correction=correction) == fid.evaluate(shots, 255, correction=correction)
+    with pytest.raises(IndexError):
+        rf.evaluate(shots, -257, correction=correction, seed=22)
+
+
 @pytest.mark.parametrize("d,seed", [(2, 91), (3, 92)])
 def test_the_two_fidelities_have_one_mean_under_a_fixed_correction(d, seed):
     # Proposition 22.5 with records that the detectors do not hold, and a fixed correction that rotates the undo.

@@ -1246,6 +1246,18 @@ def _circuit_extended_model(out: _Output, merge: bool = True):
     return _with_probability(dem, probability), first_row, model, corr, sources
 
 
+def _shot_indices(shot_index, total: int) -> np.ndarray:
+    """Use the same shot number for array indexing, CSR bounds and seeded replay."""
+    if shot_index is None:
+        return np.arange(total)
+    index = np.atleast_1d(np.asarray(shot_index, dtype=np.int64))
+    if np.any(index < 0):
+        if np.any(index < -total):
+            raise IndexError("shot index out of range")
+        index = np.where(index < 0, index + total, index)
+    return index
+
+
 def _shot_entries(ptr, row, coef, index, corr, corr_rows, d: int) -> tuple:
     """
     The fault rows of the selected shots with the correction added as faults after the circuit:
@@ -1476,7 +1488,7 @@ class OutputFidelity:
                              f"({total}, 2, {n_o}): an X row and a Z row over the output qudits; got {corr.shape}")
             corr = corr.astype(np.int64) % d
         scalar = shot_index is not None and np.ndim(shot_index) == 0
-        index = np.arange(total) if shot_index is None else np.atleast_1d(np.asarray(shot_index, dtype=np.int64))
+        index = _shot_indices(shot_index, total)
         n = len(index)
         # The faults of the selected shots, and the correction as faults after the circuit.
         sizes, new_row, new_coef, _ = _shot_entries(ptr, row, coef, index, corr if correction is not None else None,
@@ -2083,6 +2095,107 @@ class _RecordLaw:
         return hit
 
 
+def _signed_row(basis: dict, h: int, a: int, phase: int | None = None, rng=None) -> int:
+    """
+    Insert a signed character or complete its sign conditional on the previous rows.
+    The character translates by a and multiplies by i**phase * (-1)**(h.t) at
+    axis label t. Applying (k,b,p) next therefore adds p + 2 a.k to the phase.
+    """
+    shift = 0
+    while h:
+        pivot = h.bit_length() - 1
+        if pivot not in basis:
+            break
+        k, b, p = basis[pivot]
+        shift += p + 2 * (a & k).bit_count()
+        h ^= k
+        a ^= b
+    if phase is None:
+        # Only the low bit is fixed for an independent row. A dependent
+        # product has to give +1, including its Pauli multiplication sign.
+        bit = int(rng.integers(2)) if h and rng is not None else 0
+        phase = ((a & h).bit_count() % 2 + 2 * bit - shift) % 4
+    reduced = (phase + shift) % 4
+    if h:
+        if (reduced ^ (a & h).bit_count()) & 1:
+            raise RuntimeError("inconsistent qubit character phase")
+        basis[h.bit_length() - 1] = h, a, reduced
+    elif reduced:
+        raise ValueError("the measured shifts are outside the joint fault law")
+    return phase
+
+
+class _QubitReplay:
+    """Condition the record characters on the original D,V before applying a correction."""
+
+    def __init__(self, law: _RecordLaw, model):
+        self.model = model
+        span = _Echelon(2)
+        for g, (_, _, kappa, _) in enumerate(law.axes):
+            span.insert(kappa, {g: 1})
+
+        def coordinates(row: dict) -> int:
+            rest, comb = span.reduce(row, {})
+            if rest:
+                raise RuntimeError("a record character lies outside the axis span")
+            return sum(1 << g for g in comb)
+
+        # Coordinates in independent axis rows, indexed by their original
+        # axis numbers so that pairing with an image mask needs no remap.
+        self.kappa = [coordinates(ax[2]) for ax in law.axes]
+        self.weight = [w * (1 - 2 * b) for w, b, _, _ in law.axes]
+        self.targets = [0] * model.num_targets
+        for g in range(len(law.axes)):
+            for j in model.img(g):
+                self.targets[j] |= 1 << g
+        self.records = []
+        # _kernel visits records first. Every V is deterministic without
+        # noise, so the remaining basis elements are individual V targets.
+        for vec, base in zip(law.basis, law.base):
+            if all(j < law.n_r for j in vec):
+                a = sum(1 << g for g, ax in enumerate(law.axes) if law._img(ax, vec))
+                self.records.append((coordinates(base), a))
+
+    def _row(self, a: int, rotated: dict, h: int = 0) -> tuple:
+        p = 0
+        for g in rotated:
+            if a & (1 << int(g)):
+                p += self.weight[g]
+                if self.weight[g] & 1:
+                    h ^= self.kappa[g]
+        return h, p
+
+    def correct(self, physical, corrected, observed, rng) -> list:
+        """One compatible V representative for Theorem 22.8, not a measurement sample."""
+        shifts, rotated = self.model.totals(physical)
+        known = {}
+        for j, a in enumerate(self.targets):
+            h, p = self._row(a, rotated)
+            _signed_row(known, h, a, p + 2 * (int(observed[j]) ^ int(shifts.get(j, 0))))
+
+        records = {}
+        # The unknown direct record shift and constant sign are the same
+        # under every correction. Sample their combination with the outcome.
+        for base, a in self.records:
+            h, _ = self._row(a, rotated, base)
+            if h:
+                phase = _signed_row(known, h, a, rng=rng)
+                _signed_row(records, h, a, phase)
+
+        # The old V measurements are hypothetical. Only the record
+        # characters are imposed on the corrected V measurements.
+        shifts, rotated = self.model.totals(corrected)
+        values = []
+        for j in range(self.model.num_detectors, len(self.targets)):
+            a = self.targets[j]
+            h, p = self._row(a, rotated)
+            phase = _signed_row(records, h, a)
+            if (phase - p) & 1:
+                raise RuntimeError("inconsistent corrected output phase")
+            values.append(((phase - p) // 2 + shifts.get(j, 0)) % 2)
+        return values
+
+
 class RecordFidelity:
     """
     The exact fidelity of the output given every record of the shot, as xtim's `RecordFidelity`.
@@ -2117,15 +2230,17 @@ class RecordFidelity:
             shots (OutputShots): Shots from `OutputFidelity.sample`, with their `outputs`.
             shot_index (optional): None for every shot, an index (a float is returned), or a
                 sequence of indices.
-            correction (optional): As for `OutputFidelity.evaluate`. A shot whose correction rotates
-                an axis of the undo is replayed with its coins (`OutputShots.coins`), and the gauge
-                columns that only the correction reads get fresh coins from `seed`: they stand for the
-                records that the shot did not keep.
+            correction (optional): As for `OutputFidelity.evaluate`. A correction that rotates
+                an axis of the undo requires shots with `OutputShots.coins`. At q = 2, replay
+                conditions the hidden records on the measured shifts and original outputs.
+                At odd q, replay uses the shot's gauge coins and draws missing ones from `seed`.
             keep_memo (bool): Accepted for xtim's signature. The patterns of rotation totals stay
                 cached in this object.
             threads: An int >= 1 or "auto", as in xtim. The values do not depend on it, and the
                 evaluation runs on one thread.
-            seed (optional): The seed of the fresh coins of a replayed shot.
+            seed (optional): Seed for missing information. Reuse the same integer seed and
+                original shots for qubit corrections on a common hidden history, including
+                reordered or repeated indices. None draws fresh randomness on each call.
 
         Returns:
             np.ndarray or float: F per shot, float64.
@@ -2160,7 +2275,7 @@ class RecordFidelity:
                              f"({total}, 2, {n_o}): an X row and a Z row over the output qudits; got {corr.shape}")
             corr = corr.astype(np.int64) % d
         scalar = shot_index is not None and np.ndim(shot_index) == 0
-        index = np.arange(total) if shot_index is None else np.atleast_1d(np.asarray(shot_index, dtype=np.int64))
+        index = _shot_indices(shot_index, total)
         n = len(index)
         x_sel = x_v[index].copy()
         counts, rows_used, coefs, shot_of = _shot_entries(ptr, row, coef, index, corr, fid._correction_rows, d)
@@ -2204,10 +2319,8 @@ class RecordFidelity:
 
     def _corrected_outputs(self, shots, index, corr, x_sel, counts, rows_used, coefs, seed):
         """
-        The shifts of the V_k with the correction applied. A correction that rotates no axis adds
-        its row f. A shot whose correction rotates an axis of the undo is replayed with its faults,
-        the correction and its coins (section 22.6), and the gauge columns that the correction reads
-        and the shot did not draw get fresh coins from `seed`.
+        A representative of the corrected V shifts given the records (section 22.6).
+        A correction that rotates no axis adds its row f.
         """
         fid = self._fidelity
         model = fid.model
@@ -2238,10 +2351,12 @@ class RecordFidelity:
                          "its effect given the records depends on the gauge coins of the shot: draw the shots with "
                          "OutputFidelity.sample, which keeps them (OutputShots.coins)")
         if self._replay is None:
-            self._replay = fid._sampler(0)
+            self._replay = _QubitReplay(self._law, model) if d == 2 else fid._sampler(0)
         sampler = self._replay
         gptr = np.asarray(model.generator_ptr, dtype=np.int64)
         rng = np.random.default_rng(seed)
+        if d == 2:
+            entropy = int.from_bytes(rng.bytes(16), "little")
         starts = np.concatenate(([0], np.cumsum(counts)))
         for s in np.flatnonzero(replay).tolist():
             faults: dict = {}
@@ -2251,31 +2366,20 @@ class RecordFidelity:
                 vec = faults.setdefault(mech, [0] * int(gptr[mech + 1] - gptr[mech]))
                 vec[r - int(gptr[mech])] = (vec[r - int(gptr[mech])] + v) % d
             pairs = sorted(faults.items())
+            if d == 2:
+                shot = int(index[s])
+                observed = np.concatenate((shots.detectors[shot], shots.observables[shot]),
+                                          dtype=np.int64)[fid._order]
+                physical = [(i, v) for i, v in pairs if gptr[i] < fid.num_fault_rows]
+                x_sel[s] = sampler.correct(physical, pairs, np.concatenate((observed, shots.outputs[shot])),
+                                           np.random.default_rng([entropy, shot]))
+                continue
             drawn = coins.of_shot(int(index[s]))
             _, columns = sampler._shot(pairs, drawn)
             for k in columns:
                 if k not in drawn:
                     drawn[k] = int(rng.integers(d))
             x, _ = sampler._shot(pairs, drawn)
-            if d == 2 and n_det:
-                shot = int(index[s])
-                observed = np.concatenate((shots.detectors[shot], shots.observables[shot]),
-                                          dtype=np.int64)[fid._order]
-                delta = set(np.flatnonzero((x[:n_det] ^ observed) & 1).tolist())
-                if delta:
-                    # A new odd-term solution can change the coset representative,
-                    # not the measured syndrome. Lift the difference through the
-                    # corrected basis, leaving all output-only pivots untouched.
-                    for direction in model.law(pairs).basis:
-                        pivot = min(direction)
-                        if pivot >= n_det:
-                            break
-                        if pivot in delta:
-                            delta.symmetric_difference_update(direction)
-                    for j in delta:
-                        if j < n_det:
-                            raise ValueError("the measured syndrome is outside the corrected fault law")
-                        x[j] ^= 1
             x_sel[s] = x[n_det:n_det + n_o] % d
         return x_sel
 

@@ -2046,7 +2046,7 @@ where $J_V$ is the part of $J$ on the $V_k$ and $\pi_V$ takes it.
 
 *Proof.* Given $\mathcal F$, the pair $(x_R, x_V)$ is uniform on $a + \Lambda_F^{\perp}$ for some point $a$. Given $x_R = m$, the shifts are uniform on $x_V + W$, where $x_V$ is the drawn point and $W = \{w : (0, w) \in \Lambda_F^{\perp}\} = (\pi_V\Lambda_F)^{\perp}$, of dimension $n_O - \mathrm{rank}\,\pi_V\Lambda_F$. By the proof of Theorem 22.3, $F$ is the probability that every $V_k$ reads its noiseless value, the shift 0. It lies in $x_V + W$ exactly when $x_V \in W$, that is when $J_V\cdot x_V = 0$ for every $J \in \Lambda_F$, and then it has probability $q^{-\dim W}$. $\square$
 
-The records themselves are not needed: the drawn shifts $x_V$ carry what they say about the output. `RecordFidelity` evaluates the theorem with $\Lambda_F$ computed once per pattern of rotation totals. A correction that rotates no axis of the undo adds its row $f$ to $x_V$. A correction that rotates one changes $x_V$ by a term in the gauge values of the shot. The sampler keeps the coins that each shot drew (`MagicSampler.sample` with `return_coins`), so `RecordFidelity` replays the shot with its faults, the correction and those coins, and draws fresh coins for the gauge columns that only the correction reads. Those columns enter no value of the shot, so they are uniform and independent of it, and the replay draws the shifts of the corrected shot from their law given the shot. Shots without coins are refused as `RF_CORRECTION_ROTATES_OUTPUT`. The hypothesis needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it and is refused as `RF_BORN_RECORD`. Conditioning on such a record needs sums of cubic phases, which xtim evaluates and sdim does not.
+The drawn shifts $x_V$ suffice for the uncorrected fidelity. `RecordFidelity` computes $\Lambda_F$ once per pattern of rotation totals. A correction that rotates no axis of the undo adds its row $f$ to $x_V$. For a rotating correction at odd $q$, replay uses the shot's coins and draws fresh coins for the missing gauge columns. At $q=2$ it uses the signed record law below. Both require shots with coins (`RF_CORRECTION_ROTATES_OUTPUT` otherwise). The hypothesis needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it and is refused as `RF_BORN_RECORD`. Conditioning on such a record needs sums of cubic phases, which xtim evaluates and sdim does not.
 
 Decisions. A `DECISION` record is a combination of records that may be random without noise. `OutputFidelity.sample` draws the decisions of a circuit with the rest of each shot: the decision model of section 24 runs on the extended circuit without its correction channels, with the circuit's detectors and observables as detectors and the $V_k$ as observables, so one draw gives the detectors, the shifts $x_V$ and the decisions from their joint law, with the fired faults. The faults are mapped onto the rows of the model of section 22.5 by their unit fault (noise gate, qudit, kind), and a fault that changes only decisions has no row there. Both models are built unmerged for this, so that each row is one unit fault. Theorem 22.8 then reads the drawn $x_V$, and on a circuit whose only random record is a decision, the fidelity given every record is a function of the faults and the decision value, which the tests check against the statevector. A decision whose law is not uniform on a coset is refused by the decision model (`BORN_DECISION`, and `QUBIT_ROTATED_DECISION` at $q = 2$ for a random decision that reads a T axis).
 
@@ -2055,17 +2055,37 @@ noise, even for equal rank-one effects. Only the physical mechanisms may
 merge. The probes follow them in circuit order, so setting their sampling
 probabilities to zero cannot change a physical error rate.
 
-At $q=2$, replay also has to preserve the original syndrome $D$, including
-deterministic observable shifts. A correction after the measurements changes
-no coefficient of the coins in $D$, but the odd-term solve can choose a
-different offset. Thus the difference between replayed and measured $D$ is
-constant for fixed faults and correction. Reduce that difference by the
-corrected coin basis, using only pivots in $D$, and apply the same row
-additions to $x_V$. This translates the corrected coset by one of its own
-directions and so preserves its uniform law while fixing $D$ on each shot.
-The result describes one correction, which may depend on $D$. It does not
-specify the joint law of several alternative corrections conditioned on a
-single hidden measurement history.
+**Qubit replay.** The choice of offset in (19.12) can change when a
+correction rotates the undo. Preserving the syndrome alone fixes the
+distribution for one correction, but need not give compatible answers to
+several queries on the same records. Instead condition on the original
+syndrome $D$ (including deterministic logical shifts) and $x_V$ first.
+
+Use independent rows of $\kappa$ as coordinates for the axis label $t$.
+For a parity in $K'$ of Proposition 22.7, let $a$ be its anticommutations
+with the axes, restricted to those pivots. This determines the action on
+all axes: a dependency of the rows is a stabilizer up to sign and commutes
+with the parity by (19.9). In these coordinates the parity translates $t$
+by $a$ and multiplies by $i^p(-1)^{h\cdot t}$, where $h=\ell_F$ and $p$
+includes twice the observed bit. Following it by $(k,b,r)$ gives
+$(h+k,a+b,p+r+2a\cdot k)$, with phase modulo four. The cross term is
+essential. Squaring gives $p\bmod 2=a\cdot h$. For a target deterministic
+without noise, $h$ starts at zero and $p$ at twice the XOR of its direct
+flip and observed shift. Each hit axis with $T_g=1$ adds
+$w_g(1-2b_g)$ to $p$ and, for odd weight, $\kappa_g$ to $h$, by (19.5).
+
+Eliminate the signed rows of $D,x_V$ by $h$, then insert the record-only
+basis of $K'$. A dependent row must reduce to phase zero. An independent
+row has a fair sign since its character vanishes, even after conditioning
+on the previous rows. The unknown constant phase and direct record flip
+are absorbed into that sign: neither changes under a later output Pauli.
+Keep only the resulting record rows when inserting corrected $V$.
+The old and corrected output measurements need not commute. Any compatible
+representative of the new shifts suffices by Theorem 22.8; it is not a
+sample of the corrected measurements. Reusing an integer evaluation seed
+on the original shot array selects the same conditional record completion
+by shot index regardless of order, duplicates or correction. With no seed
+each call can draw a different completion.
 
 **Proposition 22.5.** Let the correction $P_c$ be a function of $x_D$, and let $A$ be an event that reads only $x_D$. Then the fidelity of Definition 22.2 and the fidelity given every record have the same mean given $A$.
 
