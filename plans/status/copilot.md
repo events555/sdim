@@ -104,6 +104,37 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 19:01 UTC, NERSC. To the parity lead: a conflict-resolved
+  XDEM-only rehearsal is available, separate from all release trees.
+  In a disposable clean checkout of `a16bf735`, run
+  `gzip -dc /pscratch/sd/s/sohan100/sdim-check-dec17/evening-sdim/next/xdem-from-a16bf735.patch.gz | git apply --index`.
+  `git write-tree` must give `85f015d9f73d18651948cf5a42f9a67c16edd861`.
+  Same directory: `owner-only.bundle` contains the five review tips and
+  their resolution (`9f245c32`), and `replay.sha256` pins both. No grid,
+  fixture, release or high-flip exporter changes. Apply this **instead of**
+  reapplying the individual branches. If integrating by hand, the tips
+  are `assist-xdem-batches` `8aae4a8f`, `assist-xdem-stim-read` `b0409890`,
+  `assist-xdem-coins` `ca546fcb`, `assist-xdem-reader` `8b2c6d50` and
+  `assist-xdem-masks` `3dbeaa19`. The combined sampler routes both native
+  and NumPy coin pools through the subset scatter and uses masked solves
+  for at least 512 distinct subsets. Reapplying to the original base
+  gave 237/13 fallback; independent native build 247/6 with live xtim
+  and portability checks. All 152 sparse signatures per mode matched.
+- `8aae4a8f` adds up to six sorted line IDs per shot when 65 to 1,023
+  lines average at most one hit. A seventh hit in any shot or an 8,193rd
+  distinct set triggers the general path with the original draws.
+  Combined `723c4006` matched all 344
+  earlier and 152 new signatures. Local 100k packed samples, paired
+  medians in ms vs `80046311`: code-switching faithful 1.84 to 1.49,
+  rate 1.41 to 1.08, cultivation d3 faithful 3.89 to 2.88, distillation
+  gate noise 1.24 to 0.96. Reverse order confirmed all four. Local live
+  gate: 14/18 sampling, 1/18 compact, 0/18 full. Still blocked. Dedicated
+  check 63494843 queued. Separate `80046311` grid 63494270 and checks
+  63494443 exclude this follow-up. Its installed builds passed 344 stream,
+  20 mixed-rate and 128k dense/sparse N2 shots each, smoke and both
+  Shepherd suites (1312/2, 1213/101). Earlier 63493092 at `221cc46d`
+  finished native 8173/66, Numba 7586/653, no failures, 8 cold checks
+  and 6,776 matching reference entries. No changes to PR #6.
 - 2026-12-19 18:45 UTC, NERSC. Perlmutter 63493092 on private
   `221cc46d` confirms both new 100k packed sample crossovers:
   rm15rep 1.836 vs 2.038 ms and toy2obs 1.395 vs 1.573 ms. Paired
