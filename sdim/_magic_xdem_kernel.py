@@ -575,6 +575,22 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
 @_kernel(nogil=True)
 def apply_coins(offsets, coin_ptr, coins, pool):
     """Each offset plus the coins whose bits of `pool` are 1, the bits taken in shot order, then coin order."""
+    words = offsets.shape[1]
+    if 0 < words <= 2:
+        # Accumulate short rows in registers, masking instead of branching on each random bit.
+        out = np.empty(offsets.shape, dtype=offsets.dtype)
+        for s in range(offsets.shape[0]):
+            lo = offsets[s, 0]
+            hi = offsets[s, 1] if words == 2 else np.uint64(0)
+            for c in range(coin_ptr[s], coin_ptr[s + 1]):
+                mask = ~np.uint64(0) if pool[c] else np.uint64(0)
+                lo ^= coins[c, 0] & mask
+                if words == 2:
+                    hi ^= coins[c, 1] & mask
+            out[s, 0] = lo
+            if words == 2:
+                out[s, 1] = hi
+        return out
     out = offsets.copy()
     for s in range(offsets.shape[0]):
         for c in range(coin_ptr[s], coin_ptr[s + 1]):
