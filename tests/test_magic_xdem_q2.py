@@ -226,6 +226,26 @@ def test_sampler_only_load_gives_the_full_loads_bytes(name, tmp_path):
         assert len(lean.lines.special) == sum(1 for line in full.lines if line.x or line.rot or line.late)
 
 
+@pytest.mark.parametrize("text", [
+    "# plain\nerror(0.125) D0\n",
+    "xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\nrepeat 2 {\nerror(0.125) D0\n}\n",
+])
+def test_sampler_only_fallback_keeps_the_open_file(tmp_path, text):
+    first = tmp_path / "first.dem"
+    other = tmp_path / "other.dem"
+    first.write_text(text)
+    other.write_text("error(0.75) D1\n")
+
+    class Path:
+        paths = iter((first, other))
+
+        def __fspath__(self):
+            return str(next(self.paths))
+
+    model = mx.XdemModel.from_file(Path(), sampler_only=True)
+    assert model == mx.read_xdem(text)
+
+
 def test_loader_conveniences(tmp_path):
     """
     A Stim DEM object reads through its text, sdim's own model text is refused by name, and

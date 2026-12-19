@@ -188,6 +188,7 @@ class XdemModel:
         load (`law`, `sample` for the same seed, `exact_law`, `to_text`, `to_model`), and `lines`
         is a read-only sequence whose items equal the full load's. A plain Stim DEM is read in full
         (its `repeat` blocks are unrolled), and `sampler_only` is then False, as in xtim.
+        The fallback reuses the open file, buffering non-seekable input for replay.
 
         Args:
             path (str or os.PathLike): The file.
@@ -207,8 +208,12 @@ class XdemModel:
         if not isinstance(sampler_only, bool):
             raise TypeError(f"sampler_only must be a bool, got {type(sampler_only).__name__}")
         _check_threads(threads)
-        if sampler_only:
-            with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as source:
+            fh = source
+            if sampler_only:
+                if not source.seekable():
+                    from io import StringIO
+                    fh = StringIO(source.read())
                 for no, raw in enumerate(fh, start=1):
                     body = _body(raw)
                     if body:
@@ -218,7 +223,7 @@ class XdemModel:
                             except (_Restart, XdemError):
                                 pass   # a repeat block or a refusal: the full reader, with its own text
                         break
-        with open(path, encoding="utf-8") as fh:
+                fh.seek(0)
             return read_xdem(fh.read())
 
     @property
