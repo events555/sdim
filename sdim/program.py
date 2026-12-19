@@ -1671,8 +1671,13 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
     batch = None
     if detector_at.shape[0] >= _BATCH_MIN_DETECTORS:
         ends, gate_ids = operations.block_arrays()[:2]
-        batch = _detector_batch(operations, detector_at, np.repeat(gate_ids, np.diff(ends, prepend=0)),
-                                detector_seen, record_templates, compiled_detectors, dimension, 0, lazy)
+        # Read both params and gate ids by block, without expanding every gate. Normally each
+        # detector occupies one block; for empty or multi-operation blocks use the exact mapping.
+        blocks = np.flatnonzero((gate_ids == 19) | (gate_ids == 20))
+        if blocks.size != detector_at.size or not np.array_equal(ends[blocks], detector_at + 1):
+            blocks = np.searchsorted(ends, detector_at, side="right")
+        batch = _detector_batch(operations, detector_at, gate_ids, detector_seen, record_templates,
+                                compiled_detectors, dimension, 0, lazy, blocks)
     if batch is None:
         if detector_at.shape[0]:
             detector_groups = None
@@ -1992,7 +1997,7 @@ def _params_ids(operations: list, positions: np.ndarray) -> np.ndarray:
     return np.fromiter(map(id, map(_PARAMS_FIELD, gates)), dtype=np.uint64, count=positions.shape[0])
 
 
-def _detector_expressions(operations: list, positions: np.ndarray, labels: bool):
+def _detector_expressions(operations: list, positions: np.ndarray, labels: bool, blocks=None):
     """
     sdim._native's `detector_expressions` of the detectors at `positions`: (expression index of
     each as int64, distinct expressions in order of first use, labels or None), or None when the
@@ -2008,8 +2013,10 @@ def _detector_expressions(operations: list, positions: np.ndarray, labels: bool)
         if arrays is None:
             out = native.params_expressions(operations.params_at(positions), expression_of, labels)
         else:
-            blocks = np.ascontiguousarray(np.searchsorted(arrays[0], positions, side="right"), dtype=np.int64)
-            out = native.params_expressions_at(arrays[3], blocks, expression_of, labels)
+            if blocks is None:
+                blocks = np.searchsorted(arrays[0], positions, side="right")
+            out = native.params_expressions_at(arrays[3], np.ascontiguousarray(blocks, dtype=np.int64),
+                                               expression_of, labels)
     else:
         out = native.detector_expressions(operations, np.ascontiguousarray(positions, dtype=np.int64),
                                           expression_of, labels)
@@ -2020,14 +2027,15 @@ def _detector_expressions(operations: list, positions: np.ndarray, labels: bool)
 
 def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarray, seen: np.ndarray,
                     record_templates: dict, compiled_detectors: dict, dimension: int, base: int,
-                    lazy: bool = False):
+                    lazy: bool = False, blocks=None):
     """
     The detector_data entries of Program._build_ir for the DETECTOR and LOGICAL_OBSERVABLE
     instructions at `positions` of `operations`, `seen` being the number of records before each,
     when each has a dict of params with an expression of a record template (see _record_template)
     whose references are all in range: then the entries are those of _build_ir's loop, with the
     same functions and the same caches.  Else None, and the loop takes them one by one, raising
-    its errors in its order (this raises nothing).
+    its errors in its order (this raises nothing). With `blocks`, the corresponding store block
+    for each detector, `gate_ids` is indexed by block rather than by operation.
 
     Returns:
         tuple: The entries (base + k, label, arguments, is_logical), the function of
@@ -2035,7 +2043,7 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
             int64 array) of the detectors of each function, and whether each is an observable.
             With `lazy`, the entries sdim._native makes are a _PendingEntries that makes them.
     """
-    native = _detector_expressions(operations, positions, True)
+    native = _detector_expressions(operations, positions, True, blocks)
     if native is not None:
         expression_of, expression_ids, labels = native
         params = None
@@ -2126,7 +2134,7 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         for source_id, function in enumerate(source_functions):
             table[source_id] = function
         functions = table[source_of].tolist()
-    logical = gate_ids[positions] == 20
+    logical = gate_ids[positions if blocks is None else blocks] == 20
     if params is None:
         from ._backend import _native
         make = _native().detector_entries
