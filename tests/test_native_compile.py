@@ -796,6 +796,18 @@ def test_direct_list_program_preserves_indices_and_declines_unusual_rows():
     assert compile_list() is None
 
 
+def test_store_runner_metadata_rejects_partial_program():
+    from sdim.tableau import tableau_runner as tr
+
+    rows = np.zeros((5, 5), dtype=np.int64)
+    rows[:, 0] = [tr._MEASURE_X, tr._RESET, tr._NOISE, tr._MEASURE, tr._SKIP]
+    rows[:, 1] = [300, 2, 1, 300, 0]
+    args = (tr._MEASURE, tr._MEASURE_X, tr._RESET, tr._NOISE)
+    assert _native().store_runner_metadata(rows, *args) == ({0: 300, 1: 2, 3: 300}, True)
+    rows[-1, 0] = -1
+    assert _native().store_runner_metadata(rows, *args) is None
+
+
 @pytest.mark.parametrize("expose", [False, True])
 @pytest.mark.parametrize("d", [2, 3, 5, 65537])
 def test_tableau_runner_compiles_like_the_python_path(d, expose, monkeypatch):

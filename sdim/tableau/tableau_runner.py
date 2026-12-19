@@ -631,10 +631,20 @@ class TableauRunner:
                     arrays[0], arrays[1], arrays[2], arrays[5], arrays[6], n, d, _ONE_QUDIT_TABLE,
                     _TWO_QUDIT_TABLE, _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE, _SKIP)
         if program is not None:
+            metadata = native.store_runner_metadata(program, _MEASURE, _MEASURE_X, _RESET, _NOISE)
+            if metadata is not None:
+                measured, has_noise = metadata
+                # Keep only the compiled blocks, not a back edge to the store caching this runner
+                # (which would also retain any list later made by Circuit.operations).
+                blocks = len(arrays[0])
+                instructions = _OperationStore(operations.blocks[:blocks])
+                instructions._cache = (blocks, arrays)
+                runner = _construct(cls, instructions, *program.T, measured, d, n, program, has_noise)
+                operations._derived[cache_key] = (arrays, tables, runner)
+                return runner
             fields = (None, arrays[5])
             common = True
         else:
-            cache_key = None
             # The fields in one pass through sdim._native, as int64 with None masks; else as lists.
             fields = _circuit_fields(parts) if count else None
             common = fields is not None
@@ -695,8 +705,6 @@ class TableauRunner:
             ts[two] = t[two]
         measured = {}
         pending = (codes < 0).nonzero()[0].tolist()
-        if pending:
-            cache_key = None
         for i in pending:
             # Everything else, one at a time.
             try:
@@ -721,17 +729,7 @@ class TableauRunner:
         else:
             # The common case gave these their qudit as it is in the operation, a plain int.
             measured.update(zip(rest, fields[1][rest].tolist()))
-        instructions = operations
-        if cache_key is not None:
-            # Keep only the compiled blocks, not a back edge to the store caching this runner
-            # (which would also retain any list later made by Circuit.operations).
-            blocks = len(arrays[0])
-            instructions = _OperationStore(operations.blocks[:blocks])
-            instructions._cache = (blocks, arrays)
-        runner = _construct(cls, instructions, codes, qs, ts, args_a, args_b, measured, d, n, program)
-        if cache_key is not None and program is not None:
-            operations._derived[cache_key] = (arrays, tables, runner)
-        return runner
+        return _construct(cls, operations, codes, qs, ts, args_a, args_b, measured, d, n, program)
 
     def run(self, tableau, apply_gate, noise_on):
         """
