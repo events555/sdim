@@ -10,8 +10,8 @@ hypothesis, and the counters of each call. The checks, per file:
     file are xtim's,
   * the shots run through `MagicLoop`: the status (the space of observable values left open given the
     detectors) is xtim's on every shot, and so are the score of every shot and the counters of every call,
-  * where sdim builds the operator model of the file's circuit (no FEEDBACK at q = 2 yet), the same shots,
-    mapped to its rows through xtim's provenance, give the same status, scores and counters there too.
+  * the same shots on the circuit, including record-controlled Paulis, mapped to the operator model
+    through xtim's provenance, give the same status, scores and counters there too.
 """
 from __future__ import annotations
 
@@ -94,10 +94,7 @@ def test_the_loop_of_the_circuit_agrees_on_the_same_shots(name):
 
     stored = DATA["files"][name]
     text = (XDEM / f"{name}.stim").read_text()
-    try:
-        op = magic.operator_model(from_stim(text), merge=False)
-    except magic.MagicCircuitError as exc:
-        pytest.skip(f"sdim has no operator model of this circuit yet: {exc}")
+    op = magic.operator_model(from_stim(text), merge=False)
     assert stored["prov"] is not None
     assert op.r2b_available[0] == stored["r2b"][0]
     rows_of = rows_of_lines(text, op, stored["prov"])
