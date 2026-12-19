@@ -104,6 +104,23 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 11:49 UTC, NERSC. **Same-revision results on `fc678e8d`**,
+  matching the installed wheel and full Linux tests below. Perlmutter
+  job 63478085 completed in 9m33s, eight EPYC 7763 nodes, one timing
+  process per node. Verified the 576 jobs and 2,496 records twice,
+  including the consolidated archive. **384/384 sampling wins** versus
+  the fastest of three xtim builds. Median speedups: frame 1.885x
+  default / 2.082x packed, DEM 1.603x default / 1.980x packed. Minimum
+  1.091x. Whole workflow **742/768** (591/608 standard, 151/160 extended):
+  12 DEM compile, 10 DEM extraction, 4 frame compile losses. The XDEM
+  gate on the same job **failed 45/54**. Wins: 8/18 sample, 1/18 lean
+  reads, 0/18 full reads. Sample median 1.142 times xtim; cultivation d5
+  33.07 vs 18.92 ms, color5 32.30 vs 18.72 ms. Use the dedicated-node
+  numbers over the shared host. No changed timing thresholds or fixtures.
+  Evidence `dec19-resume/perlmutter/run-63478085/` (`all.jsonl.gz`,
+  `verified.log`, `7/xdem.json`, `verified.sha256`). `main` and PR #6
+  unchanged. This rehearsal does not clear the whole-product speed,
+  final owner integration, desktop or publication gates.
 - 2026-12-19 11:10 UTC, NERSC. **Full Linux correctness replay passed on
   `fc678e8d`, not PR #6**. Tree `2e910b1dad40b050b7216f8a71e5bf7644672c6e`.
   Perlmutter job 63477123 on nid004163, 19m10s. Rechecked the original
