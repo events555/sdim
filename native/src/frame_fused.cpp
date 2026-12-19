@@ -37,7 +37,7 @@ nb::object frame_reference_prep(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64
                                 PartsInt64 two_table, PartsBool annotation_table, PartsBool pauli_table,
                                 PartsInt64 pauli_a, PartsInt64 pauli_b, int64_t skip_code, int64_t measure,
                                 int64_t measure_x, int64_t reset, PartsBool frame_table,
-                                PartsBool two_qudit_frame_table, nb::handle table_row) {
+                                PartsBool two_qudit_frame_table, nb::handle table_row, bool reuse_table_rows) {
     const size_t blocks = gate_ids.shape(0);
     const size_t table = non_clifford.shape(0);
     for (size_t b = 0; b < blocks; ++b) {
@@ -56,7 +56,7 @@ nb::object frame_reference_prep(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64
     ScratchLease<FusedScratch> lease;
     StoreIr& built = lease->ir;
     if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), n,
-                       dimension, probability_mode, built, false, table_row))
+                       dimension, probability_mode, built, false, table_row, reuse_table_rows))
         return nb::none();
     const size_t m = built.ir.size() / 4;
     // The plan straight from the IR's rows, copying out its gate ids (returned).
@@ -89,7 +89,8 @@ void bind_frame_fused(nb::module_& m) {
           "dimension"_a, "probability_mode"_a, "non_clifford"_a.noconvert(), "one_table"_a.noconvert(),
           "two_table"_a.noconvert(), "annotation_table"_a.noconvert(), "pauli_table"_a.noconvert(),
           "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip_code"_a, "measure"_a, "measure_x"_a, "reset"_a,
-          "frame_table"_a.noconvert(), "two_qudit_frame_table"_a.noconvert(), "table_row"_a = nb::none());
+          "frame_table"_a.noconvert(), "two_qudit_frame_table"_a.noconvert(), "table_row"_a = nb::none(),
+          "reuse_table_rows"_a = false);
 }
 
 }  // namespace sdim_native

@@ -384,7 +384,7 @@ bool exact_int64(PyObject* value, int64_t& out) {
 
 bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* params, I64Span qudits, I64Span targets,
                    int64_t num_qudits, nb::handle dimension, nb::handle probability_mode, StoreIr& out,
-                   bool tables_unread, nb::handle table_row) {
+                   bool tables_unread, nb::handle table_row, bool reuse_table_rows) {
     static IrKeys* keys = new IrKeys();
     const size_t blocks = ends.n;
     const size_t count = blocks ? static_cast<size_t>(ends.p[blocks - 1]) : 0;
@@ -410,7 +410,7 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
     std::vector<int64_t>& noise_table_size = out.noise_table_size;
     noise_table_offset.clear(); noise_table_size.clear();
     const bool read_tables = table_row.is_valid() && !table_row.is_none() && !tables_unread;
-    // The table of the last table_row call, held, and the row it gave.
+    // Arbitrary callbacks can return different rows or raise on a later equal table.
     nb::object last_table;
     int64_t last_kind = 0, last_mode = 0, last_offset = -1, last_size = 0;
     double last_log_q = 0.0;
@@ -465,7 +465,7 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
         if (table != nullptr && table != Py_None) {
             if (tables_unread) {
                 row_kind = -1;
-            } else if (read_tables && last_table.is_valid() && (g == 17) == (last_kind_n1) &&
+            } else if (last_table.is_valid() && (g == 17) == (last_kind_n1) &&
                        same_stored_table(table, last_table.ptr())) {
                 row_kind = last_kind;
                 row_mode = last_mode;
@@ -484,13 +484,15 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
                     !exact_int64(PyTuple_GET_ITEM(r, 4), row_size))
                     return false;
                 row_log_q = PyFloat_AS_DOUBLE(log_q);
-                last_table = hold_table;
-                last_kind_n1 = g == 17;
-                last_kind = row_kind;
-                last_mode = row_mode;
-                last_log_q = row_log_q;
-                last_offset = row_offset;
-                last_size = row_size;
+                if (reuse_table_rows) {
+                    last_table = hold_table;
+                    last_kind_n1 = g == 17;
+                    last_kind = row_kind;
+                    last_mode = row_mode;
+                    last_log_q = row_log_q;
+                    last_offset = row_offset;
+                    last_size = row_size;
+                }
             } else {
                 return false;
             }
@@ -563,10 +565,10 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
 
 nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds, nb::list params,
                     ConstInt64Vector qudits, ConstInt64Vector targets, int64_t num_qudits, nb::handle dimension,
-                    nb::handle probability_mode, nb::handle table_row) {
+                    nb::handle probability_mode, nb::handle table_row, bool reuse_table_rows) {
     StoreIr out;
     if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), num_qudits,
-                       dimension, probability_mode, out, false, table_row))
+                       dimension, probability_mode, out, false, table_row, reuse_table_rows))
         return nb::none();
     const size_t rows = out.ir.size() / 4;
     nb::object ir_array = numpy_array<int64_t>(std::move(out.ir), rows, 4);
@@ -834,7 +836,7 @@ void bind_first_call(nb::module_& m) {
           "pauli_table"_a.noconvert(), "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip_code"_a);
     m.def("store_ir", &store_ir, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "kinds"_a.noconvert(), "params"_a,
           "qudits"_a.noconvert(), "targets"_a.noconvert(), "num_qudits"_a, "dimension"_a, "probability_mode"_a,
-          "table_row"_a = nb::none());
+          "table_row"_a = nb::none(), "reuse_table_rows"_a = false);
     m.def("packed_layout", &packed_layout, "op"_a, "zf"_a, "z_live0"_a, "pa"_a, "z_a"_a);
     m.def("store_fields", &store_fields, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "kinds"_a.noconvert(),
           "qudits"_a.noconvert(), "targets"_a.noconvert());

@@ -72,3 +72,43 @@ def test_a_table_changed_in_place_to_a_key_of_bools_is_refused_after_a_cached_bu
     table[(True, 0)] = 0.1
     with pytest.raises(ValueError, match="holds True"):
         Program(c).sample_measurements(100)
+
+
+def test_equal_tables_do_not_elide_callback_results_or_errors():
+    c = Circuit(2, 3)
+    for i in range(3):
+        c.add_gate("N1", i % 2, pauli_probs={(1, 0): 0.125})
+        c.add_gate("H", i % 2)
+
+    offsets = iter(range(3))
+
+    def table_row(table, num_qudits):
+        return P._NOISE_PAULI_TABLE, 2, -0.5, next(offsets), 1
+
+    result = P._store_ir(c, 2, 3, table_row)
+    assert result is not None
+    np.testing.assert_array_equal(result[7], [0, 1, 2])
+    offsets = iter([0])
+    with pytest.raises(StopIteration):
+        P._store_ir(c, 2, 3, table_row)
+
+
+def test_fused_setup_propagates_a_replaced_table_callback_error(monkeypatch):
+    c = Circuit(2, 3)
+    for i in range(70):
+        c.add_gate("N1", i % 2, pauli_probs={(1, 0): 0.125})
+        c.add_gate("H", i % 2)
+    c.add_gate("M", [0, 1])
+    original = P._TableRows.__call__
+    calls = 0
+
+    def table_row(self, table, num_qudits):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("second table")
+        return original(self, table, num_qudits)
+
+    monkeypatch.setattr(P._TableRows, "__call__", table_row)
+    with pytest.raises(RuntimeError, match="second table"):
+        Program(c)._fused_reference(1)

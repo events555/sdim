@@ -1601,6 +1601,14 @@ class _TableRows:
         return np.concatenate(self.cdf_parts), np.concatenate(self.exponent_parts)
 
 
+_STOCK_TABLE_ROW = _TableRows.__call__
+
+
+def _can_reuse_table_rows(table_row) -> bool:
+    """Only the original reader promises equal rows for equal stored tables within a build."""
+    return type(table_row) is _TableRows and _TableRows.__call__ is _STOCK_TABLE_ROW
+
+
 def _store_ir(circuit, num_qudits: int, dimension, table_row=None):
     """
     sdim._native's store_ir of a circuit held as a store, with the store last, or None where the
@@ -1620,7 +1628,7 @@ def _store_ir(circuit, num_qudits: int, dimension, table_row=None):
         return None
     ends, gate_ids, kinds, params, _, qudits, targets, _ = arrays
     result = native.store_ir(ends, gate_ids, kinds, params, qudits, targets, num_qudits, dimension,
-                             _event_probability_mode, table_row)
+                             _event_probability_mode, table_row, _can_reuse_table_rows(table_row))
     return None if result is None else (*result, operations)
 
 
@@ -5938,7 +5946,7 @@ class Program:
                 _event_probability_mode, _NON_CLIFFORD_TABLE, runner._ONE_QUDIT_TABLE, runner._TWO_QUDIT_TABLE,
                 runner._ANNOTATION_TABLE, runner._PAULI_TABLE, runner._PAULI_A_TABLE, runner._PAULI_B_TABLE,
                 runner._SKIP, runner._MEASURE, runner._MEASURE_X, runner._RESET, _FRAME_GATE_TABLE,
-                _TWO_QUDIT_FRAME_TABLE, tables)
+                _TWO_QUDIT_FRAME_TABLE, tables, _can_reuse_table_rows(tables))
             if prep is None:
                 return None
             program, k, fast, gate_ids, out, z_used = prep
