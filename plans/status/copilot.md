@@ -104,6 +104,30 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 18:45 UTC, NERSC. Perlmutter 63493092 on private
+  `221cc46d` confirms both new 100k packed sample crossovers:
+  rm15rep 1.836 vs 2.038 ms and toy2obs 1.395 vs 1.573 ms. Paired
+  against `807cbad0` the 17-file geometric speedup was 1.104x. The
+  unchanged gate still **failed 43/54**: 10/18 sampling wins, 1/18
+  compact reads and 0/18 full reads. Both installed wheels passed
+  344 stream comparisons and 20 mixed-rate checks each, smoke and
+  Shepherd (1312/2 native, 1213/101 pure). Eight cold checks passed.
+- Later review heads, not part of that job: `assist-xdem-stim-read`
+  `e535a5ca` batches rotating errors, keeps the first operator witness
+  and replays refused chunks in file order. Per load mode 12,584 syntax
+  cases, 1,067 suffix cases and 97 chunk cases matched; 55 ASan/UBSan
+  checks passed, 244/4 combined live-enabled. Local paired full/compact
+  reads: cultivation_d5 11.78/13.46 to 7.53/7.37 ms, color5 11.37/12.50
+  to 7.33/7.12 ms. Still behind xtim. `assist-xdem-batches` `5a614a45`
+  uses firing ranges for unpacked plain rows too. `assist-xdem-masks`
+  `5c834009` packs pivot indices for at most 128 columns and spends
+  416 KiB more per active cache to avoid repeated solves. Both large
+  rotating 100k samples improved about 5% locally in the combined trial.
+  `assist-frame-snapshot` `f04d22b1` copies singleton arrays independently;
+  the experimental exponent alias failed a mutation test and is not used.
+  Combined `80046311`, tree `c3321310`, collected 8,248 tests per mode.
+  Full timing job 63494270 submitted. New DEM extraction experiment
+  excluded pending checks on the rotated d21 control. No release approval.
 - 2026-12-19 18:23 UTC, NERSC. Continuing the unresolved speed work.
   `assist-xdem-batches` `52908d8c` indexes up to 64 fired lines per
   shot and up to 2,048 distinct subsets, then falls back to the original
