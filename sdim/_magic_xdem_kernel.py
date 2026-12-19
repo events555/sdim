@@ -356,6 +356,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     active = np.zeros(gw, dtype=np.uint64)
     basis = np.empty(gw * 64, dtype=np.int64)
     pivots = np.empty(gw * 64, dtype=np.int64)
+    pivot_row = np.empty(128, dtype=np.int64)
     word = np.zeros((6, 64), dtype=np.uint64)
     short_y = np.empty(1, dtype=np.uint64)
     seen = np.full(256, -1, dtype=np.int64)
@@ -525,24 +526,53 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
             # Reduce in place. Keep only row indices in pivot order; dependent rows
             # are already zero and the independent ones are cleared as we emit them.
             k = 0
+            used0 = used1 = np.uint64(0)
             for group in range(gw):
                 x = active[group]
                 active[group] = np.uint64(0)
                 while x:
                     r = group * 64 + _low_bit(x)
                     x &= x - np.uint64(1)
-                    v = rows[r]
-                    for j in range(k):
-                        if _bit(v, pivots[j]):
-                            for w in range(words):
-                                v[w] ^= rows[basis[j], w]
-                    low = _lowest(v)
-                    if low < 0:
-                        continue
-                    for j in range(k):
-                        if _bit(rows[basis[j]], low):
-                            for w in range(words):
-                                rows[basis[j], w] ^= v[w]
+                    if words == 2:
+                        # Each prior pivot occurs in exactly one row. Visit only
+                        # the pivots present in the input, keeping both words local.
+                        a0, a1 = rows[r, 0], rows[r, 1]
+                        while a0 & used0:
+                            b = pivot_row[_low_bit(a0 & used0)]
+                            a0 ^= rows[b, 0]
+                            a1 ^= rows[b, 1]
+                        while a1 & used1:
+                            b = pivot_row[64 + _low_bit(a1 & used1)]
+                            a1 ^= rows[b, 1]
+                        rows[r, 0], rows[r, 1] = a0, a1
+                        if a0:
+                            low = _low_bit(a0)
+                            used0 |= np.uint64(1) << np.uint64(low)
+                        elif a1:
+                            low = 64 + _low_bit(a1)
+                            used1 |= np.uint64(1) << np.uint64(low - 64)
+                        else:
+                            continue
+                        pivot_row[low] = r
+                        mask = np.uint64(1) << np.uint64(low & 63)
+                        for j in range(k):
+                            b = basis[j]
+                            if rows[b, low >> 6] & mask:
+                                rows[b, 0] ^= a0
+                                rows[b, 1] ^= a1
+                    else:
+                        v = rows[r]
+                        for j in range(k):
+                            if _bit(v, pivots[j]):
+                                for w in range(words):
+                                    v[w] ^= rows[basis[j], w]
+                        low = _lowest(v)
+                        if low < 0:
+                            continue
+                        for j in range(k):
+                            if _bit(rows[basis[j]], low):
+                                for w in range(words):
+                                    rows[basis[j], w] ^= v[w]
                     pos = k
                     while pos and pivots[pos - 1] > low:
                         pivots[pos] = pivots[pos - 1]
