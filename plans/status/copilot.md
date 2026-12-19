@@ -104,6 +104,42 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 09:52 UTC, NERSC. Review only, not a release head.
+  `assist-dem-import` `4a05cb2e` avoids compiling fired-list work and
+  binary-only coefficient paths for a dense nonbinary draw, reuses
+  numerical helpers, and skips building a singleton alias table after
+  validation. Timed first sample at q=65537 fell from 8.89 s to **4.452 s**
+  locally with empty caches. Original five-second assertion intact.
+  362 passed / 17 skipped on its parent, 176 seeded results and subsequent
+  calls matched in each order. The 16 warm fallback controls range from
+  0.926 to 1.034 times the baseline across both orders (geomean 1.005).
+  One binary table-only row was 1.072 in the first process order but
+  0.995 in reverse. Do not count these as the full high-q gate.
+- `assist-xdem-stim-read` `8ba251b7` shares the unrolled reader with full
+  loads, retaining mutable objects. All 12,584 inputs and 1,067 repeated
+  suffix cases matched per mode. Full reads improved on 16 of 17 files
+  (1.140x geomean); compact controls 0.992x. 267 live-enabled targeted
+  checks passed / 4 skipped. These and the numerical changes are in
+  private `638ceef4` (tree `f89213b0`). Both wheels from the sdist passed
+  strict metadata and installed smoke. Superseded pending 63475113 before
+  allocation with **63475268** for `638ceef4`, same 131 modules and
+  16 shards plus isolated cold checks and four reference modes. Still
+  queued at this note. Job 63475051 on `cfc1c46f` confirmed both large
+  two-word cases about 24% faster than `ee47dc76`; xtim still won 49/54.
+- `assist-xdem-batches` `5c846866` groups the observed subsets of up to
+  eight rotating lines, preserving file order and each 256-shot coin
+  stream. On integrating with the odd-axis cache, do not allocate that
+  cache or the line masks when `subsets is not None`. See the integrated
+  delta `dec19-resume/subsets-integrated.patch` on `638ceef4`, resulting
+  in private `b012802b` (tree `51f7bce6`), **after** the queued snapshot.
+  All 170 paired samples matched, as did 6,120 ordered bases and 36
+  packed, dense, postselection and threading comparisons. 41 passed on
+  the branch with bounds checks; combined 230 passed / 4 skipped.
+  Local unmodified XDEM gate still **fails 42/54** (9/18 sample wins,
+  1/18 lean, 2/18 full). Four actual sample crossovers at 100k packed
+  shots: ccz_toy 0.75 vs 0.82 ms, ccz_toy_obs 0.76 vs 0.87, p5 2.10
+  vs 2.47, tdag_cycle 2.91 vs 4.08. Held back the mixed 64-line trial.
+  No main, release, or owner branch edits. Keep PR #6 on hold.
 - 2026-12-19 09:40 UTC, NERSC. No release change. Perlmutter CPU jobs
   **63474138 + 63474581** completed the disjoint `23f20616` grid. Verified
   576 distinct jobs, 2,496 timings, 96 circuits, single-thread EPYC 7763,
