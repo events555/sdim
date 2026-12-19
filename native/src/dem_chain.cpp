@@ -128,7 +128,7 @@ struct Rng {
 // n = 2 (d >> 11) + 1 for each.
 
 struct Lanes {
-    alignas(64) uint64_t s[4][4];  // s[word][lane]
+    uint64_t s[4][4];  // s[word][lane]
     void seed(const uint64_t* state) {
         for (int lane = 0; lane < 4; ++lane) {
             const uint64_t k = static_cast<uint64_t>(lane + 1) * kGolden;
@@ -172,10 +172,10 @@ inline __m256i rotl256(__m256i x, int k) {
 // sum is v rounded once, as the scalar conversion rounds it.
 SDIM_CHAIN_TARGET("avx2")
 void fill_avx2(Lanes& L, uint64_t* r, double* ln, const Tables& g) {
-    __m256i s0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[0]));
-    __m256i s1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[1]));
-    __m256i s2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[2]));
-    __m256i s3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[3]));
+    __m256i s0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(L.s[0]));
+    __m256i s1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(L.s[1]));
+    __m256i s2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(L.s[2]));
+    __m256i s3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(L.s[3]));
     for (int step = 0; step < kBatch / 4; ++step) {
         const __m256i m = _mm256_add_epi64(_mm256_slli_epi64(s1, 2), s1);
         const __m256i rr = rotl256(m, 7);
@@ -188,10 +188,10 @@ void fill_avx2(Lanes& L, uint64_t* r, double* ln, const Tables& g) {
         s2 = _mm256_xor_si256(s2, t);
         s3 = rotl256(s3, 45);
     }
-    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[0]), s0);
-    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[1]), s1);
-    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[2]), s2);
-    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[3]), s3);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(L.s[0]), s0);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(L.s[1]), s1);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(L.s[2]), s2);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(L.s[3]), s3);
     const __m256i one = _mm256_set1_epi64x(1);
     const __m256i exp52 = _mm256_set1_epi64x(0x4330000000000000LL);
     const __m256d d52 = _mm256_set1_pd(4503599627370496.0);
@@ -243,10 +243,10 @@ void fill_avx2(Lanes& L, uint64_t* r, double* ln, const Tables& g) {
 // each lane, in the same order.
 SDIM_CHAIN_TARGET("avx512f,avx512dq,avx512cd,avx512vl,avx512bw")
 void fill_avx512(Lanes& L, uint64_t* r, double* ln, const Tables& g) {
-    __m256i s0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[0]));
-    __m256i s1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[1]));
-    __m256i s2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[2]));
-    __m256i s3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(L.s[3]));
+    __m256i s0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(L.s[0]));
+    __m256i s1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(L.s[1]));
+    __m256i s2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(L.s[2]));
+    __m256i s3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(L.s[3]));
     for (int step = 0; step < kBatch / 4; ++step) {
         const __m256i m = _mm256_add_epi64(_mm256_slli_epi64(s1, 2), s1);
         const __m256i rr = _mm256_rol_epi64(m, 7);
@@ -259,10 +259,10 @@ void fill_avx512(Lanes& L, uint64_t* r, double* ln, const Tables& g) {
         s2 = _mm256_xor_si256(s2, t);
         s3 = _mm256_rol_epi64(s3, 45);
     }
-    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[0]), s0);
-    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[1]), s1);
-    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[2]), s2);
-    _mm256_store_si256(reinterpret_cast<__m256i*>(L.s[3]), s3);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(L.s[0]), s0);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(L.s[1]), s1);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(L.s[2]), s2);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(L.s[3]), s3);
     const __m512i one = _mm512_set1_epi64(1);
     const __m512i bias = _mm512_set1_epi64(static_cast<int64_t>(0x8000000000000000ull + 0x40000000000000ull));
     const __m512i nine = _mm512_set1_epi64(9);
@@ -293,11 +293,12 @@ void fill_avx512(Lanes& L, uint64_t* r, double* ln, const Tables& g) {
 #endif
 
 // The skip stream of a block: its draws, ln_fast of each and, for the chain being walked, the skip
-// each gives when that is clear from ln alone (`pre_*`), else -1.
+// each gives when that is clear from ln alone (`pre_*`), else -1. Align the
+// local for speed, not the type: sanitizer stacks can provide less than 64 bytes.
 struct Stream {
-    alignas(64) uint64_t r[kBatch];
-    alignas(64) double ln[kBatch];
-    alignas(64) int64_t sk[kBatch];
+    uint64_t r[kBatch];
+    double ln[kBatch];
+    int64_t sk[kBatch];
     Lanes lanes;
     int i = kBatch;
     const Tables* g = nullptr;
@@ -339,14 +340,14 @@ SDIM_CHAIN_TARGET("avx2") void pre_avx2(const double* ln, int64_t* sk, int from,
     const __m256d one = _mm256_set1_pd(1.0), d52 = _mm256_set1_pd(4503599627370496.0);
     const __m256i none = _mm256_set1_epi64x(-1);
     for (int k = from & ~3; k < kBatch; k += 4) {
-        const __m256d x = _mm256_mul_pd(_mm256_load_pd(ln + k), vinv);
+        const __m256d x = _mm256_mul_pd(_mm256_loadu_pd(ln + k), vinv);
         const __m256d f = _mm256_round_pd(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
         const __m256d lo = _mm256_sub_pd(x, f);
         const __m256d m = _mm256_min_pd(lo, _mm256_sub_pd(one, lo));
         const __m256d ok = _mm256_and_pd(_mm256_cmp_pd(x, vtotal, _CMP_LE_OQ), _mm256_cmp_pd(m, vdmax, _CMP_GT_OQ));
         // 0 <= f <= total < 2**52 where ok holds, so f + 2**52 holds f in its low bits.
         const __m256i v = _mm256_sub_epi64(_mm256_castpd_si256(_mm256_add_pd(f, d52)), _mm256_castpd_si256(d52));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(sk + k), _mm256_blendv_epi8(none, v, _mm256_castpd_si256(ok)));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(sk + k), _mm256_blendv_epi8(none, v, _mm256_castpd_si256(ok)));
     }
 }
 
@@ -356,12 +357,12 @@ SDIM_CHAIN_TARGET("avx512f,avx512dq") void pre_avx512(const double* ln, int64_t*
     const __m512d one = _mm512_set1_pd(1.0);
     const __m512i none = _mm512_set1_epi64(-1);
     for (int k = from & ~7; k < kBatch; k += 8) {
-        const __m512d x = _mm512_mul_pd(_mm512_load_pd(ln + k), vinv);
+        const __m512d x = _mm512_mul_pd(_mm512_loadu_pd(ln + k), vinv);
         const __m512d f = _mm512_roundscale_pd(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
         const __m512d lo = _mm512_sub_pd(x, f);
         const __m512d m = _mm512_min_pd(lo, _mm512_sub_pd(one, lo));
         const __mmask8 ok = _mm512_cmp_pd_mask(x, vtotal, _CMP_LE_OQ) & _mm512_cmp_pd_mask(m, vdmax, _CMP_GT_OQ);
-        _mm512_store_si512(sk + k, _mm512_mask_mov_epi64(none, ok, _mm512_cvttpd_epi64(f)));
+        _mm512_storeu_si512(sk + k, _mm512_mask_mov_epi64(none, ok, _mm512_cvttpd_epi64(f)));
     }
 }
 #endif
@@ -809,7 +810,7 @@ SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, cons
     std::vector<uint64_t> buf_v(static_cast<size_t>(kBlock * W) + 8);
     uint64_t* buf = buf_v.data();
     std::vector<uint64_t> sw(static_cast<size_t>((P.max_rank + 63) >> 6) + 1);
-    Stream st;
+    alignas(64) Stream st;
     st.g = &g_tables;
     Rng aux;
     std::vector<Chain> scratch;
@@ -926,7 +927,7 @@ SDIM_CHAIN_INLINE void walk_q_t(const Plan& P, int64_t c_lo, int64_t c_hi, const
     const bool listed = static_cast<int64_t>(kBlock) * (nd + no) * static_cast<int64_t>(sizeof(T)) > kListBytes
                         && nd + no < (int64_t{1} << 32);
     std::vector<std::vector<uint64_t>> by_shot(listed ? kBlock : 0);  // column << 32 | increment
-    Stream st;
+    alignas(64) Stream st;
     st.g = &g_tables;
     Rng aux;
     std::vector<Chain> scratch;
@@ -1189,7 +1190,7 @@ SDIM_CHAIN_INLINE void fired_t(const Plan& P, int64_t c_lo, int64_t c_hi, const 
     std::vector<int64_t> coef;
     std::vector<size_t> lo(P.chains.size()), hi(P.chains.size());
     FiredScratch fs;
-    Stream st;
+    alignas(64) Stream st;
     st.g = &g_tables;
     Rng aux;
     std::vector<Chain> scratch;
