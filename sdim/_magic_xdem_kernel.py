@@ -265,9 +265,61 @@ def _odd_slot(lo, hi):
     return np.int64((((x & np.uint64(65535)) * np.uint64(40503)) >> np.uint64(4)) & np.uint64(_ODD_SLOTS - 1))
 
 
+@_kernel(nogil=True, boundscheck=True)
+def line_masks(tables):
+    """Two words each of output shift, odd axes, and x XOR odd axes per line."""
+    t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, x_axis, img, _, sign = tables
+    if img.shape[0] > 128 or img.shape[1] > 2:
+        raise ValueError("line masks need at most 128 axes and 128 readouts")
+    masks = np.zeros((len(t_ptr) - 1, 6), dtype=np.uint64)
+    for i in range(len(masks)):
+        for j in range(t_ptr[i], t_ptr[i + 1]):
+            t = t_idx[j]
+            masks[i, t >> 6] ^= np.uint64(1) << np.uint64(t & 63)
+        for j in range(e_ptr[i], e_ptr[i + 1]):
+            a = e_axis[j]
+            if not (img[a, 0] or (img.shape[1] == 2 and img[a, 1])):
+                continue
+            e = e_val[j]
+            if e == 2 or (((-e) % 4 >> 1) + sign[a]) & 1:
+                _xor_image(masks[i], img, a)
+            if e & 1:
+                masks[i, 2 + (a >> 6)] |= np.uint64(1) << np.uint64(a & 63)
+        masks[i, 4] = masks[i, 2]
+        masks[i, 5] = masks[i, 3]
+        for j in range(x_ptr[i], x_ptr[i + 1]):
+            a = x_axis[j]
+            masks[i, 4 + (a >> 6)] ^= np.uint64(1) << np.uint64(a & 63)
+    return masks
+
+
+@njit(inline="always")
+def _compose_masks(F, lines, first, end, masks, img):
+    # Adding an odd exponent toggles the high bit for a previous odd
+    # exponent (carry), and negating it toggles that bit for a previous X.
+    lo = hi = prev0 = prev1 = flip0 = flip1 = np.uint64(0)
+    for j in range(first, end):
+        i = lines[j]
+        F[0] ^= masks[i, 0]
+        if img.shape[1] == 2:
+            F[1] ^= masks[i, 1]
+        flip0 ^= prev0 & masks[i, 2]
+        flip1 ^= prev1 & masks[i, 3]
+        lo ^= masks[i, 2]
+        hi ^= masks[i, 3]
+        prev0 ^= masks[i, 4]
+        prev1 ^= masks[i, 5]
+    for w in range(2):
+        flips = flip0 if w == 0 else flip1
+        while flips:
+            _xor_image(F, img, 64 * w + _low_bit(flips))
+            flips &= flips - np.uint64(1)
+    return lo, hi
+
+
 @_kernel(nogil=True)
 def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, x_axis, img, gauge, sign,
-               cache=None):
+               cache=None, masks=None):
     """
     The law of the fired lines of each shot, as `XdemModel._law_bits` computes it.
 
@@ -280,6 +332,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
         sign (int64[A]): The sign bit of each axis.
         cache: Optional worker-local rows: two exact odd-ID words, two half-weight image
             words, rank and up to eight (pivot, low word, high word) triples.
+        masks: Optional shared output and axis masks from `line_masks`.
 
     Returns:
         tuple: (offsets uint64[m, W], coin_ptr int64[m + 1], coins uint64[c, W]): the offset of each
@@ -325,65 +378,68 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                         coins[start + j, w] = coins[first + j, w]
                 coin_ptr[s + 1] = start + size
                 continue
-        n_touched = 0
-        n_flipped = 0
-        # the composite in file order: F, the exponents eta, the shift tau
-        for q in range(shot_ptr[s], shot_ptr[s + 1]):
-            line = shot_lines[q]
-            for t in range(t_ptr[line], t_ptr[line + 1]):
-                j = t_idx[t]
-                F[j >> 6] ^= np.uint64(1) << np.uint64(j & 63)
-            for t in range(e_ptr[line], e_ptr[line + 1]):
-                a = e_axis[t]
-                e = e_val[t]
-                if tau[a]:
-                    e = (-e) % 4
-                if not in_touched[a]:
-                    in_touched[a] = True
-                    touched[n_touched] = a
-                    n_touched += 1
-                eta[a] = (eta[a] + e) % 4
-            for t in range(x_ptr[line], x_ptr[line + 1]):
-                a = x_axis[t]
-                tau[a] = not tau[a]
-                if not in_flipped[a]:
-                    in_flipped[a] = True
-                    flipped[n_flipped] = a
-                    n_flipped += 1
-        for i in range(n_flipped):
-            a = flipped[i]
-            tau[a] = False
-            in_flipped[a] = False
-        # Apply every sequence-dependent contribution before looking up the basis.
-        lo = hi = np.uint64(0)
-        n_odd = 0
-        for i in range(n_touched):
-            a = touched[i]
-            e = eta[a]
-            eta[a] = 0
-            in_touched[a] = False
-            if e == 0:
-                continue
-            nonzero = False
-            for w in range(words):
-                if img[a, w]:
-                    nonzero = True
-                    break
-            if not nonzero:
-                continue
-            if e == 2:
-                _xor_image(F, img, a)
-            else:
-                if (((-e) % 4 >> 1) + sign[a]) & 1:
+        if masks is not None:
+            lo, hi = _compose_masks(F, shot_lines, shot_ptr[s], shot_ptr[s + 1], masks, img)
+            n_odd = _weight(lo) + _weight(hi)
+        else:
+            n_touched = 0
+            n_flipped = 0
+            # the composite in file order: F, the exponents eta, the shift tau
+            for q in range(shot_ptr[s], shot_ptr[s + 1]):
+                line = shot_lines[q]
+                for t in range(t_ptr[line], t_ptr[line + 1]):
+                    j = t_idx[t]
+                    F[j >> 6] ^= np.uint64(1) << np.uint64(j & 63)
+                for t in range(e_ptr[line], e_ptr[line + 1]):
+                    a = e_axis[t]
+                    e = e_val[t]
+                    if tau[a]:
+                        e = (-e) % 4
+                    if not in_touched[a]:
+                        in_touched[a] = True
+                        touched[n_touched] = a
+                        n_touched += 1
+                    eta[a] = (eta[a] + e) % 4
+                for t in range(x_ptr[line], x_ptr[line + 1]):
+                    a = x_axis[t]
+                    tau[a] = not tau[a]
+                    if not in_flipped[a]:
+                        in_flipped[a] = True
+                        flipped[n_flipped] = a
+                        n_flipped += 1
+            for i in range(n_flipped):
+                a = flipped[i]
+                tau[a] = False
+                in_flipped[a] = False
+            lo = hi = np.uint64(0)
+            n_odd = 0
+            for i in range(n_touched):
+                a = touched[i]
+                e = eta[a]
+                eta[a] = 0
+                in_touched[a] = False
+                if e == 0:
+                    continue
+                nonzero = False
+                for w in range(words):
+                    if img[a, w]:
+                        nonzero = True
+                        break
+                if not nonzero:
+                    continue
+                if e == 2:
                     _xor_image(F, img, a)
-                odd[n_odd] = a
-                n_odd += 1
-                if use_cache:
-                    bit = np.uint64(1) << np.uint64(a & 63)
-                    if a < 64:
-                        lo |= bit
-                    else:
-                        hi |= bit
+                else:
+                    if (((-e) % 4 >> 1) + sign[a]) & 1:
+                        _xor_image(F, img, a)
+                    odd[n_odd] = a
+                    n_odd += 1
+                    if use_cache:
+                        bit = np.uint64(1) << np.uint64(a & 63)
+                        if a < 64:
+                            lo |= bit
+                        else:
+                            hi |= bit
         if n_odd:
             slot = -1
             if cache is not None and use_cache and n_odd <= 64:
@@ -404,7 +460,16 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                                     F[w] ^= v_word
                         coin_ptr[s + 1] = start + k
                         continue
-            if n_odd > 16:
+            if masks is not None:
+                # Enumerate in axis order only on a cache miss.
+                j = 0
+                for w in range(2):
+                    bits = lo if w == 0 else hi
+                    while bits:
+                        odd[j] = 64 * w + _low_bit(bits)
+                        j += 1
+                        bits &= bits - np.uint64(1)
+            elif n_odd > 16:
                 odd[:n_odd].sort()
             else:
                 # Avoid allocating sort workspace for small, often sorted lists.

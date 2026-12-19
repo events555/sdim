@@ -251,13 +251,14 @@ def _words(row) -> int:
     return sum(int(w) << (64 * i) for i, w in enumerate(row.tolist()))
 
 
-def _kernel_matches_python(model, sets, cache=None) -> None:
-    from sdim._magic_xdem_kernel import block_laws
+def _kernel_matches_python(model, sets, cache=None, *, masked=False) -> None:
+    from sdim._magic_xdem_kernel import block_laws, line_masks
 
     ptr = np.zeros(len(sets) + 1, dtype=np.int64)
     np.cumsum([len(x) for x in sets], out=ptr[1:])
     lines = np.array([i for x in sets for i in x], dtype=np.int64)
-    offsets, coin_ptr, coins = block_laws(ptr, lines, *model._kernel_tables(), cache)
+    tables = model._kernel_tables()
+    offsets, coin_ptr, coins = block_laws(ptr, lines, *tables, cache, line_masks(tables) if masked else None)
     for s, key in enumerate(sets):
         offset, basis = model._law_bits(key)
         assert _words(offsets[s]) == offset, key
@@ -302,6 +303,22 @@ def test_odd_axis_cache_distinguishes_collisions_and_recomputes_offsets():
     cache = new_odd_cache()
     _kernel_matches_python(model, [(0,), (2,), (0, 5)], cache)
     _kernel_matches_python(model, [(1,), (3,), (1, 4), (3, 4), (0, 6), (0, 4, 5)], cache)
+
+
+@pytest.mark.parametrize("size", [64, 128])
+def test_line_masks_compose_signed_carries_and_prior_x(size):
+    from sdim._magic_xdem_kernel import new_odd_cache
+
+    axes = [mx.XdemAxis(i & 1, frozenset([i]), frozenset([i % 64]), frozenset()) for i in range(size)]
+    lines = [mx.XdemLine(0.1, frozenset([0]), rot={i: 1}) for i in range(size)]
+    last = size - 1
+    lines += [mx.XdemLine(0.1, frozenset(), frozenset([0, last])),
+              mx.XdemLine(0.1, frozenset(), late={0: 1, last: -1}),
+              mx.XdemLine(0.1, frozenset(), rot={last: -1}, late={last: -1})]
+    model = mx.XdemModel(size, 0, 64, 0, len(lines), axes, lines, extended=True)
+    sets = [(), tuple(range(size)), (0, last), (last, size + 1), (0, size, size + 1),
+            (size, size + 1), (size + 1,), (size + 2,), (0, last, size, size + 1, size + 2)]
+    _kernel_matches_python(model, sets, new_odd_cache(), masked=True)
 
 
 def test_compiled_laws_cross_the_single_word_boundary_in_one_block():

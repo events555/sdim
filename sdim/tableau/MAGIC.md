@@ -2247,6 +2247,15 @@ comparing both words of that set exactly. Each worker keeps at most 928 KiB for 
 table during a call. It recomputes the line-dependent shifts and signs, and draws fresh
 coins for each shot. A collision or an unsupported width falls back to the full solve.
 
+For at most 128 axes and 128 readouts, a large batch can also share three
+two-word masks per line: its own output shift, its odd axes $o$, and $x \oplus o$.
+Adding an odd exponent to an odd exponent carries into the high bit modulo four.
+Negating an odd exponent because of an earlier $x$ toggles that same bit.
+Thus the extra image to add for a line is the image of $o$ intersected with the
+running XOR of **earlier** $x \oplus o$ masks. This includes the effect of
+lines with $x$ but no rotation. The sampler limits the masks to 16,384 lines
+and at least as many rotating shots as lines, at most 768 KiB shared per call.
+
 **Proposition 23.3.** The lines fire independently, each in each shot with its own probability.
 
 *Proof.* Fix a line with count $k$ and a $k$-subset $A$ of the shots. Given that the draw of step 2 has no repeat, it is uniform over the ordered $k$-tuples of distinct shots, so its set is $A$ with probability $1/\binom{N}{k}$. Given a repeat, step 3 gives $A$ with the same probability. So the set of the line's shots is a uniform $k$-subset, and with $k \sim \mathrm{Binomial}(N, p)$ this is $N$ independent trials of probability $p$. Each line's count, draws and redraw use only its own random values, so the lines are independent. $\square$
