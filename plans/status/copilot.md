@@ -104,6 +104,48 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 09:40 UTC, NERSC. No release change. Perlmutter CPU jobs
+  **63474138 + 63474581** completed the disjoint `23f20616` grid. Verified
+  576 distinct jobs, 2,496 timings, 96 circuits, single-thread EPYC 7763,
+  same archives, and unmodified `sampling_gate` comparisons to the fastest
+  of xtim GCC, Clang and LTO. **384/384 sampling wins** (304 standard,
+  80 extended). Whole workflow 744/768: **11 DEM compile, 9 extraction,
+  4 frame compile losses**. No selective repeats. This is not the release
+  head or a full acceptance pass. The inputs predate operator feedback.
+- Job 63474280 on `1b0eb809` (including parity corrections through
+  `2effc007`) collected 8,221 per backend with tomography, 131 modules
+  each. Native 8,155 passed / 66 skipped, Numba 7,570 passed / 650 skipped
+  / **1 failed**. `test_dem_table_sampler.py:460` took 8.04 s at q=65537
+  against the 5 s limit in a fresh shard. Reproduced with a cold cache.
+  Kept the limit; a smaller JIT walk passed the standalone cold checks
+  and 362/17 on the DEM parent. Job 63475113 queued to repeat the same
+  module partition plus standalone cold checks and four fingerprint modes
+  on `e9bcfc9a` (8,224 tests each). The earlier `ee47dc76` installed
+  native and pure wheels both passed smoke and 2,120 external hashes.
+- Review branches only. `assist-tableau-metadata` `63e26e16` fixes both
+  eager and deferred native results ignoring a changed initializer default.
+  `assist-decoder-short` `515706a1` expands binary generators in the same
+  A, A xor B, B order. 338 matching tests passed. `assist-frame-snapshot`
+  `7d437fcb`, `8f72041e`, `6603884b` skip zero reference adds for wide
+  shifts, reuse detector block indices, and split one-qudit rates with a
+  common exact denominator. Job 63474161: 28/28 paired wide raw wins,
+  seven cases, 4-20% lower median times and equal stock/trial bytes and
+  RNG states. Biased rep d3 fresh setup 365 to 313 us, d9 507 to 453 us
+  locally. No claim of a setup crossover. 263 frame checks passed. On the
+  earlier `cfc1c46f` assembly 467/4 focused, 42 targeted ASan+UBSan passes
+  including graph, reader, metadata and detector refusals (not leak or race).
+- `assist-xdem-masks` `fac10a33` + `04487912` hoist two-word gauge
+  contributions and reduce only the occupied pivots. 170/170 seeded
+  pairs matched on each step. `assist-xdem-stim-read` `2619bfa5`
+  tries a validated rotating row before stripping comments and spaces.
+  Per load mode: 12,584 differential inputs, 12,318 exact refusals,
+  1,067 suffix cases matched. Local `e9bcfc9a` gate **failed** 47/54
+  (6/18 sample, 1/18 lean reads and 0/18 full reads won). Cultivation
+  d5 and color5 sample now 37.54 and 37.30 ms vs xtim 21.50 and 21.07.
+  Earlier `cfc1c46f` isolated pair confirmation queued as 63475051.
+  Evidence under `/pscratch/sd/s/sohan100/sdim-check-dec17/dec19-resume/`,
+  in particular `perlmutter/full-grid.log` and `fresh-xdem.json`. Keep
+  the merge and publication hold. Recheck the actual integrated head.
 - 2026-12-19 09:21 UTC, NERSC. Perlmutter CPU development job 63474138
   finished on four nodes with identical `23f20616` inputs, CPython 3.12.15
   and EPYC 7763 CPUs. Each timing worker had its own node. The 44 selected
