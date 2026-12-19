@@ -2067,6 +2067,24 @@ The result describes one correction, which may depend on $D$. It does not
 specify the joint law of several alternative corrections conditioned on a
 single hidden measurement history.
 
+Independent logical bits. With `allow_independent_observables=True`, a
+qubit circuit without decisions may have random logical readouts $R$.
+On the full extended circuit, let $B$ be all other targets, including the
+undone output. Require their noiseless determinism. Let $W$ be the span
+of the gauge rows of $B$ and the true $\kappa_g$ of all axes with a
+nonempty image on any target. Require the gauge rows of $R$ to increase
+the rank of $W$ by $|R|$. For any parity involving a nonempty subset
+of $R$, every Pauli term obtained by conjugation through the rotations
+has a nonzero gauge flip: the contributing axes have nonempty image
+and cannot cancel the gauge row of the parity. Pauli faults change the
+signs, not the possible labels. Hence all these Walsh coefficients vanish
+for each fault set and output correction. The joint law factors into
+independent uniform bits on $R$ and the marginal on $B$.
+
+Only $B$ enters the deterministic error model. The returned shots retain
+the raw bits of $R$ in their original order. This does not relax the
+record-law test for `RecordFidelity` or permit a random detector.
+
 **Proposition 22.5.** Let the correction $P_c$ be a function of $x_D$, and let $A$ be an event that reads only $x_D$. Then the fidelity of Definition 22.2 and the fidelity given every record have the same mean given $A$.
 
 *Proof.* Write $m$ for the values of all records and $F_{\text{records}}(\mathcal F, m)$ for the fidelity of the output state given the faults and $m$, with the same $P_c$. Given $\mathcal F$, the records determine $x_D$, so the state of the output given $\mathcal F$ and $x_D$ is the mixture

@@ -742,7 +742,8 @@ def _find_undo(rows: _Rows, axes: list, project_nc: bool = True) -> list:
 
 
 # --------------------------------------------------------------- circuits for the qubit case
-def _rebuild(circuit: Circuit, extra: int = 0, noise: bool = True, annotations: str = "keep") -> tuple:
+def _rebuild(circuit: Circuit, extra: int = 0, noise: bool = True, annotations: str = "keep",
+             independent: tuple = ()) -> tuple:
     """
     A copy of the circuit on num_qudits + extra qudits, instruction by instruction. `noise=False`
     leaves out the noise gates. `annotations` is "keep", "drop" (no detectors and no observables)
@@ -765,7 +766,7 @@ def _rebuild(circuit: Circuit, extra: int = 0, noise: bool = True, annotations: 
             sources.append(("D", n_det - 1))
         elif name == "LOGICAL_OBSERVABLE":
             n_obs += 1
-            if annotations == "drop":
+            if annotations == "drop" or n_obs - 1 in independent:
                 continue
             if annotations == "detect":
                 sources.append(("L", n_obs - 1))
@@ -1190,7 +1191,7 @@ def _with_probability(dem, probability):
         observable_labels=list(dem.observable_labels), axis_parent=dem.axis_parent)
 
 
-def _extended_circuit(out: _Output, correction: bool = True) -> tuple:
+def _extended_circuit(out: _Output, correction: bool = True, independent: tuple = ()) -> tuple:
     """
     The extended circuit: the circuit with its observables read as detectors in place, with
     `correction` an N1 channel on each output qudit for the correction, the undo as TPP gates,
@@ -1199,7 +1200,7 @@ def _extended_circuit(out: _Output, correction: bool = True) -> tuple:
     """
     rows = out.rows
     circuit = out.circuit
-    ext, sources = _rebuild(circuit, extra=len(out.generators), annotations="detect")
+    ext, sources = _rebuild(circuit, extra=len(out.generators), annotations="detect", independent=independent)
     first = len(ext.operations)
     if correction:
         for q in rows.output:
@@ -1211,7 +1212,26 @@ def _extended_circuit(out: _Output, correction: bool = True) -> tuple:
     return ext, sources, first
 
 
-def _circuit_extended_model(out: _Output, merge: bool = True):
+def _independent_readouts(out: _Output, observables: tuple) -> bool:
+    """Certify uniform logical bits jointly independent of the remaining readouts for every fault."""
+    ext, sources, _ = _extended_circuit(out)
+    an = _magic()._analyze(ext, compress=False, check=False)
+    free = {i for i, (kind, k) in enumerate(sources) if kind == "L" and k in observables}
+    if len(free) != len(observables):
+        return False
+    # A Walsh character containing a free bit vanishes if its gauge row
+    # cannot be made from the axes that reach the measured targets.
+    span = _Echelon(2)
+    for g in range(an.num_axes):
+        if an.img_ptr[g] != an.img_ptr[g + 1]:
+            span.insert(an.kappa(g))
+    for i in range(an.num_targets):
+        if i not in free:
+            span.insert(an.zeta(i))
+    return all(span.insert(an.zeta(i))[0] is not None for i in sorted(free))
+
+
+def _circuit_extended_model(out: _Output, merge: bool = True, independent: tuple = ()):
     """
     The model of the extended circuit (sections 22.5 and 22.9), built from a circuit: the
     circuit with its observables read as detectors in place, an N1 channel on each output qubit
@@ -1223,9 +1243,8 @@ def _circuit_extended_model(out: _Output, merge: bool = True):
     m = _magic()
     rows = out.rows
     n_o = rows.n_o
-    ext, sources, first = _extended_circuit(out, correction=True)
-    # Correction probes must stay individually addressable after all physical rows, even
-    # when their (f, tau) lines coincide with physical noise or with each other.
+    ext, sources, first = _extended_circuit(out, correction=True, independent=independent)
+    # The zero-probability correction rows must stay separate from physical faults.
     with m._gc_paused():
         analysis, faults = m._analyze(ext, compress=True, noise=True)
         model = m._build_model(analysis, faults, merge, merge_before=first)
@@ -1324,19 +1343,37 @@ class OutputFidelity:
         dimension (int): q.
         output (list): The output qudits, in register order.
         num_detectors, num_observables (int): Those of the circuit.
+        independent_observables (tuple): Logical indices whose raw bits are sampled separately.
         model (MagicDetectorErrorModel): The model of the extended circuit: its detectors are the
-            circuit's detectors and observables, its observables the stabilizers V_k of the undone
+            circuit's detectors and deterministic observables, its observables the stabilizers V_k of the undone
             output (`output_state`).
     """
 
-    def __init__(self, circuit: Circuit, output=None, *, name=None, merge: bool = True):
+    def __init__(self, circuit: Circuit, output=None, *, name=None, merge: bool = True,
+                 allow_independent_observables: bool = False):
         if not isinstance(circuit, Circuit):
             raise TypeError(f"compile_fidelity needs a Circuit, not {type(circuit).__name__}")
         qudits = _output_qudits(circuit, output, name)
         _check_outputs_unmeasured(circuit, qudits)
         m = _magic()
-        m.analyze(circuit)                    # the circuit must be accepted (section 8)
-        out = _Output(circuit, qudits)
+        if not isinstance(allow_independent_observables, bool):
+            raise TypeError("allow_independent_observables must be a bool")
+        self.independent_observables = ()
+        try:
+            m.analyze(circuit)
+        except m.MagicCircuitError as exc:
+            if (not allow_independent_observables or circuit.dimension != 2
+                    or exc.code != "NONDETERMINISTIC_DETECTOR" or not exc.targets
+                    or any(not t.startswith("L") for t in exc.targets)
+                    or any(op.name == "DECISION" for op in circuit.operations)):
+                raise
+            out = _Output(circuit, qudits)
+            independent = tuple(int(t[1:]) for t in exc.targets)
+            if out.verdict != "strict" or not _independent_readouts(out, independent):
+                raise
+            self.independent_observables = independent
+        else:
+            out = _Output(circuit, qudits)
         if out.verdict != "strict":
             raise _error("RF_OUTPUT_NOT_STRICT", _not_strict_message(out))
         self._out = out
@@ -1353,7 +1390,7 @@ class OutputFidelity:
         self._decisions = None
         if self.dimension == 2 or _CIRCUIT_ROUTE or self.num_decisions:
             self.model, self._num_fault_rows, self._magic_model, self._correction_rows, sources = \
-                _circuit_extended_model(out, merge)
+                _circuit_extended_model(out, merge, self.independent_observables)
             index = {("D", j): j for j in range(self.num_detectors)}
             index.update({("L", j): self.num_detectors + j for j in range(self.num_observables)})
             # The k-th detector of the model is the column order[k] of (detectors, observables).
@@ -1382,6 +1419,7 @@ class OutputFidelity:
 
         `MagicSampler.sample` draws the shots of `model` with their fired faults and their coins
         (`return_fired`, `return_coins`), so the rows are those of `compile_sampler(model, seed)`.
+        Certified independent observables are supplied by a separate child stream.
 
         Args:
             shots (int): Number of shots.
@@ -1397,12 +1435,19 @@ class OutputFidelity:
         if self.num_decisions:
             return self._sample_with_decisions(shots, seed)
         from ._magic_sample import fired_hypothesis
+        bits = None
+        if self.independent_observables:
+            seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+            bits = np.random.SeedSequence(seed.entropy, spawn_key=(*seed.spawn_key, 1), pool_size=seed.pool_size)
         sampler = self._sampler(seed)
         det, outputs, fired, coins = sampler.sample(shots, return_fired=True, return_coins=True)
         hyp = fired_hypothesis(self.model, fired)
         n_det = self.num_detectors
-        values = np.empty((shots, len(self._order)), dtype=np.int64)
+        values = np.empty((shots, n_det + self.num_observables), dtype=np.int64)
         values[:, self._order] = np.asarray(det, dtype=np.int64)
+        if bits is not None:
+            free = np.asarray(self.independent_observables, dtype=np.int64)
+            values[:, n_det + free] = np.random.default_rng(bits).integers(2, size=(shots, len(free)), dtype=np.int64)
         return OutputShots(values[:, :n_det], values[:, n_det:], hyp, np.asarray(outputs, dtype=np.int64), coins)
 
     def _sample_with_decisions(self, shots: int, seed) -> OutputShots:
@@ -1498,7 +1543,8 @@ class OutputFidelity:
         return float(f[0]) if scalar else f
 
 
-def compile_fidelity(circuit: Circuit, output=None, *, name=None, merge: bool = True) -> OutputFidelity:
+def compile_fidelity(circuit: Circuit, output=None, *, name=None, merge: bool = True,
+                     allow_independent_observables: bool = False) -> OutputFidelity:
     """
     The exact per-shot fidelity of a circuit's output register (section 22 of `MAGIC.md`).
 
@@ -1509,6 +1555,10 @@ def compile_fidelity(circuit: Circuit, output=None, *, name=None, merge: bool = 
         merge (bool): Merge mechanisms with one generator on the same line, as `sdim.magic.model`
             does. With False every noise gate is one mechanism with one row per unit fault.
             Defaults to True.
+        allow_independent_observables (bool): For qubit circuits without decisions, accept random
+            logical observables only when their joint independence from the other readouts and
+            undone output is certified for every fault. Their raw bits are returned in their
+            original columns; only the remaining targets enter the conditional error model.
 
     Returns:
         OutputFidelity: Its `sample` and `evaluate` give shots and their fidelities.
@@ -1518,7 +1568,8 @@ def compile_fidelity(circuit: Circuit, output=None, *, name=None, merge: bool = 
             an output qudit is measured, `RF_OUTPUT_NOT_STRICT` if the noiseless output is not
             shown to be one fixed pure state (section 22.4), and the refusals of `sdim.magic.analyze`.
     """
-    return OutputFidelity(circuit, output, name=name, merge=merge)
+    return OutputFidelity(circuit, output, name=name, merge=merge,
+                          allow_independent_observables=allow_independent_observables)
 
 
 def _not_strict_message(out: _Output) -> str:
