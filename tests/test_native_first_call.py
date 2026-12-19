@@ -982,6 +982,69 @@ def _dem(circuit):
              for m in dem.mechanisms])
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("merge", [True, False])
+def test_fresh_dem_from_blocks(merge, monkeypatch):
+    import sdim.dem as dem
+    c = Circuit(1, 2)
+    for p in (0.01, 0.02):
+        c.add_gate("N1", 0, noise_channel="f", prob=p)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    model = dem.DetectorErrorModel.from_circuit(c, merge=merge)
+    assert _open_store(c)._cache is None
+    monkeypatch.setattr(dem, "_SHARE_COMPILES", False)
+    assert model == dem.DetectorErrorModel.from_circuit(c, merge=merge)
+
+
+def test_fresh_dem_refuses_magic_before_noise_errors(monkeypatch):
+    import sdim.dem as dem
+    c = Circuit(1, 3)
+    c.add_gate("N1", 0, noise_channel="f", prob=0.9)
+    c.add_gate("T", 0)
+    got = _dem(c)
+    assert got[0] is ValueError and "sdim.magic" in got[1]
+    monkeypatch.setattr(dem, "_SHARE_COMPILES", False)
+    assert got == _dem(c)
+
+
+def test_fresh_dem_fallback_does_not_repeat_parameter_callbacks(monkeypatch):
+    import sdim.dem as dem
+    events = []
+
+    class Key(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other):
+            events.append("key")
+            return str.__eq__(self, other)
+
+    class Probability(float):
+        __hash__ = None
+
+        def __float__(self):
+            events.append("prob")
+            return 0.01 * events.count("prob")
+
+    class Expr(str):
+        pass
+
+    def extract():
+        table = {("*", 0): 0.01}
+        c = Circuit(1, 2)
+        c.add_gate("N1", 0, pauli_probs=table)
+        table["*", 0] = Probability(0.01)
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", **{Key("expr"): Expr("rec[-1]")})
+        events.clear()
+        model = dem.DetectorErrorModel.from_circuit(c)
+        return model.mechanisms[0].probability, events.copy()
+
+    fresh = extract()
+    monkeypatch.setattr(dem, "_SHARE_COMPILES", False)
+    assert fresh == extract()
+
+
 def _dem_circuit(q, seed):
     """
     A circuit with a DEM: Z-basis states only (no H), so every Z measurement is deterministic and

@@ -1142,11 +1142,19 @@ class DetectorErrorModel:
         if check_dimension_prime and not _is_prime(d):
             raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
         with _gc_paused():
-            compiled = _shared_compile(circuit)
+            direct = cls is DetectorErrorModel and type(circuit) is Circuit and type(merge) is bool
+            compiled = _shared_compile(circuit, merge if direct else None)
             if cls is DetectorErrorModel:
                 # What __init__ and __post_init__ do with these arguments (the mechanisms are set below).
                 dem = object.__new__(cls)
                 dem.dimension = _plain_int(d)
+                if type(compiled) is tuple:
+                    nd, no, det, obs, dem.mechanisms = compiled
+                    dem.num_detectors, dem.num_observables = nd, no
+                    dem.detector_labels = _padded_labels(det, nd)
+                    dem.observable_labels = _padded_labels(obs, no)
+                    dem.approximate = False
+                    return dem
                 dem.num_detectors = _plain_int(compiled.num_detectors)
                 dem.num_observables = _plain_int(compiled.num_observables)
                 dem.mechanisms = []
@@ -6716,17 +6724,18 @@ _LINEAR_DECIDERS = (_program_module._record_template, _program_module._compile_d
 _NOISE_DENOMINATORS: dict = {}
 
 
-def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int):
+def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int, merge: bool | None = None):
     """
     The _Compiled of `_compile` for a circuit held as a store, from sdim._native's dem_compile_store
     (the steps of `_store_split` and of `_compile` after it, in one call), or None, with nothing
     done that `_compile` leaves undone, where those take another path or raise.
+    With a bool `merge`, try the blocks directly, returning counts, labels and mechanisms
+    when the response arrays need not escape the native call.
     """
     native = _backend._native()
     if native is None or not is_store(operations):
         return None
-    arrays = operations.block_arrays()
-    if (arrays is None or type(circuit.dimension) is not int or type(n_qudits) is not int
+    if (type(circuit.dimension) is not int or type(n_qudits) is not int
             or not 2 <= d < 2 ** 31 or not 0 <= n_qudits < 2 ** 62):
         return None
     den = _NOISE_DENOMINATORS.get(d)
@@ -6734,12 +6743,21 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int):
         if len(_NOISE_DENOMINATORS) > 64:
             _NOISE_DENOMINATORS.clear()
         den = _NOISE_DENOMINATORS[d] = [1.0 - 1 / d ** k for k in (1, 2, 4)]
-    out = native.dem_compile_store(arrays[0], arrays[1], arrays[2], arrays[3], arrays[5], arrays[6], n_qudits,
-                                   circuit.dimension, d, _store_resolver(d), _N1, *den,
-                                   _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,
-                                   _class_rows(d))
-    if out is None:
-        return None
+    if merge is not None:
+        out = native.dem_from_blocks(operations.blocks, n_qudits, circuit.dimension, d, _store_resolver(d), _N1,
+                                     *den, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,
+                                     _class_rows(d), ErrorMechanism, _CLASS_NAME_LIST, merge,
+                                     _program_module._NON_CLIFFORD_SCAN)
+    else:
+        arrays = operations.block_arrays()
+        if arrays is None:
+            return None
+        out = native.dem_compile_store(arrays[0], arrays[1], arrays[2], arrays[3], arrays[5], arrays[6], n_qudits,
+                                       circuit.dimension, d, _store_resolver(d), _N1, *den,
+                                       _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,
+                                       _class_rows(d))
+    if out is None or len(out) == 5:
+        return out
     compiled = _Compiled(d, *out)
     compiled.no_tables = True
     return compiled
@@ -6964,7 +6982,7 @@ def _random_states() -> tuple:
     return random.getstate(), state[0], state[1].tobytes(), state[2:]
 
 
-def _shared_compile(circuit: Circuit) -> _Compiled:
+def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | tuple:
     """
     _compile(circuit), the one of the call before when that was on the same circuit held as a store,
     with the same blocks and params (compared with copies of them, as for the frame samplers' cache).
@@ -6980,7 +6998,13 @@ def _shared_compile(circuit: Circuit) -> _Compiled:
     entry = _SHARED_COMPILE[0]
     if entry is not None and entry[1] == backward and entry[0].same_circuits([circuit]):
         return entry[2]
-    if not program._seen_again(_LAST_COMPILE, circuit, len(store)):
+    # The store only grows by appending blocks. len(store) would materialize its arrays
+    # even on the first call, where neither they nor the responses need to be retained.
+    if not program._seen_again(_LAST_COMPILE, circuit, len(store.blocks)):
+        if backward and merge is not None and store._cache is None and len(store.blocks) <= program._SMALL_ID_SCAN:
+            compiled = _store_compiled(store, circuit, circuit.num_qudits, circuit.dimension, merge)
+            if compiled is not None:
+                return compiled
         return _compile(circuit, backward)
     before = _random_states()
     compiled = _compile(circuit, backward)

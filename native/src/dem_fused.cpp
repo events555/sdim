@@ -64,14 +64,17 @@ struct Borrow {
 // their order.  The noise gates are read from the store (noise_rows_arrays), the IR of the other
 // gates is the store's (store_ir) without them, and the detectors take the cached terms of
 // `resolve` (store_terms).
-nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, nb::list params, DemInt64 qudits,
-                             DemInt64 targets, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+template <typename Column>
+nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const Column& kinds, nb::list params,
+                             const Column& qudits, const Column& targets, int64_t n_qudits, nb::handle dimension,
+                             int64_t d, nb::handle resolve,
                              int64_t n1_id, double den1,
                              double den2, double den4, DemInt64 probe_count, DemInt64 probe_qudit,
-                             DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows) {
-    const size_t blocks = ends.shape(0);
-    const size_t count = qudits.shape(0);
-    if (gate_ids.shape(0) != blocks || kinds.shape(0) != blocks || targets.shape(0) != count ||
+                             DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
+                             nb::handle cls, nb::handle names, bool merge) {
+    const size_t blocks = ends.size();
+    const size_t count = qudits.size();
+    if (gate_ids.size() != blocks || kinds.size() != blocks || targets.size() != count ||
         static_cast<size_t>(PyList_GET_SIZE(params.ptr())) != blocks)
         return nb::none();
     // _OperationStore.fields.
@@ -222,20 +225,44 @@ nb::object dem_compile_store(DemInt64 ends, DemInt64 gate_ids, DemInt64 kinds, n
                            span(row_ints.q0), span(row_ints.q1), span(gate_op), span(probe_count), span(probe_qudit),
                            span(probe_kind), span(code_two_qudit), d, n_qudits, out) != 0)
         return nb::none();
+    if (!cls.is_none()) {
+        nb::object mechanisms = mechanisms_core(cls, names, d, merge, rows[5], rows[4], rows[0], rows[2], rows[3],
+                                                rows[6], rows[7], span(out.probe_start), span(out.ptr),
+                                                span(out.tgt), span(out.val));
+        if (!mechanisms.is_none())
+            return nb::make_tuple(terms.n_det, terms.n_obs, terms.det_labels, terms.obs_labels, mechanisms);
+    }
     return nb::make_tuple(n_det_obj(terms.n_det), n_det_obj(terms.n_obs), terms.det_labels, terms.obs_labels,
                           rows[0], rows[1], rows[5], rows[4], rows[2], rows[3], rows[6], rows[7], rows[8],
                           to_numpy(std::move(out.probe_start)), to_numpy(std::move(out.ptr)),
                           to_numpy(std::move(out.tgt)), to_numpy(std::move(out.val)));
 }
 
+nb::object dem_from_blocks(nb::list blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+                           int64_t n1_id, double den1, double den2, double den4, DemInt64 probe_count,
+                           DemInt64 probe_qudit, DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
+                           nb::handle cls, nb::handle names, bool merge, DemBool forbidden) {
+    std::vector<int64_t> ends, ids, kinds, qudits, targets;
+    nb::object params = store_columns(blocks, PyList_GET_SIZE(blocks.ptr()), ends, ids, kinds, qudits, targets, true);
+    if (params.is_none()) return params;
+    for (int64_t id : ids)
+        if (static_cast<size_t>(id) >= forbidden.shape(0) || forbidden.data()[id]) return nb::none();
+    return dem_compile_store(ends, ids, kinds, nb::borrow<nb::list>(params), qudits, targets, n_qudits, dimension,
+                             d, resolve, n1_id, den1, den2, den4, probe_count, probe_qudit, probe_kind, code_two_qudit,
+                             class_rows, cls, names, merge);
+}
+
 }  // namespace
 
 void bind_dem_fused(nb::module_& m) {
-    m.def("dem_compile_store", &dem_compile_store, "ends"_a.noconvert(), "gate_ids"_a.noconvert(),
+    m.def("dem_from_blocks", &dem_from_blocks,
+          "Fresh extraction from store blocks; defer forbidden gates to the usual Python error path.");
+    m.def("dem_compile_store", &dem_compile_store<DemInt64>, "ends"_a.noconvert(), "gate_ids"_a.noconvert(),
           "kinds"_a.noconvert(), "params"_a, "qudits"_a.noconvert(), "targets"_a.noconvert(), "n_qudits"_a,
           "dimension"_a, "d"_a, "resolve"_a, "n1_id"_a, "den1"_a, "den2"_a, "den4"_a,
           "probe_count"_a.noconvert(), "probe_qudit"_a.noconvert(), "probe_kind"_a.noconvert(),
           "code_two_qudit"_a.noconvert(), "class_rows"_a = nb::none(),
+          "cls"_a = nb::none(), "names"_a = nb::none(), "merge"_a = true,
           "The arguments of sdim.dem._Compiled after the dimension for a circuit held as a store, from its block "
           "arrays in one call, or None where sdim.dem._compile takes another path or raises.");
 }

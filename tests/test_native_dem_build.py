@@ -170,6 +170,21 @@ def _many_equal_lines(probabilities):
     return c
 
 
+@pytest.mark.parametrize("count", [32, 33])
+def test_small_line_table_boundary(count, monkeypatch):
+    def make():
+        c = Circuit(count - 1, 2)
+        c.add_gate("N1", list(range(count - 1)), noise_channel="f", prob=0.01)
+        c.add_gate("N1", 0, noise_channel="f", prob=0.02)
+        for q in range(count - 1):
+            c.add_gate("M", q)
+            c.add_gate("DETECTOR", expr="rec[-1]")
+        return c
+
+    assert len(DetectorErrorModel.from_circuit(make()).mechanisms) == count - 1
+    _assert_same(make, monkeypatch)
+
+
 def test_merges_many_equal_lines(monkeypatch):
     # 0.8 is the fully mixing value of the "f" channel at q = 5, the largest probability it accepts.
     # The X flips reach the Z measurements, so every round adds lines, and equal lines of the rounds merge.

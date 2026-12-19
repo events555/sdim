@@ -7,6 +7,10 @@
 
 namespace sdim_native {
 
+inline bool plain_value(PyObject* v) {
+    return v == Py_None || PyLong_CheckExact(v) || PyFloat_CheckExact(v) || PyUnicode_CheckExact(v) || PyBool_Check(v);
+}
+
 // The list compilers leave subclasses, bools and integers outside int64 to Python.
 inline bool instruction_int64(PyObject* value, int64_t& out) {
     if (!PyLong_CheckExact(value)) return false;

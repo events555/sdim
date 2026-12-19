@@ -426,9 +426,13 @@ constexpr std::size_t kNoLine = ~std::size_t{0};
 std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::object>& pi_of, const int64_t* tgt) {
     const std::vector<Py_ssize_t>& ones = w.ones;
     const ScaledLines lines{w.lo, w.hi, tgt, w.scaled.data()};
+    // For a few lines, store group indices plus one in a half-full stack table.
+    unsigned char small[64] = {};
+    const bool compact = ones.size() <= 32;
     std::unordered_map<std::size_t, std::size_t, ScaledLineHash, ScaledLineEqual> first_of(
-        ones.size() * 2 + 1, ScaledLineHash{&lines}, ScaledLineEqual{&lines});
+        compact ? 0 : ones.size() * 2 + 1, ScaledLineHash{&lines}, ScaledLineEqual{&lines});
     std::vector<nb::object> prob;
+    if (compact) prob.reserve(ones.size());
     std::vector<std::size_t>&first = w.first, &next = w.next, &tail = w.tail;
     first.clear();
     tail.clear();
@@ -437,6 +441,12 @@ std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::obj
         std::size_t g;
         if (w.solo[j]) {
             g = prob.size();
+        } else if (compact) {
+            auto slot = ScaledLineHash{&lines}(j) % sizeof small;
+            while (small[slot] && !ScaledLineEqual{&lines}(first[small[slot] - 1], j))
+                slot = (slot + 1) % sizeof small;
+            if (!small[slot]) small[slot] = static_cast<unsigned char>(prob.size() + 1);
+            g = small[slot] - 1;
         } else {
             auto [it, fresh] = first_of.try_emplace(j, prob.size());
             g = it->second;
@@ -507,6 +517,16 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
                           nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                           nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, ConstInt64Vector probe_start,
                           ConstInt64Vector ptr_arr, ConstInt64Vector tgt_arr, ConstInt64Vector val_arr) {
+    return mechanisms_core(cls, class_names, d, merge, codes_obj, channels_obj, ir_obj, q0_obj, q1_obj, prob_obj,
+                           pi_obj, span(probe_start), span(ptr_arr), span(tgt_arr), span(val_arr));
+}
+
+}  // namespace
+
+nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
+                           nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
+                           nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, I64Span probe_start,
+                           I64Span ptr_arr, I64Span tgt_arr, I64Span val_arr) {
     if (!PyType_Check(cls.ptr()) || d < 2 || d >= (int64_t{1} << 31)) return nb::none();
     auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
     if (type->tp_new == nullptr) return nb::none();
@@ -520,14 +540,14 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
     PyObject* names = class_names.ptr();
     if (!PyList_CheckExact(names)) return nb::none();
     const Py_ssize_t n_codes = PyList_GET_SIZE(names);
-    if (probe_start.shape(0) != static_cast<std::size_t>(n) + 1) return nb::none();
-    const int64_t* start = probe_start.data();
-    const int64_t* ptr = ptr_arr.data();
-    const int64_t* tgt = tgt_arr.data();
-    const int64_t* val = val_arr.data();
-    const auto n_probes = static_cast<int64_t>(ptr_arr.shape(0)) - 1;
-    const auto n_entries = static_cast<int64_t>(tgt_arr.shape(0));
-    if (n_probes < 0 || static_cast<int64_t>(val_arr.shape(0)) != n_entries) return nb::none();
+    if (probe_start.n != static_cast<std::size_t>(n) + 1) return nb::none();
+    const int64_t* start = probe_start.p;
+    const int64_t* ptr = ptr_arr.p;
+    const int64_t* tgt = tgt_arr.p;
+    const int64_t* val = val_arr.p;
+    const auto n_probes = static_cast<int64_t>(ptr_arr.n) - 1;
+    const auto n_entries = static_cast<int64_t>(tgt_arr.n);
+    if (n_probes < 0 || static_cast<int64_t>(val_arr.n) != n_entries) return nb::none();
     if (n == 0) return nb::steal(PyList_New(0));
     if (!probe_layout_ok(n, d, start, ptr, val, n_probes, n_entries)) return nb::none();
 
@@ -614,6 +634,7 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
     return out;
 }
 
+namespace {
 // The keys noise_rows reads.
 enum Key { PARAMS, GATE_ID, QUDIT, TARGET, PAULI_PROBS, NOISE_CHANNEL, CHANNEL, PROB, PROB_DIST, N_KEYS };
 

@@ -158,10 +158,6 @@ bool list_checks(nb::list operations, nb::handle instruction, ConstBoolVector re
     return true;
 }
 
-bool plain_value(PyObject* v) {
-    return v == Py_None || PyLong_CheckExact(v) || PyFloat_CheckExact(v) || PyUnicode_CheckExact(v) || PyBool_Check(v);
-}
-
 // The params dict (item 4) of block i of a store's blocks, or nullptr where the block is not a tuple
 // of at least 5 items whose item 4 is an exact dict.
 PyObject* block_params(PyObject* blocks, Py_ssize_t i) {

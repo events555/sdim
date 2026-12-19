@@ -49,17 +49,18 @@ bool as_int64(PyObject* item, int64_t& out) {
 }
 
 // Appends the items of `values` (any iterable, as array.extend takes) to `out`.  False as above.
-bool extend(PyObject* values, std::vector<int64_t>& out) {
+bool extend(PyObject* values, std::vector<int64_t>& out, bool plain_only = false) {
     if (PyList_CheckExact(values) || PyTuple_CheckExact(values)) {
         const Py_ssize_t n = PySequence_Fast_GET_SIZE(values);
         PyObject** items = PySequence_Fast_ITEMS(values);
         for (Py_ssize_t i = 0; i < n; ++i) {
             int64_t v;
-            if (!as_int64(items[i], v)) return false;
+            if ((plain_only && !PyLong_CheckExact(items[i])) || !as_int64(items[i], v)) return false;
             out.push_back(v);
         }
         return true;
     }
+    if (plain_only) return false;
     nb::object iterator = nb::steal(PyObject_GetIter(values));
     if (!iterator.is_valid()) {
         if (PyErr_ExceptionMatches(PyExc_TypeError)) {
@@ -80,15 +81,29 @@ bool extend(PyObject* values, std::vector<int64_t>& out) {
     }
 }
 
-// _OperationStore.block_arrays on the first `count` blocks (a list of tuples): (ends, gate ids,
-// kinds, params, size, qudits, targets, ends as a list), or None where an index or id does not
-// fit in int64 or is not an integer.
-nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
+}  // namespace
+
+// A speculative read must not invoke custom iterators or __index__ twice on fallback.
+nb::object store_columns(nb::list blocks, Py_ssize_t count, std::vector<int64_t>& ends,
+                         std::vector<int64_t>& gate_ids, std::vector<int64_t>& kinds,
+                         std::vector<int64_t>& qudits, std::vector<int64_t>& targets, bool plain_only) {
     if (count < 0 || count > PyList_GET_SIZE(blocks.ptr())) throw nb::value_error("count out of range");
-    std::vector<int64_t> ends, gate_ids, kinds, qudits, targets;
     ends.reserve(count);
     gate_ids.reserve(count);
     kinds.reserve(count);
+    if (plain_only) {
+        size_t room = 0;
+        for (Py_ssize_t b = 0; b < count; ++b) {
+            PyObject* block = PyList_GET_ITEM(blocks.ptr(), b);
+            if (!PyTuple_CheckExact(block) || PyTuple_GET_SIZE(block) < 2) continue;
+            PyObject* controls = PyTuple_GET_ITEM(block, 0);
+            if (PyList_CheckExact(controls) || PyTuple_CheckExact(controls))
+                room += static_cast<size_t>(PySequence_Fast_GET_SIZE(controls));
+            if (room > 256) return nb::none();
+        }
+        qudits.reserve(room);
+        targets.reserve(room);
+    }
     nb::object params = nb::steal(PyList_New(count));
     if (!params.is_valid()) throw nb::python_error();
     int64_t size = 0;
@@ -101,6 +116,9 @@ nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
         if (!PyTuple_CheckExact(block) || PyTuple_GET_SIZE(block) < 5) throw nb::type_error("not a store block");
         PyObject* controls = PyTuple_GET_ITEM(block, 0);
         PyObject* block_targets = PyTuple_GET_ITEM(block, 1);
+        if (plain_only && ((!PyList_CheckExact(controls) && !PyTuple_CheckExact(controls)) ||
+                           !PyLong_CheckExact(PyTuple_GET_ITEM(block, 2)) ||
+                           !PyLong_CheckExact(PyTuple_GET_ITEM(block, 3)))) return nb::none();
         const Py_ssize_t n = PyObject_Length(controls);
         if (n < 0) throw nb::python_error();
         int64_t gate_id, kind;
@@ -109,21 +127,41 @@ nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
         gate_ids.push_back(gate_id);
         kinds.push_back(kind);
         PyObject* param = PyTuple_GET_ITEM(block, 4);
+        if (plain_only) {
+            // Parameter lookup and table conversion can run user code. Do
+            // neither speculatively, even when a later block causes fallback.
+            if (!PyDict_CheckExact(param)) return nb::none();
+            Py_ssize_t pos = 0;
+            PyObject *key, *value;
+            while (PyDict_Next(param, &pos, &key, &value)) {
+                if (!PyUnicode_CheckExact(key) || !plain_value(value)) return nb::none();
+            }
+        }
         Py_INCREF(param);
         PyList_SET_ITEM(params.ptr(), b, param);
         if (kind & 1) {
-            if (!extend(controls, qudits)) return nb::none();
+            if (!extend(controls, qudits, plain_only)) return nb::none();
         } else {
             qudits.push_back(0);
         }
         if (kind & 2) {
-            if (!extend(block_targets, targets)) return nb::none();
+            if (!extend(block_targets, targets, plain_only)) return nb::none();
         } else {
             targets.insert(targets.end(), static_cast<size_t>(n), 0);
         }
         size += n;
         ends.push_back(size);
     }
+    return params;
+}
+
+namespace {
+// _OperationStore.block_arrays on the first `count` blocks, or None for unsupported indices.
+nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
+    std::vector<int64_t> ends, gate_ids, kinds, qudits, targets;
+    nb::object params = store_columns(blocks, count, ends, gate_ids, kinds, qudits, targets, false);
+    if (params.is_none()) return params;
+    const int64_t size = ends.empty() ? 0 : ends.back();
     nb::object ends_list = nb::steal(PyList_New(count));
     if (!ends_list.is_valid()) throw nb::python_error();
     for (Py_ssize_t b = 0; b < count; ++b) {

@@ -22,6 +22,15 @@ struct I64Span {
 inline I64Span span(const DemInt64& a) { return {a.data(), a.shape(0)}; }
 inline I64Span span(const std::vector<int64_t>& v) { return {v.data(), v.size()}; }
 
+nanobind::object store_columns(nanobind::list blocks, Py_ssize_t count, std::vector<int64_t>& ends,
+                               std::vector<int64_t>& gate_ids, std::vector<int64_t>& kinds,
+                               std::vector<int64_t>& qudits, std::vector<int64_t>& targets, bool plain_only);
+
+nanobind::object mechanisms_core(nanobind::handle cls, nanobind::handle class_names, int64_t d, bool merge,
+                                 nanobind::handle codes, nanobind::handle channels, nanobind::handle ir,
+                                 nanobind::handle q0, nanobind::handle q1, nanobind::handle prob, nanobind::handle pi,
+                                 I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val);
+
 // store_ir's results (see first_call.cpp): IR rows (4 per row), noise columns, detector positions.
 struct StoreIr {
     std::vector<int64_t> ir, noise_kind, noise_mode, detector_at, detector_seen;
