@@ -251,13 +251,13 @@ def _words(row) -> int:
     return sum(int(w) << (64 * i) for i, w in enumerate(row.tolist()))
 
 
-def _kernel_matches_python(model, sets) -> None:
+def _kernel_matches_python(model, sets, cache=None) -> None:
     from sdim._magic_xdem_kernel import block_laws
 
     ptr = np.zeros(len(sets) + 1, dtype=np.int64)
     np.cumsum([len(x) for x in sets], out=ptr[1:])
     lines = np.array([i for x in sets for i in x], dtype=np.int64)
-    offsets, coin_ptr, coins = block_laws(ptr, lines, *model._kernel_tables())
+    offsets, coin_ptr, coins = block_laws(ptr, lines, *model._kernel_tables(), cache)
     for s, key in enumerate(sets):
         offset, basis = model._law_bits(key)
         assert _words(offsets[s]) == offset, key
@@ -286,6 +286,22 @@ def test_repeated_laws_include_plain_lines_and_preserve_the_basis():
     lines[256] = mx.XdemLine(0.1, frozenset(), frozenset([1]), {1: -1})
     model = mx.XdemModel(2, 1, 2, 0, len(lines), axes, lines, extended=True)
     _kernel_matches_python(model, [(0,), (256,), (256,), (0, 257), (0,), (), (0, 256)] * 20)
+
+
+def test_odd_axis_cache_distinguishes_collisions_and_recomputes_offsets():
+    from sdim._magic_xdem_kernel import new_odd_cache
+
+    # 0 and 16 collide in the low word, 77 and 109 in the high word.
+    axes = [mx.XdemAxis(0, frozenset(), frozenset(), frozenset()) for _ in range(110)]
+    for axis, column, gauge in [(0, 0, 0), (1, 0, 0), (16, 1, 1), (77, 64, 2), (109, 65, 3)]:
+        axes[axis] = mx.XdemAxis(0, frozenset([column]), frozenset([gauge]), frozenset())
+    lines = [mx.XdemLine(0.1, frozenset(), frozenset([a]), {a: 1}) for a in (0, 16, 77, 109)]
+    lines += [mx.XdemLine(0.1, frozenset([66])), mx.XdemLine(0.1, frozenset(), rot={1: 1}),
+              mx.XdemLine(0.1, frozenset(), late={1: -1})]
+    model = mx.XdemModel(66, 1, 4, 0, len(lines), axes, lines, extended=True)
+    cache = new_odd_cache()
+    _kernel_matches_python(model, [(0,), (2,), (0, 5)], cache)
+    _kernel_matches_python(model, [(1,), (3,), (1, 4), (3, 4), (0, 6), (0, 4, 5)], cache)
 
 
 def test_compiled_laws_cross_the_single_word_boundary_in_one_block():

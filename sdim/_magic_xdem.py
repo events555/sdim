@@ -665,17 +665,28 @@ class XdemModel:
                 for a, b, shot in zip(cuts[:-1].tolist(), cuts[1:].tolist(), ss[cuts[:-1]].tolist()):
                     blocks.setdefault(shot >> 8, []).append((shot, tuple(sl_list[a:b])))
             tables = self._kernel_tables()
+            reuse = None
+            # With at most 256 possible axis sets, the small solves cost less than another table.
+            if (8 < len(self.axes) <= 128 and 0 < self.num_gauge <= 64 and n <= 128
+                    and np.count_nonzero(special) >= 4096 * (threads or 1)):
+                from threading import local
+                reuse = local()
 
             def draw(block: int) -> tuple:
                 """The rows and values (uint64 words) of the shots of one block, with the block's own coins."""
-                from ._magic_xdem_kernel import apply_coins, block_laws
+                from ._magic_xdem_kernel import apply_coins, block_laws, new_odd_cache
 
                 members = blocks[block]
                 shot_ptr = np.zeros(len(members) + 1, dtype=np.int64)
                 np.cumsum([len(key) for _, key in members], out=shot_ptr[1:])
                 shot_lines = np.fromiter((i for _, key in members for i in key), dtype=np.int64,
                                          count=int(shot_ptr[-1]))
-                offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
+                cache = None
+                if reuse is not None:
+                    if not hasattr(reuse, "cache"):
+                        reuse.cache = new_odd_cache()
+                    cache = reuse.cache
+                offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables, cache)
                 coin_rng = np.random.default_rng(
                     np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
                 pool = coin_rng.integers(0, 2, size=int(coin_ptr[-1]), dtype=np.uint8)

@@ -246,8 +246,28 @@ def _previous_shot(s, ptr, lines, seen):
     return other
 
 
+_ODD_SLOTS = 4096
+_MAX_CACHED_RANK = 8
+_ODD_WIDTH = 5 + 3 * _MAX_CACHED_RANK
+
+
+def new_odd_cache():
+    """One private table per worker and call. The empty key never needs a solve."""
+    return np.zeros((_ODD_SLOTS, _ODD_WIDTH), dtype=np.uint64)
+
+
+@njit(inline="always")
+def _odd_slot(lo, hi):
+    upper = (hi >> np.uint64(32)) ^ (hi & np.uint64(0xffffffff))
+    x = lo ^ (upper * np.uint64(1000003))
+    x ^= x >> np.uint64(32)
+    x ^= x >> np.uint64(16)
+    return np.int64((((x & np.uint64(65535)) * np.uint64(40503)) >> np.uint64(4)) & np.uint64(_ODD_SLOTS - 1))
+
+
 @_kernel(nogil=True)
-def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, x_axis, img, gauge, sign):
+def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, x_axis, img, gauge, sign,
+               cache=None):
     """
     The law of the fired lines of each shot, as `XdemModel._law_bits` computes it.
 
@@ -258,6 +278,8 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
         x_ptr, x_axis: The axes of the field `x` of each line, as CSR.
         img (uint64[A, W]): The readout bits of each axis. gauge (uint64[A, G]): its gauge bits.
         sign (int64[A]): The sign bit of each axis.
+        cache: Optional worker-local rows: two exact odd-ID words, two half-weight image
+            words, rank and up to eight (pivot, low word, high word) triples.
 
     Returns:
         tuple: (offsets uint64[m, W], coin_ptr int64[m + 1], coins uint64[c, W]): the offset of each
@@ -284,6 +306,9 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     word = np.zeros((6, 64), dtype=np.uint64)
     short_y = np.empty(1, dtype=np.uint64)
     seen = np.full(256, -1, dtype=np.int64)
+    use_cache = (cache is not None and cache.shape == (_ODD_SLOTS, _ODD_WIDTH)
+                 and n_axes <= 128 and words <= 2 and gw == 1)
+    correction = np.empty(2, dtype=np.uint64)
     for s in range(m):
         F = offsets[s]
         other = _previous_shot(s, shot_ptr, shot_lines, seen)
@@ -325,11 +350,18 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                     in_flipped[a] = True
                     flipped[n_flipped] = a
                     n_flipped += 1
-        # Only odd axes need canonical order; even contributions commute.
+        for i in range(n_flipped):
+            a = flipped[i]
+            tau[a] = False
+            in_flipped[a] = False
+        # Apply every sequence-dependent contribution before looking up the basis.
+        lo = hi = np.uint64(0)
         n_odd = 0
         for i in range(n_touched):
             a = touched[i]
             e = eta[a]
+            eta[a] = 0
+            in_touched[a] = False
             if e == 0:
                 continue
             nonzero = False
@@ -342,9 +374,36 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
             if e == 2:
                 _xor_image(F, img, a)
             else:
+                if (((-e) % 4 >> 1) + sign[a]) & 1:
+                    _xor_image(F, img, a)
                 odd[n_odd] = a
                 n_odd += 1
+                if use_cache:
+                    bit = np.uint64(1) << np.uint64(a & 63)
+                    if a < 64:
+                        lo |= bit
+                    else:
+                        hi |= bit
         if n_odd:
+            slot = -1
+            if cache is not None and use_cache and n_odd <= 64:
+                slot = _odd_slot(lo, hi)
+                if cache[slot, 0] == lo and cache[slot, 1] == hi:
+                    k = np.int64(cache[slot, 4])
+                    start = coin_ptr[s]
+                    if start + k <= cap:
+                        for w in range(words):
+                            F[w] ^= cache[slot, 2 + w]
+                        for j in range(k):
+                            p = 5 + 3 * j
+                            reduce_f = _bit(F, np.int64(cache[slot, p]))
+                            for w in range(words):
+                                v_word = cache[slot, p + 1 + w]
+                                coins[start + j, w] = v_word
+                                if reduce_f:
+                                    F[w] ^= v_word
+                        coin_ptr[s + 1] = start + k
+                        continue
             if n_odd > 16:
                 odd[:n_odd].sort()
             else:
@@ -408,12 +467,26 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                     pivots[pos] = low
                     basis[pos] = r
                     k += 1
-            for i in range(n_odd):
-                a = odd[i]
-                h = ((-eta[a]) % 4) >> 1
-                yi = 1 if _bit(y, i) else 0
-                if (h + sign[a] + yi) & 1:
-                    _xor_image(F, img, a)
+            if cache is not None and slot >= 0 and k <= _MAX_CACHED_RANK:
+                correction[0] = correction[1] = 0
+                for i in range(n_odd):
+                    if _bit(y, i):
+                        _xor_image(correction, img, odd[i])
+                cache[slot, 0] = lo
+                cache[slot, 1] = hi
+                for w in range(words):
+                    cache[slot, 2 + w] = correction[w]
+                    F[w] ^= correction[w]
+                cache[slot, 4] = k
+                for j in range(k):
+                    p = 5 + 3 * j
+                    cache[slot, p] = pivots[j]
+                    for w in range(words):
+                        cache[slot, p + 1 + w] = rows[basis[j], w]
+            else:
+                for i in range(n_odd):
+                    if _bit(y, i):
+                        _xor_image(F, img, odd[i])
             start = coin_ptr[s]
             while start + k > cap:
                 cap *= 2
@@ -431,14 +504,6 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
             coin_ptr[s + 1] = start + k
         else:
             coin_ptr[s + 1] = coin_ptr[s]
-        for i in range(n_touched):
-            a = touched[i]
-            eta[a] = 0
-            in_touched[a] = False
-        for i in range(n_flipped):
-            a = flipped[i]
-            tau[a] = False
-            in_flipped[a] = False
     return offsets, coin_ptr, coins[:coin_ptr[m]].copy()
 
 
