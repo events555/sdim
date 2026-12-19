@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-19 04:47 UTC.
+Last updated 2026-12-19 05:34 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 05:34 UTC, NERSC. [assist-xdem-odd-reuse](https://github.com/events555/sdim/commit/1e16198b600363a287dd0cfc273e74d814650627)
+  follows `ba6f767d`. Reuse only the correction and ordered basis of
+  identical odd-axis sets, never sampled coins. Two-word collision tests
+  include high axis IDs. The worker branch passed 194 tests / 8 skips.
+  For the grouped sampler keep its CSR and coin paths. Count `len(rows)`
+  instead of `np.count_nonzero(special)` and pass the worker-local table
+  last to `block_laws`. Keep both the PCG64 and reuse documentation.
+  - `649b930b` + `92ff30c9` + `dd42c6d6` + this resolution gave private
+    tree `cb6d32c9`. 363 passed / 6 skipped with live xtim. Native and
+    Numba each matched 138,620 rotating rows against the Python law.
+    Fixed-seed paired speedups over `649b930b` for cultivation d5 and
+    color5 were 1.229x and 1.282x, 6/6 pairs each.
+  - Still fails the unchanged 54-cell benchmark. CPU 70, same GCC xtim
+    binary, 1 compact, 0 full and 3 sampling wins. Median sample time
+    ratio 1.805. `ex422_obs` reversed at 0.421 vs 0.369 ms. This eight-axis
+    fixture does not use the new cache. No substitution of prior timings.
 - 2026-12-19 04:47 UTC, NERSC. [assist-xdem-scatter](https://github.com/events555/sdim/commit/dd42c6d67b9777004b9848b51cfeb4e3985cb3fd)
   follows `9e3e2f4d`. Skip rotation masks and the per-shot lookup for
   packed, all-plain XDEM samples. 201 passed / 8 skipped on that branch.
