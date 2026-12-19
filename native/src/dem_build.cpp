@@ -649,7 +649,8 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         const char* raw[4] = {"d", "f", "p", "d2"};
         for (int f = 0; f < 4; ++f) channel_names[f] = interned(raw[f]);
     }
-    // The values of each column, new references, made into lists at the end.
+    // Stage only nonconstant columns. The table column is all None, and the fused
+    // store path reads the gate indices from ints instead of a Python list.
     struct Column {
         std::vector<PyObject*> v;
         ~Column() {
@@ -657,7 +658,8 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         }
     };
     Column cols[10];
-    for (auto& c : cols) c.v.reserve(static_cast<size_t>(n));
+    for (int c = 0; c < 8; ++c) cols[c].v.reserve(static_cast<size_t>(n));
+    if (ints == nullptr) cols[9].v.reserve(static_cast<size_t>(n));
     if (class_rows == Py_None) class_rows = nullptr;
     // The rows written so far: one per gate unless a gate of class keys has another number of them.
     Py_ssize_t n_rows = 0;
@@ -701,13 +703,11 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         if (made == nullptr) throw nb::python_error();
         return made;
     };
-    // The gate of each row, as an int: dem_compile_store (ints given) reads ints->gate and returns no
-    // such column, so it gets None there.
-    auto gate_int = [&](Py_ssize_t i) -> PyObject* {
-        if (ints != nullptr) return Py_NewRef(Py_None);
-        PyObject* made = PyLong_FromSsize_t(i);
-        if (made == nullptr) throw nb::python_error();
-        return made;
+    auto put_gate = [&](Py_ssize_t i) {
+        nb::object made = nb::steal(PyLong_FromSsize_t(i));
+        if (!made.is_valid()) throw nb::python_error();
+        put(9, made.ptr());
+        made.release();
     };
     for (Py_ssize_t i = 0; i < n; ++i) {
         PyObject *params = nullptr, *ir_index = nullptr;
@@ -773,12 +773,14 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
                     ints->q0.push_back(q0);
                     ints->q1.push_back(q1);
                     ints->gate.push_back(static_cast<int64_t>(i));
+                } else {
+                    put_gate(i);
                 }
-                PyObject* made[3] = {int_of(q0), int_of(q1), gate_int(i)};
-                PyObject* values[10] = {ir_obj.ptr(), parsed_gate_obj.ptr(), made[0], made[1], row.channel.ptr(),
-                                        row.code.ptr(), row.pi.ptr(), row.pi.ptr(), Py_None, made[2]};
-                for (int c = 0; c < 10; ++c) {
-                    if (c != 2 && c != 3 && c != 9) Py_INCREF(values[c]);
+                PyObject* made[2] = {int_of(q0), int_of(q1)};
+                PyObject* values[8] = {ir_obj.ptr(), parsed_gate_obj.ptr(), made[0], made[1], row.channel.ptr(),
+                                       row.code.ptr(), row.pi.ptr(), row.pi.ptr()};
+                for (int c = 0; c < 8; ++c) {
+                    if (c != 2 && c != 3) Py_INCREF(values[c]);
                     put(c, values[c]);
                 }
                 ++n_rows;
@@ -850,20 +852,30 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             ints->q0.push_back(q0);
             ints->q1.push_back(q1);
             ints->gate.push_back(static_cast<int64_t>(i));
+        } else {
+            put_gate(i);
         }
-        PyObject* made[3] = {int_of(q0), int_of(q1), gate_int(i)};
-        PyObject* values[10] = {ir_obj.release().ptr(), parsed_gate_obj.ptr(), made[0], made[1], parsed_channel.ptr(),
-                                parsed_code.ptr(), parsed_prob.ptr(), parsed_pi.ptr(), Py_None, made[2]};
-        for (int c = 0; c < 10; ++c) {
-            if (c != 0 && c != 2 && c != 3 && c != 9) Py_INCREF(values[c]);
+        PyObject* made[2] = {int_of(q0), int_of(q1)};
+        PyObject* values[8] = {ir_obj.release().ptr(), parsed_gate_obj.ptr(), made[0], made[1], parsed_channel.ptr(),
+                               parsed_code.ptr(), parsed_prob.ptr(), parsed_pi.ptr()};
+        for (int c = 0; c < 8; ++c) {
+            if (c != 0 && c != 2 && c != 3) Py_INCREF(values[c]);
             put(c, values[c]);
         }
         ++n_rows;
     }
     nb::object lists[10];
     for (int c = 0; c < 10; ++c) {
+        if (c == 9 && ints != nullptr) {
+            lists[c] = nb::none();
+            continue;
+        }
         lists[c] = nb::steal(PyList_New(n_rows));
         if (!lists[c].is_valid()) throw nb::python_error();
+        if (c == 8) {
+            for (Py_ssize_t r = 0; r < n_rows; ++r) PyList_SET_ITEM(lists[c].ptr(), r, Py_NewRef(Py_None));
+            continue;
+        }
         std::vector<PyObject*>& v = cols[c].v;
         for (Py_ssize_t r = 0; r < n_rows; ++r) PyList_SET_ITEM(lists[c].ptr(), r, v[static_cast<size_t>(r)]);
         v.clear();  // the list holds the references now

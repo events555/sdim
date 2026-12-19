@@ -59,6 +59,21 @@ def _assert_same(make, monkeypatch):
         assert _outcome(circuit, merge, monkeypatch, True) == expected
 
 
+def test_split_noise_rows_keep_their_original_gate_positions(monkeypatch):
+    from sdim import dem
+
+    c = Circuit(2, 3)
+    c.add_gate("N1", [0, 1], pauli_probs={"X*": 0.02, "Z*": 0.02, "X*Z*": 0.01})
+    c.add_gate("N2", 0, 1, prob=0.01)
+    noise = list(zip(c.operations, (7, 13, 18)))
+    rows = _native().noise_rows(noise, dem._N1, 2, 1 - 1 / 3, 1 - 1 / 9, 1 - 1 / 81, dem._class_rows(3))
+    assert rows is not None
+    _python(monkeypatch)
+    assert rows == dem._noise_rows(noise, 3, 2)
+    assert rows[-1] == [0, 0, 0, 1, 1, 1, 2]
+    assert rows[0] == [7, 7, 7, 13, 13, 13, 18]
+
+
 INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "X": "X_INV", "X_INV": "X", "Z": "Z_INV",
            "Z_INV": "Z", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT", "CZ": "CZ_INV", "CZ_INV": "CZ", "SWAP": "SWAP"}
 

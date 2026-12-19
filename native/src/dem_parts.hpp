@@ -73,9 +73,8 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
                        I64Span gate_op, I64Span probe_count, I64Span probe_qudit_table, I64Span probe_kind_table,
                        I64Span code_two_qudit, int64_t d, int64_t n_qudits, DemResponses& out);
 
-// noise_rows_arrays's columns (a tuple of 10 lists, or None) and, when it is not None, the
-// codes and qudits of the gates as ints.
-// codes, q0 and q1 of each row, and the gate (its position in the gates read) of each row.
+// When supplied to noise_rows_core, holds the codes, qudits and gate positions of each
+// row. The tuple's last column is then None instead of a list of gate positions.
 struct NoiseRowInts {
     std::vector<int64_t> codes, q0, q1, gate;
 };
