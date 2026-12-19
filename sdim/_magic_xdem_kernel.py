@@ -8,14 +8,14 @@ bit sets of 64-bit words, with the same algorithm as `XdemModel._law_bits`, and 
 coin space in reduced row echelon form (pivot the lowest set bit) and the offset reduced by it.
 Both are unique, so the result is that of `_law_bits`, word for word. `apply_coins` adds to each
 offset the coins whose bits the caller drew. For up to 64 odd axes and 64 gauge columns the
-half-weight solve shares the qubit sampler's single-word elimination and reuses space per block.
+half-weight solve eliminates the gauge Gram matrix and reuses space per block.
 """
 
 from __future__ import annotations
 
 import numpy as np
 from ._lazy_jit import _kernel, njit
-from .dem import _low_bit, _odd_word_mask
+from .dem import _low_bit
 
 
 @njit(inline="always")
@@ -34,14 +34,66 @@ def _bit(v, i) -> bool:
 
 
 @njit(inline="always")
+def _weight(x) -> int:
+    c = 0
+    while x:
+        x &= x - np.uint64(1)
+        c += 1
+    return c
+
+
+@njit(inline="always")
 def _popcount(v) -> int:
     c = 0
     for w in range(v.shape[0]):
-        x = v[w]
-        while x:
-            x &= x - np.uint64(1)
-            c += 1
+        c += _weight(v[w])
     return c
+
+
+@njit(inline="always")
+def _gauge_half_weight(word, active):
+    """Solve on the radical using columns of kappa instead of a basis of its left kernel."""
+    gram, columns = word[0], word[1]
+    rows, images = word[2], word[3]
+    radical, order = word[4], word[5]
+    zero, one = np.uint64(0), np.uint64(1)
+    used, pivots = zero, zero
+    n = 0
+    while active:
+        j = _low_bit(active)
+        active &= active - one
+        x, s = gram[j], columns[j]
+        gram[j], columns[j] = zero, zero
+        # Track s = kappa u as we eliminate x = kappa.T s. The images
+        # of dependencies span im(kappa) intersect ker(kappa.T), the radical.
+        while x:
+            p = _low_bit(x)
+            bit = one << np.uint64(p)
+            if not (used & bit):
+                used |= bit
+                rows[p], images[p] = x, s
+                break
+            x ^= rows[p]
+            s ^= images[p]
+        if x:
+            continue
+        # Remove every prior pivot. In reverse insertion order each equation
+        # then has just one unknown pivot; non-pivot coordinates stay zero.
+        while s & pivots:
+            s ^= radical[_low_bit(s & pivots)]
+        if s:
+            p = _low_bit(s)
+            pivots |= one << np.uint64(p)
+            radical[p] = s
+            order[n] = np.uint64(p)
+            n += 1
+    y = zero
+    for i in range(n - 1, -1, -1):
+        p = order[i]
+        s = radical[p]
+        if ((_weight(s) >> 1) ^ _weight(s & y)) & 1:
+            y |= one << p
+    return y
 
 
 @_kernel(nogil=True)
@@ -226,10 +278,10 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     gw = gauge.shape[1]
     odd = np.empty(n_axes, dtype=np.int64)
     rows = np.zeros((gw * 64, words), dtype=np.uint64)
-    used = np.zeros(gw * 64, dtype=np.bool_)
+    active = np.zeros(gw, dtype=np.uint64)
     basis = np.empty(gw * 64, dtype=np.int64)
     pivots = np.empty(gw * 64, dtype=np.int64)
-    word = np.empty((11, 64), dtype=np.uint64)
+    word = np.zeros((6, 64), dtype=np.uint64)
     short_y = np.empty(1, dtype=np.uint64)
     seen = np.full(256, -1, dtype=np.int64)
     for s in range(m):
@@ -304,53 +356,58 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                         odd[j] = odd[j - 1]
                         j -= 1
                     odd[j] = a
+            short = gw == 1 and n_odd <= 64
             # coins: per gauge column k, the sum of img over the odd axes with kappa_ak = 1
             for i in range(n_odd):
                 a = odd[i]
                 for w in range(gw):
                     x = gauge[a, w]
+                    active[w] |= x
                     while x:
                         k = w * 64 + _low_bit(x)
                         _xor_image(rows[k], img, a)
-                        used[k] = True
+                        if short:
+                            # Accumulate kappa.T kappa and kappa by column.
+                            word[0, k] ^= gauge[a, 0]
+                            word[1, k] |= np.uint64(1) << np.uint64(i)
                         x &= x - np.uint64(1)
-            # Reduce in place. Keep only row indices in pivot order; dependent rows
-            # are already zero and the independent ones are cleared as we emit them.
-            k = 0
-            for r in range(gw * 64):
-                if not used[r]:
-                    continue
-                used[r] = False
-                v = rows[r]
-                for j in range(k):
-                    if _bit(v, pivots[j]):
-                        for w in range(words):
-                            v[w] ^= rows[basis[j], w]
-                low = _lowest(v)
-                if low < 0:
-                    continue
-                for j in range(k):
-                    if _bit(rows[basis[j]], low):
-                        for w in range(words):
-                            rows[basis[j], w] ^= v[w]
-                pos = k
-                while pos and pivots[pos - 1] > low:
-                    pivots[pos] = pivots[pos - 1]
-                    basis[pos] = basis[pos - 1]
-                    pos -= 1
-                pivots[pos] = low
-                basis[pos] = r
-                k += 1
-            if gw == 1 and n_odd <= 64:
-                for i in range(n_odd):
-                    word[9, i] = gauge[odd[i], 0]
-                short_y[0] = _odd_word_mask(word, n_odd, 64)
+            if short:
+                short_y[0] = _gauge_half_weight(word, active[0])
                 y = short_y
             else:
                 kappa = np.empty((n_odd, gw), dtype=np.uint64)
                 for i in range(n_odd):
                     kappa[i] = gauge[odd[i]]
                 y = _half_weight(kappa, n_odd)
+            # Reduce in place. Keep only row indices in pivot order; dependent rows
+            # are already zero and the independent ones are cleared as we emit them.
+            k = 0
+            for group in range(gw):
+                x = active[group]
+                active[group] = np.uint64(0)
+                while x:
+                    r = group * 64 + _low_bit(x)
+                    x &= x - np.uint64(1)
+                    v = rows[r]
+                    for j in range(k):
+                        if _bit(v, pivots[j]):
+                            for w in range(words):
+                                v[w] ^= rows[basis[j], w]
+                    low = _lowest(v)
+                    if low < 0:
+                        continue
+                    for j in range(k):
+                        if _bit(rows[basis[j]], low):
+                            for w in range(words):
+                                rows[basis[j], w] ^= v[w]
+                    pos = k
+                    while pos and pivots[pos - 1] > low:
+                        pivots[pos] = pivots[pos - 1]
+                        basis[pos] = basis[pos - 1]
+                        pos -= 1
+                    pivots[pos] = low
+                    basis[pos] = r
+                    k += 1
             for i in range(n_odd):
                 a = odd[i]
                 h = ((-eta[a]) % 4) >> 1
