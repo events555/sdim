@@ -27,6 +27,25 @@ def xor_plain(out, fs, fl, special, ptr, idx):
                 out[shot, idx[j]] ^= 1
 
 
+@_kernel(nogil=True, boundscheck=True)
+def group_lines(fs, fl, special, rows):
+    """CSR of all hits on rotating shots, scattered in file order."""
+    cursor = np.zeros(len(special), dtype=np.int64)
+    for shot in fs:
+        cursor[shot] += 1
+    cuts = np.empty(len(rows) + 1, dtype=np.int64)
+    cuts[0] = 0
+    for i, shot in enumerate(rows):
+        cuts[i + 1] = cuts[i] + cursor[shot]
+        cursor[shot] = cuts[i]
+    lines = np.empty(cuts[-1], dtype=np.int64)
+    for i, shot in enumerate(fs):
+        if special[shot]:
+            lines[cursor[shot]] = fl[i]
+            cursor[shot] += 1
+    return cuts, lines
+
+
 @njit(inline="always")
 def _lowest(v) -> int:
     """The index of the lowest set bit of a multiword bit set, or -1 when it is zero."""

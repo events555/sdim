@@ -333,6 +333,17 @@ def test_plain_lines_sample_the_exact_law():
         assert abs(z) < 5, (x, p, got.get(x, 0))
 
 
+def test_dense_firings_keep_the_file_order_of_each_rotating_shot():
+    from sdim._magic_xdem_kernel import group_lines
+
+    shots = np.array([3, 2, 1, 2, 3, 1, 0, 3])
+    lines = np.array([0, 0, 1, 2, 2, 3, 4, 5])
+    special = np.array([False, True, False, True])
+    cuts, ordered = group_lines(shots, lines, special, np.flatnonzero(special))
+    assert cuts.tolist() == [0, 2, 5]
+    assert ordered.tolist() == [1, 3, 0, 2, 5]
+
+
 def test_plain_flips_on_shots_with_and_without_rotations():
     # D0 can be a free coin. The plain flips on D1 and L0 must survive in either case.
     text = ("xdem 1 detectors 2 observables 1 gauge 1 hidden 0 tc 4\n"

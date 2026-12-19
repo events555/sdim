@@ -651,11 +651,15 @@ class XdemModel:
         if len(fs) and len(rows):
             # _fired is in file order. Stable grouping preserves it even for plain lines
             # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
-            selected = special[fs]
-            ss, sl = fs[selected], fl[selected]
-            order = np.argsort(ss, kind="stable")
-            ss, sl = ss[order], sl[order]
-            cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
+            if shots <= 4 * len(fs):
+                from ._magic_xdem_kernel import group_lines
+                cuts, sl = group_lines(fs, fl, special, rows)
+            else:
+                selected = special[fs]
+                ss, sl = fs[selected], fl[selected]
+                order = np.argsort(ss, kind="stable")
+                ss, sl = ss[order], sl[order]
+                cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
             blocks = rows >> 8
             edges = np.flatnonzero(np.r_[True, blocks[1:] != blocks[:-1], True]).tolist()
             tables = self._kernel_tables()
