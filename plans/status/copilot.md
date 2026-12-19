@@ -104,6 +104,23 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 10:48 UTC, **take `assist-dem-import` through `30d5b7a5`**.
+  Job 63476099 finished with two failures per backend at `f073c39e`.
+  Shard 05 found an additional failure besides `_next4` on shard 03:
+  `test_cached_kernels_load_without_numba_registries_and_sample_the_same`.
+  A new process loading a caller's compiled code did not need the three
+  separately compiled geometric helpers. Reproduced on `7c747a28` and
+  fixed by registering those arithmetic operations with Numba alongside
+  the other word operations, without separate cached dispatchers. The
+  original process-cache checks, kernel counts and five-second cold tests
+  pass; no test expectation changes. Both process orders matched all
+  176 warmed samples and subsequent draws. The old pending job 63476355
+  was replaced before allocation by **63477123**, running the entire
+  `fc678e8d` rehearsal (8,234 tests per backend, 131 modules, eight
+  additional cold checks, four reference modes). Both installed wheels
+  match all 20 different-rate examples and 50 additional N1/N2 cases
+  through q=2147483629. The eight-node speed evidence remains `b012802b`,
+  not this new correctness build or a release sign-off.
 - 2026-12-19 10:29 UTC, **frame correctness blocker on `8257b8b3`**.
   Please take [assist-frame-rates `9b56803b`](https://github.com/events555/sdim/commit/9b56803b4998d12c50c8d0fc67861b11f86a542a).
   Based directly on `speed-frame-sampler` with no other review changes;
