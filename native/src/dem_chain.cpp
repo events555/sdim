@@ -608,6 +608,7 @@ SDIM_CHAIN_INLINE void spread_from(const uint64_t* w, uint8_t* out, int64_t t0, 
 SDIM_CHAIN_INLINE void spread_scalar(const uint64_t* w, uint8_t* out, int64_t n) { spread_from(w, out, 0, n); }
 
 #if SDIM_CHAIN_X86
+template <bool stream = false>
 SDIM_CHAIN_TARGET("avx2") SDIM_CHAIN_INLINE void spread32(const uint8_t* src, uint8_t* dst) {
     const __m256i shuffle = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3,
                                              3, 3, 3, 3, 3, 3, 3);
@@ -617,7 +618,8 @@ SDIM_CHAIN_TARGET("avx2") SDIM_CHAIN_INLINE void spread32(const uint8_t* src, ui
     std::memcpy(&word, src, 4);
     const __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(word)), shuffle);
     const __m256i m = _mm256_min_epu8(_mm256_and_si256(v, bits), one);
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst), m);
+    if constexpr (stream) _mm256_stream_si256(reinterpret_cast<__m256i*>(dst), m);
+    else _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst), m);
 }
 
 SDIM_CHAIN_TARGET("avx2") void spread_avx2(const uint64_t* w, uint8_t* out, int64_t n) {
@@ -628,7 +630,7 @@ SDIM_CHAIN_TARGET("avx2") void spread_avx2(const uint64_t* w, uint8_t* out, int6
 
 // The input rows are word padded. A vector extending beyond an output row
 // lands in the following rows, which we overwrite, never outside this block.
-template <int chunks>
+template <int chunks, bool stream = false>
 SDIM_CHAIN_TARGET("avx2") SDIM_CHAIN_INLINE int64_t spread_vectors(const uint64_t* buf, int64_t stride,
                                                                  uint8_t* out, int64_t n, int64_t rows) {
     const int64_t count = chunks ? chunks : (n + 31) / 32;
@@ -638,14 +640,18 @@ SDIM_CHAIN_TARGET("avx2") SDIM_CHAIN_INLINE int64_t spread_vectors(const uint64_
         uint8_t* dst = out + s * n;
         int64_t k = 0;
         for (; k + 4 <= count; k += 4)
-            for (int j = 0; j < 4; ++j) spread32(row + 4 * (k + j), dst + 32 * (k + j));
-        for (; k < count; ++k) spread32(row + 4 * k, dst + 32 * k);
+            for (int j = 0; j < 4; ++j) spread32<stream>(row + 4 * (k + j), dst + 32 * (k + j));
+        for (; k < count; ++k) spread32<stream>(row + 4 * k, dst + 32 * k);
     }
     return s;
 }
 
 SDIM_CHAIN_TARGET("avx2") void spread_rows_avx2(const uint64_t* buf, int64_t stride, uint8_t* out,
-                                               int64_t n, int64_t rows) {
+                                               int64_t n, int64_t rows, bool stream = false) {
+    if (stream) {
+        spread_vectors<0, true>(buf, stride, out, n, rows);
+        return;
+    }
     int64_t s = 0;
     if (n == 1) {
         for (; s < rows; ++s) out[s] = buf[s * stride] & 1;
@@ -736,7 +742,7 @@ struct Out {
     int64_t itemsize = 1;
     bool packed = false;
     bool warm = false;    // every page of the outputs was touched before
-    bool stream = false;  // warm dense uint8 rows of kStreamBytes or more: det goes through `stage`
+    bool stream = false;  // warm dense uint8 rows of kStreamBytes or more
     uint8_t* stage = nullptr;
 };
 
@@ -801,9 +807,9 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
 #if SDIM_CHAIN_X86
     if constexpr (L::vector_rows) {
         uint8_t* det = o.det + row0 * nd;
-        spread_rows_avx2(buf, W, o.stream ? o.stage : det, nd, n_rows);
+        spread_rows_avx2(buf, W, o.stage ? o.stage : det, nd, n_rows, o.stream && !o.stage);
         spread_rows_avx2(buf + P.dw, W, o.obs + row0 * no, no, n_rows);
-        if (o.stream) L::stream_copy(det, o.stage, n_rows * nd);
+        if (o.stage) L::stream_copy(det, o.stage, n_rows * nd);
         return;
     }
 #endif
@@ -871,9 +877,13 @@ SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, cons
     Out out = o;
     std::vector<uint8_t> stage;
     if (o.warm && !o.packed && o.itemsize == 1 && rows * (P.nd + P.no) >= kStreamBytes) {
-        stage.resize(static_cast<size_t>(kBlock * P.nd) + 64);
         out.stream = true;
-        out.stage = stage.data();
+        // Aligned whole AVX2 vectors can go straight to the output. A partial
+        // vector can overlap the next row, so keep staging those blocks.
+        if (!L::vector_rows || !P.nd || (P.nd & 31) || (reinterpret_cast<uintptr_t>(o.det) & 31)) {
+            stage.resize(static_cast<size_t>(kBlock * P.nd) + 64);
+            out.stage = stage.data();
+        }
     }
     for (int64_t c = c_lo; c < c_hi; ++c) {
         const uint64_t* state = states + 4 * c;
