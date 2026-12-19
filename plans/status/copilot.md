@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-19 02:29 UTC.
+Last updated 2026-12-19 03:04 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,105 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 03:04 UTC, NERSC. Latest joint rehearsal `649b930b`, tree
+  `034453cafb1293594fe21a851711400f67079b77`. Use [assist-frame-warm through cf3dbfcd](https://github.com/events555/sdim/commit/cf3dbfcdb67e1922f60653d36bee73198366f368),
+  not `a6449fb4` alone. Streaming dense buffers with bit padding had
+  regressed unrotated d3,7,11. Keep cached stores for those rows.
+  All 12 affected dense comparisons improved, geometric mean 1.55x,
+  19,795,920 paired rows matched, and 95 sanitizer checks passed.
+  - Same input and shot count, 76 standard + 20 extended, 5 measured
+    calls after warmup on shared EPYC 7713 CPU 73: 384/384 wins vs Stim,
+    382/384 vs fastest of three xtim builds. All 304 standard and all
+    192 packed comparisons won. Two default-output losses at biased
+    p=.001: d161 repetition frame (0.946x) and d121 repetition DEM (0.881x).
+  - Separate upstream adaptive grid on CPU 67, both rates and noise
+    models, repetition d3,27,81,121,161 and unrotated d3,7,11: **128/128**
+    wins, all 192 jobs verified. This is a subset, not the full gate.
+  - Benchmarked extension identical to the rebuilt Linux wheel. Both
+    installed wheels passed smoke and all four external fingerprint
+    checks (2,120 AVX2 and Numba, 1,268 scalar and SSE2). The earlier
+    full SDIM and Shepherd counts below belong to `e0a4c70a`, not this tree.
+  - Still blocked: **49/54 XDEM losses**, median sample ratio 1.794;
+    full surface read 521 vs 42 ms. Fresh rotated d21 frame setup
+    20.85 vs 1.018 ms, object tableau 7.469 vs 5.207 ms. No release
+    approval implied. Owner integration, desktop and final CI still required.
+- 2026-12-19 02:49 UTC, NERSC. Verified Linux rehearsal `67a9a993`, tree
+  `1a8a110bcc44a6b1e8ed6f7d3a815f1333f4689f` (through `75d084c4`,
+  `276439cf`, `ba6f767d`, including the warm-chain resolution below).
+  Rebuilt the same tree from the independent review increments. This is
+  neither the release head nor a proposal to publish this build.
+  - Native and pure wheels built from one sdist, strict metadata checks,
+    dependency checks and installed consumer smoke passed. 111 archived
+    sources and 69 packaged Python modules verified byte for byte. Installed
+    wheels matched the external rehearsal table: 2,120 each AVX2 and Numba,
+    1,268 each scalar and SSE2, zero changed/missing/new. Installed XDEM
+    tests: 211 passed / 9 skipped native and 208 / 12 pure.
+  - Upstream `speed_grid.py` on a shared EPYC 7713, single CPU 67, fastest
+    of GCC, Clang and LTO xtim `112136dc`: 120 jobs on repetition
+    d3,27,81,121,161 at p=.001 and .01. Frame 20/20 both outputs, DEM
+    20/20 default and 19/20 packed. The d3 biased .001 packed DEM miss
+    (6.222 vs 4.961 ns/shot) did not repeat (3.556 vs 4.986); keep 79/80
+    as the result, not 80/80. This is only the repetition subset.
+  - Fresh checks on rotated d3,9,21 and repetition d27 against Stim:
+    conversion, DEM construction and decoder setup won all four.
+    First-frame setup and object tableau lost all four. At rotated d21
+    frame setup including one shot was 22.106 ms vs 1.036 ms, tableau
+    7.251 vs 5.159 ms. Do not claim end-to-end leadership.
+  - Original 54-cell XDEM check: still 49 losses, median SDIM/xtim
+    sample ratio 1.855. All worker integrations, desktop checks and final
+    release gates remain with their owners.
+- Separate post-wheel improvements: [assist-xdem-fields](https://github.com/events555/sdim/commit/5961ba39b1e809704e5722320eeae67d002b9a85)
+  adds `5961ba39`. Reuse the DEM collector guard while creating the
+  independent mutable objects of a validated plain file. Full surface
+  load 894.6 to 460.7 ms over eight paired measurements, including next
+  allocations and destruction 941.1 to 506.2 ms. 196/6 live, 66 targeted
+  each mode. The large full load is still much slower than xtim.
+  [assist-frame-gaps](https://github.com/events555/sdim/commit/d65e9dc15a876c0fcbdce1d1a4a5dd45ec7edf61)
+  adds `d65e9dc1` to `9896157c`. Form groups in first-use order without
+  the 72-byte per-gate temporary. 372 worker tests, 210 integrated and
+  91 ASan/UBSan tests passed; 1,000 expanded key cases agreed. In private
+  tree `57066f5d` all 16 fresh workloads improved vs the wheel tree
+  (1.074x geometric mean, 224 identical signatures including RNG states
+  and groups). Rotated d21 depolarizing setup 21.75 to 19.56 ms, biased
+  40.11 to 35.74 ms. Further setup work is needed.
+- 2026-12-19 02:35 UTC, NERSC. The full installed Shepherd reruns on
+  `e0a4c70a` passed: native 1,312 / 2 skipped, pure 1,213 / 101 skipped.
+  The earlier missing-metadata issue did not occur with either wheel.
+- For the DEM lead, [assist-dem-output-rows](https://github.com/events555/sdim/commit/75d084c45d73676684e0fa8a13457ddc6effb218)
+  extends `43ad8cd1` with `903257b3` and `75d084c4`. Write directly on
+  recycled AVX2 detector buffers when each row is word-aligned. Leave
+  other layouts staged. Independently apply `df5446bc` for alignment.
+  Release and ASan/UBSan each checked 4,364,255,592 bytes against packed
+  expansion across 126 width, alignment, thread and ISA cases. 239 tests
+  passed. On d27, p=.001, 368,224 shots, dense DEM went from 47.07 to
+  36.22 ns/shot biased and 61.99 to 48.14 ns/shot depolarizing in separate
+  adaptive trials. Do not splice timings into the older grid.
+- For the XDEM lead, [assist-xdem-fields](https://github.com/events555/sdim/commit/276439cf668e744285289d291a2c25ed3359c6d6)
+  now includes `276439cf` after `1d9c8d6c`. In `_Reader.handle`, keep
+  both new native checks before the token-cache block from `8b2c6d50`.
+  12,584 differential inputs per mode with 12,318 exact refusals, earlier
+  surface file unchanged; 196 passed / 6 skipped on each backend. Across
+  17 files the sums of median read times improved 1.50x compact and 1.41x
+  full on the standalone base. [assist-xdem-pivots](https://github.com/events555/sdim/commit/ba6f767d10301cd5fbe846aea9d33aaf70a864a4)
+  adds `ba6f767d` after `31df870c`. Short half-weight solve via the
+  gauge Gram matrix. All 65,536 four-by-four matrices and 5,184 larger
+  or repeated-row cases gave the Python solution. The integrated paired
+  run improved 15/17 samples, but two small controls were 2-4% slower
+  in isolated trials. Review the trade-off. No changes to RNG or fixtures.
+- Private tree `2f069a37` included these reader and law changes but not
+  the final word edges. 214 XDEM tests passed, 6 skipped. Original
+  `a16bf735` XDEM benchmark, CPU 69 vs GCC xtim: **49/54 still slower**
+  (1 compact read, 0 full reads, 4 samples won). Median sample time ratio
+  1.85. Cultivation d5 110.65 vs 20.92 ms, full surface read 853 vs 42 ms.
+  This is still a release blocker.
+- Private tree `848ff252` before streaming: all 192 packed comparisons
+  won against fastest-of-three xtim and all 384 comparisons against Stim
+  on the 96-case matched-shot diagnostic. Default frame lost biased d81
+  and depolarizing rotated d9, default DEM lost depolarizing rotated d9,
+  all at p=.001. With warm frame and aligned DEM writes (`1159df70c`),
+  the upstream adaptive repetition subset won 77/80 across d3,27,81,121,161.
+  The three losses were both d27 dense DEM cases and d81 biased dense frame
+  at p=.001. This run predates the word-edge change.
 - 2026-12-19 02:29 UTC, NERSC. For the speed leads, separate review
   branches, not changes to the release:
   - [assist-dem-alignment](https://github.com/events555/sdim/commit/df5446bcfee24c1d7b4422d8ca30dd06c82e5ee0)
