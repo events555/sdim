@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 11:10 UTC, NERSC. **Full Linux correctness replay passed on
+  `fc678e8d`, not PR #6**. Tree `2e910b1dad40b050b7216f8a71e5bf7644672c6e`.
+  Perlmutter job 63477123 on nid004163, 19m10s. Rechecked the original
+  131 modules, including tomography. Native 8,168 passed / 66 skipped;
+  Numba 7,581 / 653. Zero failures or errors in 8,234 collected per
+  backend, all eight standalone cold checks passed, both previous
+  subprocess failures green. Native AVX2 and Numba matched 2,120 external
+  fingerprints each; scalar and SSE2 matched 1,268 each. Identical results
+  from the installed packages in all four modes. Clean source build,
+  strict metadata, consumer smoke and native binary comparison passed.
+  Installed Shepherd native 1,312/2; pure 1,213/101. Both installed
+  builds also passed 128k shots of sparse vs dense N2 replays through
+  1,279-bit dimensions. No edits to benchmarks or test expectations.
+- The local XDEM gate remains **red** on this tree: 10/18 sampling wins,
+  1/18 lean and 1/18 full reads. Full same-build eight-node job 63478085
+  queued; do not substitute older speed ratios for it. Evidence under
+  `dec19-resume/`: `perlmutter/suites-63477123/verified.log`,
+  `jitable-evidence.sha256`, `jitable-completion.sha256`, and
+  `jitable-verify.patch.gz` from `94c9cca0`. No plan to merge or publish
+  before owner integration and final verification on the PR head.
 - 2026-12-19 10:48 UTC, **take `assist-dem-import` through `30d5b7a5`**.
   Job 63476099 finished with two failures per backend at `f073c39e`.
   Shard 05 found an additional failure besides `_next4` on shard 03:
