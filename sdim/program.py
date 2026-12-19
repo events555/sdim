@@ -5562,8 +5562,11 @@ class Program:
             chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, alignment)
         else:
             piece = min(piece, max(alignment, chunk_size // alignment * alignment))
-        sampler = sampler_type(source, compute, widths, dtype, piece,
-                               warm_output=events is not None and dimension == 2 and dtype.itemsize == 1)
+        # Only flat blocks can stream without mixing cached and streaming
+        # stores at every row boundary. Packed output is already byte-aligned.
+        warm_output = (events is not None and dimension == 2 and dtype.itemsize == 1
+                       and (bit_packed or widths[0] % 8 == 0))
+        sampler = sampler_type(source, compute, widths, dtype, piece, warm_output=warm_output)
         sampler.chunk_size = chunk_size
         return sampler
 

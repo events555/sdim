@@ -342,10 +342,11 @@ def _circuit(q, n=9, rounds=5, p=0.02):
     return c
 
 
-def test_recycled_detector_pages_preserve_seeded_rows(pool, monkeypatch):
+@pytest.mark.parametrize("n, flat", [(7, False), (9, True)])
+def test_recycled_detector_pages_preserve_seeded_rows(pool, monkeypatch, n, flat):
     from sdim import Program
 
-    program = Program(_circuit(2, p=0.001))
+    program = Program(_circuit(2, n=n, p=0.001))
     seen = []
     alloc = _backend.output_empty_warm
 
@@ -360,14 +361,14 @@ def test_recycled_detector_pages_preserve_seeded_rows(pool, monkeypatch):
     def sample():
         random.seed(51)
         np.random.seed(51)
-        return tuple(row.tobytes() for row in program.sample_detectors(100003, dtype="auto"))
+        return tuple(row.tobytes() for row in program.sample_detectors(131073, dtype="auto"))
 
     expected = sample()
     assert sample() == expected
-    assert seen == [False, True]
+    assert seen == ([False, True] if flat else [])
     with _backend._without_pool():
         assert sample() == expected
-    assert not seen[-1]
+    assert seen == ([False, True, False] if flat else [])
 
 
 def _sample_all(q=2, shots=20000):
