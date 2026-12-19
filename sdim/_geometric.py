@@ -214,7 +214,7 @@ def _two_prod(a, b):
     return p, ((ah * bh - p) + ah * bl + al * bh) + al * bl
 
 
-@_kernel(inline="always")
+@_kernel
 def _mul_dd(ah, al, bh, bl):
     """The product of two double-doubles, within about 2**-104 of it, relatively."""
     p, e = _two_prod(ah, bh)
@@ -222,7 +222,7 @@ def _mul_dd(ah, al, bh, bl):
     return _fast_two_sum(p, e)
 
 
-@_kernel(inline="always")
+@_kernel
 def _add_dd(ah, al, bh, bl):
     """The sum of two double-doubles, within about 2**-104 of the larger, also when they cancel."""
     s, e = _two_sum(ah, bh)
@@ -233,7 +233,7 @@ def _add_dd(ah, al, bh, bl):
     return _fast_two_sum(s, e)
 
 
-@_kernel(inline="always")
+@_kernel
 def _ln1p_dd(th, tl):
     """ln(1 + t) for the double-double t, |t| <= 1/512: its series up to t**12, by Horner's rule."""
     rh = _INV_K_HI[_TERMS - 1]

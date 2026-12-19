@@ -907,14 +907,15 @@ class PauliTable:
                     and 0.0 < total < math.inf):
                 raise ValueError("a PauliTable needs at least one row and finite probabilities that are not "
                                  "negative and not all zero to have an alias table")
-            accept = np.ones(len(probabilities), dtype=np.float64)
             alias = np.arange(len(probabilities), dtype=np.int64)
-            _vose_alias(probabilities / total, accept, alias)
-            keep = np.full(len(accept), np.iinfo(np.uint64).max, dtype=np.uint64)
-            partial = alias != np.arange(len(alias))
-            # A slot with an alias has accept < 1, so accept * 2**64 is below 2**64 and converts exactly.
-            keep[partial] = np.maximum((accept[partial] * 18446744073709551616.0).astype(np.uint64),
-                                       (probabilities[partial] > 0.0).astype(np.uint64))
+            keep = np.full(len(probabilities), np.iinfo(np.uint64).max, dtype=np.uint64)
+            if len(probabilities) > 1:
+                accept = np.ones(len(probabilities), dtype=np.float64)
+                _vose_alias(probabilities / total, accept, alias)
+                partial = alias != np.arange(len(alias))
+                # Only slots with an alias have accept < 1, so accept * 2**64 fits in uint64.
+                keep[partial] = np.maximum((accept[partial] * 18446744073709551616.0).astype(np.uint64),
+                                           (probabilities[partial] > 0.0).astype(np.uint64))
             keep.flags.writeable = False
             alias.flags.writeable = False
             cached = (keep, alias)

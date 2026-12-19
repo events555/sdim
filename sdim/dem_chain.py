@@ -700,7 +700,7 @@ def _grow(a, need):
     return b
 
 
-@_kernel(inline="always")
+@_kernel
 def _next4(s0, s1, s2, s3):
     """One output of the xoshiro256** state (s0, s1, s2, s3), and the state after it."""
     m = s1 * np.uint64(5)
@@ -726,12 +726,8 @@ def _lemire4(n, t, s0, s1, s2, s3):
 
 
 @_kernel(inline="always")
-def _vector4(kind, rank, d, tb, q, t_q, t_q1, tab_info, tab_keep, tab_alias, tab_coef, coef, s0, s1, s2, s3):
-    """
-    The coefficients of a candidate whose skip drew d, into coef[0 .. ng - 1] (ng the generators of
-    its block, the coordinates of its table tb), from the aux state (s0, s1, s2, s3).  Returns the
-    table's row (or -1) and the state after the draws.
-    """
+def _binary4(kind, rank, d, coef, s0, s1, s2, s3):
+    """The binary subgroup coefficients for a fired list. Dense binary draws use _walk_bits."""
     if kind == LINE:
         coef[0] = _U1
     elif kind == BITS:
@@ -759,34 +755,24 @@ def _vector4(kind, rank, d, tb, q, t_q, t_q1, tab_info, tab_keep, tab_alias, tab
                     nonzero = True
             if nonzero:
                 break
-    elif kind == ONE:
-        a, s0, s1, s2, s3 = _lemire4(np.uint64(q - 1), t_q1, s0, s1, s2, s3)
-        coef[0] = a + _U1
-    elif kind == MANY:
-        qu = np.uint64(q)
-        while True:
-            nonzero = False
-            for g in range(rank):
-                a, s0, s1, s2, s3 = _lemire4(qu, t_q, s0, s1, s2, s3)
-                coef[g] = a
-                if a != np.uint64(0):
-                    nonzero = True
-            if nonzero:
-                break
-    else:
-        n_alt = tab_info[tb, 1]
-        slot = np.int64(0)
-        if n_alt > 1:
-            a, s0, s1, s2, s3 = _lemire4(np.uint64(n_alt), np.uint64(tab_info[tb, 4]), s0, s1, s2, s3)
-            slot = np.int64(a)
-            r, s0, s1, s2, s3 = _next4(s0, s1, s2, s3)
-            if r >= tab_keep[tab_info[tb, 0] + slot]:
-                slot = tab_alias[tab_info[tb, 0] + slot]
-        base = tab_info[tb, 2] + slot * tab_info[tb, 3]
-        for g in range(tab_info[tb, 3]):
-            coef[g] = tab_coef[base + g]
-        return slot, s0, s1, s2, s3
-    return np.int64(-1), s0, s1, s2, s3
+    return s0, s1, s2, s3
+
+
+@_kernel(inline="always")
+def _table4(tb, tab_info, tab_keep, tab_alias, tab_coef, coef, s0, s1, s2, s3):
+    """Draw a row of table tb into coef and return its slot and updated aux state."""
+    n_alt = tab_info[tb, 1]
+    slot = np.int64(0)
+    if n_alt > 1:
+        a, s0, s1, s2, s3 = _lemire4(np.uint64(n_alt), np.uint64(tab_info[tb, 4]), s0, s1, s2, s3)
+        slot = np.int64(a)
+        r, s0, s1, s2, s3 = _next4(s0, s1, s2, s3)
+        if r >= tab_keep[tab_info[tb, 0] + slot]:
+            slot = tab_alias[tab_info[tb, 0] + slot]
+    base = tab_info[tb, 2] + slot * tab_info[tb, 3]
+    for g in range(tab_info[tb, 3]):
+        coef[g] = tab_coef[base + g]
+    return slot, s0, s1, s2, s3
 
 
 @_kernel(inline="always")
@@ -889,7 +875,6 @@ def _make_walk_residues(name: str, record: bool):
         t_q1 = np.uint64((1 << 32) % (q - 1)) if q > 2 else np.uint64(0)
         lanes = np.zeros((4, 4), dtype=np.uint64)
         aux = np.zeros(4, dtype=np.uint64)
-        zg = np.zeros(4, dtype=np.uint64)
         buf8 = np.zeros(8, dtype=np.uint64)
         ln8 = np.zeros(8, dtype=np.float64)
         n_chains = ch_first.shape[0]
@@ -905,23 +890,23 @@ def _make_walk_residues(name: str, record: bool):
         for k in range(n_chains):
             invs[k] = 1.0 / ch_lk[k] if ch_lk[k] != 0.0 else 0.0
         start0 = _block_start(b0)
-        task_row0 = _block_start(b0 + c_lo) - start0
-        # The lists: per block the events (record, shot, position in the chain, first coefficient),
-        # then per task the shots' counts, mechanisms and coefficients.
-        task_rows = max(0, min(rows, _block_start(b0 + c_hi) - start0) - task_row0)
-        counts = np.zeros(task_rows if record else 0, dtype=np.int64)
-        out_m = np.empty(capacity if record else 0, dtype=np.int64)
-        out_c = np.empty(capacity * 2 if record else 0, dtype=np.int64)
-        n_out = 0
-        n_outc = 0
-        ev_j = np.empty(64 if record else 0, dtype=np.int64)
-        ev_s = np.empty(64 if record else 0, dtype=np.int64)
-        ev_pos = np.empty(64 if record else 0, dtype=np.int64)
-        ev_c = np.empty(65 if record else 0, dtype=np.int64)
-        ev_coef = np.empty(256 if record else 0, dtype=np.int64)
-        ch_lo = np.zeros(n_chains, dtype=np.int64)
-        ch_hi = np.zeros(n_chains, dtype=np.int64)
-        per_shot = np.zeros(BLOCK + 1, dtype=np.int64)
+        if record:
+            zg = np.zeros(4, dtype=np.uint64)
+            task_row0 = _block_start(b0 + c_lo) - start0
+            task_rows = max(0, min(rows, _block_start(b0 + c_hi) - start0) - task_row0)
+            counts = np.zeros(task_rows, dtype=np.int64)
+            out_m = np.empty(capacity, dtype=np.int64)
+            out_c = np.empty(capacity * 2, dtype=np.int64)
+            n_out = 0
+            n_outc = 0
+            ev_j = np.empty(64, dtype=np.int64)
+            ev_s = np.empty(64, dtype=np.int64)
+            ev_pos = np.empty(64, dtype=np.int64)
+            ev_c = np.empty(65, dtype=np.int64)
+            ev_coef = np.empty(256, dtype=np.int64)
+            ch_lo = np.zeros(n_chains, dtype=np.int64)
+            ch_hi = np.zeros(n_chains, dtype=np.int64)
+            per_shot = np.zeros(BLOCK + 1, dtype=np.int64)
         ucols = np.uint64(cols)
         last_shift = -1
         for c in range(c_lo, c_hi):
@@ -945,8 +930,9 @@ def _make_walk_residues(name: str, record: bool):
             n_ev = 0
             n_evc = 0
             for k in range(n_chains):
-                ch_lo[k] = n_ev
-                ch_hi[k] = n_ev
+                if record:
+                    ch_lo[k] = n_ev
+                    ch_hi[k] = n_ev
                 if ch_p[k] <= 0.0:
                     continue
                 total = totals[k]
@@ -999,9 +985,11 @@ def _make_walk_residues(name: str, record: bool):
                             if (m & _LOW32) >= t_q1:
                                 break
                         coef[0] = (m >> _U32) + _U1
-                    else:
-                        slot, a0, a1, a2, a3 = _vector4(kind, rank, d, tb, q, t_q, t_q1, tab_info, tab_keep, tab_alias,
-                                                        tab_coef, coef, a0, a1, a2, a3)
+                    elif kind == TABLE:
+                        slot, a0, a1, a2, a3 = _table4(tb, tab_info, tab_keep, tab_alias, tab_coef, coef,
+                                                       a0, a1, a2, a3)
+                    elif record:
+                        a0, a1, a2, a3 = _binary4(kind, rank, d, coef, a0, a1, a2, a3)
                     _add_gens(rec_gen, gen_ent, ent_tgt, ent_val, j, coef, qu, nprime, flat, s * ucols)
                     if record:
                         ng = rec_gen[j + _U1] - rec_gen[j]
@@ -1022,7 +1010,8 @@ def _make_walk_residues(name: str, record: bool):
                             ev_coef[n_evc + ng] = slot
                         n_ev += 1
                         n_evc += nc
-                ch_hi[k] = n_ev
+                if record:
+                    ch_hi[k] = n_ev
             row0 = _block_start(b) - start0
             n_rows = min(size, rows - row0)
             if record:
@@ -1109,7 +1098,8 @@ def _make_walk_residues(name: str, record: bool):
                 n_outc += kept_c
             if n_rows > 0:
                 _copy_residues(buf, out_det, out_obs, row0, n_rows, nd)
-        return counts, out_m[:n_out], out_c[:n_outc]
+        if record:
+            return counts, out_m[:n_out], out_c[:n_outc]
 
     walk.__name__ = walk.__qualname__ = name
     return walk
