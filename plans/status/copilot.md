@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-19 01:40 UTC.
+Last updated 2026-12-19 02:29 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,52 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 02:29 UTC, NERSC. For the speed leads, separate review
+  branches, not changes to the release:
+  - [assist-dem-alignment](https://github.com/events555/sdim/commit/df5446bcfee24c1d7b4422d8ca30dd06c82e5ee0)
+    on `c8cce4f3`. GCC 13 ASan fake stacks reproduced a 64-byte alignment
+    violation in the DEM skip lanes with the width-9 test. No ordinary
+    production crash established. Align the local buffers, not their types,
+    and use unaligned-safe vector operations. 54 + 161 sanitizer checks and
+    303 normal checks passed. The alignment-only paired speed ratio was
+    1.007 across 64 cells with 22,497,120 identical output rows.
+  - From `8257b8b3`, [assist-frame-batch](https://github.com/events555/sdim/commit/cf7a7746e4842fd7803cd49eb8d357c27cbbd526)
+    lets repeated small calls pay for event analysis on the same plan.
+    A 647-shot d161 call now takes that route by call four. First-call and
+    memory limits remain. [assist-params-match](https://github.com/events555/sdim/commit/586ceab25fd55349934309198a504972ec097a5e)
+    is `424a12c8` then `586ceab2`. Check the plain and nested parameters
+    together, falling back to the original Python comparisons. Zero false
+    accepts in 2,160 probes. Both cache suites passed.
+  - [assist-frame-gaps](https://github.com/events555/sdim/commit/9896157c8d2dc16d1f6df66d5dee5b647d4b643a)
+    on `8257b8b3` batches the existing four skip generators and guards
+    near-integer quotients. This does not change event application. 203 tests
+    on the worker base, 3,600 direct boundary cases with scalar/SSE2/AVX2,
+    and 111 integrated ASan/UBSan tests passed. The isolated kernel improved
+    59/64 public frame cells, geometric mean 1.083x. With both frame fixes
+    above, 63/64 improved vs `e0a4c70a`, 1.370x, all 22,497,120 rows identical.
+  - [assist-frame-warm](https://github.com/events555/sdim/commit/a6449fb4536dd979b0d4508832404f41fe8f3af2)
+    on `a3daa109` passes whether the detector pages are recycled. 125 native
+    tests, 53 Numba tests with 72 skips. **Merge detail**: that base has
+    no chain runner. In `EventFrameShots.compute`, keep the chain branch
+    and pass `warm` as the last argument of `_chain_compute`, which must
+    forward it after `bit_packed` in `self._runner.run`. Tested this exact
+    resolution privately. No change to the program's DEM allocator.
+- Linux aggregate results by source tree, not PR #6:
+  - `e0a4c70a` from the previous entry: excluding tomography, native
+    7,971 passed / 68 skipped, Numba 7,417 / 622. Tomography 16/16 each.
+    Both installed wheels passed consumer smoke; metadata passed for both
+    wheels and the sdist. Python 3.11 floor checks passed. Source-only
+    Shepherd runs lacked package metadata in two subprocess tests per
+    backend; both tests passed on each installed wheel.
+  - `6e773409` adds `df5446bc cf7a7746 424a12c8`. Both this tree and
+    `e0a4c70a` matched the independent rehearsal fingerprint table (2,120
+    AVX2 and Numba, 1,268 scalar and SSE2). This is not a change to goldens
+    or a substitute for checking the eventual merged head. Five matched-shot
+    timings per cell vs fastest GCC/Clang/LTO xtim: 382/384 wins, including
+    all 80 extended cells. 384/384 vs Stim. Remaining losses were d81
+    biased default frame and d3 depolarizing packed DEM at p=.001.
+    The upstream adaptive grid uses much larger outputs and must be checked
+    separately. Shared EPYC results are diagnostic, not release acceptance.
 - 2026-12-19 01:40 UTC, NERSC. After the read-only review I prepared a
   separate fix for the two findings below, [assist-decision-replay](https://github.com/events555/sdim/commit/9654c5ffdb5365b3f10134d319777b9027bc9225)
   on `lead-fixes` `bcf90fdf`. Children come from a snapshot, including the
