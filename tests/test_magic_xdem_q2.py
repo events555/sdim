@@ -403,6 +403,17 @@ def test_plain_ranges_keep_firing_order_and_redraw_state(shots):
     assert a.bit_generator.state == b.bit_generator.state
 
 
+@pytest.mark.parametrize("lines", [65535, 65536, 65537])
+def test_repeated_ranges_stamp_boundary(lines):
+    from sdim._magic_xdem_kernel import repeated_ranges
+
+    first = np.full(lines + 1, 2, dtype=np.int64)
+    first[0], first[-1] = 0, 5
+    # Reusing a shot from line zero is fine, but repeating within the last line is not.
+    np.testing.assert_array_equal(repeated_ranges(np.array([0, 1, 0, 2, 3]), first, 4), [])
+    np.testing.assert_array_equal(repeated_ranges(np.array([0, 1, 0, 2, 2]), first, 4), [lines - 1])
+
+
 def test_plain_byte_ranges_xor_each_hit_across_empty_lines():
     from sdim._magic_xdem_kernel import xor_plain_ranges
 

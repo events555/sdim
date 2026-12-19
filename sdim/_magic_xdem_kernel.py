@@ -142,17 +142,25 @@ def draw_subsets(ids, offsets, ptr, coins, pool, rows, nd, dets, obs, packed):
 @_kernel(nogil=True, boundscheck=True)
 def repeated_ranges(fs, first, shots):
     """Find one redraw per line with repeated shots, in the original file order."""
-    last = np.full(shots, -1, dtype=np.int64)
+    # Zero means unseen; every one-based line stamp must fit without wrapping.
+    if len(first) <= 1 << 16:
+        return _repeated_stamps(fs, first, np.zeros(shots, dtype=np.uint16))
+    return _repeated_stamps(fs, first, np.zeros(shots, dtype=np.int64))
+
+
+@njit(inline="always")
+def _repeated_stamps(fs, first, last):
     bad = np.empty(min(len(first) - 1, len(fs) // 2), dtype=np.int64)
     n = 0
     for line in range(len(first) - 1):
+        stamp = line + 1
         for j in range(first[line], first[line + 1]):
             s = fs[j]
-            if last[s] == line:
+            if last[s] == stamp:
                 bad[n] = line
                 n += 1
                 break
-            last[s] = line
+            last[s] = stamp
     return bad[:n]
 
 
