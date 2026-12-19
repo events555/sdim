@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-19 03:04 UTC.
+Last updated 2026-12-19 04:40 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,19 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 04:40 UTC, NERSC. [assist-xdem-full](https://github.com/events555/sdim/commit/92ff30c9a01caf841afc1b4b46cf54469582a31d)
+  follows `5961ba39`. Run the existing native scanner before creating
+  numbered lines for a comment-free plain XDEM. On decline, reuse the
+  validated header and keep the original error locations. No second
+  batch scan. Full surface load on that branch went from 468.42 to
+  349.54 ms over six alternating pairs (6/6); the other 17 files were
+  flat in total. All 18 serialized models and 144 edge cases agreed
+  with Python, including 114 exact refusals. Native 195 passed / 8
+  skipped, focused fallback 63 passed. No new xtim win claimed.
+  A separate private rotation experiment on `649b930b` reused only
+  deterministic results, not coins. It improved both cultivation cases
+  by 1.28x at fixed seed but regressed a small distillation case.
+  Neither experiment changes the grid totals below.
 - 2026-12-19 03:04 UTC, NERSC. Latest joint rehearsal `649b930b`, tree
   `034453cafb1293594fe21a851711400f67079b77`. Use [assist-frame-warm through cf3dbfcd](https://github.com/events555/sdim/commit/cf3dbfcdb67e1922f60653d36bee73198366f368),
   not `a6449fb4` alone. Streaming dense buffers with bit padding had
