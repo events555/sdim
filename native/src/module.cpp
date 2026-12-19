@@ -465,9 +465,18 @@ struct XdemErrorReader {
         int axes;
         nb::object x, rot, late;
     };
-    std::unordered_map<std::string, Fields> suffixes;
+    struct SuffixHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
+    };
+    std::unordered_map<std::string, Fields, SuffixHash, std::equal_to<>> suffixes;
 
-    nb::object read(nb::handle line, int nd, int no, int axes, XdemProbabilities* cache = nullptr);
+    struct Row {
+        double p;
+        nb::object targets, x, rot, late;
+    };
+    bool read(nb::handle line, int nd, int no, int axes, Row& row, XdemProbabilities* cache = nullptr,
+              std::vector<int64_t>* columns = nullptr, size_t min_suffix = 64);
     nb::object batch(nb::tuple rows, int nd, int no, int axes, nb::handle line_type,
                      bool compact, int64_t base, int64_t offset);
 };
@@ -480,69 +489,89 @@ nb::object copy_rotations(nb::handle dict) {
 
 // An error(p) in a file with axes, with no detector shift.
 // Only strictly increasing targets and fields separated by single spaces.
-nb::object XdemErrorReader::read(nb::handle line, int nd, int no, int axes, XdemProbabilities* cache) {
+bool XdemErrorReader::read(nb::handle line, int nd, int no, int axes, Row& row, XdemProbabilities* cache,
+                           std::vector<int64_t>* columns, size_t min_suffix) {
     if (nd < 0 || no < 0 || no > INT32_MAX - nd || axes <= 0 ||
-        !PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return nb::none();
+        !PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return false;
     Py_ssize_t size;
     const char* data = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
     if (!data) throw nb::python_error();
-    double p;
     std::string_view text(data, static_cast<size_t>(size));
-    const char* at = xdem_probability(text, p, cache);
-    if (!at) return nb::none();
+    const char* at = xdem_probability(text, row.p, cache);
+    if (!at) return false;
     const char* end = data + size - (cache && text.ends_with('\n'));
-    nb::list targets, x;
+    // Batches build the final frozenset directly. The single-line API returns
+    // a list because the Python reader also needs the sorted columns.
+    row.targets = nb::steal(cache ? PyFrozenSet_New(nullptr) : PyList_New(0));
+    if (!row.targets.is_valid()) throw nb::python_error();
+    int prev = -1;
+    while (end - at >= 2 && *at == ' ' && (at[1] == 'D' || at[1] == 'L')) {
+        const char kind = at[1];
+        at += 2;
+        int j;
+        if (!xdem_index(at, end, kind == 'D' ? nd : no, j)) return false;
+        if (kind == 'L') j += nd;
+        if (j <= prev) return false;
+        if (columns) columns->push_back(j);
+        nb::int_ col(j);
+        if ((cache ? PySet_Add(row.targets.ptr(), col.ptr()) : PyList_Append(row.targets.ptr(), col.ptr())) < 0)
+            throw nb::python_error();
+        prev = j;
+    }
+    if (columns && at == end) return true;
+    // Probe before allocating field containers. Only the reader owns keys;
+    // a hit borrows the input spelling and copies both mutable dictionaries.
+    std::string_view suffix(at, end - at);
+    if (suffix.size() > min_suffix && suffix.size() <= 4097 && suffix.starts_with(" x ")) {
+        suffix.remove_prefix(1);
+        auto it = suffixes.find(suffix);
+        if (it != suffixes.end() && it->second.axes == axes) {
+            const Fields& f = it->second;
+            row.x = f.x;
+            row.rot = copy_rotations(f.rot);
+            row.late = copy_rotations(f.late);
+            return true;
+        }
+    } else {
+        suffix = {};
+    }
+    nb::list x;
     nb::dict rot, late;
-    std::string suffix;
-    int field = 0, prev = -1;
+    int field = 0;
     while (at < end) {
-        if (*at++ != ' ' || at == end) return nb::none();
+        if (*at++ != ' ' || at == end) return false;
         const std::string_view rest(at, static_cast<size_t>(end - at));
         int next = rest.starts_with("x ") ? 1 : rest.starts_with("rot ") ? 2 : rest.starts_with("late ") ? 3 : 0;
         if (next) {
-            if (next <= field || (field && prev < 0)) return nb::none();
-            // A repeated X field can carry long rotation lists. Only reuse an
-            // exact, already validated suffix, never the mutable dictionaries.
-            if (next == 1 && rest.size() >= 64 && rest.size() <= 4096) {
-                suffix.assign(rest);
-                auto it = suffixes.find(suffix);
-                if (it != suffixes.end() && it->second.axes == axes) {
-                    const Fields& f = it->second;
-                    return nb::make_tuple(p, targets, f.x, copy_rotations(f.rot), copy_rotations(f.late));
-                }
-            }
+            if (next <= field || (field && prev < 0)) return false;
             field = next;
             prev = -1;
             at += field == 1 ? 1 : field == 2 ? 3 : 4;
             continue;
         }
-        int j;
-        if (!field) {
-            const char kind = *at++;
-            if (kind != 'D' && kind != 'L') return nb::none();
-            if (!xdem_index(at, end, kind == 'D' ? nd : no, j)) return nb::none();
-            if (kind == 'L') j += nd;
-            if (j <= prev) return nb::none();
-            targets.append(j);
-        } else {
-            int sign = 1;
-            if (field != 1) {
-                if (*at != '+' && *at != '-') return nb::none();
-                sign = *at++ == '+' ? 1 : -1;
-            }
-            if (at == end || *at++ != 'Q' || !xdem_index(at, end, axes, j) || j <= prev) return nb::none();
-            if (field == 1) x.append(j);
-            else (field == 2 ? rot : late)[nb::int_(j)] = sign;
+        if (!field) return false;
+        int j, sign = 1;
+        if (field != 1) {
+            if (*at != '+' && *at != '-') return false;
+            sign = *at++ == '+' ? 1 : -1;
         }
+        if (at == end || *at++ != 'Q' || !xdem_index(at, end, axes, j) || j <= prev) return false;
+        if (field == 1) x.append(j);
+        else (field == 2 ? rot : late)[nb::int_(j)] = sign;
         prev = j;
     }
-    if (!suffix.empty() && suffixes.size() < 512) {
-        nb::object frozen = nb::steal(PyFrozenSet_New(x.ptr()));
-        if (!frozen.is_valid()) throw nb::python_error();
-        suffixes.try_emplace(std::move(suffix), Fields{axes, frozen, copy_rotations(rot), copy_rotations(late)});
-        return nb::make_tuple(p, targets, frozen, rot, late);
+    const bool store = !suffix.empty() && suffixes.size() < 512;
+    if (cache || store) {
+        row.x = nb::steal(PyFrozenSet_New(x.ptr()));
+        if (!row.x.is_valid()) throw nb::python_error();
+    } else {
+        row.x = std::move(x);
     }
-    return nb::make_tuple(p, targets, x, rot, late);
+    if (store)
+        suffixes.try_emplace(std::string(suffix), Fields{axes, row.x, copy_rotations(rot), copy_rotations(late)});
+    row.rot = std::move(rot);
+    row.late = std::move(late);
+    return true;
 }
 
 // The tuple owns the probability spellings until this batch returns. On a miss
@@ -556,27 +585,23 @@ nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::
     nb::dict special, first;
     std::vector<double> p;
     std::vector<int64_t> ends, idx;
+    if (compact) {
+        p.reserve(rows.size());
+        ends.reserve(rows.size());
+    }
     for (size_t i = 0; i < rows.size(); ++i) {
-        auto fields = read(rows[i], nd, no, axes, &probabilities);
-        if (fields.is_none()) return nb::none();
-        auto field = [&](int k) { return PyTuple_GET_ITEM(fields.ptr(), k); };
-        PyObject *targets = field(1), *x = field(2), *rot = field(3), *late = field(4);
+        Row row;
+        if (!read(rows[i], nd, no, axes, row, &probabilities, compact ? &idx : nullptr,
+                  rows.size() >= 64 ? 16 : 64)) return nb::none();
         if (compact) {
-            p.push_back(PyFloat_AS_DOUBLE(field(0)));
-            for (nb::handle col : nb::borrow<nb::list>(targets)) {
-                if (offset == INT64_MAX) return nb::none();
-                idx.push_back(nb::cast<int>(col));
-                ++offset;
-            }
-            ends.push_back(offset);
-            if (!PyObject_IsTrue(x) && !PyDict_Size(rot) && !PyDict_Size(late)) continue;
+            if (idx.size() > static_cast<uint64_t>(INT64_MAX - offset)) return nb::none();
+            p.push_back(row.p);
+            ends.push_back(offset + static_cast<int64_t>(idx.size()));
+            if (!row.x.is_valid()) continue;
         }
-        nb::object frozen = PyFrozenSet_CheckExact(x) ? nb::borrow(x) : nb::steal(PyFrozenSet_New(x));
-        if (!frozen.is_valid()) throw nb::python_error();
-        nb::object flips = nb::steal(PyFrozenSet_New(targets));
-        if (!flips.is_valid()) throw nb::python_error();
-        if (PySet_Size(frozen.ptr()) && !first.contains(frozen)) first[frozen] = i;
-        PyObject* args[] = {field(0), flips.ptr(), frozen.ptr(), rot, late};
+        if (PySet_Size(row.x.ptr()) && !first.contains(row.x)) first[row.x] = i;
+        nb::float_ weight(row.p);
+        PyObject* args[] = {weight.ptr(), row.targets.ptr(), row.x.ptr(), row.rot.ptr(), row.late.ptr()};
         nb::object line = nb::steal(PyObject_Vectorcall(line_type.ptr(), args, 5, nullptr));
         if (!line.is_valid()) throw nb::python_error();
         if (compact) special[nb::int_(base + static_cast<int64_t>(i))] = line;
@@ -694,8 +719,10 @@ NB_MODULE(_native, m) {
     m.def("plain_dem", [](nb::tuple lines, int nd, int no) { return plain_xdem<true>(lines, nd, no, 0); });
     m.def("xdem_axis", &xdem_axis);
     nb::class_<XdemErrorReader>(m, "XdemErrorReader").def(nb::init<>())
-        .def("__call__", [](XdemErrorReader& reader, nb::handle line, int nd, int no, int axes) {
-            return reader.read(line, nd, no, axes);
+        .def("__call__", [](XdemErrorReader& reader, nb::handle line, int nd, int no, int axes) -> nb::object {
+            XdemErrorReader::Row row;
+            if (!reader.read(line, nd, no, axes, row)) return nb::none();
+            return nb::make_tuple(row.p, row.targets, row.x, row.rot, row.late);
         })
         .def("batch", &XdemErrorReader::batch);
     sdim_native::bind_tableau_run(m);
