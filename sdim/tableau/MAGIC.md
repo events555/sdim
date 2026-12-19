@@ -2050,6 +2050,23 @@ The records themselves are not needed: the drawn shifts $x_V$ carry what they sa
 
 Decisions. A `DECISION` record is a combination of records that may be random without noise. `OutputFidelity.sample` draws the decisions of a circuit with the rest of each shot: the decision model of section 24 runs on the extended circuit without its correction channels, with the circuit's detectors and observables as detectors and the $V_k$ as observables, so one draw gives the detectors, the shifts $x_V$ and the decisions from their joint law, with the fired faults. The faults are mapped onto the rows of the model of section 22.5 by their unit fault (noise gate, qudit, kind), and a fault that changes only decisions has no row there. Both models are built unmerged for this, so that each row is one unit fault. Theorem 22.8 then reads the drawn $x_V$, and on a circuit whose only random record is a decision, the fidelity given every record is a function of the faults and the decision value, which the tests check against the statevector. A decision whose law is not uniform on a coset is refused by the decision model (`BORN_DECISION`, and `QUBIT_ROTATED_DECISION` at $q = 2$ for a random decision that reads a T axis).
 
+The extended circuit keeps the correction probes separate from physical
+noise, even for equal rank-one effects. Only the physical mechanisms may
+merge. The probes follow them in circuit order, so setting their sampling
+probabilities to zero cannot change a physical error rate.
+
+At $q=2$, replay also has to preserve the original syndrome $D$, including
+deterministic observable shifts. A correction after the measurements changes
+no coefficient of the coins in $D$, but the odd-term solve can choose a
+different offset. Thus the difference between replayed and measured $D$ is
+constant for fixed faults and correction. Reduce that difference by the
+corrected coin basis, using only pivots in $D$, and apply the same row
+additions to $x_V$. This translates the corrected coset by one of its own
+directions and so preserves its uniform law while fixing $D$ on each shot.
+The result describes one correction, which may depend on $D$. It does not
+specify the joint law of several alternative corrections conditioned on a
+single hidden measurement history.
+
 **Proposition 22.5.** Let the correction $P_c$ be a function of $x_D$, and let $A$ be an event that reads only $x_D$. Then the fidelity of Definition 22.2 and the fidelity given every record have the same mean given $A$.
 
 *Proof.* Write $m$ for the values of all records and $F_{\text{records}}(\mathcal F, m)$ for the fidelity of the output state given the faults and $m$, with the same $P_c$. Given $\mathcal F$, the records determine $x_D$, so the state of the output given $\mathcal F$ and $x_D$ is the mixture

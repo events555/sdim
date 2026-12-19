@@ -1224,7 +1224,11 @@ def _circuit_extended_model(out: _Output, merge: bool = True):
     rows = out.rows
     n_o = rows.n_o
     ext, sources, first = _extended_circuit(out, correction=True)
-    model = m.model(ext, merge=merge)
+    # Correction probes must stay individually addressable after all physical rows, even
+    # when their (f, tau) lines coincide with physical noise or with each other.
+    with m._gc_paused():
+        analysis, faults = m._analyze(ext, compress=True, noise=True)
+        model = m._build_model(analysis, faults, merge, merge_before=first)
     dem = model.to_dem()
     corr = np.full((n_o, 2), -1, dtype=np.int64)
     position = {q: i for i, q in enumerate(rows.output)}
@@ -2253,6 +2257,25 @@ class RecordFidelity:
                 if k not in drawn:
                     drawn[k] = int(rng.integers(d))
             x, _ = sampler._shot(pairs, drawn)
+            if d == 2 and n_det:
+                shot = int(index[s])
+                observed = np.concatenate((shots.detectors[shot], shots.observables[shot]),
+                                          dtype=np.int64)[fid._order]
+                delta = set(np.flatnonzero((x[:n_det] ^ observed) & 1).tolist())
+                if delta:
+                    # A new odd-term solution can change the coset representative,
+                    # not the measured syndrome. Lift the difference through the
+                    # corrected basis, leaving all output-only pivots untouched.
+                    for direction in model.law(pairs).basis:
+                        pivot = min(direction)
+                        if pivot >= n_det:
+                            break
+                        if pivot in delta:
+                            delta.symmetric_difference_update(direction)
+                    for j in delta:
+                        if j < n_det:
+                            raise ValueError("the measured syndrome is outside the corrected fault law")
+                        x[j] ^= 1
             x_sel[s] = x[n_det:n_det + n_o] % d
         return x_sel
 

@@ -214,6 +214,56 @@ def test_fidelity_matches_the_statevector_for_pairs_of_faults(d, seed, count):
         assert _check_fidelity_against_statevector(c, out, rng, pairs=True) > 0
 
 
+@pytest.mark.parametrize("d,circuit_route", [(2, True), (3, True), (3, False)])
+@pytest.mark.parametrize("merge", [False, True])
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_output_corrections_stay_separate_from_physical_flips(monkeypatch, d, circuit_route, merge, count):
+    from sdim import _magic_output
+
+    monkeypatch.setattr(_magic_output, "_CIRCUIT_ROUTE", circuit_route)
+    c = Circuit(2, d)
+    c.add_gate("I", 0)
+    for _ in range(count):
+        c.add_gate("N1", 1, noise_channel="f", prob=0.25)
+    c.add_gate("M", 0)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    fid = compile_fidelity(c, output=[1], merge=merge)
+    model = fid._magic_model
+    n = min(count, 1) if merge else count
+    assert fid.num_fault_rows == n
+    np.testing.assert_array_equal(fid._correction_rows, [[n, -1 if circuit_route else n + 1]])
+    np.testing.assert_array_equal(model.source_gate, np.arange(count + int(circuit_route)))
+    np.testing.assert_array_equal(model.source_ptr[:n + 1], [0, count] if n == 1 else np.arange(n + 1))
+    if circuit_route:
+        assert model.source_ptr[-1] == count + 1
+        assert model.fault_gate[n] == count
+        assert model.noise_instruction[count] == len(c.operations)
+
+    # A uniform subgroup parameter pi gives mass pi/d to each nonzero X power.
+    pi = 0.25 * d / (d - 1)
+    expected = 1 - (1 - pi) ** count if merge else pi
+    np.testing.assert_allclose(fid.model.probability, [expected] * n + [0.])
+    for powers in itertools.product(range(d), repeat=n):
+        hyp = Hypothesis(np.array([0, n]), np.arange(n), np.array(powers, dtype=np.int64))
+        shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 1), dtype=np.int64), hyp)
+        for x in range(d):
+            correction = np.array([[[x], [0]]])
+            assert fid.evaluate(shots, 0, correction=correction) == float((sum(powers) + x) % d == 0)
+
+
+def test_rank_one_correction_follows_physical_bell_pair_noise():
+    c = Circuit(3, 2)
+    c.add_gate("H", 0)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("N1", 0, prob=0.125)
+    fid = compile_fidelity(c, output=[0, 1, 2])
+    # The idle output's X probe must not sort ahead of the two physical generators.
+    assert fid.num_fault_rows == 2
+    np.testing.assert_array_equal(fid._magic_model.fault_gate, [0, 0, 1, 1, 2, 2, 3])
+    np.testing.assert_array_equal(fid._correction_rows, [[2, 3], [4, 5], [6, -1]])
+    np.testing.assert_allclose(fid.model.probability, [1 / 6, 0, 0, 0])
+
+
 def test_a_correction_undoes_a_pauli_on_a_magic_output():
     d = 5
     c = Circuit(1, d)
@@ -722,6 +772,28 @@ def test_a_correction_that_rotates_the_undo_is_replayed_with_the_coins(d):
     with pytest.raises(MagicCircuitError) as e:
         RecordFidelity(fid).evaluate(bare, correction=corr)
     assert e.value.code == "RF_CORRECTION_ROTATES_OUTPUT"
+
+
+@pytest.mark.parametrize("merge", [False, True])
+@pytest.mark.parametrize("readout", ["DETECTOR", "OBSERVABLE_INCLUDE(0)"])
+def test_rotating_correction_preserves_the_measured_syndrome(merge, readout):
+    axes = ["Z0", "Z0*Z2", "Z1*Z2*Z3", "Z1*Z3*Z4", "Z1*Z4"]
+    text = ("H 0 1 2 3 4\n" + "".join(f"TPP {a}*Z5\n" for a in axes)
+            + "X_ERROR(0.25) 5\n" + "".join(f"TPP_DAG {a}*Z5\n" for a in reversed(axes))
+            + f"T 1\nMX 0\n{readout} rec[-1]\nOUTPUT_QUBITS out 1\n")
+    fid = compile_fidelity(from_stim(text), merge=merge)
+    shots = fid.sample(512, seed=17)
+    fired = np.flatnonzero(np.diff(shots.faults[0]))
+    measured = np.concatenate((shots.detectors, shots.observables), axis=1)[fired, 0]
+    assert set(measured) == {0, 1}
+    correction = np.zeros((512, 2, 1), dtype=np.int64)
+    correction[:, 0, 0] = 1
+    # The only measured record determines the corrected output. An X on
+    # the output leaves V = 1 XOR MX; an additional Z reverses that shift.
+    for z in (0, 1):
+        correction[:, 1, 0] = z
+        for evaluator in (fid, RecordFidelity(fid)):
+            np.testing.assert_array_equal(evaluator.evaluate(shots, fired, correction=correction), measured ^ z)
 
 
 @pytest.mark.parametrize("d,seed", [(2, 91), (3, 92)])
