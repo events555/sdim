@@ -312,6 +312,31 @@ def test_native_ir_matches_the_python_build(q, monkeypatch):
         assert native[2][:2] == python[2][:2]
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_fused_table_rows_and_chain_probabilities_match_listed_gates(q, mixed):
+    from sdim import program as program_module
+
+    def circuit():
+        c = Circuit(2, q)
+        for _ in range(24):
+            c.add_gate("N1", 0, pauli_probs={})
+            c.add_gate("N1", 1, prob=0.01)
+            c.add_gate("N2", 0, 1, pauli_probs={"X,X": 0.01, "Z,I": 0.02} if mixed else {})
+        c.add_gate("M", [0, 1])
+        return c
+
+    fused = Program(circuit())._fused_reference(1)
+    assert fused is not None
+    listed = circuit()
+    listed.operations  # Materialize instructions for the independent Python build.
+    expected = program_module._program_ir._build_ir([listed], 1, sample_noise=False)[3]
+    for field in ("table_offset", "table_size", "table_cdf", "table_exponents", "table_probs"):
+        np.testing.assert_array_equal(getattr(fused[3], field), getattr(expected, field), strict=True)
+    np.testing.assert_array_equal(fused[5][-1]["table_probs"], expected.table_probs, strict=True)
+
+
 def _detector_program(groups, rows, q):
     import sdim.program as program_module
     program = program_module._DetectorProgram.__new__(program_module._DetectorProgram)
