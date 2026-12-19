@@ -1361,16 +1361,17 @@ class OutputFidelity:
         """
         Draws shots of the noisy circuit with their faults.
 
-        `MagicSampler.sample` draws the shots of `model` with their fired faults and their coins
-        (`return_fired`, `return_coins`), so the rows are those of `compile_sampler(model, seed)`.
+        Without decisions, the rows are those of `compile_sampler(model, seed)` with fired faults
+        and coins. With decisions, the decision sampler draws the joint rows of the extended
+        circuit. That stream need not match the rows of `compile_sampler(model, seed)`.
 
         Args:
             shots (int): Number of shots.
             seed: A seed, as `compile_sampler` takes it.
 
         Returns:
-            OutputShots: The detectors, the observables, the faults, the drawn shifts of the V_k
-                and the coins of each shot.
+            OutputShots: The detectors, observables, faults and drawn shifts of the V_k, with
+                the raw decisions when present or the gauge coins otherwise.
         """
         shots = operator.index(shots)
         if shots < 0:

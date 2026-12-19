@@ -362,6 +362,20 @@ def test_seeded_rows_do_not_depend_on_the_split():
         assert np.array_equal(one[i], np.concatenate([p[i] for p in parts]))
 
 
+def test_reusing_a_seed_sequence_replays_decisions_and_faults():
+    c = protocol_with_coins(5, p=0.2)
+    seed = np.random.SeedSequence(7, spawn_key=(31,), pool_size=8)
+    seed.spawn(3)
+    original = seed.state
+    first = compile_decision_sampler(c, [1, 2], seed=seed).sample(257, return_fired=True, return_coins=True)
+    second = compile_decision_sampler(c, [1, 2], seed=seed).sample(257, return_fired=True, return_coins=True)
+    assert seed.state == original
+    for a, b in zip(first[:3], second[:3]):
+        np.testing.assert_array_equal(a, b)
+    for a, b in zip(first[3] + first[4], second[3] + second[4]):
+        np.testing.assert_array_equal(a, b)
+
+
 def test_decision_instructions_and_arguments():
     c = _circuit(5, 2, [("H", 0), ("M", 0), ("H", 1), ("M", 1)])
     plain, exprs = _decision_expressions(c, [-1, "rec[-2] + 2*rec[-1]"])

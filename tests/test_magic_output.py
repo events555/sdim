@@ -773,6 +773,19 @@ def test_the_extended_model_built_from_a_circuit_at_odd_q(d, seed, count, monkey
         assert fid.evaluate(shots, 0) == 1.0 / q
 
 
+def test_fidelity_decisions_replay_after_an_empty_sample():
+    c = Circuit(2, 2)
+    c.add_gate("H", 0)
+    c.add_gate("M", 0)
+    c.add_gate("DECISION", index=0, rec=-1)
+    fid = compile_fidelity(c, output=[1])
+    seed = np.random.SeedSequence(7)
+    fid.sample(0, seed=seed)
+    got = fid.sample(256, seed=seed)
+    np.testing.assert_array_equal(got.decisions, fid.sample(256, seed=7).decisions)
+    assert seed.n_children_spawned == 0
+
+
 @pytest.mark.parametrize("d", [2, 3, 5])
 def test_decisions_are_drawn_with_the_output(d):
     # The decision model of the extended circuit draws the detectors, the V_k and the DECISION records together

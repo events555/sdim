@@ -981,7 +981,11 @@ class DecisionSampler:
         self._model = model
         self._dimension = model.dimension
         self._dtype = _sample_dtype(dtype, self._dimension)
-        seq = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+        # Spawn from a snapshot, including any children already drawn by the caller.
+        if isinstance(seed, np.random.SeedSequence):
+            seq = np.random.SeedSequence(**seed.state)
+        else:
+            seq = np.random.SeedSequence(seed)
         walk_seed, coin_seed = seq.spawn(2)
         self._key = np.uint64(int(coin_seed.generate_state(1, dtype=np.uint64)[0]))
         mm = model.model
@@ -1238,7 +1242,8 @@ def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Seque
         circuit (Circuit): The circuit, see `decision_model`.
         decisions (optional): Decisions after the `DECISION` instructions of the circuit, see
             `decision_model`.
-        seed (optional): Seed of the streams. Fresh entropy if None.
+        seed (optional): Seed of the streams. A SeedSequence is read without advancing it.
+            Fresh entropy if None.
         dtype (optional): Integer dtype of the arrays, or "auto". Defaults to np.int64.
         merge (bool): As for `sdim.magic.model`.
         compress (bool): As for `decision_model`. With False, a noiseless circuit's decisions
