@@ -8458,6 +8458,17 @@ def _odd_term_flips_small(runs, n_odd, kap_ptr, kap_col):
 
 
 @njit(inline="always")
+def _low_bit(x):
+    """Trailing zeros of a nonzero word, as the population count of its lower bits."""
+    lower = (x - np.uint64(1)) & ~x
+    count = 0
+    while lower:
+        lower &= lower - np.uint64(1)
+        count += 1
+    return count
+
+
+@njit(inline="always")
 def _odd_word_mask(word, n_odd, m):
     """Half-weight solution for up to 64 rows packed in word[9], on m <= 64 columns."""
     one = np.uint64(1)
@@ -8502,9 +8513,7 @@ def _odd_word_mask(word, n_odd, m):
                 null[n_null] = combo[a]
                 n_null += 1
                 break
-            low = 0
-            while (v >> np.uint64(low)) & one == 0:
-                low += 1
+            low = _low_bit(v)
             pr = pivot_row[low]
             if pr == 64:
                 pivot_row[low] = np.uint64(a)
@@ -8539,9 +8548,7 @@ def _odd_word_mask(word, n_odd, m):
                 rad[n_rad] = acc
                 n_rad += 1
                 break
-            low = 0
-            while (v >> np.uint64(low)) & one == 0:
-                low += 1
+            low = _low_bit(v)
             pr = gpivot[low]
             if pr == 64:
                 gpivot[low] = np.uint64(a)
@@ -8558,9 +8565,7 @@ def _odd_word_mask(word, n_odd, m):
                 v ^= rad[bb]
         if v == 0:
             continue
-        low = 0
-        while (v >> np.uint64(low)) & one == 0:
-            low += 1
+        low = _low_bit(v)
         for bb in range(n_basis):
             if (rad[bb] >> np.uint64(low)) & one:
                 rad[bb] ^= v

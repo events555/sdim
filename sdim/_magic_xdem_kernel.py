@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 from ._lazy_jit import _kernel, njit
-from .dem import _odd_word_mask
+from .dem import _low_bit, _odd_word_mask
 
 
 @njit(inline="always")
@@ -24,10 +24,7 @@ def _lowest(v) -> int:
     for w in range(v.shape[0]):
         x = v[w]
         if x:
-            b = 0
-            while not (x >> np.uint64(b)) & np.uint64(1):
-                b += 1
-            return w * 64 + b
+            return w * 64 + _low_bit(x)
     return -1
 
 
@@ -313,10 +310,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                 for w in range(gw):
                     x = gauge[a, w]
                     while x:
-                        b = 0
-                        while not (x >> np.uint64(b)) & np.uint64(1):
-                            b += 1
-                        k = w * 64 + b
+                        k = w * 64 + _low_bit(x)
                         _xor_image(rows[k], img, a)
                         used[k] = True
                         x &= x - np.uint64(1)
