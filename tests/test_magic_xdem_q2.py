@@ -289,20 +289,34 @@ def test_repeated_laws_include_plain_lines_and_preserve_the_basis():
     _kernel_matches_python(model, [(0,), (256,), (256,), (0, 257), (0,), (), (0, 256)] * 20)
 
 
-def test_odd_axis_cache_distinguishes_collisions_and_recomputes_offsets():
+@pytest.mark.parametrize("ids", [(0, 16, 77, 109), (62, 126, 63, 127)])
+def test_odd_axis_cache_distinguishes_collisions_and_recomputes_offsets(ids):
     from sdim._magic_xdem_kernel import new_odd_cache
 
-    # 0 and 16 collide in the low word, 77 and 109 in the high word.
-    axes = [mx.XdemAxis(0, frozenset(), frozenset(), frozenset()) for _ in range(110)]
-    for axis, column, gauge in [(0, 0, 0), (1, 0, 0), (16, 1, 1), (77, 64, 2), (109, 65, 3)]:
+    # The singleton masks at 62 and 126 collide, as do 63 and 127.
+    axes = [mx.XdemAxis(0, frozenset(), frozenset(), frozenset()) for _ in range(max(ids) + 1)]
+    for axis, column, gauge in zip((*ids, 1), (0, 1, 64, 65, 0), (0, 1, 2, 3, 0)):
         axes[axis] = mx.XdemAxis(0, frozenset([column]), frozenset([gauge]), frozenset())
-    lines = [mx.XdemLine(0.1, frozenset(), frozenset([a]), {a: 1}) for a in (0, 16, 77, 109)]
+    lines = [mx.XdemLine(0.1, frozenset(), frozenset([a]), {a: 1}) for a in ids]
     lines += [mx.XdemLine(0.1, frozenset([66])), mx.XdemLine(0.1, frozenset(), rot={1: 1}),
               mx.XdemLine(0.1, frozenset(), late={1: -1})]
     model = mx.XdemModel(66, 1, 4, 0, len(lines), axes, lines, extended=True)
     cache = new_odd_cache()
     _kernel_matches_python(model, [(0,), (2,), (0, 5)], cache)
     _kernel_matches_python(model, [(1,), (3,), (1, 4), (3, 4), (0, 6), (0, 4, 5)], cache)
+
+
+def test_cached_eighth_pivot_can_reduce_the_last_bit_of_the_second_word():
+    from sdim._magic_xdem_kernel import new_odd_cache
+
+    axes = [mx.XdemAxis(0, frozenset([i]), frozenset([j]), frozenset())
+            for j, i in enumerate([0, 1, 2, 31, 63, 64, 65, 127, 126])]
+    lines = [mx.XdemLine(0.1, frozenset(), rot={i: 1 for i in range(8)}),
+             mx.XdemLine(0.1, frozenset([127])), mx.XdemLine(0.1, frozenset(), rot={8: 1})]
+    model = mx.XdemModel(127, 1, 9, 0, len(lines), axes, lines, extended=True)
+    cache = new_odd_cache()
+    _kernel_matches_python(model, [(0,)], cache, masked=True)
+    _kernel_matches_python(model, [(0, 1), (0, 2), (0,), (0, 1, 2)], cache, masked=True)
 
 
 @pytest.mark.parametrize("size", [64, 128])

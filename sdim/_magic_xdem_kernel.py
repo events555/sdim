@@ -246,9 +246,11 @@ def _previous_shot(s, ptr, lines, seen):
     return other
 
 
-_ODD_SLOTS = 4096
+_ODD_BITS = 13
+_ODD_SLOTS = 1 << _ODD_BITS
 _MAX_CACHED_RANK = 8
-_ODD_WIDTH = 5 + 3 * _MAX_CACHED_RANK
+# The rank and eight 7-bit pivots fit in one word for at most 128 readouts.
+_ODD_WIDTH = 5 + 2 * _MAX_CACHED_RANK
 
 
 def new_odd_cache():
@@ -258,11 +260,10 @@ def new_odd_cache():
 
 @njit(inline="always")
 def _odd_slot(lo, hi):
-    upper = (hi >> np.uint64(32)) ^ (hi & np.uint64(0xffffffff))
-    x = lo ^ (upper * np.uint64(1000003))
-    x ^= x >> np.uint64(32)
-    x ^= x >> np.uint64(16)
-    return np.int64((((x & np.uint64(65535)) * np.uint64(40503)) >> np.uint64(4)) & np.uint64(_ODD_SLOTS - 1))
+    # Mix before folding: masks with the same pattern in different 16-bit
+    # lanes otherwise evict each other. Hits still compare both full words.
+    x = np.multiply(lo, np.uint64(0x9E3779B97F4A7C15)) ^ np.multiply(hi, np.uint64(0xBF58476D1CE4E5B9))
+    return np.int64(x >> np.uint64(64 - _ODD_BITS))
 
 
 @_kernel(nogil=True, boundscheck=True)
@@ -331,7 +332,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
         img (uint64[A, W]): The readout bits of each axis. gauge (uint64[A, G]): its gauge bits.
         sign (int64[A]): The sign bit of each axis.
         cache: Optional worker-local rows: two exact odd-ID words, two half-weight image
-            words, rank and up to eight (pivot, low word, high word) triples.
+            words, packed rank/pivots and up to eight two-word basis rows.
         masks: Optional shared output and axis masks from `line_masks`.
 
     Returns:
@@ -342,8 +343,10 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     n_axes, words = img.shape
     offsets = np.zeros((m, words), dtype=np.uint64)
     coin_ptr = np.zeros(m + 1, dtype=np.int64)
-    cap = 16
-    coins = np.zeros((cap, words), dtype=np.uint64)
+    # A cache hit that runs out of room must repeat the solve. Reserve
+    # several short basis rows per shot in masked batches, then grow as needed.
+    cap = max(16, 4 * m) if masks is not None else 16
+    coins = np.empty((cap, words), dtype=np.uint64)
     eta = np.zeros(n_axes, dtype=np.int64)
     tau = np.zeros(n_axes, dtype=np.bool_)
     touched = np.empty(n_axes, dtype=np.int64)
@@ -446,16 +449,18 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
             if cache is not None and use_cache and n_odd <= 64:
                 slot = _odd_slot(lo, hi)
                 if cache[slot, 0] == lo and cache[slot, 1] == hi:
-                    k = np.int64(cache[slot, 4])
+                    meta = cache[slot, 4]
+                    k = np.int64(meta & np.uint64(255))
                     start = coin_ptr[s]
                     if start + k <= cap:
                         for w in range(words):
                             F[w] ^= cache[slot, 2 + w]
                         for j in range(k):
-                            p = 5 + 3 * j
-                            reduce_f = _bit(F, np.int64(cache[slot, p]))
+                            p = 5 + 2 * j
+                            pivot = np.int64((meta >> np.uint64(8 + 7 * j)) & np.uint64(127))
+                            reduce_f = _bit(F, pivot)
                             for w in range(words):
-                                v_word = cache[slot, p + 1 + w]
+                                v_word = cache[slot, p + w]
                                 coins[start + j, w] = v_word
                                 if reduce_f:
                                     F[w] ^= v_word
@@ -591,12 +596,13 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                 for w in range(words):
                     cache[slot, 2 + w] = correction[w]
                     F[w] ^= correction[w]
-                cache[slot, 4] = k
+                meta = np.uint64(k)
                 for j in range(k):
-                    p = 5 + 3 * j
-                    cache[slot, p] = pivots[j]
+                    p = 5 + 2 * j
+                    meta |= np.uint64(pivots[j]) << np.uint64(8 + 7 * j)
                     for w in range(words):
-                        cache[slot, p + 1 + w] = rows[basis[j], w]
+                        cache[slot, p + w] = rows[basis[j], w]
+                cache[slot, 4] = meta
             else:
                 for i in range(n_odd):
                     if _bit(y, i):
@@ -604,7 +610,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
             start = coin_ptr[s]
             while start + k > cap:
                 cap *= 2
-                grown = np.zeros((cap, words), dtype=np.uint64)
+                grown = np.empty((cap, words), dtype=np.uint64)
                 grown[:start] = coins[:start]
                 coins = grown
             for j in range(k):
