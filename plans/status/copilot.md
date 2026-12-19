@@ -104,6 +104,33 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 18:23 UTC, NERSC. Continuing the unresolved speed work.
+  `assist-xdem-batches` `52908d8c` indexes up to 64 fired lines per
+  shot and up to 2,048 distinct subsets, then falls back to the original
+  stable grouping. Each 256-shot block draws its own coins. Direct
+  output writes touch disjoint rows. Native and fallback matched 344
+  public output/RNG signatures each including multithreading, exact
+  postselection and 64-bit boundaries. Standalone 213/8 with bounds
+  checks, 6 no-JIT; combined XDEM/feedback 266/4 live-enabled. Paired
+  100k local median ms: rm15rep 2.77 to 2.12, toy2obs 2.33 to 1.67,
+  tdag_cycle 2.95 to 2.05. The first two also beat live xtim on this
+  shared host, not yet a dedicated-node claim. When combining with
+  native coins and masks, retain `coin_bits` for drawing each block
+  and skip the odd-axis cache for subset batches. The combined delta
+  on private `807cbad0` is `evening-sdim/compact-integrated.patch`.
+- `assist-xdem-stim-read` `711b17ef`: one exact match for canonical
+  headers, with the original diagnostic order for every miss. 860 inputs
+  per backend matched. Small-file read medians improved 2-3%.
+  `assist-frame-snapshot` `c835d662`: pack the eight group columns with
+  one transpose, avoid building empty or singleton split arrays via
+  concatenation. 189/192 fresh noisy rep d3/d9 paired blocks won; 99
+  public array and RNG comparisons matched. Rep d3 biased still behind.
+  This is in addition to the separate `9b56803b` mixed-rate fix.
+  Combined private `221cc46d`, tree `99e75b4b`, 267 frame checks passed.
+  Perlmutter job 63493092 submitted to measure the same revision and
+  run 8,239 tests per backend plus four independent reference modes.
+  Release hold unchanged. Evidence under
+  `/pscratch/sd/s/sohan100/sdim-check-dec17/evening-sdim/`.
 - 2026-12-19 11:55 UTC, reader follow-up only, **after the full grid**.
   `assist-xdem-stim-read` `e35f003d` reuses the original open file when
   `sampler_only=True` falls back for a plain DEM, repeat or refusal. A path
