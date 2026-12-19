@@ -270,6 +270,34 @@ def test_cached_pauli_tables_still_notice_nested_edits(monkeypatch):
     assert not cache.same_circuits([c])
 
 
+@pytest.mark.skipif(_native() is None, reason="needs sdim._native")
+def test_store_snapshot_holds_independent_pauli_weights():
+    from sdim.circuit import operations_of
+
+    c = Circuit(2, 3)
+    c.add_gate("N1", 0, pauli_probs={("*", 0): 0.125, (0, "*"): 0.25})
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    table = operations_of(c).blocks[0][4]["pauli_probs"]
+    program = Program(c)
+    program.sample_detectors(64)
+    cache = program._frame_cache
+    assert cache.store_params and not cache.params
+    key = next(iter(table))
+    old = table[key]
+    table[key] = float(str(old))
+    assert cache.same_circuits([c])
+    table[key] = np.float64(old)
+    assert not cache.same_circuits([c])
+    table[key] = old
+    table[key] = table.pop(key)
+    assert not cache.same_circuits([c])
+    table[key] = 0.0625
+    _check_against_fresh(program, "sample_detectors", 256, lambda: Program(c))
+    assert cache.frozen_circuits()[0].operations[0].params["pauli_probs"][key] == old
+
+
 def test_all_plain_params_check():
     """_all_plain, which the cache's snapshot takes for thousands of params dicts, is all(_plain_params)."""
     import collections

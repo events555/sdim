@@ -166,24 +166,58 @@ PyObject* block_params(PyObject* blocks, Py_ssize_t i) {
     return PyDict_CheckExact(params) ? params : nullptr;
 }
 
+bool store_params_same(nb::list blocks, Py_ssize_t count, nb::list snapshot);
+
+bool table_param(PyObject* params, PyObject* key, PyObject* value, Py_ssize_t& budget) {
+    if (PyDict_GET_SIZE(params) != 1 || !PyDict_CheckExact(value) ||
+        PyUnicode_CompareWithASCIIString(key, "pauli_probs") != 0) return false;
+    // A repeated block can point to the same large table. Keep this path
+    // linear in the number of blocks, even when those tables are shared.
+    budget -= 1 + PyDict_GET_SIZE(value);
+    return budget >= 0 && same_plain_items(value, value, true);
+}
+
+// Equal replacements can have different identities. Both tables must have
+// only built-in immutable entries before comparing them in insertion order.
+bool equal_table(PyObject* a, PyObject* b) {
+    if (!same_plain_items(a, a, true) || !same_plain_items(b, b, true) ||
+        PyDict_GET_SIZE(a) != PyDict_GET_SIZE(b)) return false;
+    Py_ssize_t i = 0, j = 0;
+    PyObject *key, *value, *old_key, *old_value;
+    while (PyDict_Next(a, &i, &key, &value)) {
+        if (!PyDict_Next(b, &j, &old_key, &old_value) || Py_TYPE(key) != Py_TYPE(old_key) ||
+            Py_TYPE(value) != Py_TYPE(old_value)) return false;
+        const int keys_equal = PyObject_RichCompareBool(key, old_key, Py_EQ);
+        if (keys_equal < 0) throw nb::python_error();
+        if (!keys_equal) return false;
+        if (PyFloat_CheckExact(value) && Py_IS_NAN(PyFloat_AS_DOUBLE(value)) &&
+            Py_IS_NAN(PyFloat_AS_DOUBLE(old_value))) continue;
+        const int values_equal = PyObject_RichCompareBool(value, old_value, Py_EQ);
+        if (values_equal < 0) throw nb::python_error();
+        if (!values_equal) return false;
+    }
+    return true;
+}
+
 // For sdim/program.py's _FrameCache: the params (item 4) of the first `count` blocks of a store as
 // one list, per block the size of its dict, then its keys and values in order; or None where a
 // block's params are not an exact dict whose keys are exact str and whose values are of exact type
 // int, float, str, bool or None.  Those objects cannot change, so the list holds them as they are
-// instead of copies of the dicts.  Only PyList_New runs Python code: on Python 3.11 it can run the
-// cyclic GC, whose finalizers can change the blocks, so the second pass checks them again (None if
-// they changed).
+// instead of copies of the dicts. The frame variant also copies small, plain pauli_probs
+// tables. PyList_New can run finalizers, so the second pass checks the blocks again.
+template <bool tables>
 nb::object store_params_snapshot(nb::list blocks, Py_ssize_t count) {
     PyObject* list = blocks.ptr();
     if (count < 0 || count > PyList_GET_SIZE(list)) return nb::none();
-    Py_ssize_t total = 0;
+    Py_ssize_t total = 0, budget = count;
     for (Py_ssize_t i = 0; i < count; ++i) {
         PyObject* params = block_params(list, i);
         if (params == nullptr) return nb::none();
         Py_ssize_t pos = 0;
         PyObject *k, *v;
         while (PyDict_Next(params, &pos, &k, &v)) {
-            if (!PyUnicode_CheckExact(k) || !plain_value(v)) return nb::none();
+            if (!PyUnicode_CheckExact(k)) return nb::none();
+            if (!plain_value(v) && !(tables && table_param(params, k, v, budget))) return nb::none();
         }
         total += 1 + 2 * PyDict_GET_SIZE(params);
     }
@@ -191,6 +225,8 @@ nb::object store_params_snapshot(nb::list blocks, Py_ssize_t count) {
     if (!out.is_valid()) throw nb::python_error();
     if (count > PyList_GET_SIZE(list)) return nb::none();
     Py_ssize_t at = 0;
+    budget = count;
+    std::vector<Py_ssize_t> nested;
     for (Py_ssize_t i = 0; i < count; ++i) {
         PyObject* params = block_params(list, i);
         if (params == nullptr || 1 + 2 * PyDict_GET_SIZE(params) > total - at) return nb::none();
@@ -200,12 +236,27 @@ nb::object store_params_snapshot(nb::list blocks, Py_ssize_t count) {
         Py_ssize_t pos = 0;
         PyObject *k, *v;
         while (PyDict_Next(params, &pos, &k, &v)) {
-            if (!PyUnicode_CheckExact(k) || !plain_value(v)) return nb::none();
+            if (!PyUnicode_CheckExact(k)) return nb::none();
+            if (!plain_value(v)) {
+                if (!tables || !table_param(params, k, v, budget)) return nb::none();
+                nested.push_back(at + 1);
+            }
             PyList_SET_ITEM(out.ptr(), at++, Py_NewRef(k));
             PyList_SET_ITEM(out.ptr(), at++, Py_NewRef(v));
         }
     }
     if (at != total) return nb::none();
+    // Copy only after the flat list owns every input. A dict allocation can
+    // run finalizers, so never keep a borrowed block or iterator across it.
+    budget = count;
+    for (Py_ssize_t j : nested) {
+        PyObject* dict = PyList_GET_ITEM(out.ptr(), j);
+        budget -= 1 + PyDict_GET_SIZE(dict);
+        if (budget < 0) return nb::none();
+        PyObject* copy = PyDict_Copy(dict);
+        if (!copy || PyList_SetItem(out.ptr(), j, copy) < 0) throw nb::python_error();
+    }
+    if (!nested.empty() && !store_params_same(blocks, count, nb::borrow<nb::list>(out))) return nb::none();
     return out;
 }
 
@@ -235,7 +286,12 @@ bool store_params_same(nb::list blocks, Py_ssize_t count, nb::list snapshot) {
         Py_ssize_t pos = 0, j = at;
         PyObject *k, *v;
         while (PyDict_Next(params, &pos, &k, &v)) {
-            if (j >= at + 2 * n || k != PyList_GET_ITEM(held, j) || v != PyList_GET_ITEM(held, j + 1)) {
+            if (j >= at + 2 * n || k != PyList_GET_ITEM(held, j)) {
+                same = false;
+                break;
+            }
+            PyObject* was = PyList_GET_ITEM(held, j + 1);
+            if (v != was && !same_plain_items(v, was, true)) {
                 same = false;
                 break;
             }
@@ -250,11 +306,15 @@ bool store_params_same(nb::list blocks, Py_ssize_t count, nb::list snapshot) {
             for (j = at; j < at + 2 * n; j += 2) {
                 PyObject* key = PyList_GET_ITEM(held, j);
                 PyObject* was = PyList_GET_ITEM(held, j + 1);
-                if (!PyUnicode_CheckExact(key) || !plain_value(was)) return false;
+                if (!PyUnicode_CheckExact(key)) return false;
                 PyObject* now = PyDict_GetItemWithError(params, key);
                 if (now == nullptr) {
                     PyErr_Clear();
                     return false;
+                }
+                if (!plain_value(was)) {
+                    if (!equal_table(now, was)) return false;
+                    continue;
                 }
                 if (now == was) continue;
                 if (Py_TYPE(now) != Py_TYPE(was)) return false;
@@ -272,8 +332,9 @@ bool store_params_same(nb::list blocks, Py_ssize_t count, nb::list snapshot) {
 
 void bind_store_checks(nb::module_& m) {
     m.def("same_nested_params", &same_nested_params, "params"_a, "copies"_a);
-    m.def("store_params_snapshot", &store_params_snapshot, "blocks"_a, "count"_a,
+    m.def("store_params_snapshot", &store_params_snapshot<false>, "blocks"_a, "count"_a,
           "The sizes, keys and values of the plain params dicts of the first count blocks of a store, or None.");
+    m.def("store_frame_params", &store_params_snapshot<true>, "blocks"_a, "count"_a);
     m.def("store_params_same", &store_params_same, "blocks"_a, "count"_a, "snapshot"_a,
           "Whether the params of the first count blocks of a store equal a store_params_snapshot of them.");
     m.def("relative_records_needed", &relative_records_needed);

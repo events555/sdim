@@ -3742,8 +3742,9 @@ _BLOCK_PARAMS = operator.itemgetter(4)
 
 
 def _store_params_snapshot(store, count: int):
-    """sdim._native's store_params_snapshot of the params of the store's first `count` blocks, or None."""
-    snapshot = getattr(_backend._native(), "store_params_snapshot", None)
+    """The native snapshot of plain blocks and small Pauli tables, or None for the general copy path."""
+    native = _backend._native()
+    snapshot = getattr(native, "store_frame_params", None) or getattr(native, "store_params_snapshot", None)
     return None if snapshot is None else snapshot(store.blocks, count)
 
 
@@ -3981,6 +3982,8 @@ class _FrameCache:
       has str keys and values of _PLAIN_PARAM_TYPES, which cannot change, the frame cache holds
       one list of their sizes, keys and values instead of copies (see snapshot_and_kind), and
       sdim._native compares the dicts with it, as == does but with a value's type counted.
+      It can include copies of small `pauli_probs` tables with immutable entries, comparing
+      their keys in insertion order. Larger or mutable tables use the general deep copy.
     * the program's initial tableau, copied (the default tableau, where it was still pending, made
       only when a comparison or a reference shot needs it: see the initial property).
     * the number of qudits and the dimension of the current tableau, which size the IR.
