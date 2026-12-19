@@ -364,6 +364,61 @@ nb::object flat_generators(nb::handle mechanisms) {
                           sdim_native::numpy_wrap<int64_t>(val_data, n_entries, 0, own_val));
 }
 
+// A canonical, nonnegative XDEM column or axis index. Leave diagnostics to Python.
+bool xdem_index(const char*& at, const char* end, int limit, int& value) {
+    if (at == end || *at < '0' || *at > '9') return false;
+    auto [next, ec] = std::from_chars(at, end, value);
+    if (ec != std::errc{} || (*at == '0' && next != at + 1) || value >= limit) return false;
+    at = next;
+    return true;
+}
+
+// The suffix of error(p) in a file with axes, with no detector shift.
+// Only strictly increasing targets and fields separated by single spaces.
+nb::object xdem_fields(nb::handle suffix, int nd, int no, int axes) {
+    if (nd < 0 || no < 0 || no > INT32_MAX - nd || axes <= 0 ||
+        !PyUnicode_CheckExact(suffix.ptr()) || !PyUnicode_IS_ASCII(suffix.ptr())) return nb::none();
+    Py_ssize_t size;
+    const char* at = PyUnicode_AsUTF8AndSize(suffix.ptr(), &size);
+    if (!at) throw nb::python_error();
+    const char* end = at + size;
+    nb::list targets, x;
+    nb::dict rot, late;
+    int field = 0, prev = -1;
+    while (at < end) {
+        if (*at++ != ' ' || at == end) return nb::none();
+        const std::string_view rest(at, static_cast<size_t>(end - at));
+        int next = rest.starts_with("x ") ? 1 : rest.starts_with("rot ") ? 2 : rest.starts_with("late ") ? 3 : 0;
+        if (next) {
+            if (next <= field || (field && prev < 0)) return nb::none();
+            field = next;
+            prev = -1;
+            at += field == 1 ? 1 : field == 2 ? 3 : 4;
+            continue;
+        }
+        int j;
+        if (!field) {
+            const char kind = *at++;
+            if (kind != 'D' && kind != 'L') return nb::none();
+            if (!xdem_index(at, end, kind == 'D' ? nd : no, j)) return nb::none();
+            if (kind == 'L') j += nd;
+            if (j <= prev) return nb::none();
+            targets.append(j);
+        } else {
+            int sign = 1;
+            if (field != 1) {
+                if (*at != '+' && *at != '-') return nb::none();
+                sign = *at++ == '+' ? 1 : -1;
+            }
+            if (at == end || *at++ != 'Q' || !xdem_index(at, end, axes, j) || j <= prev) return nb::none();
+            if (field == 1) x.append(j);
+            else (field == 2 ? rot : late)[nb::int_(j)] = sign;
+        }
+        prev = j;
+    }
+    return nb::make_tuple(targets, x, rot, late);
+}
+
 // A batch of plain XDEM errors with strictly increasing columns. Decline the
 // entire batch on other spellings, including targets needing parity reduction.
 nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
@@ -390,17 +445,13 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
             if (end - at < 3 || *at != ' ' || (at[1] != 'D' && at[1] != 'L')) return nb::none();
             bool det = at[1] == 'D';
             at += 2;
-            if (*at < '0' || *at > '9') return nb::none();
             int j;
-            auto [next, ec] = std::from_chars(at, end, j);
-            if (ec != std::errc{} || (*at == '0' && next != at + 1) || j >= (det ? nd : no))
-                return nb::none();
+            if (!xdem_index(at, end, det ? nd : no, j)) return nb::none();
             int col = det ? j : nd + j;
             if (col <= prev || offset == INT64_MAX) return nb::none();
             idx.push_back(col);
             ++offset;
             prev = col;
-            at = next;
         } while (at != end);
         prob.push_back(p);
         ptr.push_back(offset);
@@ -415,6 +466,7 @@ NB_MODULE(_native, m) {
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem);
+    m.def("xdem_fields", &xdem_fields);
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_compile(m);
     sdim_native::bind_dem_build(m);

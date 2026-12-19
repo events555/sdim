@@ -1133,6 +1133,8 @@ class _Reader:
         if val[0] + val[1] > _INT_MAX:
             _refuse(no, f"{val[0] + val[1]} readout columns exceed 2^31 - 1")
         self.nd, self.no, self.r, self.m, self.tc = val
+        from ._backend import _native
+        self._fields = getattr(_native(), "xdem_fields", None)
 
     # -------------------------------------------------------------- one line
     def handle(self, no: int, body: str) -> None:
@@ -1286,12 +1288,17 @@ class _Reader:
             _refuse(no, "tags are not part of xdem 1")
         if args is None:
             _refuse(no, "error instruction needs exactly one probability")
-        numbers = [float(args)] if _NUMBER.fullmatch(args) else _stim_args(args)
+        simple = _NUMBER.fullmatch(args)
+        numbers = [float(args)] if simple else _stim_args(args)
         if numbers is None or len(numbers) != 1:
             _refuse(no, f"bad error probability '{args}' (error instruction needs exactly one probability)")
         p = numbers[0]
         if not 0.0 <= p <= 1.0:
             _refuse(no, f"error probability {args.strip(_WS)} outside [0, 1]")
+        if self.axes and not self.shift and simple and name == "error" and self._fields is not None:
+            fields = self._fields(rest, self.nd, self.no, len(self.axes))
+            if fields is not None:
+                return self._add_error(no, p, *fields)
         tok = _split(rest)
         nt = 0
         for k in tok:
@@ -1387,6 +1394,9 @@ class _Reader:
                 (rot if cur == 1 else late)[a] = 1 if k[0] == "+" else -1
         if cur >= 0 and cnt == 0:
             _refuse(no, f"empty {_LINE_FIELDS[cur]} field")
+        self._add_error(no, p, targets, x, rot, late)
+
+    def _add_error(self, no, p, targets, x, rot, late):
         self.seen_error = True
         if x and self.axes:
             self.check_operator(no, x)

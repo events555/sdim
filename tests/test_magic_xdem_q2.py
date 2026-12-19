@@ -603,3 +603,14 @@ def test_full_plain_file_preserves_distinct_lines_and_final_target():
     model.lines[0].p = 0.5
     assert model.lines[1] == mx.XdemLine(1e-20, frozenset({0, 2, 3}))
     assert model.to_text().endswith(" D0 D2 L0\n")
+
+
+def test_rotating_fields_keep_both_signs_and_respect_detector_shifts():
+    header = ("xdem 1 detectors 3 observables 1 gauge 2 hidden 0 tc 1\n"
+              "axis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\n")
+    line = "error(0.25) D0 L0 x Q0 Q1 rot -Q0 +Q1 late +Q0 -Q1"
+    model = mx.read_xdem(header + line + "\nshift_detectors 1\n" + line)
+    assert model.lines[0] == mx.XdemLine(0.25, frozenset([0, 3]), frozenset([0, 1]), {0: -1, 1: 1}, {0: 1, 1: -1})
+    assert model.lines[1].targets == frozenset([1, 3])
+    with pytest.raises(mx.XdemError, match="line 4: axis Q1 repeated in rot"):
+        mx.read_xdem(header + line.replace("-Q0 +Q1", "-Q1 +Q1"))
