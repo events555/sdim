@@ -1642,6 +1642,14 @@ def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
             reader.n_lines += len(batch)
             first_no += len(batch)
     for no, raw in enumerate(fh, start=first_no + 1):
+        # With axes, the native reader accepts only complete canonical errors.
+        # A miss still needs normal comment, whitespace and repeat handling.
+        if reader.axes and not reader.shift and reader._error is not None:
+            fields = reader._error(raw.removesuffix("\n"), reader.nd, reader.no, len(reader.axes))
+            if fields is not None:
+                p, targets, x, rot, late = fields
+                reader._add_error(no, p, targets, x, rot, late)
+                continue
         body = _body(raw)
         if not body:
             if "xdem absorbed" in raw:
