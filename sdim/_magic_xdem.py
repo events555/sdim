@@ -1608,6 +1608,15 @@ def read_xdem(text) -> XdemModel:
             if buffers is not None:
                 del lines
                 return reader.finish_plain(buffers)
+    if type(text) is str and lines[0].startswith("xdem 1 ") and "{" not in text and "}" not in text:
+        # Without repeats the eager reader needs neither numbered bodies nor a block index.
+        try:
+            if not reader.ext:
+                reader.start(1, _body(lines[0]))
+            return _read_flat(reader, itertools.islice(lines, 1, None), 2)
+        except XdemError:
+            # The full reader checks absorbed metadata before reporting line errors.
+            reader = _Reader()
     items = _items(lines, reader)
     del lines
     if reader.ext:
@@ -1641,7 +1650,12 @@ def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
             reader.seen_error = True
             reader.n_lines += len(batch)
             first_no += len(batch)
-    for no, raw in enumerate(fh, start=first_no + 1):
+    return _read_flat(reader, fh, first_no + 1)
+
+
+def _read_flat(reader: _Reader, lines, start: int) -> XdemModel:
+    """Read an unrolled body into either the compact arrays or the eager list of lines."""
+    for no, raw in enumerate(lines, start=start):
         # With axes, the native reader accepts only complete canonical errors.
         # A miss still needs normal comment, whitespace and repeat handling.
         if reader.axes and not reader.shift and reader._error is not None:
