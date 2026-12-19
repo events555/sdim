@@ -2990,6 +2990,62 @@ void gate_columns(I64 off, Cols32 comp_cols, bool inline_ok, Gates gate) {
     }
 }
 
+// Keep groups and their members in first-seen order, without saving the key of every noise gate.
+struct ChainGroups {
+    using Key = std::array<int64_t, 8>;
+    struct Hash {
+        size_t operator()(const Key& k) const {
+            uint64_t h = 0x9E3779B97F4A7C15ull;
+            for (int64_t v : k) h = (h ^ static_cast<uint64_t>(v)) * 0xBF58476D1CE4E5B9ull, h ^= h >> 29;
+            return static_cast<size_t>(h);
+        }
+    };
+    std::unordered_map<Key, size_t, Hash> ids;
+    std::vector<Key> heads;
+    std::vector<std::vector<int64_t>> members;
+    std::vector<int64_t> split_ids;
+    size_t last = 0;
+
+    explicit ChainGroups(size_t n_split) : split_ids(n_split, -1) {}
+
+    size_t group(const int64_t* row) {
+        if (heads.empty() || std::memcmp(heads[last].data(), row, sizeof(Key))) {
+            Key key;
+            std::memcpy(key.data(), row, sizeof(Key));
+            auto [it, fresh] = ids.try_emplace(key, heads.size());
+            if (fresh) {
+                heads.push_back(key);
+                members.emplace_back();
+            }
+            last = it->second;
+        }
+        return last;
+    }
+
+    void add(const int64_t* row, int64_t k) {
+        if (row[0]) {
+            const size_t id = group(row);
+            members[id].push_back(k);
+        }
+    }
+
+    // Repeated table gates use the same split rows. Assign their group ids
+    // on the first visit, not in table order, to preserve the seeded stream.
+    void add_split(const int64_t* rows, int64_t first, int64_t end, int64_t k) {
+        for (int64_t r = first; r < end; ++r) {
+            int64_t& id = split_ids[r];
+            if (id < 0) {
+                const int64_t* row = rows + 8 * r;
+                if (!row[0]) continue;
+                id = static_cast<int64_t>(group(row));
+            }
+            members[id].push_back(k);
+        }
+    }
+
+    nb::tuple finish() const;
+};
+
 }  // namespace
 
 // sdim.frame_chain.Groups of the mechanisms of noise gates with per-gate keys `keys` (n, 8): gate k
@@ -3011,42 +3067,23 @@ nb::tuple chain_groups(nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb:
     for (size_t t = 0; t + 1 < ns; ++t) {
         if (split_start.data()[t] > split_start.data()[t + 1]) throw nb::value_error("chain_groups: inconsistent arguments");
     }
-    using Key = std::array<int64_t, 8>;
-    struct Hash {
-        size_t operator()(const Key& k) const {
-            uint64_t h = 0x9E3779B97F4A7C15ull;
-            for (int64_t v : k) h = (h ^ static_cast<uint64_t>(v)) * 0xBF58476D1CE4E5B9ull, h ^= h >> 29;
-            return static_cast<size_t>(h);
-        }
-    };
-    std::unordered_map<Key, int64_t, Hash> ids;
-    std::vector<Key> heads;
-    std::vector<std::vector<int64_t>> members;
+    ChainGroups groups(split_rows.shape(0));
     {
         nb::gil_scoped_release release;
-        auto add = [&](const int64_t* row, int64_t k) {
-            if (row[0] == 0) return;
-            Key key;
-            std::memcpy(key.data(), row, sizeof(Key));
-            auto [it, fresh] = ids.try_emplace(key, static_cast<int64_t>(heads.size()));
-            if (fresh) {
-                heads.push_back(key);
-                members.emplace_back();
-            }
-            members[it->second].push_back(k);
-        };
         for (size_t k = 0; k < n; ++k) {
             const int64_t t = split.data()[k];
             if (t < 0) {
-                add(keys.data() + 8 * k, static_cast<int64_t>(k));
+                groups.add(keys.data() + 8 * k, static_cast<int64_t>(k));
                 continue;
             }
             if (static_cast<size_t>(t) + 1 >= ns) throw std::out_of_range("chain_groups: a split is out of range");
-            for (int64_t r = split_start.data()[t]; r < split_start.data()[t + 1]; ++r) {
-                add(split_rows.data() + 8 * r, static_cast<int64_t>(k));
-            }
+            groups.add_split(split_rows.data(), split_start.data()[t], split_start.data()[t + 1], static_cast<int64_t>(k));
         }
     }
+    return groups.finish();
+}
+
+nb::tuple ChainGroups::finish() const {
     const size_t g = heads.size();
     size_t total = 0;
     for (const auto& m : members) total += m.size();
@@ -3156,12 +3193,12 @@ nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset
         cdf_canon.emplace(coff, out);
         return out;
     };
-    std::vector<int64_t> keys(static_cast<size_t>(8 * n));
-    std::vector<int64_t> split(static_cast<size_t>(n), -1);
+    ChainGroups groups(split_rows.shape(0));
     std::unordered_map<uint64_t, std::vector<size_t>> tables;  // offset -> split tables with it
     for (size_t t = 0; t < split_tables.shape(0); ++t) tables[static_cast<uint64_t>(split_tables.data()[3 * t + 1])].push_back(t);
     for (int64_t k = 0; k < n; ++k) {
-        int64_t* key = keys.data() + 8 * k;
+        int64_t key[8];
+        int64_t split = -1;
         const int64_t mode = modes.data()[k], kind = kinds.data()[k];
         int64_t bits = 0;
         if (mode == kGeometric) std::memcpy(&bits, log_q.data() + k, 8);
@@ -3186,7 +3223,7 @@ nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset
             if (it != tables.end() && mode == kGeometric) {
                 for (size_t t : it->second) {
                     if (split_tables.data()[3 * t] == kind && split_tables.data()[3 * t + 2] == key[6]) {
-                        split[k] = static_cast<int64_t>(t);
+                        split = static_cast<int64_t>(t);
                     }
                 }
             }
@@ -3199,11 +3236,13 @@ nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset
             key[6] = 0;
             key[7] = -1;
         }
+        if (split < 0) {
+            groups.add(key, k);
+        } else {
+            groups.add_split(split_rows.data(), split_start.data()[split], split_start.data()[split + 1], k);
+        }
     }
-    const size_t shape[2] = {static_cast<size_t>(n), 8};
-    nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> kv(keys.data(), 2, shape, nb::handle());
-    nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> sv(split.data(), {static_cast<size_t>(n)}, nb::handle());
-    return chain_groups(kv, sv, split_rows, split_start);
+    return groups.finish();
 }
 
 void bind_frame_events(nb::module_& m) {
