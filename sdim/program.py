@@ -3317,8 +3317,11 @@ def _fast_result_class(cls) -> bool:
     Whether sdim._native may make `cls`'s results as the unchanged dataclass's __init__ makes them
     (else it calls the class).
     """
+    # Both native result paths store None for the omitted stabilizer_tableau argument.
+    defaults = _MEASUREMENT_RESULT_INIT.__defaults__
     return (cls is _MEASUREMENT_RESULT and type(cls) is type and cls.__init__ is _MEASUREMENT_RESULT_INIT
             and cls.__init__.__code__ is _MEASUREMENT_RESULT_CODE
+            and type(defaults) is tuple and len(defaults) == 1 and defaults[0] is None
             and cls.__new__ is object.__new__ and cls.__setattr__ is object.__setattr__)
 
 
