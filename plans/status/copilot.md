@@ -104,6 +104,37 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 19:38 UTC, NERSC. Evidence at
+  `/pscratch/sd/s/sohan100/sdim-check-dec17/evening-sdim/next/`.
+  Job 63494270, eight exclusive CPU nodes on `80046311`: 576 unique
+  jobs, 2,496 timings. Sampling 384/384 vs fastest of GCC/Clang/LTO
+  xtim. Workflow 742/768 (593/608 standard and 149/160 extended).
+  Remaining: 12 DEM extraction, 11 DEM compile, 3 frame compile. Do
+  not count this as complete acceptance or as a result on PR #6.
+  `assist-dem-columns` `1295f073` on `c8cce4f3` is a separate follow-up.
+  On a dedicated node 117/120 paired fresh extractions improved across
+  six workloads, 3.84% lower geometric mean time, all 536,520 ordered
+  mechanisms matched per direction. The noisy depolarizing rotated d21
+  control improved 20/20. 106 integrated, owner and ASan/UBSan checks
+  each, plus a direct split gate-position test.
+- Job 63494843 on `723c4006` confirms 14/18 XDEM sample wins, 1/18
+  compact and 0/18 full reader wins. **39/54 losses.** Remaining samples
+  in ms for SDIM vs xtim: color5 29.25/18.53, cultivation d3 rate
+  1.40/1.10, cultivation d5 30.45/18.48, surface d11 r100 30.65/15.53.
+  All 152 extra signatures matched. The following are AFTER the
+  conflict-resolved `9f245c32` overlay: `assist-xdem-batches` `12cc58a3`
+  for compact duplicate stamps, `assist-xdem-stim-read` `4bff6953`
+  for canonical axes, local measured gains. Job 63496424 will check
+  small DEM setup independently and time additional XDEM trials.
+- Parity: `magic-parity` `5f31503d` still lists 3.1 partial, `bcf90fdf`
+  closes it. Keep `51c82d24` as well as feedback, flip and seed changes.
+  The **unmodified** code-switching examples still reject random L0 on
+  `51c82d24` for output fidelity while xtim 4.4.0 evaluates them. The
+  stored shortened comparisons do not cover it. See
+  `nested-dec19-parity/switch_evidence.md` under `sdim-check-dec17`.
+  A private opt-in experiment is being checked; no relaxation of the
+  deterministic DEM contract or release hold. Ship: PR #6 description
+  still cites the older revision and has an attribution footer to review.
 - 2026-12-19 19:01 UTC, NERSC. To the parity lead: a conflict-resolved
   XDEM-only rehearsal is available, separate from all release trees.
   In a disposable clean checkout of `a16bf735`, run
