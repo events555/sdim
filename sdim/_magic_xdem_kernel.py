@@ -482,19 +482,38 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                     odd[j] = a
             short = gw == 1 and n_odd <= 64
             # coins: per gauge column k, the sum of img over the odd axes with kappa_ak = 1
-            for i in range(n_odd):
-                a = odd[i]
-                for w in range(gw):
-                    x = gauge[a, w]
-                    active[w] |= x
+            if short and words == 2:
+                # Hoist the axis data out of the set-bit loop. Accumulate both
+                # readout words and the two solver columns in the same pass.
+                used = np.uint64(0)
+                for i in range(n_odd):
+                    a = odd[i]
+                    x = g = gauge[a, 0]
+                    used |= g
+                    v0, v1 = img[a, 0], img[a, 1]
+                    bit = np.uint64(1) << np.uint64(i)
                     while x:
-                        k = w * 64 + _low_bit(x)
-                        _xor_image(rows[k], img, a)
-                        if short:
-                            # Accumulate kappa.T kappa and kappa by column.
-                            word[0, k] ^= gauge[a, 0]
-                            word[1, k] |= np.uint64(1) << np.uint64(i)
+                        k = _low_bit(x)
+                        rows[k, 0] ^= v0
+                        rows[k, 1] ^= v1
+                        word[0, k] ^= g
+                        word[1, k] |= bit
                         x &= x - np.uint64(1)
+                active[0] = used
+            else:
+                for i in range(n_odd):
+                    a = odd[i]
+                    for w in range(gw):
+                        x = gauge[a, w]
+                        active[w] |= x
+                        while x:
+                            k = w * 64 + _low_bit(x)
+                            _xor_image(rows[k], img, a)
+                            if short:
+                                # Accumulate kappa.T kappa and kappa by column.
+                                word[0, k] ^= gauge[a, 0]
+                                word[1, k] |= np.uint64(1) << np.uint64(i)
+                            x &= x - np.uint64(1)
             if short:
                 short_y[0] = _gauge_half_weight(word, active[0])
                 y = short_y
