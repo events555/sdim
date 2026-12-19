@@ -279,6 +279,15 @@ def test_compiled_laws_are_the_python_laws(name):
                                    for _ in range(200)])
 
 
+def test_repeated_laws_include_plain_lines_and_preserve_the_basis():
+    axes = [mx.XdemAxis(0, frozenset([i]), frozenset([i]), frozenset()) for i in (0, 1)]
+    lines = [mx.XdemLine(0.1, frozenset([2])) for _ in range(258)]
+    lines[0] = mx.XdemLine(0.1, frozenset(), frozenset([0]), {0: 1})
+    lines[256] = mx.XdemLine(0.1, frozenset(), frozenset([1]), {1: -1})
+    model = mx.XdemModel(2, 1, 2, 0, len(lines), axes, lines, extended=True)
+    _kernel_matches_python(model, [(0,), (256,), (256,), (0, 257), (0,), (), (0, 256)] * 20)
+
+
 def test_compiled_laws_cross_the_single_word_boundary_in_one_block():
     axes = [mx.XdemAxis(i % 2, frozenset([i]), frozenset([i % 64]), frozenset()) for i in range(65)]
     lines = [mx.XdemLine(0.1, frozenset(), frozenset([i]), {i: 1}, {}) for i in range(65)]

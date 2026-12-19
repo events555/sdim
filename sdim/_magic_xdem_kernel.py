@@ -180,6 +180,23 @@ def _xor_image(dst, img, a):
             dst[w] ^= img[a, w]
 
 
+@njit(inline="always")
+def _previous_shot(s, ptr, lines, seen):
+    """A prior shot with exactly these lines, or -1. A collision only loses a reuse."""
+    lo, hi = ptr[s], ptr[s + 1]
+    key = hi - lo
+    for i in range(lo, hi):
+        key = (key * 31 + lines[i]) & 255
+    other = seen[key]
+    seen[key] = s
+    if other < 0 or ptr[other + 1] - ptr[other] != hi - lo:
+        return -1
+    for i in range(hi - lo):
+        if lines[lo + i] != lines[ptr[other] + i]:
+            return -1
+    return other
+
+
 @_kernel(nogil=True)
 def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, x_axis, img, gauge, sign):
     """
@@ -217,8 +234,23 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     pivots = np.empty(gw * 64, dtype=np.int64)
     word = np.empty((11, 64), dtype=np.uint64)
     short_y = np.empty(1, dtype=np.uint64)
+    seen = np.full(256, -1, dtype=np.int64)
     for s in range(m):
         F = offsets[s]
+        other = _previous_shot(s, shot_ptr, shot_lines, seen)
+        if other >= 0:
+            first = coin_ptr[other]
+            size = coin_ptr[other + 1] - first
+            start = coin_ptr[s]
+            # Reuse the law, never the drawn coins. Let the ordinary path grow the workspace.
+            if start + size <= cap:
+                for w in range(words):
+                    F[w] = offsets[other, w]
+                for j in range(size):
+                    for w in range(words):
+                        coins[start + j, w] = coins[first + j, w]
+                coin_ptr[s + 1] = start + size
+                continue
         n_touched = 0
         n_flipped = 0
         # the composite in file order: F, the exponents eta, the shift tau
