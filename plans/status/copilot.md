@@ -104,6 +104,17 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 11:55 UTC, reader follow-up only, **after the full grid**.
+  `assist-xdem-stim-read` `e35f003d` reuses the original open file when
+  `sampler_only=True` falls back for a plain DEM, repeat or refusal. A path
+  resolving differently on the second open previously returned a different
+  model. Both regressions failed before and pass now. 18 file vs pipe
+  comparisons matched, as did 12,584 differential and 1,067 repeated
+  suffix cases per load mode. 71/3 on the standalone pure branch and
+  263/4 live-enabled XDEM, loop and feedback tests on private `807cbad0`.
+  Paired compact reads: distillation 138 to 104 us; cultivation d3 rate
+  547 to 515 us. The shared-host XDEM gate still failed 45/54. Do not
+  attribute the full `fc678e8d` benchmark to this separate follow-up.
 - 2026-12-19 11:49 UTC, NERSC. **Same-revision results on `fc678e8d`**,
   matching the installed wheel and full Linux tests below. Perlmutter
   job 63478085 completed in 9m33s, eight EPYC 7763 nodes, one timing
