@@ -637,7 +637,12 @@ struct DemSamplerCore {
         if (!det.is_valid()) throw nb::python_error();
         nb::object obs = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(n_obs), o));
         if (!obs.is_valid()) throw nb::python_error();
-        if (!sdim_chain::walk_blocks(chain_plan, b, n, start, gamma, det, obs, false, isa)) return nb::none();
+        // The checked NumPy constructor already gave us the two fresh, contiguous uint8 buffers.
+        if (b == 0 && shots == 1 && this->d == 2 && dtype.ptr() == np.u8 && np.new_from_descr) {
+            if (!sdim_chain::walk_first_u8(chain_plan, start, gamma, n_det, n_obs, d, o, isa)) return nb::none();
+        } else if (!sdim_chain::walk_blocks(chain_plan, b, n, start, gamma, det, obs, false, isa)) {
+            return nb::none();
+        }
         return nb::make_tuple(det, obs, b + n);
     }
 

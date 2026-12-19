@@ -109,6 +109,21 @@ def test_sample_into_reuses_buffers_and_continues_the_stream(q, fast):
         np.testing.assert_array_equal(got, want[offset:])
 
 
+@pytest.mark.parametrize("nd,no,rank", [(0, 1, 1), (448, 0, 64), (449, 0, 64), (384, 64, 65)])
+def test_first_binary_row_is_independent_and_continues_the_stream(nd, no, rank):
+    generators = [{i % (nd + no): 1} for i in range(rank)]
+    model = DetectorErrorModel(2, nd, no, [ErrorMechanism(1., generators)])
+    expected = model.compile_sampler(seed=91, dtype="auto").sample(256)
+    sampler = model.compile_sampler(seed=91, dtype="auto")
+    first = sampler.sample(1)
+    for got, want in zip(first, expected):
+        np.testing.assert_array_equal(got, want[:1])
+        got.fill(7)
+    for got, want in zip(sampler.sample(255), expected):
+        np.testing.assert_array_equal(got, want[1:])
+    assert all((a == 7).all() for a in first)
+
+
 def test_sample_into_validates_before_writing_or_drawing():
     model = _model(3, 1, 1, 8, _MIXED)
     sampler = model.compile_sampler(seed=11)

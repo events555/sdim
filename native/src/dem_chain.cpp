@@ -788,18 +788,20 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
     }
 }
 
+inline void set_block(Chain& c, int sh) {
+    c.sh = sh;
+    c.mask = (int64_t{1} << sh) - 1;
+    c.total_i = c.n << sh;
+    c.total = static_cast<double>(c.total_i);
+    c.dmax = (c.total - c.inv) * sdim_geo::kMargin;
+}
+
 // The chains of a block of 2**sh shots: P's for a whole block, else a copy in `scratch` with the
 // block's positions.
 inline const std::vector<Chain>& block_chains(const Plan& P, int sh, std::vector<Chain>& scratch) {
     if (sh == kBlockShift) return P.chains;
     scratch = P.chains;
-    for (Chain& c : scratch) {
-        c.sh = sh;
-        c.mask = (int64_t{1} << sh) - 1;
-        c.total_i = c.n << sh;
-        c.total = static_cast<double>(c.total_i);
-        c.dmax = (c.total - c.inv) * sdim_geo::kMargin;
-    }
+    for (Chain& c : scratch) set_block(c, sh);
     return scratch;
 }
 
@@ -807,9 +809,13 @@ template <class L>
 SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* states, int64_t rows,
                                  const Out& o) {
     const int64_t W = P.width;
-    std::vector<uint64_t> buf_v(static_cast<size_t>(kBlock * W) + 8);
-    uint64_t* buf = buf_v.data();
-    std::vector<uint64_t> sw(static_cast<size_t>((P.max_rank + 63) >> 6) + 1);
+    // Block zero is one row. Keep the usual padding, but only one chain's positions at a time.
+    const bool tiny = o.b0 == 0 && c_lo == 0 && c_hi == 1 && W <= 8 && P.max_rank <= 64;
+    uint64_t first_row[8 + 8]{}, first_coef[2]{};
+    std::vector<uint64_t> buf_v(tiny ? 0 : static_cast<size_t>(kBlock * W) + 8);
+    std::vector<uint64_t> sw_v(tiny ? 0 : static_cast<size_t>((P.max_rank + 63) >> 6) + 1);
+    uint64_t* buf = tiny ? first_row : buf_v.data();
+    uint64_t* sw = tiny ? first_coef : sw_v.data();
     alignas(64) Stream st;
     st.g = &g_tables;
     Rng aux;
@@ -829,9 +835,14 @@ SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, cons
         st.start(state);
         aux.seed(state, kAux);
         std::memset(buf, 0, sizeof(uint64_t) * static_cast<size_t>(size * W));
-        for (const Chain& ch : block_chains(P, sh, scratch)) {
+        Chain first;
+        for (const Chain& ch : tiny ? P.chains : block_chains(P, sh, scratch)) {
             if (ch.p <= 0.0) continue;
-            walk_chain_q2<L>(P, ch, st, aux, buf, sw.data());
+            if (tiny) {
+                first = ch;
+                set_block(first, sh);
+            }
+            walk_chain_q2<L>(P, tiny ? first : ch, st, aux, buf, sw);
         }
         const int64_t row0 = block_start(o.b0 + c) - start0;
         const int64_t n_rows = std::min<int64_t>(size, rows - row0);
@@ -1939,18 +1950,39 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
     return true;
 }
 
+static void fill_states(int64_t b0, int64_t n, uint64_t start, uint64_t gamma, uint64_t* states) {
+    // The states of blocks b0 .. b0 + n - 1 of the stream (start, gamma): words 4 b + j, j < 4, of
+    // SplitMix64 (sdim.dem._block_states).
+    for (int64_t c = 0; c < n; ++c) {
+        const uint64_t base = start + (4 * static_cast<uint64_t>(b0 + c) + 1) * gamma;
+        for (int k = 0; k < 4; ++k) states[4 * c + k] = mix(base + static_cast<uint64_t>(k) * gamma);
+    }
+}
+
+bool walk_first_u8(nb::handle plan, uint64_t start, uint64_t gamma, int64_t nd, int64_t no,
+                   void* det, void* obs, const std::string& isa) {
+    if (!g_tables_set.load(std::memory_order_acquire) || !nb::isinstance<ChainWalkPlan>(plan)) return false;
+    const Plan& P = nb::cast<const ChainWalkPlan&>(plan).p;
+    if (P.q != 2 || P.nd != nd || P.no != no) return false;
+    Out out;
+    out.det = static_cast<uint8_t*>(det);
+    out.obs = static_cast<uint8_t*>(obs);
+    out.dt = nb::dtype<uint8_t>();
+    uint64_t state[4];
+    fill_states(0, 1, start, gamma, state);
+    const WalkFn walk = walk_of(isa);
+    nb::gil_scoped_release release;
+    walk(P, 0, 1, state, 1, out);
+    return true;
+}
+
 bool walk_blocks(nb::handle plan, int64_t b0, int64_t n, uint64_t start, uint64_t gamma, nb::handle det,
                  nb::handle obs, bool packed, const std::string& isa) {
     if (b0 < 0 || n < 1 || n > 64 || b0 > (int64_t{1} << 52) || !nb::isinstance<ChainWalkPlan>(plan)) return false;
     AnyRows d, o;
     if (!nb::try_cast<AnyRows>(det, d) || !nb::try_cast<AnyRows>(obs, o)) return false;
-    // The states of blocks b0 .. b0 + n - 1 of the stream (start, gamma): words 4 b + j, j < 4, of
-    // SplitMix64 (sdim.dem._block_states).
     uint64_t states[4 * 64];
-    for (int64_t c = 0; c < n; ++c) {
-        const uint64_t base = start + (4 * static_cast<uint64_t>(b0 + c) + 1) * gamma;
-        for (int k = 0; k < 4; ++k) states[4 * c + k] = mix(base + static_cast<uint64_t>(k) * gamma);
-    }
+    fill_states(b0, n, start, gamma, states);
     return chain_walk_raw(nb::cast<const ChainWalkPlan&>(plan), b0, 0, n, states, d, o, packed, isa, false);
 }
 

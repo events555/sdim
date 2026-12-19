@@ -36,6 +36,10 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
 bool walk_blocks(nanobind::handle plan, int64_t b0, int64_t n, uint64_t start, uint64_t gamma, nanobind::handle det,
                  nanobind::handle obs, bool packed, const std::string& isa);
 
+// Block zero at q = 2 into two newly allocated dense uint8 rows of lengths nd and no.
+bool walk_first_u8(nanobind::handle plan, uint64_t start, uint64_t gamma, int64_t nd, int64_t no,
+                   void* det, void* obs, const std::string& isa);
+
 // The shots of block b of a stream (sdim._blocks.block_rows).
 int64_t first_block_shots(int64_t b);
 
