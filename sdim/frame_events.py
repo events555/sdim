@@ -1634,8 +1634,17 @@ def event_frame(stream, program, widths, bit_packed: bool):
     if cached is not None and cached[0] is plan.op:
         model = cached[1]
     else:
-        if plan.shots < _MIN_SHOTS_PER_WORD * ((sum(widths) + 63) // 64):
-            return None
+        threshold = _MIN_SHOTS_PER_WORD * ((sum(widths) + 63) // 64)
+        if plan.shots < threshold:
+            if getattr(stream, "chain", None) is None or _backend._native() is None:
+                return None
+            # Repeated small batches also amortize the analysis. Count only the
+            # shots requested on this exact plan, never reuse a different plan's model.
+            op, previous = getattr(program, "_event_deferred", (None, 0))
+            total = plan.shots + (previous if op is plan.op else 0)
+            if total < threshold:
+                program._event_deferred = (plan.op, total)
+                return None
         model = EventModel.build(plan, program.linear, widths)
         program._event_model = (plan.op, model)
     if model is None:

@@ -172,6 +172,28 @@ def test_values_equal_frame_kernels(p, kwargs, write, either_stream, monkeypatch
     assert built and built[-1] is not None
 
 
+def test_repeated_small_calls_amortize_event_analysis(monkeypatch):
+    from sdim import _backend, frame_chain
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 128)
+    circuit = _memory(3, 5, 0.01)
+    built = _spy(monkeypatch)
+    program = Program(circuit)
+    for i in range(5):
+        packed = i % 2 == 1
+        want = _sample(circuit, False, 30 + i, monkeypatch, shots=65, dtype="auto", bit_packed=packed)
+        monkeypatch.setattr(program_module, "_EVENT_FRAME", True)
+        random.seed(30 + i)
+        np.random.seed(30 + i)
+        got = program.sample_detectors(65, dtype="auto", bit_packed=packed)
+        for a, b in zip(got, want):
+            np.testing.assert_array_equal(a, b)
+    assert built[0] is None and built[-1] is not None
+    assert built[-2][0].model is built[-1][0].model
+
+
 def test_iterators_and_cached_calls(monkeypatch):
     """Chunks of an iterator, and later calls on a program whose model (and scratch) is cached."""
     monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
