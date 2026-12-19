@@ -649,7 +649,22 @@ SDIM_CHAIN_TARGET("avx2") SDIM_CHAIN_INLINE int64_t spread_vectors(const uint64_
 SDIM_CHAIN_TARGET("avx2") void spread_rows_avx2(const uint64_t* buf, int64_t stride, uint8_t* out,
                                                int64_t n, int64_t rows, bool stream = false) {
     if (stream) {
-        spread_vectors<0, true>(buf, stride, out, n, rows);
+        if (!(n & 31) && !(reinterpret_cast<uintptr_t>(out) & 31)) {
+            spread_vectors<0, true>(buf, stride, out, n, rows);
+            return;
+        }
+        // All rows start and end on 8-byte boundaries. Stream the edges
+        // too, rather than mixing ordinary and streaming stores to a line.
+        for (int64_t s = 0; s < rows; ++s) {
+            const auto* src = reinterpret_cast<const uint8_t*>(buf + s * stride);
+            uint8_t* dst = out + s * n;
+            int64_t t = 0;
+            for (; t < n && (reinterpret_cast<uintptr_t>(dst + t) & 31); t += 8)
+                _mm_stream_si64(reinterpret_cast<long long*>(dst + t), spread8(src[t >> 3]));
+            for (; t + 32 <= n; t += 32) spread32<true>(src + (t >> 3), dst + t);
+            for (; t < n; t += 8)
+                _mm_stream_si64(reinterpret_cast<long long*>(dst + t), spread8(src[t >> 3]));
+        }
         return;
     }
     int64_t s = 0;
@@ -878,9 +893,8 @@ SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, cons
     std::vector<uint8_t> stage;
     if (o.warm && !o.packed && o.itemsize == 1 && rows * (P.nd + P.no) >= kStreamBytes) {
         out.stream = true;
-        // Aligned whole AVX2 vectors can go straight to the output. A partial
-        // vector can overlap the next row, so keep staging those blocks.
-        if (!L::vector_rows || !P.nd || (P.nd & 31) || (reinterpret_cast<uintptr_t>(o.det) & 31)) {
+        // Stream word-aligned rows directly. Overlapping tails still need staging.
+        if (!L::vector_rows || P.nd < 32 || (P.nd & 7) || (reinterpret_cast<uintptr_t>(o.det) & 7)) {
             stage.resize(static_cast<size_t>(kBlock * P.nd) + 64);
             out.stage = stage.data();
         }
