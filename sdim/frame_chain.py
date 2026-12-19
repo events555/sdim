@@ -68,7 +68,6 @@ each gate's events at its op, and a detector sampler can XOR their detector mask
 from __future__ import annotations
 
 import os
-from fractions import Fraction
 
 import numpy as np
 
@@ -145,34 +144,48 @@ def split_one_qudit(d: int, rows, probs):
         list | None: (mask, probability) of each mechanism of non-zero probability, in the order
             {x1}, {z1}, {x1, z1}, or None when the channel has no such split or is not of one qudit.
     """
-    pX = pZ = pXZ = Fraction(0)
+    # All float denominators are powers of two. Keep the three totals over
+    # their largest denominator instead of normalizing after every operation.
+    pX = pZ = pXZ = 0
+    scale = 1
     for row, p in zip(rows, probs):
         x1, z1, x2, z2 = (int(v) for v in row)
         if x2 or z2:
             return None
-        f = Fraction(float(p))
+        f, den = float(p).as_integer_ratio()
+        if den > scale:
+            factor = den // scale
+            pX *= factor
+            pZ *= factor
+            pXZ *= factor
+            scale = den
+        else:
+            f *= scale // den
         if x1 and z1:
             pXZ += f
         elif x1:
             pX += f
         elif z1:
             pZ += f
-    c = Fraction(d, d - 1)
-    fx = 1 - (pX + pXZ) * c
-    fz = 1 - (pZ + pXZ) * c
-    fxz = 1 - (pX + pZ) * c - pXZ * (1 - Fraction(1, (d - 1) ** 2))
+    # Numerators of F over the common denominator base.
+    d = int(d)
+    base = scale * (d - 1) ** 2
+    c = d * (d - 1)
+    fx = base - (pX + pXZ) * c
+    fz = base - (pZ + pXZ) * c
+    fxz = base - (pX + pZ) * c - pXZ * d * (d - 2)
     if fx <= 0 or fz <= 0 or fxz <= 0:
         return None
-    pi_x = 1 - fxz / fz
-    pi_z = 1 - fxz / fx
-    pi_f = 1 - fx * fz / fxz
+    pi_x = fz - fxz
+    pi_z = fx - fxz
+    pi_f = base * fxz - fx * fz
     if pi_x < 0 or pi_z < 0 or pi_f < 0:
         return None
-    rates = ((0b0001, pi_x * Fraction(d - 1, d)), (0b0010, pi_z * Fraction(d - 1, d)),
-             (0b0011, pi_f * Fraction(d * d - 1, d * d)))
+    # int / int rounds once, just like float(Fraction(numerator, denominator)).
+    rates = ((0b0001, pi_x * (d - 1) / (fz * d)), (0b0010, pi_z * (d - 1) / (fx * d)),
+             (0b0011, pi_f * (d * d - 1) / (base * fxz * d * d)))
     out = []
-    for mask, rate in rates:
-        p = float(rate)     # correctly rounded
+    for mask, p in rates:
         if p > 0.0:
             out.append((mask, p))
     return out
