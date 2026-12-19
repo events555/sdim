@@ -922,6 +922,8 @@ _INT_MAX = 2**31 - 1
 _WS = " \t"
 _LINE_FIELDS = ("x", "rot", "late")
 _AXIS_FIELDS = ("sign", "img", "gauge", "hidden")
+_COUNT = r"(0|[1-9][0-9]{0,9})"
+_HEADER = re.compile(rf"xdem 1 detectors {_COUNT} observables {_COUNT} gauge {_COUNT} hidden {_COUNT} tc {_COUNT}")
 _HEAD = re.compile(r"([A-Za-z0-9_]+)(?:\[([^\]]*)\])?(?:\(([^)]*)\))?(?=[ \t]|$)")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _ABSORBED = re.compile(r"^#\s*xdem absorbed faults=(\d+) mass=(\S+)$")
@@ -1146,9 +1148,12 @@ class _Reader:
         return self.finish()
 
     # -------------------------------------------------------------- the header
-    def start(self, no: int, body: str) -> None:
-        self.ext = True
-        self.header_line = no
+    def _header_values(self, no: int, body: str) -> list[int]:
+        if match := _HEADER.fullmatch(body):
+            val = list(map(int, match.groups()))
+            if max(val) <= _INT_MAX:
+                return val
+        # Replay every miss or overflow in the original refusal order.
         _spacing(no, body)
         tok = _split(body)
         if len(tok) < 2:
@@ -1174,6 +1179,12 @@ class _Reader:
             val.append(x)
         if len(tok) > 12:
             _refuse(no, f"header field '{tok[12]}' (expected the end of the line)")
+        return val
+
+    def start(self, no: int, body: str) -> None:
+        self.ext = True
+        self.header_line = no
+        val = self._header_values(no, body)
         if val[0] + val[1] > _INT_MAX:
             _refuse(no, f"{val[0] + val[1]} readout columns exceed 2^31 - 1")
         self.nd, self.no, self.r, self.m, self.tc = val
