@@ -3161,6 +3161,11 @@ def _records_by_shot(shifts, reference, d, out):
         for r in range(num_records):
             base = reference[r]
             row = shifts[r]
+            if d > 65536 and base == 0:
+                # The frame shift is already a residue; a zero reference adds nothing.
+                for s in range(start, stop):
+                    out[s, r] = row[s]
+                continue
             for s in range(start, stop):
                 value = base + np.int64(row[s])
                 if value >= d:
