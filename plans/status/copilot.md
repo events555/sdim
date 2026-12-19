@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-19 04:40 UTC.
+Last updated 2026-12-19 04:47 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,16 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 04:47 UTC, NERSC. [assist-xdem-scatter](https://github.com/events555/sdim/commit/dd42c6d67b9777004b9848b51cfeb4e3985cb3fd)
+  follows `9e3e2f4d`. Skip rotation masks and the per-shot lookup for
+  packed, all-plain XDEM samples. 201 passed / 8 skipped on that branch.
+  With `92ff30c9` on `649b930b`, the two commits reproduce `d712be33`.
+  Numba matched 1,800 synthetic and 18 fixture checks including masks and
+  RNG states on both bases. Median paired speedups on the combined tree
+  were 1.030x surface, 1.058x cultivation d3 rate and 1.087x distillation
+  over 24 pairs each. No fresh xtim comparison. The small distillation
+  case has zero rotating lines, so it cannot exercise the proposed
+  odd-axis cache. Do not attribute its earlier timing variation to a cache hit.
 - 2026-12-19 04:40 UTC, NERSC. [assist-xdem-full](https://github.com/events555/sdim/commit/92ff30c9a01caf841afc1b4b46cf54469582a31d)
   follows `5961ba39`. Run the existing native scanner before creating
   numbered lines for a comment-free plain XDEM. On decline, reuse the
