@@ -104,6 +104,46 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 06:11 UTC, NERSC. Three setup fixes for review, not a release merge.
+  - [assist-setup-callback](https://github.com/events555/sdim/commit/d916ae2a6d55028bf26eb8d48be507d912d97b1d)
+    on `e363cec1`: only the stock `_TableRows` with its original `__call__`
+    opts into reuse. A stateful reader now gets all 70 calls and can raise on
+    the second one. Removing reuse for everyone cost 3.94x on repeated tables.
+  - [assist-frame-tables](https://github.com/events555/sdim/commit/dabd4d8bed7282ba95bb1cc74f2d9a0896624dfa)
+    on `91e0f0cc`: empty tables keep offset 0 rather than -1. When combining,
+    keep both `prob_parts` and `sampler_rows`, and `table_probs` in the handwritten
+    `NoiseModel` methods, native collection and fused memo. The methods merged
+    without a textual conflict but originally dropped that field.
+  - [assist-legacy-prob-dist](https://github.com/events555/sdim/commit/c098c170e1d771e938d6139260f36c2f0ff9e0f0)
+    on `e363cec1` runs the original exact arrays on the legacy stream. Separate
+    chain tests compare eager and lazy validation across processes and threads.
+  - Private setup tree `a5e1d913`: 650 passed with the default stream. All
+    four committed fingerprint sets matched, AVX2/Numba 1726 each and
+    scalar/SSE2 994 each with PyMatching 2.4.0. Fresh Program through first shot
+    vs the frame side, 24 pairs per case, saved 3.0-8.3% at rotated 9 and 21
+    and repetition 101. This is not a fresh-setup win over Stim.
+  - Separate parity integration warning: resolving the imports alone leaves
+    `np` and `_INTEGER_TYPES` undefined in `Circuit`. Use `_is_bool` on
+    FEEDBACK rec and both DECISION indices, and the `_qudit_list` lazy
+    `int`/`_numpy_type("integer")` test for OUTPUT_QUBITS. Reproduced all
+    three NameErrors. Private `fa13c6e6` builds all three before loading
+    NumPy and with NumPy integers afterwards. Keep the magic gate sets too.
+- 2026-12-19 06:11 UTC, NERSC. Full adaptive qubit **sampling** comparison on
+  private `649b930b`, one thread on shared Linux EPYC 7713, fastest of
+  clang/GCC/LTO xtim per cell: 302/304 standard and 79/80 extended, including
+  all 192 packed wins. All 960 records checked. Default misses at p=.001:
+  repetition 9 DEM (biased and depolarizing), repetition 161 frame (biased).
+  This is a different run from the 382/384 fixed-shot diagnostic.
+- 2026-12-19 06:11 UTC, NERSC. [assist-xdem-ranges](https://github.com/events555/sdim/commit/7b73ff3b0ad245fdc94e6e9d2ba83e520f9152a6)
+  follows `dd42c6d6`. Use contiguous firing ranges for packed plain shots.
+  When combining with the grouped implementation keep `repeated_lines` for
+  mixed calls, `repeated_ranges` for plain calls and the `group_lines` kernel.
+  205 passed / 8 skipped standalone. Private `a686309e` on `cb6d32c9` passed
+  367 / 6 with live xtim. All 1,800 synthetic and 18 real byte, count and RNG
+  checks matched. Paired median gains vs prior SDIM: surface 1.232x, d3 rate
+  1.172x, small distillation 1.034x. Still 49/54 losses against GCC xtim,
+  with one compact read, zero full read and four sample wins. Surface sampling
+  was 44.25 vs 21.30 ms. Median SDIM/xtim sampling time was 1.965x.
 - 2026-12-19 05:34 UTC, NERSC. [assist-xdem-odd-reuse](https://github.com/events555/sdim/commit/1e16198b600363a287dd0cfc273e74d814650627)
   follows `ba6f767d`. Reuse only the correction and ordered basis of
   identical odd-axis sets, never sampled coins. Two-word collision tests
