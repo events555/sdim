@@ -55,6 +55,37 @@ def _address(array) -> int:
     return array.__array_interface__["data"][0]
 
 
+def test_native_import_defers_numpy_until_concurrent_first_allocations():
+    import sdim
+
+    _native()
+    code = """
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+sys.path.insert(0, sys.argv[1])
+from sdim import _native
+assert 'numpy' not in sys.modules
+start = Barrier(4)
+
+def allocate(i):
+    start.wait()
+    array = _native.output_array((1024, 128), 'uint16', True)
+    assert not array.any()
+    array.fill(i)
+    return array
+
+with ThreadPoolExecutor(4) as executor:
+    arrays = list(executor.map(allocate, range(4)))
+for i, array in enumerate(arrays):
+    assert array.shape == (1024, 128) and array.dtype.name == 'uint16'
+    assert (array == i).all()
+"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    subprocess.run([sys.executable, "-I", "-c", code, root], check=True, timeout=60)
+
+
 def test_pooled_array_layout(pool):
     a = _backend.output_empty((1000, 131), np.uint16)
     assert a.shape == (1000, 131) and a.dtype == np.uint16

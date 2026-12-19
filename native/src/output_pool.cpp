@@ -10,7 +10,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -294,9 +296,6 @@ struct Api {
     PyObject* s_itemsize = nullptr;
     PyObject* s_kind = nullptr;
     PyObject* s_base = nullptr;
-    // Set once, by init() when the module is imported (under Python's import lock), and only read
-    // after that.  Not std::call_once: a thread waiting in it while holding the GIL would block
-    // init(), which needs the GIL.
     bool ready = false;      // numpy.dtype, empty and zeros are at hand
     bool pooled = false;     // the C API checked out: arrays on our buffers
 
@@ -360,9 +359,16 @@ struct Api {
         return *reinterpret_cast<char**>(reinterpret_cast<char*>(array) + sizeof(PyObject));
     }
 
-    bool ok() const { return ready; }
+    // Only unpublished candidates are destroyed. The published API outlives every array.
+    ~Api() {
+        Py_XDECREF(dtype_fn);
+        Py_XDECREF(empty_fn);
+        Py_XDECREF(zeros_fn);
+        Py_XDECREF(s_itemsize);
+        Py_XDECREF(s_kind);
+        Py_XDECREF(s_base);
+    }
 
-    // Reads NumPy's functions and C API.  Called once, when the module is imported.
     void init() {
         PyObject* numpy = PyImport_ImportModule("numpy");
         if (numpy == nullptr) {
@@ -457,9 +463,24 @@ struct Api {
     }
 };
 
-Api& api() {
-    static Api instance;
-    return instance;
+Api* api() {
+    // A circuit can load the extension without using NumPy. Import on the first
+    // allocation, outside any lock: Python may release and reacquire the GIL.
+    static std::atomic<Api*> published{nullptr};
+    Api* current = published.load();
+    if (current) return current;
+    std::unique_ptr<Api> candidate(new (std::nothrow) Api);
+    if (!candidate) {
+        PyErr_NoMemory();
+        return nullptr;
+    }
+    candidate->init();
+    if (!candidate->ready) {
+        PyErr_SetString(PyExc_ImportError, "sdim._native needs NumPy");
+        return nullptr;
+    }
+    if (published.compare_exchange_strong(current, candidate.get())) return candidate.release();
+    return current;
 }
 
 // numpy.empty(shape, dtype) or numpy.zeros(shape, dtype) of the shape dims[0 .. nd).
@@ -527,11 +548,9 @@ bool read_shape(PyObject* shape, Py_ssize_t* dims, int& nd) {
 
 PyObject* new_array_from(PyObject* shape, PyObject* dtype, bool zeroed, bool* warm) {
     if (warm != nullptr) *warm = false;
-    Api& np = api();
-    if (!np.ok()) {
-        PyErr_SetString(PyExc_ImportError, "sdim._native needs NumPy");
-        return nullptr;
-    }
+    Api* current = api();
+    if (!current) return nullptr;
+    Api& np = *current;
     Py_ssize_t dims[32];
     int nd = 0;
     if (!read_shape(shape, dims, nd)) {
@@ -559,11 +578,9 @@ PyObject* new_array_from(PyObject* shape, PyObject* dtype, bool zeroed, bool* wa
 
 PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed, bool* warm) {
     if (warm != nullptr) *warm = false;
-    Api& np = api();
-    if (!np.ok()) {
-        PyErr_SetString(PyExc_ImportError, "sdim._native needs NumPy");
-        return nullptr;
-    }
+    Api* current = api();
+    if (!current) return nullptr;
+    Api& np = *current;
     // Only numbers and bools: an array of objects must not start on recycled bytes.
     bool numeric = false;
     size_t itemsize = 0;
@@ -627,7 +644,6 @@ PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed
 }
 
 void bind_output_pool_impl(nb::module_& m) {
-    api().init();
     m.def("output_array", [](nb::handle shape, nb::handle dtype, bool zeroed) {
         PyObject* array = new_array_from(shape.ptr(), dtype.ptr(), zeroed, nullptr);
         if (array == nullptr) throw nb::python_error();
