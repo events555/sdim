@@ -104,6 +104,32 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 07:07 UTC, NERSC. For the speed lead:
+  [assist-frame-snapshot](https://github.com/events555/sdim/commit/fd298229a503b15a52e3be979e2be053fd462a35)
+  follows `586ceab2`. A rotated 21 biased circuit has 147 nested tables
+  among 9,748 blocks. Previously one such table forced Python copies and
+  classification of every block. Keep small immutable-entry Pauli tables
+  in the native snapshot, copy them after taking references and recheck
+  after allocations. Larger tables and unsupported types keep the old path.
+  Equal replacements, changed value types, insertion order and pending
+  references are covered. 219 passed / 36 skipped standalone, 252 / 36
+  combined, 36 / 9 with ASan/UBSan plus ten finalizer cases.
+  - Vs `94c9cca0` on shared Linux, fresh Program through first shot:
+    biased rotated 9/21 and repetition 101 saved 29.3/28.2/41.5%, 24/24
+    wins each. Depolarizing saved 2.9% at 9 but cost 0.25/1.74% at 21/101,
+    repeated-table stress cost 3.9%. Direct biased cache comparison took
+    16-19% less time. Warm shot timings were noisy, not a general win.
+  - Separate private **pre-snapshot** rehearsal `94c9cca0`, tree `9f6eb7e9`,
+    GCC 13, EPYC 7713, CPython 3.12.15. Native 8,113 passed / 68 skipped,
+    Numba 7,510 / 671. Both installed wheels passed 16 tomography tests
+    each and ship smoke. Installed Shepherd 1,312 / 2 and 1,213 / 101.
+    Both matched 69 Python modules, sdist 123 tracked files. The packaged
+    native binary equals the timed binary. Four modes matched independent
+    mixed-stream expectations 2,120/2,120/1,268/1,268, not a golden refresh.
+    Standard adaptive sampling 303/304 with the new DEM pair code, both
+    d9 misses now wins. Repetition 27 biased p=.001 default DEM lost
+    45.91 vs 37.41 ns at 368,224 shots. Tried four-row streaming, rejected
+    it after losing 6/8 paired repeats. The grid keeps the original loss.
 - 2026-12-19 06:31 UTC, NERSC. **Integration failure for the speed lead.**
   Loading the output pool at extension import forces NumPy into `Circuit`
   construction. Both lazy NumPy tests failed on two independent joint trees.
