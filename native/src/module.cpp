@@ -8,9 +8,11 @@
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -421,15 +423,40 @@ nb::object xdem_axis(nb::handle line, int expected, int nd, int no, int gauge, i
     return nb::make_tuple(sign, img, g, h);
 }
 
+struct XdemProbabilities {
+    struct Entry {
+        std::string_view token;
+        double value;
+    };
+    std::array<Entry, 256> slots{};
+    size_t hits = 0;
+};
+
 // Parse only digit-led probabilities. Use Python's decimal rounding and
 // leave other spellings, out-of-range values and diagnostics to the reader.
-const char* xdem_probability(std::string_view text, double& p) {
+const char* xdem_probability(std::string_view text, double& p, XdemProbabilities* cache = nullptr) {
     if (text.size() <= 6 || !text.starts_with("error(") || text[6] < '0' || text[6] > '9')
         return nullptr;
+    XdemProbabilities::Entry* slot = nullptr;
+    std::string_view token;
+    if (cache) {
+        const auto number = text.substr(6, 33);
+        const auto close = number.find(')');
+        if (close != std::string_view::npos) {
+            token = number.substr(0, close);
+            slot = &cache->slots[std::hash<std::string_view>{}(token) % cache->slots.size()];
+            if (slot->token == token) {
+                ++cache->hits;
+                p = slot->value;
+                return text.data() + 7 + close;
+            }
+        }
+    }
     char* stop;
     p = PyOS_string_to_double(text.data() + 6, &stop, nullptr);
     if (PyErr_Occurred()) throw nb::python_error();
     if (!(p >= 0 && p <= 1) || stop >= text.data() + text.size() || *stop != ')') return nullptr;
+    if (slot) *slot = {token, p};
     return stop + 1;
 }
 
@@ -523,6 +550,9 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
     const int64_t logical_base = infer ? INT32_MAX : nd;
     std::vector<double> prob;
     std::vector<int64_t> ptr, idx;
+    // Views are valid only for this batch: the tuple keeps its ASCII strings alive.
+    XdemProbabilities probabilities;
+    auto* cache = PyTuple_CheckExact(lines.ptr()) && lines.size() >= 64 ? &probabilities : nullptr;
     for (nb::handle line : lines) {
         if (!PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return nb::none();
         Py_ssize_t size;
@@ -530,7 +560,9 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
         if (!data) throw nb::python_error();
         std::string_view text(data, static_cast<size_t>(size));
         double p;
-        const char* at = xdem_probability(text, p);
+        // Do not pay a hash per line in models with mostly distinct probabilities.
+        if (prob.size() == 512 && probabilities.hits < 64) cache = nullptr;
+        const char* at = xdem_probability(text, p, cache);
         if (!at) return nb::none();
         const char* end = data + size - text.ends_with('\n');
         int64_t prev = -1;

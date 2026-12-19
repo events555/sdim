@@ -625,6 +625,20 @@ def test_full_plain_file_preserves_distinct_lines_and_final_target():
     assert model.to_text().endswith(" D0 D2 L0\n")
 
 
+def test_plain_batch_keeps_complete_probability_tokens_and_validates_every_target():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    prefix = ("error(0.125) D0",) * 64
+    lines = prefix + ("error(0.125e-2) D1", "error(0.12500000000000003) D1", "error(0.125) D1")
+    probs, _, _ = native.plain_xdem(lines, 2, 0, 0)
+    np.testing.assert_array_equal(np.frombuffer(probs, dtype=np.float64)[-3:], [0.00125, 0.12500000000000003, 0.125])
+    for invalid in ("error(0.125e) D1", "error(0.125) D2", "error(0.125) D1 D1"):
+        assert native.plain_xdem(prefix + (invalid,), 2, 0, 0) is None
+
+
 def test_native_plain_lines_validate_ranges_and_keep_mutable_fields_independent():
     from sdim import _backend
 
