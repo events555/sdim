@@ -700,7 +700,7 @@ def _grow(a, need):
     return b
 
 
-@_kernel
+@_kernel(inline="always")
 def _next4(s0, s1, s2, s3):
     """One output of the xoshiro256** state (s0, s1, s2, s3), and the state after it."""
     m = s1 * np.uint64(5)
