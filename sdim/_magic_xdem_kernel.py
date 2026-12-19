@@ -58,7 +58,30 @@ def xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx):
         a, b = first[line], first[line + 1]
         if a == b:
             continue
-        for j in range(ptr[line], ptr[line + 1]):
+        lo, hi = ptr[line], ptr[line + 1]
+        # For common detector-only lines, visit each shot row just once.
+        if hi - lo == 2:
+            x, y = idx[lo], idx[lo + 1]
+            if x < nd and y < nd:
+                mx, my = np.uint8(1 << (x & 7)), np.uint8(1 << (y & 7))
+                for k in range(a, b):
+                    s = fs[k]
+                    dets[s, x >> 3] ^= mx
+                    dets[s, y >> 3] ^= my
+                continue
+        elif hi - lo == 4:
+            x, y, z, w = idx[lo], idx[lo + 1], idx[lo + 2], idx[lo + 3]
+            if x < nd and y < nd and z < nd and w < nd:
+                mx, my = np.uint8(1 << (x & 7)), np.uint8(1 << (y & 7))
+                mz, mw = np.uint8(1 << (z & 7)), np.uint8(1 << (w & 7))
+                for k in range(a, b):
+                    s = fs[k]
+                    dets[s, x >> 3] ^= mx
+                    dets[s, y >> 3] ^= my
+                    dets[s, z >> 3] ^= mz
+                    dets[s, w >> 3] ^= mw
+                continue
+        for j in range(lo, hi):
             t = idx[j]
             if t < nd:
                 mask = np.uint8(1 << (t & 7))
