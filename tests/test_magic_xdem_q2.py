@@ -303,8 +303,28 @@ def test_compiled_laws_with_many_odd_axes():
     _kernel_matches_python(model, sets)
 
 
-def test_repeated_subsets_keep_their_block_coins(monkeypatch):
-    model = mx.XdemModel.from_file(TESTDATA / "xdem" / "tdag_cycle.xdem", sampler_only=True)
+def test_subset_index_preserves_high_bits_and_declines_excess_distinct_laws():
+    from sdim._magic_xdem_kernel import group_subsets
+
+    for count in (2048, 2049):
+        keys = np.arange(count, dtype=np.uint64) | (np.uint64(1) << np.uint64(63))
+        keys = np.concatenate((keys, [np.uint64(0)], keys[::-1]))
+        lines, hits = np.nonzero((keys[None, :] >> np.arange(64, dtype=np.uint64)[:, None]) & 1)
+        first = np.r_[0, np.cumsum(np.bincount(lines, minlength=64))]
+        grouped = group_subsets(hits, first, np.zeros_like(keys))
+        if count == 2049:
+            assert grouped is None
+            continue
+        rows, ids, cuts, line_ids = grouped
+        np.testing.assert_array_equal(rows, np.flatnonzero(keys))
+        stored = [sum(1 << int(i) for i in line_ids[a:b]) for a, b in zip(cuts, cuts[1:])]
+        assert len(stored) == count
+        assert [stored[i] for i in ids] == keys[rows].tolist()
+
+
+@pytest.mark.parametrize("name", ["tdag_cycle", "toy2obs", "rm15rep"])
+def test_repeated_subsets_keep_their_block_coins(monkeypatch, name):
+    model = mx.XdemModel.from_file(TESTDATA / "xdem" / f"{name}.xdem", sampler_only=True)
     seed = np.random.SeedSequence(93, spawn_key=(5,))
     got = model.sample(16385, seed=seed, threads=2, bit_packed=True)
     with monkeypatch.context() as patch:

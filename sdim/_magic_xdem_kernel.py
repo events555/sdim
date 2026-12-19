@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import numpy as np
 from ._lazy_jit import _kernel, njit
+from .dem_fast import _clz64
 
 
 @_kernel(nogil=True, boundscheck=True)
@@ -34,49 +35,87 @@ def xor_plain(out, fs, fl, special, ptr, idx, nd=0, obs=None):
                     obs[shot, t >> 3] ^= np.uint8(1 << (t & 7))
 
 
+@njit(inline="always")
+def _subset_bit(x):
+    return 63 - np.int64(_clz64(x & (~x + np.uint64(1))))
+
+
 @_kernel(nogil=True, boundscheck=True)
-def group_subsets(fs, fl, shots):
-    """For up to eight lines, index the distinct fired subsets in file order."""
-    keys = np.zeros(shots, dtype=np.uint8)
-    for i in range(len(fs)):
-        keys[fs[i]] |= np.uint8(1 << fl[i])
-    rows = np.flatnonzero(keys)
-    ids = np.empty(len(rows), dtype=np.uint8)
-    lookup = np.full(256, -1, dtype=np.int64)
-    cuts = np.empty(257, dtype=np.int64)
-    lines = np.empty(256 * 8, dtype=np.int64)
+def group_subsets(fs, first, masks):
+    """Index the fired line sets in shot order, keeping at most one batch of distinct laws."""
+    shots = len(masks)
+    active = np.zeros((shots + 63) >> 6, dtype=np.uint64)
+    one = np.uint64(1)
+    for line in range(len(first) - 1):
+        bit = one << np.uint64(line)
+        for j in range(first[line], first[line + 1]):
+            shot = fs[j]
+            masks[shot] |= bit
+            active[shot >> 6] |= one << np.uint64(shot & 63)
+    rows = np.empty(min(shots, len(fs)), dtype=np.int64)
+    ids = np.empty(len(rows), dtype=np.uint16)
+    # Zero is never an active subset. Keep this table at most half full.
+    seen = np.zeros(4096, dtype=np.uint64)
+    lookup = np.empty(4096, dtype=np.uint16)
+    cuts = np.empty(2049, dtype=np.int64)
+    lines = np.empty(min(len(fs), 2048 * 64), dtype=np.int64)
     cuts[0] = 0
-    count = end = 0
-    for i, shot in enumerate(rows):
-        key = keys[shot]
-        if lookup[key] < 0:
-            lookup[key] = count
-            for line in range(8):
-                if key & (1 << line):
-                    lines[end] = line
+    total = count = end = 0
+    for group, mask in enumerate(active):
+        while mask:
+            shot = (group << 6) + _subset_bit(mask)
+            mask &= mask - one
+            key = np.uint64(masks[shot])
+            slot = np.int64((key * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(52))
+            while seen[slot] and seen[slot] != key:
+                slot = (slot + 1) & 4095
+            if not seen[slot]:
+                if count == 2048:
+                    return None
+                seen[slot] = key
+                lookup[slot] = count
+                while key:
+                    lines[end] = _subset_bit(key)
+                    key &= key - one
                     end += 1
-            count += 1
-            cuts[count] = end
-        ids[i] = lookup[key]
-    return rows, ids, cuts[:count + 1], lines[:end]
+                count += 1
+                cuts[count] = end
+            rows[total] = shot
+            ids[total] = lookup[slot]
+            total += 1
+    return rows[:total], ids[:total], cuts[:count + 1], lines[:end]
 
 
 @_kernel(nogil=True, boundscheck=True)
-def subset_laws(ids, offsets, ptr, coins):
-    """Expand one-word laws, leaving the actual draws to each original block."""
-    out = np.empty((len(ids), 1), dtype=np.uint64)
+def subset_counts(ids, ptr):
+    """The independent coin ranges of the shots, in shot order."""
     cuts = np.empty(len(ids) + 1, dtype=np.int64)
     cuts[0] = 0
     for i in range(len(ids)):
         key = int(ids[i])
-        out[i, 0] = offsets[key, 0]
         cuts[i + 1] = cuts[i] + (ptr[key + 1] - ptr[key])
-    basis = np.empty((cuts[-1], 1), dtype=np.uint64)
+    return cuts
+
+
+@_kernel(nogil=True, boundscheck=True)
+def draw_subsets(ids, offsets, ptr, coins, pool, rows, nd, dets, obs, packed):
+    """Apply each shared one-word basis to fresh coins, writing the selected rows in place."""
+    at = 0
+    stride = 8 if packed else 1
+    mask = np.uint64(255 if packed else 1)
     for i in range(len(ids)):
         key = int(ids[i])
-        for j in range(ptr[key + 1] - ptr[key]):
-            basis[cuts[i] + j, 0] = coins[ptr[key] + j, 0]
-    return out, cuts, basis
+        value = offsets[key, 0]
+        for j in range(ptr[key], ptr[key + 1]):
+            value ^= coins[j, 0] & (~np.uint64(0) if pool[at] else np.uint64(0))
+            at += 1
+        shot = rows[i]
+        for k in range(dets.shape[1]):
+            dets[shot, k] = (value >> np.uint64(k * stride)) & mask
+        if packed and nd & 7:
+            dets[shot, -1] &= (1 << (nd & 7)) - 1
+        for k in range(obs.shape[1]):
+            obs[shot, k] = (value >> np.uint64(nd + k * stride)) & mask
 
 
 @_kernel(nogil=True, boundscheck=True)

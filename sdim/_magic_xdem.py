@@ -659,12 +659,21 @@ class XdemModel:
                 from ._magic_xdem_kernel import xor_plain_ranges
                 xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx)
         else:
-            fs, fl = _fired(rng, shots, p)
-            if (len(p) <= 8 and n <= 64 and self.num_gauge <= 16 and len(fs) >= 4096
-                    and extended is not None and extended.all() and _index_by_shot(shots, len(fs))):
-                from ._magic_xdem_kernel import group_subsets
-                rows, subsets, cuts, sl = group_subsets(fs, fl, shots)
-            elif len(fs):
+            # Large batches of short models can share the laws of repeated line sets, never the draws.
+            if (len(p) <= 64 and n <= 64 and self.num_gauge <= 16 and shots >= 4096
+                    and extended is not None and extended.any() and shots * p.sum() >= 4096):
+                fs, first = _fired(rng, shots, p, ranges=True)
+                if len(fs) >= 4096 and _index_by_shot(shots, len(fs)):
+                    from ._magic_xdem_kernel import group_subsets
+                    dtype = np.uint8 if len(p) <= 8 else np.uint64
+                    grouped = group_subsets(fs, first, np.zeros(shots, dtype=dtype))
+                    if grouped is not None:
+                        rows, subsets, cuts, sl = grouped
+                if subsets is None:
+                    fl = np.repeat(np.arange(len(p), dtype=np.int64), np.diff(first))
+            else:
+                fs, fl = _fired(rng, shots, p)
+            if len(fs) and subsets is None:
                 from ._magic_xdem_kernel import xor_plain
 
                 special = None
@@ -683,7 +692,7 @@ class XdemModel:
             # _fired is in file order. Stable grouping preserves it even for plain lines
             # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
             if subsets is not None:
-                from ._magic_xdem_kernel import subset_laws
+                from ._magic_xdem_kernel import draw_subsets, subset_counts
                 laws = block_laws(cuts, sl, *tables)
             elif _index_by_shot(shots, len(fs)):
                 from ._magic_xdem_kernel import group_lines
@@ -705,16 +714,16 @@ class XdemModel:
                     groups.append(k)
             groups.append(len(edges) - 1)
 
-            def draw(k: int) -> np.ndarray:
+            def draw(k: int) -> np.ndarray | None:
                 first, stop = groups[k], groups[k + 1]
                 a, b = edges[first], edges[stop]
                 if subsets is not None:
-                    offsets, coin_ptr, coins = subset_laws(subsets[a:b], *laws)
+                    coin_ptr = subset_counts(subsets[a:b], laws[1])
                 else:
                     shot_ptr = cuts[a:b + 1] - cuts[a]
                     shot_lines = sl[cuts[a]:cuts[b]]
                     offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
-                if not len(coins):
+                if subsets is None and not len(coins):
                     return offsets
                 pools = []
                 for i in range(first, stop):
@@ -724,7 +733,14 @@ class XdemModel:
                         coin_rng = np.random.default_rng(
                             np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
                         pools.append(coin_rng.integers(0, 2, size=count, dtype=np.uint8))
-                return apply_coins(offsets, coin_ptr, coins, pools[0] if len(pools) == 1 else np.concatenate(pools))
+                if pools:
+                    pool = pools[0] if len(pools) == 1 else np.concatenate(pools)
+                else:
+                    pool = np.empty(0, dtype=np.uint8)
+                if subsets is not None:
+                    draw_subsets(subsets[a:b], *laws, pool, rows[a:b], nd, dets, obs, bit_packed)
+                    return None
+                return apply_coins(offsets, coin_ptr, coins, pool)
 
             keys = range(len(groups) - 1)
             if threads is None or threads == 1 or len(keys) < 2:
@@ -734,7 +750,7 @@ class XdemModel:
 
                 with ThreadPoolExecutor(max_workers=threads) as pool_ex:
                     done = list(pool_ex.map(draw, keys))
-            if n:
+            if n and subsets is None:
                 data = np.concatenate(done).astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
                 if bit_packed:
                     from ._magic_xdem_kernel import split_packed
