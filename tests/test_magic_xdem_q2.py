@@ -97,6 +97,14 @@ def test_repeated_lines_cancel_and_order_does_not_matter():
         assert canonical(a.offset, a.coins) == canonical(b.offset, b.coins)
 
 
+def test_repeated_draws_mark_each_line_once_in_file_order():
+    from sdim._magic_xdem_kernel import repeated_lines
+
+    shots = np.array([4, 2, 4, 4, 2, 4, 2, 0, 1, 2, 1])
+    lines = np.array([0, 0, 0, 0, 0, 1, 1, 4, 4, 4, 4])
+    np.testing.assert_array_equal(repeated_lines(shots, lines, 5, 6), [0, 4])
+
+
 def test_plain_dem_reads_as_lines():
     """A plain Stim DEM reads as its lines, with repeat blocks, shift_detectors, ^ and declarations."""
     text = ("error(0.1) D0 ^ D1 L0\nrepeat 2 {\n  error(0.2) D0\n  shift_detectors 1\n}\n"

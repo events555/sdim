@@ -344,3 +344,18 @@ def apply_coins(offsets, coin_ptr, coins, pool):
             if pool[c]:
                 out[s] ^= coins[c]
     return out
+
+
+@_kernel(nogil=True, boundscheck=True)
+def repeated_lines(fs, fl, shots, n_lines):
+    """Lines to redraw, once each in file order, since fl is already grouped by line."""
+    last = np.full(shots, -1, dtype=np.int64)
+    bad = np.empty(min(n_lines, len(fl) // 2), dtype=np.int64)
+    n = 0
+    for i in range(len(fl)):
+        shot, line = fs[i], fl[i]
+        if last[shot] == line and (not n or bad[n - 1] != line):
+            bad[n] = line
+            n += 1
+        last[shot] = line
+    return bad[:n]

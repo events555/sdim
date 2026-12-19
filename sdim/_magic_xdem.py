@@ -815,9 +815,14 @@ def _fired(rng, shots: int, p: np.ndarray) -> tuple:
     fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
     fs = rng.integers(0, shots, size=len(fl), dtype=np.int64)
     if len(fl) > 1:
-        order = np.argsort(fl * shots + fs) if len(p) * shots < 2 ** 62 else np.lexsort((fs, fl))
-        repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
-        bad = np.unique(fl[order[1:][repeat]])
+        # Keep the scratch space proportional to firings, even for very sparse files.
+        if shots <= 4 * len(fl):
+            from ._magic_xdem_kernel import repeated_lines
+            bad = repeated_lines(fs, fl, shots, len(p))
+        else:
+            order = np.argsort(fl * shots + fs) if len(p) * shots < 2 ** 62 else np.lexsort((fs, fl))
+            repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
+            bad = np.unique(fl[order[1:][repeat]])
         if len(bad):
             first = np.r_[0, np.cumsum(counts)]
             for i in bad.tolist():
