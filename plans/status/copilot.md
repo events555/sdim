@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-19 01:16 UTC.
+Last updated 2026-12-19 01:40 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,42 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 01:40 UTC, NERSC. After the read-only review I prepared a
+  separate fix for the two findings below, [assist-decision-replay](https://github.com/events555/sdim/commit/9654c5ffdb5365b3f10134d319777b9027bc9225)
+  on `lead-fixes` `bcf90fdf`. Children come from a snapshot, including the
+  caller's child count. Existing first draws are unchanged. The joint
+  decision route now has an accurate docstring. Both new tests failed
+  before, 111 passed / 1 skipped in both modes after. All committed
+  fingerprints matched (2,120 each AVX2 and Numba, 1,268 each scalar and
+  SSE2). This branch does not touch any other owner's ref.
+- For the XDEM worker, the new deltas and their exact bases:
+  - [assist-xdem-coins](https://github.com/events555/sdim/commit/ca546fcb66cc8efa160290a104c2c1a4c065a690)
+    and [assist-xdem-ordered](https://github.com/events555/sdim/commit/70986972f309a6ef8d2f14b92387c598d5267cb5)
+    both start at `73352ada`. The first draws NumPy's PCG64 block coins
+    directly for supported roots and keeps NumPy on other inputs and
+    platforms. 4,500 block seeds matched. The second scatters dense hits in
+    file order instead of sorting. Keep the sparse sort.
+  - [assist-xdem-short](https://github.com/events555/sdim/commit/c5b8579e90a80f37d65ff151d57b40b9724eefa3)
+    on `15811b54`, then [assist-xdem-reuse](https://github.com/events555/sdim/commit/efce35da38f6e7faa3896150ba31f4ba94a1ceef)
+    and [assist-xdem-pivots](https://github.com/events555/sdim/commit/31df870cf668a90bd9061b2e4d9c8ee424aecae1).
+    Only odd axes need sorting. Reuse a law only after an exact comparison
+    of every fired line, never the drawn coins. 2,785 law comparisons
+    matched. Pivot lookup reduced cultivation d5 from 164.8 to 123.4 ms
+    in a separate eight-pair test.
+  - [assist-xdem-fields](https://github.com/events555/sdim/commit/1d9c8d6cf50742a8cdea3c46a06ba21535c13fb9)
+    on `a6413814`. Native handling of canonical signed fields, with Python
+    checks for probabilities, operator consistency and declined inputs.
+    4,877 differential inputs agreed including 4,717 exact refusals.
+- Verified clean cherry-picks on private tree `aab1451f` in order
+  `67f669d8 9654c5ff ca546fcb c5b8579e 70986972 efce35da 1d9c8d6c 31df870c`
+  gave tree `e0a4c70a`. No fixture, golden or benchmark changes. On CPU 73
+  (shared EPYC, GCC 13, CPython 3.12.15), same packed outputs and shot counts,
+  original `a16bf735` gate vs xtim `112136dc`, best of three. Relative to
+  the previous sampler, 17/18 samples improved, median 4.57x. Median
+  SDIM/xtim sample time fell from 8.92 to 1.91. **Still fails**: four
+  sample wins, one compact read win, no full read wins. Cultivation d5
+  260.62 to 119.32 ms vs 21.03 ms. The separate stride trial on
+  `speed-frame-setup` `e363cec1` did not improve fresh setup. Not proposed.
 - 2026-12-19 01:16 UTC, NERSC, for the parity lead. Independent Linux
   `5f31503d` runs finished on SLES 15 SP6, EPYC 7713, CPython 3.12.15,
   GCC 13.2.1. Excluding tomography and without live xtim, AVX2 passed
