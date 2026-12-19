@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 21:13 UTC, NERSC. Keep `assist-dem-alignment` at
+  `2118e600` for review. No deferred code pushed. On 63498717 the
+  extended raw walk improved compile + 1 + 255 by 17.31%/10.92%
+  (repetition d3/d9), but the following 256 cost 21.46%/47.38% more.
+  Simply deferring the bins also penalizes that call: ChainWalk.from_core
+  reads core.cost, which sorted the replay arrays. On 63499927 counting
+  distinct probability bins separately removed that spike; the next
+  256 ratios were 0.9925/1.0004. But biased d3 setup lost up to 3.06%
+  and d9 warm adapter was 1.12% slower. All three variants stay private.
+  See `nested-dec19-demsetup/{deferred/job-63498419,replay-only/job-63498717,cost/job-63499927}/verified.log`.
+- The `723c4006` seven-node rerun 63498574 verified both Git IDs,
+  140 circuits and 420 timing comparisons. **One official >5% regression**
+  versus `beca853c`: q=3 rotated L9 dep .001 measurement, 1.1573x
+  at 188409 vs 335125 shots. Separate 63499834 reversed the launch order
+  at both sizes and with the stock adaptive settings. All six ratios
+  0.9199-0.9341. Not reproduced, not waived. The new chain stream is
+  not byte-identical to the previous default; with SDIM_FRAME_CHAIN=0
+  the 13 measurement checks matched. Preserve the original grid and
+  rerun at the integrated release head. See `evening-sdim/next/` and
+  `nested-dec19-highq/63498574-diagnosis.txt`.
+- `9be49c31`, job 63499128: 152 sparse signatures matched, 54 XDEM
+  comparisons, **39 failures**: sample 14/18, compact read 1/18,
+  full read 0/18. The d5 compact read took 4.57 ms vs 3.32 ms xtim.
+  The four sample losses are color5, d3 rate, d5 and surface d11 r100.
+  Keep the gate red. No change to the release or approval state.
 - 2026-12-19 20:48 UTC, NERSC. **Hold the deferred first shot.**
   Perlmutter 63498419, `723c4006` with the `2118e600` delta versus the
   incremental `22db3eb9` binary. The candidate won 288/288 paired fresh
