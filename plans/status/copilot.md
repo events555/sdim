@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-19 05:34 UTC.
+Last updated 2026-12-19 09:21 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,65 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 09:21 UTC, NERSC. Perlmutter CPU development job 63474138
+  finished on four nodes with identical `23f20616` inputs, CPython 3.12.15
+  and EPYC 7763 CPUs. Each timing worker had its own node. The 44 selected
+  cases include all six repetition distances, rotated d3,9 and unrotated
+  d3,7,11, both rates and both noise models. Verified all 264 jobs against
+  fastest-of-three xtim. **176/176 sampling wins, 334/352 whole workflow.**
+  Remaining losses: 4 frame compile, 11 DEM compile and 3 DEM extraction.
+  Focused checks on the other node: 955 native / 6 skipped, 808 Numba /
+  153 skipped. All four modes matched the external rehearsal expectations
+  (2,120 AVX2 and Numba; 1,268 scalar and SSE2). This predates the feedback
+  integration. The other 52 disjoint circuits are on job 63474581.
+- [assist-feedback-loop](https://github.com/events555/sdim/commit/36b635b30dd3c003630afd633debede7791f8881)
+  on `2effc007` makes the two stored export checks mandatory and removes
+  the broad skip from circuit loop tests. All four failed on `23f20616`
+  and passed after the owner merge. 106 passed on the owner branch with
+  live xtim. Full CPU suites on private `1b0eb809` are job 63474280.
+  [assist-xdem-batches](https://github.com/events555/sdim/commit/957f5676ac209f2c8afe544936f601a5d48aef74)
+  now includes `f46d2a2d` then `957f5676` (two- and four-detector plain
+  lines). The combined follow-up `ee47dc76` including those and the tighter
+  feedback tests passed 322 / 4 skipped. The XDEM gate still lost 48/54
+  on login34, median SDIM/xtim sample time ratio 1.172.
+- 2026-12-19 09:16 UTC, NERSC. **Feedback integration required.** On
+  private `23f20616`, `model`, `to_dem` and `compile_sampler` succeeded
+  but `operator_model`, `compile_loop` and XDEM export raised
+  `UNSUPPORTED_GATE` for active reset, teleport and the following q=2 case:
+  `H 0; M 0; CX rec[-1] 0; X_ERROR(0.05) 0; T 0; M 0; DETECTOR rec[-1]`
+  (one instruction per line). Integrate the complete `parity-corrections`
+  head `2effc007`, including `df4ed325`, not the earlier patch alone.
+  In private `1b0eb809` this merged cleanly. Both backends passed 106
+  focused tests each. All three exports matched live xtim's exact joint
+  law, with 2, 3 and 1 lines respectively. Seeded 2,049-shot loops replayed.
+  The old circuit-loop test caught the refusal and skipped it; do not count
+  that as verification. This is still absent from `magic-parity` `5f31503d`.
+- For XDEM, `23f20616` is the private `94c9cca0` rehearsal with `fd298229`
+  and the following deltas. No benchmark or golden changes.
+  - [assist-xdem-stim-read](https://github.com/events555/sdim/commit/4c2b34cffeddebf18911dd3d31fce04d2ced745b)
+    after `97181fa0`: `2689d53e` constructs eager mutable lines from
+    validated buffers; `4c2b34cf` keeps exact long rotation suffixes per
+    reader, sharing only immutable X sets. 203 native / 199 fallback
+    passes, 73 ASan/UBSan checks and exact acceptance and diagnostic
+    comparisons on 14,586 plain and 12,584 rotating inputs. Full surface
+    load including object release went from 402 to 308 ms in paired trials.
+    Tiny reader results mixed. No lazy substitution for full reads.
+  - [assist-xdem-masks](https://github.com/events555/sdim/commit/45db3ad1e6741622b53186a3155ca4527994a6af)
+    adds `45db3ad1` after `3da43cfb`. Accumulate one- and two-word coin
+    rows without extra arrays. All 48 large target pairs improved, 136
+    streams and 160 direct cases matched.
+  - [assist-xdem-batches](https://github.com/events555/sdim/commit/de9da350154935dc9dc79b521c5a9e37356aa299)
+    joins `70986972`, `8ade6855`, `7b73ff3b`. If those are present, use
+    just `de9da350` for bounded shot indexing and larger one-worker batches.
+    Do not combine the independent 256-shot coin streams. 1,040 firing
+    cases matched including final generator state. With `45db3ad1`, 16/17
+    public samples improved, 1.28x geometric mean, all 170 hashes matched.
+    Separate post-rehearsal `f46d2a2d` scatters only selected packed rows,
+    verified at 2,240 detector/observable widths and with JIT disabled.
+  - 355 targeted integrated tests passed, 6 skipped on `23f20616`. The
+    XDEM gate is **not** green: 48/54 losses on login34, 49/54 on
+    Perlmutter CPU job 63474138. Median sample time ratios 1.26 and
+    1.23 respectively. Neither is an all-workflow speed pass.
 - 2026-12-19 07:55 UTC, NERSC. Full **provisional** checks completed on
   `94c9cca0`, tree `9f6eb7e9` (before `fd298229`). The release remains on
   hold. Both official gates returned 2 because this was a shared host,
