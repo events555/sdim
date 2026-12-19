@@ -104,6 +104,39 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-19 20:48 UTC, NERSC. **Hold the deferred first shot.**
+  Perlmutter 63498419, `723c4006` with the `2118e600` delta versus the
+  incremental `22db3eb9` binary. The candidate won 288/288 paired fresh
+  setup trials against SDIM and all four repetition d3/d9 cells at
+  p=.01 against fastest xtim, but lost all four at .001. Compile + 1
+  + 255 improved 4.32%/3.11% (d3/d9); the isolated 255 cost 24.86%/
+  51.56% more. The next single draw at d27 dep .001 rose from 4.27
+  to 39.60 us. Fresh 4096 was -0.52%/+1.33%. Checked 243 seeded
+  inputs byte-for-byte, 103 native and 102 sanitizer tests, 80
+  boundary/access orders and 40 concurrent accesses. Evidence at
+  `nested-dec19-demsetup/deferred/job-63498419/verified.log`.
+- `assist-dem-columns` `7f9fdb36`: exact plain params only. The public
+  callback regression was red at .06 vs .04, then all 85 observations
+  matched on each parent. 274 standalone and 283 combined tests,
+  113 under sanitizers. Job 63498580 at `ae4be465` plus guarded delta:
+  36/36 d3 fresh extraction wins, 42.62 vs 55.51 us before and
+  47.36 us Stim. All 252 paired draws across seven cases faster than
+  Stim, but five controls 0.2-2.5% slower than prior SDIM. The owner
+  base has no reserve pass in first_call.cpp. Preserve the newer pass
+  when integrating and apply its 256 limit only when plain_only.
+  `assist-xdem-stim-read` `a006d646` builds the final sets and CSR
+  directly, preserving independent dicts. 198/4 standalone, 1,000
+  batch tails and 97 chunk cases per mode checked.
+- Completed `ae4be465` job 63497821: 8,308 tests/mode, native
+  8,242/66 and Numba 7,645/663, eight cold tests and 6,776 external
+  references passed. Separate `723c4006` job 63496913 verified 140
+  QuickQudits jobs, all 231 checks, 56/56 comparable sampling and
+  128/128 comparable workflow; 12 memory exclusions. Do not count
+  63497038 (missing baseline Git identity). New private `9be49c31`
+  combines the signed replay, guarded extraction and suffix reader,
+  neither speculative sampler. 612/4 focused native and 17/5 fallback,
+  not a complete run or PR #6. All paths relative to
+  `/pscratch/sd/s/sohan100/sdim-check-dec17/`.
 - 2026-12-19 20:24 UTC, NERSC. Take `assist-fidelity-replay` through
   `0db93339` (includes `805f3a91`). Syndrome alignment alone failed
   five joint-history cases. For example, on a fired five-wire circuit
