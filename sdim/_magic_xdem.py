@@ -727,7 +727,8 @@ class XdemModel:
             if n:
                 data = np.concatenate(done).astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
                 if bit_packed:
-                    _split_packed(data, rows, nd, dets, obs)
+                    from ._magic_xdem_kernel import split_packed
+                    split_packed(data, rows, nd, dets, obs)
                 else:
                     out[rows] = np.unpackbits(data, axis=1, count=n, bitorder="little")
         if mask is None:
@@ -816,21 +817,6 @@ class XdemModel:
                     out.append(f"detector D{j}")
             out += [f"logical_observable L{k}" for k in range(self.num_observables) if nd + k not in touched]
         return "\n".join(out) + "\n"
-
-
-def _split_packed(data, rows, nd, dets, obs):
-    """Split the law's contiguous bitset at bit nd, including a possible shared byte."""
-    start, shift = divmod(nd, 8)
-    dets[rows] = data[:, :dets.shape[1]]
-    if shift:
-        dets[rows, -1] &= (1 << shift) - 1
-    width = obs.shape[1]
-    if width:
-        values = data[:, start:start + width] >> shift
-        if shift:
-            carry = data[:, start + 1:start + 1 + width]
-            values[:, :carry.shape[1]] |= carry << (8 - shift)
-        obs[rows] = values
 
 
 def _check_threads(threads):

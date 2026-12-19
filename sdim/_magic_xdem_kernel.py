@@ -72,6 +72,22 @@ def xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx):
 
 
 @_kernel(nogil=True, boundscheck=True)
+def split_packed(data, rows, nd, dets, obs):
+    """Scatter law rows while splitting the shared byte at the detector boundary."""
+    start, shift = divmod(nd, 8)
+    for i, shot in enumerate(rows):
+        for j in range(start):
+            dets[shot, j] = data[i, j]
+        if shift:
+            dets[shot, start] = data[i, start] & ((1 << shift) - 1)
+        for j in range(obs.shape[1]):
+            value = int(data[i, start + j]) >> shift
+            if shift and start + j + 1 < data.shape[1]:
+                value |= int(data[i, start + j + 1]) << (8 - shift)
+            obs[shot, j] = value & 255
+
+
+@_kernel(nogil=True, boundscheck=True)
 def group_lines(fs, fl, special, rows):
     """CSR of all hits on rotating shots, scattered in file order."""
     cursor = np.zeros(len(special), dtype=np.int64)
