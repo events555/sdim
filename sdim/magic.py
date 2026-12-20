@@ -1565,6 +1565,8 @@ def _net_run_kappas(d, ch: _Chains, kap_ptr, kap_col, kap_val, n_cols) -> tuple:
     nothing to (D1) or (D2). Each chain is walked once, adding its chain rows kappa~, so the time
     is the entries of kappa~ plus the entries written.
     """
+    if not len(ch.net_runs):
+        return np.array([0], dtype=np.int64), np.array([], dtype=np.int64), np.array([], dtype=np.int64)
     want = np.zeros(len(ch.run_start), dtype=bool)
     want[ch.net_runs] = True
     kp_l, kc_l, kv_l = kap_ptr.tolist(), kap_col.tolist(), kap_val.tolist()
