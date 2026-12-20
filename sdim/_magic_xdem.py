@@ -655,7 +655,7 @@ class XdemModel:
 
         Each line fires with its probability, independently (section 23.5 of `MAGIC.md`). A shot
         whose fired lines are all plain (no `x`, `rot` or `late`) is the XOR of their targets,
-        computed directly on the sparse rows by a numba kernel. Any other shot draws from the
+        computed directly from the targets by a native or numba kernel. Any other shot draws from the
         law of all its fired lines in file order (`law`): its offset plus a uniform element of
         its coin space.
 
@@ -701,13 +701,20 @@ class XdemModel:
         if extended is None and len(p) * shots < 2 ** 62:
             fs, first = _fired(rng, shots, p, ranges=True)
             if len(fs):
-                from ._magic_xdem_kernel import xor_plain_ranges
                 if ptr is None:
-                    from ._magic_xdem_kernel import xor_plain_masks
-                    xor_plain_masks(dets, obs, nd, fs, first, idx)
+                    from ._backend import _native
+                    apply = getattr(_native(), "xor_xdem_masks", None)
+                    if apply is None:
+                        from ._magic_xdem_kernel import xor_plain_masks as apply
+                    apply(dets, obs, nd, fs, first, idx)
                 elif bit_packed:
-                    xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx)
+                    from ._backend import _native
+                    apply = getattr(_native(), "xor_xdem_ranges", None) if isinstance(self.lines, _LineTable) else None
+                    if apply is None:
+                        from ._magic_xdem_kernel import xor_plain_ranges as apply
+                    apply(dets, obs, nd, fs, first, ptr, idx)
                 else:
+                    from ._magic_xdem_kernel import xor_plain_ranges
                     xor_plain_ranges(out, None, nd, fs, first, ptr, idx)
         else:
             # Large batches of short models can share the laws of repeated line sets, never the draws.
@@ -943,7 +950,10 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
         # Keep the scratch space proportional to firings, even for very sparse files.
         indexed = _index_by_shot(shots, n)
         if ranges and indexed:
-            from ._magic_xdem_kernel import repeated_ranges
+            from ._backend import _native
+            repeated_ranges = getattr(_native(), "xdem_repeats", None)
+            if repeated_ranges is None:
+                from ._magic_xdem_kernel import repeated_ranges
             bad = repeated_ranges(fs, first, shots)
         elif indexed:
             from ._magic_xdem_kernel import repeated_lines
@@ -953,7 +963,10 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
                 fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
             order = np.argsort(fl * shots + fs) if len(p) * shots < 2 ** 62 else np.lexsort((fs, fl))
             repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
-            bad = np.unique(fl[order[1:][repeat]])
+            bad = fl[order[1:][repeat]]
+            if len(bad) > 1:
+                # Both orderings already group repeats by line.
+                bad = bad[np.r_[True, bad[1:] != bad[:-1]]]
         if len(bad):
             if not ranges:
                 first = np.r_[0, np.cumsum(counts)]

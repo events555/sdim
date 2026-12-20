@@ -2257,6 +2257,11 @@ For a plain file with at most 64 readout bits, the native sampler can form one t
 mask per line from its current `frozenset`. It splits the mask at the detector count
 before XORing packed bytes, so observable bits never enter detector padding.
 The masks are rebuilt on each call; changing a line between calls changes the next draw.
+The native extension can check the ranges for duplicate shots and apply these masks
+without compiling either kernel on the first draw. For a compact plain file it can
+instead apply the target columns directly to packed rows, including rows wider than
+64 bits. NumPy still draws every count, initial shot index and replacement subset
+in the same order.
 
 For a plain file, both packed and unpacked output can use one contiguous range of shot
 indices per line instead of expanding a line index for every firing. The sampler checks

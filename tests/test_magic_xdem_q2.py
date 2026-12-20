@@ -406,13 +406,18 @@ def test_plain_ranges_keep_firing_order_and_redraw_state(shots):
 
 @pytest.mark.parametrize("lines", [65535, 65536, 65537])
 def test_repeated_ranges_stamp_boundary(lines):
+    from sdim import _backend
     from sdim._magic_xdem_kernel import repeated_ranges
 
     first = np.full(lines + 1, 2, dtype=np.int64)
     first[0], first[-1] = 0, 5
     # Reusing a shot from line zero is fine, but repeating within the last line is not.
-    np.testing.assert_array_equal(repeated_ranges(np.array([0, 1, 0, 2, 3]), first, 4), [])
-    np.testing.assert_array_equal(repeated_ranges(np.array([0, 1, 0, 2, 2]), first, 4), [lines - 1])
+    checks = [repeated_ranges]
+    if (native := _backend._native()) is not None:
+        checks.append(native.xdem_repeats)
+    for check in checks:
+        np.testing.assert_array_equal(check(np.array([0, 1, 0, 2, 3], dtype=np.int64), first, 4), [])
+        np.testing.assert_array_equal(check(np.array([0, 1, 0, 2, 2], dtype=np.int64), first, 4), [lines - 1])
 
 
 def test_narrow_plain_masks_preserve_padding_and_live_targets():
@@ -434,6 +439,80 @@ def test_narrow_plain_masks_preserve_padding_and_live_targets():
         packed = model.sample(4097, seed=31, bit_packed=True)
         for got, raw in zip(packed, reference):
             np.testing.assert_array_equal(got, np.packbits(raw, axis=1, bitorder="little"))
+
+
+def test_native_plain_packed_redraws_and_masks_without_jit(monkeypatch):
+    from sdim import _backend, _magic_xdem_kernel as kernels
+
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    lines = [mx.XdemLine(p, frozenset(targets)) for p, targets in
+             [(1., [0, 16, 19, 20]), (0., [1]), (.8, [17, 20]), (.4, [0, 19])]]
+    model = mx.XdemModel(20, 1, lines=lines)
+    with _backend._without_native():
+        expected = model.sample(1025, seed=17, bit_packed=True, postselect=[17])
+
+    def unexpected_jit(*args):
+        pytest.fail("plain packed draw entered the JIT")
+
+    monkeypatch.setattr(kernels, "repeated_ranges", unexpected_jit)
+    monkeypatch.setattr(kernels, "xor_plain_masks", unexpected_jit)
+    actual = model.sample(1025, seed=17, bit_packed=True, postselect=[17])
+    for got, want in zip(actual[:2], expected[:2]):
+        np.testing.assert_array_equal(got, want)
+    assert actual[2] == expected[2]
+
+
+def test_native_plain_packed_csr_preserves_split_without_jit(tmp_path, monkeypatch):
+    from sdim import _backend, _magic_xdem_kernel as kernels
+
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    path = tmp_path / "wide.xdem"
+    path.write_text("xdem 1 detectors 73 observables 9 gauge 0 hidden 0 tc 1\n"
+                    "error(0.3) D0 D7 D9 D72\nerror(0) D72\nerror(0.7) D71 D72\n"
+                    "error(0.4) D4 D72 L0 L1 L8\nerror(1) L8\n")
+    model = mx.XdemModel.from_file(path, sampler_only=True)
+    assert model.sampler_only
+    with _backend._without_native():
+        expected = model.sample(1025, seed=31, postselect=[0])
+
+    def unexpected_jit(*args):
+        pytest.fail("compact packed draw entered the JIT")
+
+    monkeypatch.setattr(kernels, "xor_plain_ranges", unexpected_jit)
+    actual = model.sample(1025, seed=31, bit_packed=True, postselect=[0])
+    for got, want in zip(actual[:2], expected[:2], strict=True):
+        np.testing.assert_array_equal(got, np.packbits(want, axis=1, bitorder="little"))
+    assert actual[2] == expected[2]
+
+
+def test_native_plain_ranges_reject_invalid_indices():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    det = np.zeros((2, 3), dtype=np.uint8)
+    obs = np.zeros((2, 0), dtype=np.uint8)
+    masks = np.array([1], dtype=np.uint64)
+    hits = np.array([2], dtype=np.int64)
+    ptr = np.array([0, 1], dtype=np.int64)
+    idx = np.array([1], dtype=np.int64)
+    for end, error in [(1, IndexError), (2, ValueError), (-1, ValueError)]:
+        offsets = np.array([0, end], dtype=np.int64)
+        with pytest.raises(error):
+            native.xdem_repeats(hits, offsets, 2)
+        with pytest.raises(error):
+            native.xor_xdem_masks(det, obs, 17, hits, offsets, masks)
+        with pytest.raises(error):
+            native.xor_xdem_ranges(det, obs, 17, hits, offsets, ptr, idx)
+    hits[0] = 0
+    for end, target, error in [(2, 1, ValueError), (1, 17, IndexError), (1, -1, IndexError)]:
+        with pytest.raises(error):
+            native.xor_xdem_ranges(det, obs, 17, hits, ptr, np.array([0, end], dtype=np.int64),
+                                   np.array([target], dtype=np.int64))
+    assert not det.any()
 
 
 def test_plain_byte_ranges_xor_each_hit_across_empty_lines():
