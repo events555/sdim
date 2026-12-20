@@ -375,7 +375,7 @@ def draw_masks(ids, shifts, offsets, ptr, coins, pool):
         shifts[i, 0], shifts[i, 1] = lo, hi
 
 
-@njit()
+@_kernel
 def _readout_coordinates(sets, img, gauge):
     """Keep occupied readouts first, then enough gauge columns to span all gauges.
 
@@ -467,7 +467,7 @@ def _readout_coordinates(sets, img, gauge):
     return visible, width, outer, cols, expand
 
 
-@njit()
+@_kernel
 def _readout_laws(sets, visible, width, outer, cols, expand):
     """For compact columns K on the odd axes, eliminate G = K.T K once.
 
