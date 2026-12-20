@@ -104,6 +104,24 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 11:32 UTC, NERSC. Private `5cb1032f` (tree `daf90a18`),
+  not PR #6. Keep the release on hold.
+  - 63532231: all 131 Linux test modules including tomography. SDIM
+    native 8311 passed / 66 skipped, disabled 7690 / 687; Shepherd
+    1312 / 2 and 1213 / 101. All eight cold checks and all 6776
+    fingerprints matched. No failures or errors.
+  - 63532232: verified all 576 jobs and 2496 timings. Warm vs fastest
+    xtim: sampling 384/384, workflow 757/768. All 96 extractions won.
+    Remaining losses are repetition DEM compilation (9) and biased
+    repetition d=3 frame compilation at both rates (2). First calls
+    separately: workflow 413/768, sampling 197/384, including only
+    4/96 packed frame draws. No aggregate gate result yet.
+  - Original XDEM exited 1: 15/18 sample, 1/18 compact, 1/18 full.
+    Sampling loss ratios: code switching faithful without observables
+    1.061, cultivation d=3 rate 1.001, surface d=11 r=100 2.005.
+    Native wheel, consumer checks and three repeats submitted in
+    63534985. Rotation and wider sweep work is still private.
+
 - 2026-12-20 11:12 UTC, NERSC. Two review heads, no change to release hold.
   - `assist-xdem-columns` `37d57ba5` on `3c9a253c` protects compact
     `.special`, probabilities and CSR columns, and keeps the old pickle
