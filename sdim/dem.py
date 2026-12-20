@@ -8780,7 +8780,8 @@ def _rotate_qubit(det, obs, shot, nd, tlist, nt, tval, chain, term_run, term_w, 
     one = np.uint64(1)
     n_terms = _chain_terms(tlist, nt, tval, 2, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live,
                            term_run, term_w, term_a)
-    n_odd = 0
+    # Do not specialize both solvers for a literal zero while typing this loop.
+    n_odd = np.int64(0)
     for i in range(n_terms):
         r = term_run[i]
         eta = (4 - term_w[i]) & 3
@@ -9042,7 +9043,7 @@ def _hypothesis_flip_terms(term_ptr, term_run, term_w, term_a, kap_ptr, kap_col)
     odd = np.empty(n + 1, dtype=np.int64)
     k = 0
     for shot in range(shots):
-        n_odd = 0
+        n_odd = np.int64(0)
         for i in range(term_ptr[shot], term_ptr[shot + 1]):
             out_run[k] = term_run[i]
             out_w[k] = term_w[i]

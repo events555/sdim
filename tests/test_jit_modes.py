@@ -71,6 +71,31 @@ def _blocked_path(tmp_path):
     return blocked
 
 
+@pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
+def test_rotating_draw_does_not_compile_literal_zero_solvers(tmp_path):
+    """A warm cache can hide duplicate specializations created while typing the first draw."""
+    script = """
+import json
+import sys
+from numba import types
+from sdim import dem, magic
+from sdim.stim_io import from_stim
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    case = next(c for c in json.load(f)["circuits"] if c["name"] == "magic_protocol")
+sampler = magic.compile_sampler(from_stim(case["text"]), seed=1, dtype="auto")
+assert sampler.num_rotating
+sampler.sample(1)
+for solve in (dem._odd_term_flips_small, dem._odd_term_flips):
+    assert solve.signatures and not any(isinstance(s[1], types.Literal) for s in solve.signatures), solve.signatures
+"""
+    fixture = os.path.join(_TESTS_DIR, "testdata", "xtim", "qubit_laws.json")
+    env = dict(os.environ, NUMBA_CACHE_DIR=str(tmp_path / "cache"), PYTHONPATH=os.path.dirname(_SDIM_DIR))
+    result = subprocess.run([sys.executable, "-c", script, fixture], env=env, cwd=tmp_path,
+                            capture_output=True, text=True, timeout=900)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 # --------------------------------------------------------------------------
 # No writable cache directory
 
