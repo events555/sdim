@@ -4284,6 +4284,13 @@ def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d, keep
     return plan
 
 
+def _native_magic_walk(axes, pack, d, tab_info):
+    if (d == 2 and not len(tab_info) and pack.dtype == np.int32 and axes[0] <= 64
+            and axes[-1] <= 64 and len(axes[3]) <= 256 and hasattr(_backend._native(), "magic_walk")):
+        return _native_walk()
+    return None
+
+
 def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None,
                  bits: int | None = None, walk: list | None = None, core=None) -> int:
     """
@@ -4294,10 +4301,11 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     rows of the whole block, since the kernel finishes each shot before the
     next and draws nothing for the shots past its end. With `axes`, the
     live axes of a magic model (`sdim.magic.MagicSampler`), the blocks are
-    drawn by `_sample_chunks_magic`. With `bits`, the number of detectors of
-    a model at q = 2, det and obs are bit-packed uint8 rows (see
-    `_bit_packed_rows`) and the blocks are drawn by `_sample_chunks_bits`,
-    which gives the rows of `_sample_chunks` packed. Otherwise the blocks are
+    drawn by `magic_walk` for supported qubit models and by `_sample_chunks_magic`
+    otherwise. With `bits`, the number of detectors of a model at q = 2,
+    det and obs are bit-packed uint8 rows (see `_bit_packed_rows`). The native
+    walk can write them directly. Without `axes`, the packed fallback is
+    `_sample_chunks_bits`. Otherwise the plain dense blocks are
     drawn by `_sample_chunks`. `walk`, a one-item list kept with `arrays`,
     keeps their DemWalkPlan for the next calls. With `core`, the sampler's
     sdim._native DemSamplerCore, `arrays` is None: the core draws the blocks
@@ -4322,7 +4330,7 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     states = stream.states(first, n_chunks)
     n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
-    native = _native_walk() if axes is None else None
+    native = _native_walk() if axes is None else _native_magic_walk(axes, pack, d, tab_info)
     plan = None
     if native is not None:
         plan = None if walk is None else walk[0]
@@ -4334,19 +4342,35 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
         elif plan is False:
             plan = None
         isa = _backend.native_isa()
-        if n_tasks == 1 and plan is not None and native.dem_walk(
+        if axes is None and n_tasks == 1 and plan is not None and native.dem_walk(
                 plan, 0, n_chunks, det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack,
                 d, int(thresh), int(nprime), tab_info, tab_keep, tab_alias, tab_coef, -1 if bits is None else bits,
                 isa):
             return first + n_chunks
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
-    if bits is not None:
+    if bits is not None and axes is None:
         kernel, extra = _sample_chunks_bits, (np.int64(bits),)
     else:
         kernel, extra = (_sample_chunks, ()) if axes is None else (_sample_chunks_magic, axes)
 
     def task(i):
-        if plan is not None and native.dem_walk(
+        if axes is not None and plan is not None and native.magic_walk(
+                plan, bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep,
+                always_off, pack, axes, isa, -1 if bits is None else bits):
+            return
+        if axes is not None and bits is not None:
+            # Declined spans still need rotations and their own block states.
+            start, stop = bounds[i], bounds[i + 1]
+            lo, hi = start * _SAMPLE_CHUNK, min(shots, stop * _SAMPLE_CHUNK)
+            dense_det = np.zeros((hi - lo, bits), dtype=np.uint8)
+            dense_obs = np.zeros((hi - lo, axes[0] - bits), dtype=np.uint8)
+            kernel(0, stop - start, dense_det, dense_obs, _SAMPLE_CHUNK, states[start:stop], bin_ptr, bin_pmax,
+                   bin_log_keep, info, info_p, always_off, pack, d, thresh, nprime, tab_info, tab_keep, tab_alias,
+                   tab_coef, *extra)
+            det[lo:hi] = _bit_packed_rows(dense_det)
+            obs[lo:hi] = _bit_packed_rows(dense_obs)
+            return
+        if axes is None and plan is not None and native.dem_walk(
                 plan, bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep,
                 always_off, pack, d, int(thresh), int(nprime), tab_info, tab_keep, tab_alias, tab_coef,
                 -1 if bits is None else bits, isa):

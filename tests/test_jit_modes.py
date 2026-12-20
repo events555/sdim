@@ -85,7 +85,7 @@ with open(sys.argv[1], encoding="utf-8") as f:
     case = next(c for c in json.load(f)["circuits"] if c["name"] == "magic_protocol")
 sampler = magic.compile_sampler(from_stim(case["text"]), seed=1, dtype="auto")
 assert sampler.num_rotating
-sampler.sample(1)
+sampler.sample(1, threads=1)
 for solve in (dem._odd_term_flips_small, dem._odd_term_flips):
     assert solve.signatures and not any(isinstance(s[1], types.Literal) for s in solve.signatures), solve.signatures
 """

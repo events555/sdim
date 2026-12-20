@@ -23,6 +23,7 @@
 // (expanded eight or 64 columns at a time), and other dense rows from a scratch row. Sums mod q
 // do not depend on the order of their terms, so the rows are those of the kernel.
 #include "dem_walk.hpp"
+#include "magic_walk.hpp"
 
 #include "cpu.hpp"
 
@@ -466,6 +467,7 @@ struct Plan {
     // q = 2 and no mechanism has more than 32 generators: a fired mechanism's coefficients fit in a
     // 32-bit mask.
     bool masked = false;
+    bool has_zero_entry = false;
     int64_t d = 0;
     int64_t n_mech = 0;
     int64_t pack_size = 0;
@@ -777,7 +779,9 @@ struct Walker {
     }
 
     // The first pass over a block of n_shots shots: the events of shot s are ev[ptr[s]] .. ev[ptr[s + 1] - 1].
-    void decide(int64_t n_shots, int64_t* nxt, uint64_t* active, const double* inv, const char* pre_bin, int64_t* ptr) {
+    template <typename Finish>
+    void decide(int64_t n_shots, int64_t* nxt, uint64_t* active, const double* inv, const char* pre_bin, int64_t* ptr,
+                Finish finish) {
         const int64_t n_bins = m.n_bins;
         const int64_t n_words = (n_bins + 63) / 64;
         ne = 0;
@@ -919,6 +923,7 @@ struct Walker {
                     }
                 }
             }
+            finish(s, ptr[s], ne);
         }
         ptr[n_shots] = ne;
     }
@@ -2051,6 +2056,122 @@ void walk_lanes(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const u
     walk_lanes_scalar(g, bins, n_bins, meta8, flip, foff, fx, sink, shots, chunk, states, c_lo, c_hi);
 }
 
+struct MagicOut {
+    const sdim_magic::Axes& axes;
+    uint8_t *det, *obs;
+    int nd, width, item;
+    int64_t ds, os;
+
+    std::vector<sdim_magic::Response> responses;
+    uint8_t masks[64]{};
+    bool uniform = false;
+
+    void prepare(const Model<int32_t>& m) {
+        const int64_t n = m.n_mech + m.n_always;
+        if (!n || n > 64) return;
+        for (int64_t k = 0; k < n; ++k)
+            if (m.pack[m.off[k]] > 2) return;
+        responses.resize(3 * n);
+        for (int64_t k = 0; k < n; ++k) {
+            const uint32_t limit = uint32_t{1} << m.pack[m.off[k]];
+            masks[k] = static_cast<uint8_t>(limit - 1);
+            for (uint32_t mask = 1; mask < limit; ++mask) {
+                sdim_magic::Shot effect;
+                effect.fire(m.flip + m.foff[k], mask, width);
+                if (!responses[3 * k + mask - 1].prepare(axes, effect)) {
+                    responses.clear();
+                    return;
+                }
+            }
+        }
+        if (m.n_always || m.n_bins < 1 || m.n_bins > 2) return;
+        for (int64_t b = 0; b < m.n_bins; ++b) {
+            if (m.bin_ptr[b] == m.bin_ptr[b + 1]) return;
+            for (int64_t k = m.bin_ptr[b]; k < m.bin_ptr[b + 1]; ++k)
+                if (m.pmv[m.meta[k] >> kMetaShift] != m.bin_pmax[b]) return;
+        }
+        uniform = true;
+    }
+
+    // Uniform bins use no acceptance draw. Keep one cursor per bin and
+    // finish each shot before drawing any candidate of the following shot.
+    template <int Bins, typename Finish>
+    void decide_uniform(const Model<int32_t>& m, const GeoTables& g, Stream& st, int64_t shots,
+                        const double* inv, Event* events, Finish finish) const {
+        int64_t next[Bins], size[Bins], total[Bins];
+        for (int b = 0; b < Bins; ++b) {
+            size[b] = m.bin_ptr[b + 1] - m.bin_ptr[b];
+            total[b] = size[b] * shots;
+            st.ensure(g, 1);
+            const auto at = st.i++;
+            const double x = skip_from_ln(g, st.ln[at], st.buf[at], m.bin_log_keep[b], inv[b], total[b]);
+            next[b] = x >= total[b] ? total[b] : static_cast<int64_t>(x);
+        }
+        for (int64_t s = 0; s < shots; ++s) {
+            int count = 0;
+            for (int b = 0; b < Bins; ++b) {
+                const int64_t start = s * size[b];
+                while (next[b] < start + size[b]) {
+                    st.ensure(g, 34);
+                    const auto at = st.i++;
+                    const uint64_t draw = st.buf[at];
+                    const auto k = static_cast<uint32_t>(m.bin_ptr[b] + next[b] - start);
+                    const uint32_t mask = static_cast<uint32_t>(draw) & masks[k];
+                    events[count] = {k, mask};
+                    count += mask != 0;
+                    const int64_t left = total[b] - next[b] - 1;
+                    const double x = skip_from_ln(g, st.ln[at], draw, m.bin_log_keep[b], inv[b], left);
+                    next[b] += 1 + (x >= left ? left : static_cast<int64_t>(x));
+                }
+            }
+            if (count) finish(s, 0, count);
+        }
+    }
+
+    bool independent(const Event* events, int64_t count, const GeoTables& g, Stream& st, int64_t shot) const {
+        if (responses.empty() || count > 4) return false;
+        // Different chains can still share gauge columns. Require disjoint
+        // spans in position order before consuming any of this shot's coins.
+        const sdim_magic::Response* terms[4];
+        for (int i = 0; i < count; ++i) {
+            const auto& r = responses[3 * events[i].k + events[i].val - 1];
+            int j = i;
+            while (j && r.first < terms[j - 1]->first) {
+                terms[j] = terms[j - 1];
+                --j;
+            }
+            if ((j && terms[j - 1]->end > r.first) || (j < i && r.end > terms[j + 1]->first)) return false;
+            terms[j] = &r;
+        }
+        uint64_t image = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto& r = *terms[i];
+            image ^= r.base;
+            for (int j = 0; j < r.draws; ++j) image ^= (uint64_t{0} - (st.draw(g) >> 63)) & r.flip[j];
+        }
+        put(shot, image);
+        return true;
+    }
+
+    void put(int64_t shot, uint64_t image) const {
+        if (!item) {
+            for (; image; image &= image - 1) {
+                const int t = std::countr_zero(image);
+                const int bit = t < nd ? t : t - nd;
+                uint8_t* row = t < nd ? det + shot * ds : obs + shot * os;
+                row[bit / 8] ^= uint8_t{1} << (bit % 8);
+            }
+            return;
+        }
+        for (; image; image &= image - 1) {
+            const int t = std::countr_zero(image);
+            // The plan requires little endian; flip the low byte of either integer dtype.
+            if (t < nd) det[shot * ds + t * item] ^= 1;
+            else obs[shot * os + (t - nd) * item] ^= 1;
+        }
+    }
+};
+
 template <typename P, bool Masked, typename Out>
 void walk(const GeoTables& g, const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states,
           int64_t c_lo, int64_t c_hi, int level) {
@@ -2072,12 +2193,39 @@ void walk(const GeoTables& g, const Model<P>& m, Out& out, int64_t shots, int64_
     st->level = level;
     Walker<P, Masked> w{g, m, *st, {}, {}, 0};
     w.ev.resize(4096);
+    if constexpr (std::is_same_v<Out, MagicOut>) {
+        if (c_hi - c_lo >= (4096 + chunk - 1) / chunk) out.prepare(m);
+    }
     for (int64_t c = c_lo; c < c_hi; ++c) {
         st->start(states + 4 * c);
         const int64_t lo = c * chunk;
         const int64_t n_shots = std::min(chunk, shots - lo);
-        w.decide(n_shots, nxt.data(), active.data(), inv.data(), pre.data(), ptr.data());
-        w.apply(lo, n_shots, ptr.data(), out);
+        // Gauge coins belong between this shot's decisions and the next shot's
+        // first draw. Plain walks still apply their events a block at a time.
+        auto finish = [&](int64_t s, int64_t first, int64_t last) {
+            if constexpr (std::is_same_v<Out, MagicOut>) {
+                if (first == last) return;
+                if (out.independent(w.ev.data() + first, last - first, g, *st, lo + s)) return;
+                sdim_magic::Shot shot;
+                for (int64_t i = first; i < last; ++i) {
+                    const Event e = w.ev[i];
+                    shot.fire(m.flip + m.foff[e.k], e.val, out.width);
+                }
+                shot.rotate(out.axes, [&]() { return st->draw(g); });
+                out.put(lo + s, shot.image);
+            }
+        };
+        if constexpr (std::is_same_v<Out, MagicOut>) {
+            if (out.uniform) {
+                if (n_bins == 1)
+                    out.template decide_uniform<1>(m, g, *st, n_shots, inv.data(), w.ev.data(), finish);
+                else
+                    out.template decide_uniform<2>(m, g, *st, n_shots, inv.data(), w.ev.data(), finish);
+                continue;
+            }
+        }
+        w.decide(n_shots, nxt.data(), active.data(), inv.data(), pre.data(), ptr.data(), finish);
+        if constexpr (!std::is_same_v<Out, MagicOut>) w.apply(lo, n_shots, ptr.data(), out);
     }
 }
 
@@ -2286,6 +2434,7 @@ bool check_blocks(Plan& plan, const P* pack, const I64_2& tab_info) {
                 const int64_t t = static_cast<int64_t>(pack[kk]);
                 const int64_t c = static_cast<int64_t>(pack[kk + 1]);
                 if (t < 0 || c < 0 || c >= plan.d) return false;
+                if (c == 0) plan.has_zero_entry = true;
                 max_t = std::max(max_t, t);
             }
         }
@@ -2700,7 +2849,8 @@ template <typename P>
 bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, const Rows& det, const Rows& obs,
          int64_t chunk, const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
          const I64_1& always_off, int64_t d, uint64_t thresh, uint64_t nprime, const I64_2& tab_info,
-         const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef, int64_t bits_nd, int level) {
+         const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef, int64_t bits_nd, int level,
+         MagicOut* magic = nullptr) {
     const int64_t n_bins = static_cast<int64_t>(bin_pmax.shape(0));
     if (static_cast<int64_t>(bin_ptr.shape(0)) != n_bins + 1 || static_cast<int64_t>(bin_log_keep.shape(0)) != n_bins)
         return false;
@@ -2741,6 +2891,12 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
     const int64_t shots = static_cast<int64_t>(obs.shape(0));
     if (c_hi > c_lo && (c_hi - 1) * chunk >= shots) return false;
     const uint64_t* st = states.data();
+    if constexpr (std::is_same_v<P, int32_t>) {
+        if (magic) {
+            run_walk<P, true>(m, *magic, shots, chunk, st, c_lo, c_hi, level);
+            return true;
+        }
+    }
     LaneBin lane_bin[kLaneBins];
     const LaneBin* lb = (d == 2 || !plan.qfix.empty()) && lane_bins(plan, plan.bin_ptr.data(), pmax_v.data(), keep_v.data(), n_bins,
                                             n_always, chunk, lane_bin)
@@ -2831,7 +2987,7 @@ bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, cons
              const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
              const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,
              const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef,
-             int64_t bits_nd, const std::string& isa) {
+             int64_t bits_nd, const std::string& isa, MagicOut* magic = nullptr) {
     if (!g_tables_set.load()) throw nb::value_error("dem_walk: call dem_walk_tables first");
     if (det.dtype() != obs.dtype()) return false;
     if (static_cast<int64_t>(pack.shape(0)) != plan.pack_size) return false;
@@ -2845,11 +3001,41 @@ bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, cons
 #endif
     if (pack.dtype() == nb::dtype<int32_t>() && plan.pack_bits == 32)
         return run<int32_t>(plan, pack, c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
-                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level);
+                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, magic);
     if (pack.dtype() == nb::dtype<int64_t>() && plan.pack_bits == 64)
         return run<int64_t>(plan, pack, c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
                             always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level);
     return false;
+}
+
+bool magic_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
+                ConstU64_2 states, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
+                ConstI64_1 always_off, AnyPack pack, nb::tuple axes, const std::string& isa, int bits_nd) {
+    using sdim_walk::span_of;
+    if (!plan.masked || plan.d != 2 || plan.pack_bits != 32 || !plan.tab_info.empty() || plan.has_zero_entry ||
+        det.shape(1) > 64 || obs.shape(1) > 64 - det.shape(1))
+        return false;
+    const Rows d = sdim_walk::rows_of(det), o = sdim_walk::rows_of(obs);
+    const int dc = static_cast<int>(det.shape(1)), oc = static_cast<int>(obs.shape(1));
+    const int64_t shots = static_cast<int64_t>(obs.shape(0));
+    const bool packed = bits_nd >= 0;
+    if (!(row_ok<uint8_t>(d, shots, dc) && row_ok<uint8_t>(o, shots, oc)) &&
+        (packed || !(row_ok<int64_t>(d, shots, dc) && row_ok<int64_t>(o, shots, oc))))
+        return false;
+    int width = dc + oc;
+    if (packed && (axes.size() != 18 || !nb::try_cast(axes[0], width, false) || width > 64 || bits_nd > width ||
+                   dc != (bits_nd + 7) / 8 || oc != (width - bits_nd + 7) / 8))
+        return false;
+    sdim_magic::Axes chain;
+    if (!chain.read(axes, width) || plan.max_target >= width + chain.size) return false;
+    const int item = det.dtype().bits / 8;
+    if ((dc && d.stride(0) != dc) || (oc && o.stride(0) != oc)) return false;
+    MagicOut out{chain, static_cast<uint8_t*>(d.data()), static_cast<uint8_t*>(o.data()), packed ? bits_nd : dc,
+                 width, packed ? 0 : item, dc * item, oc * item, {}};
+    return walk_of(plan, c_lo, c_hi, d, o, chunk, span_of<const uint64_t, 2>(states),
+                   span_of<const int64_t, 1>(bin_ptr), span_of<const double, 1>(bin_pmax),
+                   span_of<const double, 1>(bin_log_keep), span_of<const int64_t, 1>(always_off),
+                   sdim_walk::pack_of(pack), 2, 0, 0, {}, {}, {}, {}, -1, isa, &out);
 }
 
 bool dem_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
@@ -2896,6 +3082,11 @@ void register_dem_walk(nb::module_& m) {
           "always_off"_a.noconvert(), "bin_ptr"_a.noconvert(), "d"_a,
           "The DemWalkPlan of a sampler's arrays (see sdim.dem._sampler_arrays), or None when dem_walk does "
           "not take them.");
+    m.def("magic_walk", &magic_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
+          "chunk"_a, "states"_a.noconvert(), "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(),
+          "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "pack"_a.noconvert(), "axes"_a, "isa"_a,
+          "bits_nd"_a = -1,
+          "Draw bounded qubit rotations in shot order, or return False without touching either output.");
     m.def("dem_walk", &dem_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(), "chunk"_a,
           "states"_a.noconvert(), "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(), "bin_log_keep"_a.noconvert(),
           "always_off"_a.noconvert(), "pack"_a.noconvert(), "d"_a, "thresh"_a, "nprime"_a,
