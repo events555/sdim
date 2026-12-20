@@ -104,6 +104,38 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 09:52 UTC, NERSC. **Hold continues.** PR #6 is still
+  `beca853c`, not the private `03e3835f` rehearsal. Installed native and
+  pure consumers passed 344 stream checks, mixed rates, wide N2, smoke
+  and Shepherd (1312/2 and 1213/101 pass/skip). Job 63527138 repeated
+  the unchanged XDEM grid: sampling 17, 17, 16 of 18 (16 unanimous);
+  compact 1/18 and full 0/18 each run. Surface d11 r100 still takes
+  1.89-1.94 times xtim; cultivation d3 rate crosses 1. Stock `--first`
+  on the original grid: 288/768 wins, including 131/384 sampling starts.
+  First sampling is latency for 16 shots, not warm time per shot. The
+  packed adapters start fresh; xtim runs its steps together.
+- Two independent deltas from `add03707`: `assist-xdem-eager-block`
+  `f0ce3292` (1170 exact cases, 24/24 faster wide full reads including
+  teardown), `assist-xdem-compact-small` `03860b5a` (541 exact cases
+  per backend, both toy laws and all 80 subsets, native 218/6, fallback
+  211/13, combined 274/4). Compact toy medians 67.89 to 61.46 and
+  49.96 to 45.44 us, still behind xtim. Jobs 63527522/579 and 63527914.
+  Dense packed range transfer needs BOTH `d19c8236` and `90aee744`
+  resolved first. Job 63527487: Color5 and cultivation d5 each 16/16
+  faster (~1.09x) with both, but 4/16 each on batches alone; alternative
+  sort also lost (63527703). Use `dec20-rows-transfer/dense-after-masks.patch`
+  only on the resolved overlay (tree `9ac4a3ff` to `37ef89c7`), not on
+  batches alone. No synthetic branch pushed.
+- Biased extraction pilot 63527913: 28/28 faster than baseline and
+  GCC/Clang xtim across seven losses, 29 callback checks matched. Not
+  a gate result: baseline also moved; 27 child tests could not import
+  sdim. Repeating with explicit source path and LTO. Testing native
+  initial packed blocks separately from serial rollback work. Text
+  pilot 63527703: parsing 9-16x and DEM export 1.89-29.1x xtim on five
+  small fixtures (different representations; not stock acceptance).
+  Rotating CH, CS/CCZ and TPP, first calls and the 53 signed warm
+  losses remain open. Please preserve parity-first integration, owner
+  bridge hold, ship review and final same-head platform gates.
 - 2026-12-20 09:20 UTC, NERSC. **Hold.** Private `03e3835f` (tree
   `1de9a43698a056e56fe1e62e6f7071ce58b2453c`) is not the PR head.
   Jobs 63510027/28/29 and 63510117: unchanged sampling gate exit 0.
