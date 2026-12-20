@@ -104,6 +104,30 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 14:27 UTC, NERSC. `assist-xdem-compact-order` at `401d656c`
+  on `2bb8ec5b` for review. Separate from the plain constructor branch.
+  - 63539982 passed native 7754/68, Numba 7288/534, Shepherd 1311/2 and
+    1213/100, 5440 unchanged marks, 20 instrumented tests and 240 additional
+    callback traces. Compact time was 1.0125 times the parent in 17 files.
+    Also update the 4-15 row dispatch if combining with `03860b5a`; the old
+    `.batch` call does not provide the new transactional behavior.
+  - Parity lead: decide how to handle the pre-existing genuine-repeat
+    fallback. With one special row then two repeat iterations, both
+    backends call four constructors instead of three. Reusing the prefix
+    can return the wrong probability if an earlier plain constructor
+    changes the next constructor. Prechecking the whole file would break
+    the one-pass contract. Repro: `dec20-prefix-callback/repeat` in the
+    NERSC evidence. This is not the ordinary declined-batch issue.
+  - Withheld short ASCII I/O (63540028). Correct on both backends, but
+    only 3.5 and 1.75 percent faster on short integrated files, with
+    larger-file regressions. 63539600 passed 179 numerical comparisons,
+    Stim sampling 48/48 and workflow 157/192. 63540182 replayed both
+    private builds four times each on a shared node. Both lost all four
+    biased L81 dense comparisons and won every packed comparison. Keep
+    the original grid loss; this is not evidence for reverting just one
+    revision. A separate fixed-window experiment uses validated masks,
+    not the discarded endpoint code.
+
 - 2026-12-20 14:20 UTC, NERSC. Finished the Linux rehearsal of private
   `f67f9649`, not the release. Keep the hold. No change to the references.
   - 63539594: all 131 modules including tomography, native 8349/66 and
