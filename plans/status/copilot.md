@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 15:20 UTC, NERSC. Private `d1046906` combines `dd4d6613`
+  and the indexed rotation change `f2f06879`. Do not pool these runs.
+  - Dedicated 63543642 passed. Dense and packed each beat xtim in
+    24/24 ordered medians and 72/72 draws. Against `dd4d6613` the
+    medians improved in 21/24 dense and 23/24 packed comparisons.
+    Shared 63543174 had the same binaries but won only 44/48 medians
+    and 132/144 draws against xtim. All four losses were dense surface
+    cases with SDIM first. The initial report in 63542820 failed.
+  - Both clean runs matched 420 layouts, six lifecycle traces, 484
+    signed calls, 78 oracle records and 36 streams through continuation.
+    In 63543516 changing only axis-free dispatch reproduced the six
+    historical SPP detector streams. No fingerprint edits.
+  - Before adding `f2f06879`, 63542572 won 628/630 individual draws.
+    The two dense losses were surface d5 rounds 2 at 100k and the
+    repetition gadget at 1M. Full indexed comparison 63544407 pending.
+  - Hold the record-template trial. In 63543780 the first packed
+    call improved in just 3/6 pairs and reversed with order at all
+    three sizes, despite 6/6 faster fresh frame compilation medians.
+    All 42 cumulative stream and RNG comparisons matched.
+
 - 2026-12-20 15:19 UTC, NERSC. Keep PR #6 on hold. Separate public fix
   and private Linux measurements, not acceptance of `beca853c`.
   - `assist-xdem-leading` `7dac3503` on `401d656c` retains standalone
