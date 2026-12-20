@@ -785,6 +785,29 @@ def test_dem_mechanisms_holds_what_it_reads_of_its_lists_while_cls_new_runs():
     assert made(False, False) == [(0.125, [{0: 1}], "N1[X]@0:q0", None), (0.25, [{0: 1}], "N1[X]@1:q0", None)]
 
 
+@pytest.mark.parametrize("merge", [False, True])
+def test_dem_mechanisms_snapshots_responses_before_constructing_mechanisms(merge):
+    _require_native()
+    from sdim import _native
+
+    start = np.array([0, 1, 3, 5], dtype=np.int64)
+    ptr = np.array([0, 1, 2, 4, 5, 6], dtype=np.int64)
+    targets = np.arange(6, dtype=np.int64)
+    values = np.ones(6, dtype=np.int64)
+
+    class Mech:
+        def __new__(cls):
+            start[2] = 2
+            ptr[2] = 3
+            targets[3] = 0
+            values[4] = 2
+            return object.__new__(cls)
+
+    out = _native.dem_mechanisms(Mech, ["X"], 3, merge, [0] * 3, [""] * 3, [0, 1, 2], [0] * 3, [0] * 3,
+                                  [0.25] * 3, [0.25] * 3, start, ptr, targets, values)
+    assert [m.generators for m in out] == [[{0: 1}], [{1: 1}, {2: 1, 3: 1}], [{4: 1}, {5: 1}]]
+
+
 def test_linear_groups_holds_its_groups_while_an_array_import_runs_python():
     # nanobind's array import calls an object's __dlpack__ (Python code), which could clear `groups`
     # or change the places of a group checked before it.

@@ -534,8 +534,15 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
                           nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                           nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, ConstInt64Vector probe_start,
                           ConstInt64Vector ptr_arr, ConstInt64Vector tgt_arr, ConstInt64Vector val_arr) {
+    // Python constructors can edit the arrays after validation. The fused path already owns its responses.
+    auto snapshot = [](ConstInt64Vector a) {
+        if (a.shape(0) == 0) return std::vector<int64_t>{};
+        return std::vector<int64_t>(a.data(), a.data() + a.shape(0));
+    };
+    const auto start = snapshot(probe_start), ptr = snapshot(ptr_arr);
+    const auto tgt = snapshot(tgt_arr), val = snapshot(val_arr);
     return mechanisms_core(cls, class_names, d, merge, codes_obj, channels_obj, ir_obj, q0_obj, q1_obj, prob_obj,
-                           pi_obj, span(probe_start), span(ptr_arr), span(tgt_arr), span(val_arr));
+                           pi_obj, span(start), span(ptr), span(tgt), span(val));
 }
 
 }  // namespace
@@ -995,7 +1002,8 @@ void bind_dem_build(nb::module_& m) {
           "tgt"_a, "val"_a,
           "The mechanisms of sdim.dem._Compiled.mechanisms for gates without a table, made as instances of "
           "`cls` (cls.__new__ and the attributes probability, generators, source and table), merging as "
-          "sdim.dem._merge_pair does (merge_pair below). None, with nothing made, for anything else.");
+          "sdim.dem._merge_pair does (merge_pair below). Response arrays are read before the first constructor "
+          "runs. None, with nothing made, for anything else.");
     m.def("merge_pair", &merge_pair_exact, "a"_a, "b"_a,
           "sdim.dem._merge_pair: a + b - a * b of two floats in [0, 1] rounded once (ties to even), in integer "
           "arithmetic, with the same ValueError outside [0, 1].");
