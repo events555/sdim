@@ -226,6 +226,43 @@ def test_sampler_only_load_gives_the_full_loads_bytes(name, tmp_path):
         assert len(lean.lines.special) == sum(1 for line in full.lines if line.x or line.rot or line.late)
 
 
+def test_compact_absorbed_before_header(tmp_path):
+    path = tmp_path / "leading.xdem"
+    text = ("\n# xdem absorbed faults=2 mass=0.125\n# comment\n"
+            "xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 1\n"
+            "error(0.1) D0 # xdem absorbed faults=3 mass=0.25\n")
+    path.write_text(text)
+    lean = mx.XdemModel.from_file(path, sampler_only=True)
+    assert lean.sampler_only and lean.absorbed == (2, 0.125)
+    assert lean.to_text() == mx.read_xdem(text).to_text()
+    path.write_text(text + "# xdem absorbed faults=4 mass=0.5\n")
+    assert mx.XdemModel.from_file(path, sampler_only=True).absorbed == (4, 0.5)
+
+
+def test_compact_rejects_bad_mass_before_header(tmp_path):
+    path = tmp_path / "leading.xdem"
+    path.write_text("# xdem absorbed faults=1 mass=bad\n# xdem absorbed faults=2 mass=0.5\n"
+                    "xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 1\nerror(0.1) D0\n")
+    with pytest.raises(ValueError, match="could not convert string to float: 'bad'"):
+        mx.XdemModel.from_file(path, sampler_only=True)
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_bad_mass_before_header_keeps_utf8_error(tmp_path, extended):
+    path = tmp_path / "invalid.xdem"
+    header = b"xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 1\n" if extended else b""
+    path.write_bytes(b"# xdem absorbed faults=1 mass=bad\n" + header
+                     + b"error(0.1) D0\n#" + b" " * 13000 + b"\xff")
+    with pytest.raises(UnicodeDecodeError) as original, open(path, encoding="utf-8") as fh:
+        if extended:
+            list(fh)
+        else:
+            fh.read()
+    with pytest.raises(UnicodeDecodeError) as got:
+        mx.XdemModel.from_file(path, sampler_only=True)
+    assert got.value.args == original.value.args
+
+
 @pytest.mark.parametrize("text", [
     "# plain\nerror(0.125) D0\n",
     "xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\nrepeat 2 {\nerror(0.125) D0\n}\n",

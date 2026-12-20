@@ -1703,12 +1703,22 @@ def read_xdem(text) -> XdemModel:
 
 
 def _read_stream(fh) -> XdemModel:
+    reader = None
+    metadata_error = None
     for no, raw in enumerate(fh, start=1):
         body = _body(raw)
         if body:
             if body == "xdem" or body.startswith(("xdem ", "xdem\t")):
                 try:
-                    return _read_one_pass(fh, no, body)
+                    if reader is None:
+                        reader = _Reader(compact=True)
+                    reader.start(no, body)
+                    if metadata_error is not None:
+                        # Decoding the file takes precedence over malformed metadata.
+                        for _ in fh:
+                            pass
+                        raise metadata_error
+                    return _read_one_pass(fh, reader)
                 except UnicodeDecodeError:
                     # A block read can change the decoder's buffer-relative error position.
                     # Replay line by line on the same file to report the original location.
@@ -1731,14 +1741,20 @@ def _read_stream(fh) -> XdemModel:
                 except _Restart:
                     pass
             break
+        if "xdem absorbed" in raw and metadata_error is None:
+            if reader is None:
+                reader = _Reader(compact=True)
+            try:
+                reader.read_absorbed(raw)
+            except ValueError as exc:
+                metadata_error = exc
     fh.seek(0)
     return read_xdem(fh.read())
 
 
-def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
-    """The `sampler_only` read of an xdem file whose header is (first_no, first_body), from the open file `fh`."""
-    reader = _Reader(compact=True)
-    reader.start(first_no, first_body)
+def _read_one_pass(fh, reader: _Reader) -> XdemModel:
+    """Read the compact body after the header and any leading metadata."""
+    first_no = reader.header_line
     parse = reader._plain
     if parse is None:
         _read_flat(reader, fh, first_no + 1)
