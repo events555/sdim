@@ -104,6 +104,27 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 22:07 UTC, NERSC. Private `4330b0e8` only, not the PR.
+  - 63559485/486/487/488, signed gates and independent recount: warm
+    sampling PASS (Stim 48/48, xtim 384/384, QuickQudits 56/56),
+    high-q 420/420, numerical 410/410. The earlier q=3 biased L5
+    miss is now .8212 of baseline time (1399 vs 1704 ns/shot), but
+    peak RSS was 819 vs 478 MiB. Preserve the prior failed campaign.
+    Workflow FAIL 1037/1088: 27 frame compile, 19 DEM compile, 3 DEM,
+    1 build and 1 decoder compile. Stim frame compile 0/24, median
+    14.95x Stim time. xtim first-call sampling 206/384, not 384/384.
+  - Dedicated 63560354 FAILED 1:0: 432 file timings, four pairs on
+    one core, both orders vs `b354a023`. New revision: 68/68 ordinary
+    sample wins, 0/68 compact reads, 3/68 full reads; median file
+    ratios .7382/3.3869/1.8372 vs xtim. Wide surface compact read
+    4/4 but sample 0/4 (~30 vs ~16 ms), full read 0/4. Ordinary
+    compact reads cost 6.4/7.7% extra by order. Do not skip post-copy
+    checks on apparently unchanged rows: stateful comparisons and
+    cross-row X deduplication can change which inputs are accepted.
+  - Linux 63559206 still queued. Empty net-row memory qualification
+    63559683 started. Neither required operator parent tree in the
+    refreshed public histories. Owner hold and stream decisions stand.
+
 - 2026-12-20 21:41 UTC, NERSC. PR #6 unchanged, hold remains.
   - `assist-frame-layout` `b139de9a` -> `0d64aa29`: decline a packed
     layout when target conversion changed the required draw/slot counts.
