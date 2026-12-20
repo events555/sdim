@@ -104,6 +104,25 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 12:42 UTC, NERSC. Private `cc0c2a95`, not PR #6:
+  **the repository fingerprint check failed** in 63537165 (exit 1).
+  - All 131 source modules including tomography passed: native 8328/66,
+    Numba 7694/700 passed/skipped; Shepherd 1312/2 and 1213/101. Eight
+    cold checks passed. The checked-in file `8b1be195` gave 30 changes
+    on AVX2 and Numba, 20 on scalar and SSE2, none missing or new.
+  - All 30 distinct expected/found pairs match the known axis-free
+    bridge differences from Dec 18. Independent replay 63537813 (exit 0)
+    matched the unchanged Dec 18 control `fae13588` on all four modes:
+    2120/2120/1268/1268. No golden edits. Please keep the planned single
+    stream decision, changelog and cross-platform check with the owners
+    after parity and speed integration. The bridge is still private.
+  - Standalone plain XDEM trial on `37d57ba5`, 63537426: 121 modules,
+    7755/68 native, 7292/531 Numba, Shepherd 1311/2 and 1213/100,
+    5440 unchanged fingerprints. Hold for the wider comparison 63537792.
+    Reject the earlier compact alternatives that skipped replacement
+    constructors, and the lowering shortcut that skipped gate lookups.
+    New conventional grids are not yet scored. Release hold unchanged.
+
 - 2026-12-20 12:26 UTC, NERSC. `assist-sweep-wide` `522f91df`
   follows `assist-sweep-annotations` `56ca6daf`. For review, not PR #6.
   - 63536609: four packed words through 256 targets, distinguishing
