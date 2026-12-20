@@ -1704,9 +1704,12 @@ def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
     if parse is None:
         _read_flat(reader, fh, first_no + 1)
         return reader.finish()
-    while block := fh.read(1 << 20):
-        # Finish the last line, as readlines(hint) does when it exceeds the hint.
-        block += fh.readline()
+    limit = 1 << 20
+    while block := fh.read(limit):
+        # A short text read already reached EOF, even without a final newline.
+        eof = len(block) < limit
+        if not eof:
+            block += fh.readline()
         buffers = parse(block, reader.nd, reader.no, len(reader.idx)) if block.startswith("error(") else None
         if buffers is None:
             # Only a plain prefix is independent of shifts and axes.
@@ -1714,7 +1717,9 @@ def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
             while batch:
                 _read_flat(reader, batch, first_no + 1, len(batch))
                 first_no += len(batch)
-                batch = fh.readlines(1 << 20)
+                if eof:
+                    break
+                batch = fh.readlines(limit)
             break
         reader.p.frombytes(buffers[0])
         reader.ptr.frombytes(buffers[1])
@@ -1722,6 +1727,8 @@ def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
         reader.seen_error = True
         first_no += len(reader.p) - reader.n_lines
         reader.n_lines = len(reader.p)
+        if eof:
+            break
     return reader.finish()
 
 
@@ -1739,6 +1746,13 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
         if reader.axes and not reader.shift and reader._error is not None and raw.startswith("error("):
             if start + count - no >= 16 and hasattr(reader._error, "batch"):
                 return _read_error_tail(reader, itertools.chain((raw,), lines), no)
+            if reader.compact and start + count - no >= 4 and hasattr(reader._error, "batch"):
+                batch = (raw, *lines)
+                result = reader._error.batch(batch, reader.nd, reader.no, len(reader.axes), XdemLine,
+                                             True, reader.n_lines, len(reader.idx))
+                if result is None:
+                    return _read_flat(reader, batch, no)
+                return _accept_error_batch(reader, result, no, len(batch))
             fields = reader._error(raw.removesuffix("\n"), reader.nd, reader.no, len(reader.axes))
             if fields is not None:
                 p, targets, x, rot, late = fields
@@ -1766,18 +1780,22 @@ def _read_error_tail(reader: _Reader, lines, start: int) -> None:
                                          reader.compact, reader.n_lines, len(reader.idx) if reader.compact else 0)
         if result is None:
             return _read_flat(reader, itertools.chain(batch, lines), start)
-        records, first, p, ends, idx = result
-        reader.check_operators(start, first)
-        if reader.compact:
-            reader.special.update(records)
-            reader.p.frombytes(p)
-            reader.ptr.frombytes(ends)
-            reader.idx.frombytes(idx)
-        else:
-            reader.lines.extend(records)
-        reader.seen_error = True
-        reader.n_lines += len(batch)
+        _accept_error_batch(reader, result, start, len(batch))
         start += len(batch)
+
+
+def _accept_error_batch(reader: _Reader, result, start: int, count: int) -> None:
+    records, first, p, ends, idx = result
+    reader.check_operators(start, first)
+    if reader.compact:
+        reader.special.update(records)
+        reader.p.frombytes(p)
+        reader.ptr.frombytes(ends)
+        reader.idx.frombytes(idx)
+    else:
+        reader.lines.extend(records)
+    reader.seen_error = True
+    reader.n_lines += count
 
 
 _PROVENANCE = re.compile(r"^# provenance (?:line (\d+)|none): (.*)$")

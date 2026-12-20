@@ -690,6 +690,32 @@ def test_compact_block_preserves_offsets_and_rejects_partial_rows():
         assert native.compact_xdem(prefix + "error(0.5) " + tail, 3, 1, 9) is None
 
 
+@pytest.mark.parametrize("name", ["ccz_toy", "tdag_cycle"])
+def test_compact_small_file_stops_at_first_eof(monkeypatch, name):
+    from io import BytesIO, TextIOWrapper
+    from sdim import _backend
+
+    if not hasattr(_backend._native(), "compact_xdem"):
+        pytest.skip("needs compact block reader")
+
+    class Source(BytesIO):
+        eof_reads = 0
+
+        def read1(self, size=-1):
+            data = super().read1(size)
+            if not data:
+                self.eof_reads += 1
+            return data
+
+    path = TESTDATA / "xdem" / f"{name}.xdem"
+    data = path.read_bytes()
+    source = Source(data)
+    monkeypatch.setattr(mx, "open", lambda path, encoding: TextIOWrapper(source, encoding=encoding), raising=False)
+    model = mx.XdemModel.from_file(path, sampler_only=True)
+    assert model.sampler_only and list(model.lines) == mx.read_xdem(data.decode()).lines
+    assert source.eof_reads == 1
+
+
 def test_compact_block_preserves_utf8_error_position(tmp_path):
     path = tmp_path / "invalid.xdem"
     header = b"xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\n"
