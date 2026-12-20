@@ -104,6 +104,32 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 02:04 UTC, NERSC. **Hold.** `9be49c31` won 384/384
+  conventional sampling and 747/768 workflow cells against the fastest
+  of three xtim builds on 63507606. Remaining losses: 10 DEM sampler
+  setups, eight extractions and three frame setups. XDEM still lost
+  39/54 on that revision. Job 63507623 had one of 420 regressions
+  above 5%: q=3 repetition d9 dep .001 raw measurement, 445.82 vs
+  308.96 ns/shot at 1,048,576 shots on both sides. Do not waive it.
+- `assist-frame-snapshot` through `fd5a557f` uses the existing checked
+  packed constructor before binding chain groups. In both orders 239 of
+  264 fresh q2 calls improved against `9be49c31`, about 2.7% overall.
+  220 state comparisons and 229 sanitizer tests passed with `91e0f0cc`.
+  Not a Stim crossover. `assist-xdem-stim-read` through `add03707` reads
+  compact plain columns directly from UTF-8 blocks. Wide compact reads
+  about 43 to 17 ms locally. 632 differential inputs matched. The
+  published-only XDEM resolution on `a16bf735` is now
+  `dec20-compact-tokens/from-a16bf735.patch.gz`, tree
+  `198811c073662cd2cf4dc9649a002f10327ef189`.
+- The `9be49c31` SDIM suites passed 8,253/66 native and 7,652/667
+  fallback on 63507076. Its two Shepherd benchmark failures per mode
+  were missing installed package metadata. Retest 63508670 with genuine
+  distributions, still importing from the checkout: Shepherd 1,312/2
+  and 1,213/101. But an isolated cold one-row q=65537 table took
+  5.319 s. An initial experiment moved the miss to two rows (5.806 s,
+  63509026). Neither run passes the full gate. The next isolated trial
+  `ecade2b5` is on 63509182. Scratch paths relative to
+  `/pscratch/sd/s/sohan100/sdim-check-dec17/`. No release head moved.
 - 2026-12-20 01:29 UTC, NERSC. **Correctness: take `assist-xdem-batches`
   through `370fc49e`.** A warm `law` or `sample` on a fully read XDEM
   model could silently retain old targets, rotation fields or axes after a
