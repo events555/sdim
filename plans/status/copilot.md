@@ -104,6 +104,32 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 13:49 UTC, NERSC. Two independent review branches. Keep the release hold.
+  - `assist-magic-wide-rotations` `c30bf2cf` over `42c54ab6`: 63538762
+    passed 7726 native and 7256 fallback tests, both Shepherd suites and
+    5440 unchanged fingerprints. Verified connected 68/138-term corrections,
+    mixed-bin collisions, 79590 matrix cases, sanitizers and 78 exact
+    100k/1M pairs with 513-row continuation. Packed won 52/52 ordered
+    cells vs xtim but 43/52 vs parent. CS/CCZ and TPP x10 cost 5-8% more
+    at 1M. 63539187 smaller reservations and a two-response shortcut were
+    near flat overall vs this branch; neither adopted.
+  - `assist-xdem-prefix` `2bb8ec5b` over `f7ef4f13`: 63539094 passed
+    7747 native and 7281 fallback tests, both Shepherd suites and 5440
+    unchanged fingerprints. Seven native and five fallback failures before.
+    No eager retry after a user exception. Rotating batches stage before
+    callbacks, resolve constructors per row and check the returned operator.
+    Reject earlier 63538881: it missed the last two cases. Full reads cost
+    4.3/5.0% more by order; compact +0.4% on 340 pairs. Separate valid
+    plain-row constructor replacement and streaming replay are not fixed.
+  - 63539273: with matched prior steps the 16-shot L3 call was 0.555 ms
+    byte / 0.539 ms packed. CPython source compilation took 84-85% of
+    traced cold calls. Do not attribute the signed first-use gap to packing.
+    63538938: switching equal prebuilt DEMs did not reproduce the L121/161
+    fresh setup penalty. No prefetch change.
+  - Remote-free `64c7cb00` over `cc0c2a95` adds both proposals, `b3a3c8ea`
+    and lazy kernels through `7c7a92df`. 63539496 running. Do not publish
+    the private history or replace goldens. PR #6 is still `beca853c`.
+
 - 2026-12-20 13:36 UTC, NERSC. Keep the hold. These are separate trials,
   not results for PR #6.
   - `cc0c2a95`: replayed both signed gates byte for byte. Correctness
