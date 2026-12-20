@@ -356,6 +356,10 @@ struct Bits {
     // A known Z eigenvalue survives operations on other qubits, including
     // projections. Only assume a valid stabilizer state for our own identity.
     std::vector<int8_t> known_z;
+    // Identity only. Up to the first CNOT each generator pair is local, so
+    // choose its X/Z orientation there. Later H gates swap the local axes.
+    bool css = false, oriented = false;
+    std::vector<unsigned char> flipped;
     // A conservative union of X/Z and destabilizer support per group of rows.
     // Single-qubit gates cannot introduce a bit outside this union.
     static constexpr I64 group_size = 8;
@@ -390,6 +394,8 @@ struct Bits {
     explicit Bits(I64 n_)
         : n(n_), nw(n_ > 0 ? (n_ + 63) / 64 : 1), planes(std::max<I64>(std::bit_width(static_cast<U64>(n_)), 1)) {
         known_z.assign(n, 0);
+        css = true;
+        flipped.assign(n, 0);
         for (auto* v : {&x, &z, &dx, &dz}) v->assign(n * nw, 0);
         for (auto* v : {&p0, &p1, &dp0, &dp1, &smask, &dmask, &sdot, &ddot}) v->assign(nw, 0);
         word_scratch.assign(nw, 0);
@@ -479,6 +485,7 @@ struct Bits {
     // members, so the compiler would reload them at every word.
     void h(I64 q) {
         if (!known_z.empty()) known_z[q] = -1;
+        if (css && oriented) flipped[q] ^= 1;
         const I64 W = nw;
         U64 *xq = &x[q * W], *zq = &z[q * W], *dxq = &dx[q * W], *dzq = &dz[q * W];
         U64 *P1 = p1.data(), *DP1 = dp1.data();
@@ -497,6 +504,7 @@ struct Bits {
         }
     }
     void p(I64 q, bool inverse) {
+        css = false;
         const I64 W = nw;
         const U64 inv = inverse ? ~U64{0} : 0;
         const U64 *xq = &x[q * W], *dxq = &dx[q * W];
@@ -515,6 +523,10 @@ struct Bits {
     }
     void cnot(I64 a, I64 b) {
         projections = 0;
+        if (css) {
+            oriented = true;
+            if (a == b || flipped[a] != flipped[b]) css = false;
+        }
         if (!known_z.empty()) known_z[b] = -1;
         const I64 W = nw;
         U64 *za = &z[a * W], *dxb = &dx[b * W], *dza = &dz[a * W];
@@ -570,12 +582,15 @@ struct Bits {
         for (I64 w = 0; w < W; ++w) {
             U64 m = dxq[w];
             if (!m) continue;
-            words[kw++] = w;
+            if (!css) words[kw++] = w;
             U64 a = p0[w] & m;
             s1 ^= s0 & a;
             s0 ^= a;
             odd ^= p1[w] & m;
-            if (m & has_x(w)) slow = true;
+            // In local CSS axes each stabilizer is pure X or pure Z and
+            // its paired destabilizer has the opposite type. dx[q] selects
+            // just one stabilizer type: no row has both selected X and Z.
+            if (!css && (m & has_x(w))) slow = true;
         }
         I64 phase = popcount64(s0) + 2 * popcount64(s1) + 2 * popcount64(odd);
         if (slow) {
@@ -664,6 +679,8 @@ struct Bits {
         }
     }
     I64 collapse(I64 q) {
+        // Stop tracking before the first projection, including a throwing draw.
+        css = false;
         const I64 W = nw;
         I64 f = -1;
         for (I64 w = 0; w < W; ++w) {

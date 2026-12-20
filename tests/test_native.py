@@ -345,6 +345,28 @@ def test_store_checks_hold_what_a_key_eq_can_free():
     assert seen == [expected]
 
 
+@pytest.mark.parametrize("last", [2, 64])
+def test_deterministic_shot_keeps_signs_when_local_axes_change(last):
+    _require_native()
+    from sdim import _native
+    from sdim.tableau.tableau_runner import _BIT_CODES, _CNOT, _H, _MEASURE, _P, _PAULI
+
+    # The measured qudit keeps its bit. Its stabilizer product needs a cross term
+    # after P or the opposite-axis CNOT, but not after H alone.
+    for target, suffix in ((0, [(_H, 1, 0)]), (0, [(_H, 1, 0), (_P, 1, 0)]),
+                           (last, [(_CNOT, 0, last), (_H, 1, 0), (_CNOT, 1, 0), (_H, 1, 0)])):
+        for bit in (0, 1):
+            gates = [(_CNOT, 1, 0), *suffix, (_MEASURE, target, 0)]
+            program = np.zeros((len(gates) + 1, 5), dtype=np.int64)
+            program[0] = [_PAULI, target, 0, bit, 0]
+            program[1:, :3] = gates
+            op, value = np.empty((2, 1), dtype=np.int64)
+            deterministic = np.empty(1, dtype=bool)
+            shot = _native.BitsShot(last + 1)
+            assert shot.run(program, _BIT_CODES, op, value, deterministic, pytest.fail) == 1
+            assert deterministic[0] and value[0] == bit
+
+
 def test_tableau_runs_check_each_row_where_draw_can_change_it():
     _require_native()
     from sdim import _native
