@@ -2266,7 +2266,9 @@ mutable `rot` or `late` dictionaries between lines.
 
 NumPy integer indices in edited lines have the same bit positions as Python
 integers, even above bit 63. This applies both to readout targets in the
-exact law and to axes in the operator check.
+exact law and to axes in the operator check. Readout and gauge sizes are also
+computed at Python integer precision. With no readout columns the law has an
+empty offset, a $0 \times 0$ coin matrix and unit acceptance.
 
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 

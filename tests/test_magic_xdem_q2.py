@@ -153,6 +153,50 @@ def test_sdims_own_text_and_bad_arguments_are_refused(tmp_path):
         model.law([0], postselect=np.zeros(2, dtype=bool))
 
 
+def test_law_without_readout_columns():
+    model = mx.read_xdem("xdem 1 detectors 0 observables 0 gauge 1 hidden 0 tc 1\n"
+                         "axis Q0 gauge g0\nerror(1) rot +Q0\n")
+    law = model.law([0])
+    assert law.offset.shape == law.observable_marginals.shape == (0,)
+    assert law.coins.shape == (0, 0)
+    assert law.acceptance == law.p_observables_all_zero == 1
+
+
+@pytest.mark.parametrize("nd, no", [(np.int64(65), 1), (65, np.uint64(1)),
+                                    (np.int8(65), np.int8(65)), (np.int64(65), np.uint64(1))])
+def test_rotating_law_with_numpy_readout_sizes(nd, no):
+    model = mx.read_xdem(f"xdem 1 detectors {nd} observables {no} gauge 1 hidden 0 tc 1\n"
+                         "axis Q0 img D64 L0 gauge g0\nerror(1) rot +Q0\n")
+    model.num_detectors, model.num_observables = nd, no
+    law = model.law([0])
+    assert law.coins.shape == (1, 65 + int(no))
+    assert law.observable_marginals[0] == law.p_observables_all_zero == 0.5
+    assert model.law([0], postselect=[64]).p_observables_all_zero == 1
+
+
+def test_numpy_readout_sizes_do_not_wrap_sample_width():
+    model = mx.XdemModel(np.uint8(250), np.uint8(15))
+    det, obs = model.sample(0, seed=17)
+    assert det.shape == (0, 250)
+    assert obs.shape == (0, 15)
+
+
+def test_numpy_gauge_size_preserves_second_word():
+    model = mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 65 hidden 0 tc 1\n"
+                         + "".join(f"axis Q{i} gauge g{i}\n" for i in range(64))
+                         + "axis Q64 img D0 gauge g64\nerror(1) rot +Q64\n")
+    model.num_gauge = np.int8(65)
+    expected = mx.read_xdem(model.to_text()).sample(17, seed=87)
+    np.testing.assert_equal(model.sample(17, seed=87), expected)
+
+
+def test_numpy_readout_sizes_keep_integer_observable_names():
+    model = mx.read_xdem("error(1) D64 L0\n")
+    model.num_detectors = np.int64(65)
+    model.lines[0].targets = frozenset({64, np.uint64(65)})
+    assert model.to_text().splitlines()[0] == "error(1) D64 L0"
+
+
 def test_tagged_dem_texts_read_as_stims_lines():
     """
     xtim's q = 2 DEM texts with Clifford records (tests/testdata/xtim/dem_lines.json, `error[clifford:f<id>]`
