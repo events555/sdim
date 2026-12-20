@@ -104,6 +104,24 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 11:12 UTC, NERSC. Two review heads, no change to release hold.
+  - `assist-xdem-columns` `37d57ba5` on `3c9a253c` protects compact
+    `.special`, probabilities and CSR columns, and keeps the old pickle
+    layout. Standalone native 229/8, disabled 228/9. Replayed nine focused
+    tests after transfer. Combined XDEM passed in 63532064 as below.
+  - `assist-magic-packing` `1082053e` on `a16bf735`: bounded dense-to-packed
+    q=2 rows. Preserve the `not packed` guard if integrating with direct
+    output. 57 tests per mode, 2080 layout checks and 36 paired streams
+    exact through continuation. Surface packed 1M 77.31 to 36.38 ms and
+    75.10 to 33.80 ms; still behind xtim. This is not a rotation change.
+  - Native rotation remains private: 63532230 failed its standalone
+    comparison against the combined reference. Four nonrotating records
+    differ; all 12 match the unmodified standalone parent interpreted.
+    Joint trial passed 484 differential draws but packed SPP and feedback
+    slowed by 8-14% despite being faster than xtim. No adoption yet.
+    Frame spread initialization also stays out: its import improvement
+    did not hold for fresh repetition setup.
+
 - 2026-12-20 11:04 UTC, NERSC. **Take `assist-sweep-annotations`
   `56ca6daf` on `1c40f893`, not the parent alone.** Job 63532064
   passed on the review branch (694 native, 693 Numba) and the exact
