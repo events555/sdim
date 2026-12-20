@@ -292,8 +292,7 @@ const char* ascii_chars(PyObject* text, Py_ssize_t& size) {
 
 // "N1[text]@ir:q0" or "N2[text]@ir:q0,q1" ("[text]" left out for a null text, of at most 64 ASCII
 // characters otherwise).
-nb::object source_name(bool two, PyObject* text, int64_t ir, int64_t q0, int64_t q1) {
-    char buffer[160];
+Py_ssize_t write_source(char (&buffer)[160], bool two, PyObject* text, int64_t ir, int64_t q0, int64_t q1) {
     char* at = buffer;
     put_text(at, two ? "N2" : "N1", 2);
     if (text != nullptr) {
@@ -311,7 +310,11 @@ nb::object source_name(bool two, PyObject* text, int64_t ir, int64_t q0, int64_t
         put_text(at, ",q", 2);
         put_int(at, q1);
     }
-    PyObject* s = PyUnicode_FromKindAndData(PyUnicode_1BYTE_KIND, buffer, at - buffer);
+    return at - buffer;
+}
+
+nb::object source_name(const char* buffer, Py_ssize_t size) {
+    PyObject* s = PyUnicode_FromKindAndData(PyUnicode_1BYTE_KIND, buffer, size);
     if (s == nullptr) throw nb::python_error();
     return nb::steal(s);
 }
@@ -349,7 +352,7 @@ PyObject* generator_line(int64_t lo, int64_t hi, const int64_t* tgt, const int64
     if (g == nullptr) throw nb::python_error();
     for (int64_t e = lo; e < hi; ++e) {
         PyObject* key = targets.get(tgt[e]);
-        PyObject* value = PyLong_FromLongLong(values[e]);
+        PyObject* value = PyLong_FromLongLong(values ? values[e] : 1);
         const int rc = value == nullptr ? -1 : PyDict_SetItem(g, key, value);
         Py_XDECREF(value);
         if (rc < 0) {
@@ -363,24 +366,29 @@ PyObject* generator_line(int64_t lo, int64_t hi, const int64_t* tgt, const int64
 // The rank-1 gates of dem_mechanisms that give a mechanism (w.ones), with their one non-empty
 // response (entries w.lo .. w.hi - 1), scaled into w.scaled so its first value is 1 (left as it is,
 // and marked w.solo, when that value is not invertible mod d).
-void scale_rank_one(MechScratch& w, Py_ssize_t n, int64_t d, const int64_t* start, const int64_t* ptr,
-                    const int64_t* val, int64_t n_used) {
+// For d = 2 probe_layout_ok guarantees every entry is 1. A null scaled column
+// represents those ones even if a later Python callback changes val.
+const int64_t* scale_rank_one(MechScratch& w, Py_ssize_t n, int64_t d, const int64_t* start, const int64_t* ptr,
+                              const int64_t* val, int64_t n_used) {
     w.ones.clear();
     w.lo.clear();
     w.hi.clear();
     w.solo.clear();
-    w.scaled.assign(static_cast<std::size_t>(n_used), 0);
+    if (d != 2) w.scaled.resize(static_cast<std::size_t>(n_used));
     for (Py_ssize_t i = 0; i < n; ++i) {
         if (!w.keep[i] || w.rank[i] != 1) continue;
         int64_t k = start[i];
         while (ptr[k + 1] == ptr[k]) ++k;
-        const int64_t inv = inverse_mod(val[ptr[k]], d);
-        for (int64_t e = ptr[k]; e < ptr[k + 1]; ++e) w.scaled[e] = inv == 0 ? val[e] : val[e] * inv % d;
+        if (d != 2) {
+            const int64_t inv = inverse_mod(val[ptr[k]], d);
+            for (int64_t e = ptr[k]; e < ptr[k + 1]; ++e) w.scaled[e] = inv == 0 ? val[e] : val[e] * inv % d;
+            w.solo.push_back(inv == 0);
+        }
         w.ones.push_back(i);
         w.lo.push_back(ptr[k]);
         w.hi.push_back(ptr[k + 1]);
-        w.solo.push_back(inv == 0);
     }
+    return d == 2 ? nullptr : w.scaled.data();
 }
 
 // Hash and equality of the scaled lines j of scale_rank_one (targets and scaled values).
@@ -397,7 +405,7 @@ struct ScaledLineHash {
         uint64_t h = static_cast<uint64_t>(s->hi[j] - s->lo[j]) * 0xD6E8FEB86659FD93ULL;
         for (int64_t e = s->lo[j]; e < s->hi[j]; ++e) {
             uint64_t x = static_cast<uint64_t>(s->tgt[e]) * 0x9E3779B97F4A7C15ULL;
-            x ^= static_cast<uint64_t>(s->sv[e]) * 0xBF58476D1CE4E5B9ULL;
+            if (s->sv) x ^= static_cast<uint64_t>(s->sv[e]) * 0xBF58476D1CE4E5B9ULL;
             x ^= x >> 31;
             x *= 0x94D049BB133111EBULL;
             x ^= x >> 29;
@@ -413,7 +421,8 @@ struct ScaledLineEqual {
         const auto &lo = s->lo, &hi = s->hi;
         if (hi[a] - lo[a] != hi[b] - lo[b]) return false;
         for (int64_t e = 0; e < hi[a] - lo[a]; ++e)
-            if (s->tgt[lo[a] + e] != s->tgt[lo[b] + e] || s->sv[lo[a] + e] != s->sv[lo[b] + e]) return false;
+            if (s->tgt[lo[a] + e] != s->tgt[lo[b] + e] ||
+                (s->sv && s->sv[lo[a] + e] != s->sv[lo[b] + e])) return false;
         return true;
     }
 };
@@ -424,9 +433,10 @@ constexpr std::size_t kNoLine = ~std::size_t{0};
 // each group's probability (its lines' pi merged in order by merge_pair_exact), its first line
 // (w.first) and its other lines (a list through w.next, from w.next[first] to w.tail, in order;
 // kNoLine ends it). A solo line is a group of its own.
-std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::object>& pi_of, const int64_t* tgt) {
+std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::object>& pi_of, const int64_t* tgt,
+                                       const int64_t* sv) {
     const std::vector<Py_ssize_t>& ones = w.ones;
-    const ScaledLines lines{w.lo, w.hi, tgt, w.scaled.data()};
+    const ScaledLines lines{w.lo, w.hi, tgt, sv};
     // Store group indices plus one in a table at most half full. Compare the
     // first line of each candidate group, never the hash alone.
     std::size_t small[64] = {};
@@ -442,7 +452,7 @@ std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::obj
     next.assign(ones.size(), kNoLine);
     for (std::size_t j = 0; j < ones.size(); ++j) {
         std::size_t g;
-        if (w.solo[j]) {
+        if (sv && w.solo[j]) {
             g = prob.size();
         } else {
             auto slot = ScaledLineHash{&lines}(j) & mask;
@@ -565,10 +575,12 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
     std::vector<char> two_of(static_cast<std::size_t>(n));
     if (!read_gates(lists, names, n_codes, n, start, ptr, w, pi_of)) return nb::none();
     if (!read_source_texts(lists, names, n, w.code, two_of, text_of)) return nb::none();
-    auto source = [&](Py_ssize_t i) -> nb::object {
+    char buffer[160];
+    auto format_source = [&](Py_ssize_t i) {
         const auto at = static_cast<std::size_t>(i);
-        return source_name(two_of[at], text_of[at].ptr(), ir[i], q0[i], q1[i]);
+        return write_source(buffer, two_of[at], text_of[at].ptr(), ir[i], q0[i], q1[i]);
     };
+    auto source = [&](Py_ssize_t i) { return source_name(buffer, format_source(i)); };
     int64_t max_target = -1;
     if (!max_target_of(tgt, ptr[n_probes], max_target)) return nb::none();
     if (max_target >= (int64_t{1} << 26)) return nb::none();
@@ -598,14 +610,12 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
     };
 
     if (merge) {
-        scale_rank_one(w, n, d, start, ptr, val, ptr[n_probes]);
+        const int64_t* sv = scale_rank_one(w, n, d, start, ptr, val, ptr[n_probes]);
         const std::vector<Py_ssize_t>& ones = w.ones;
         const std::vector<int64_t>&lo = w.lo, &hi = w.hi;
-        const int64_t* sv = w.scaled.data();
-        std::vector<nb::object> prob = group_rank_one(w, pi_of, tgt);
+        std::vector<nb::object> prob = group_rank_one(w, pi_of, tgt, sv);
         const std::vector<std::size_t>&first = w.first, &next = w.next;
-        nb::object plus = nb::steal(PyUnicode_FromString("+"));
-        if (!plus.is_valid()) throw nb::python_error();
+        std::string joined;
         for (std::size_t g = 0; g < prob.size(); ++g) {
             const std::size_t j = first[g];
             nb::object gens = nb::steal(PyList_New(1));
@@ -615,13 +625,12 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
             if (next[j] == kNoLine) {
                 src = source(ones[j]);
             } else {
-                nb::object parts = nb::steal(PyList_New(0));
-                if (!parts.is_valid()) throw nb::python_error();
-                if (PyList_Append(parts.ptr(), source(ones[j]).ptr()) < 0) throw nb::python_error();
-                for (std::size_t m = next[j]; m != kNoLine; m = next[m])
-                    if (PyList_Append(parts.ptr(), source(ones[m]).ptr()) < 0) throw nb::python_error();
-                src = nb::steal(PyUnicode_Join(plus.ptr(), parts.ptr()));
-                if (!src.is_valid()) throw nb::python_error();
+                joined.assign(buffer, format_source(ones[j]));
+                for (std::size_t m = next[j]; m != kNoLine; m = next[m]) {
+                    joined.push_back('+');
+                    joined.append(buffer, format_source(ones[m]));
+                }
+                src = source_name(joined.data(), static_cast<Py_ssize_t>(joined.size()));
             }
             add(prob[g].ptr(), gens, src);
         }
