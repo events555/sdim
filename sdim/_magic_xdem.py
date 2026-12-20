@@ -17,9 +17,12 @@ import math
 import re
 from array import array
 from dataclasses import dataclass, field
+from io import StringIO
 from typing import NamedTuple
 
 import numpy as np
+
+from ._backend import _native
 
 __all__ = ["XdemModel", "XdemLaw", "XdemAxis", "XdemLine", "read_xdem", "read_provenance"]
 
@@ -209,22 +212,9 @@ class XdemModel:
             raise TypeError(f"sampler_only must be a bool, got {type(sampler_only).__name__}")
         _check_threads(threads)
         with open(path, encoding="utf-8") as source:
-            fh = source
-            if sampler_only:
-                if not source.seekable():
-                    from io import StringIO
-                    fh = StringIO(source.read())
-                for no, raw in enumerate(fh, start=1):
-                    body = _body(raw)
-                    if body:
-                        if body == "xdem" or body.startswith(("xdem ", "xdem\t")):
-                            try:
-                                return _read_one_pass(fh, no, body)
-                            except (_Restart, XdemError):
-                                pass   # a repeat block or a refusal: the full reader, with its own text
-                        break
-                fh.seek(0)
-            return read_xdem(fh.read())
+            if not sampler_only:
+                return read_xdem(source.read())
+            return _read_stream(source if source.seekable() else StringIO(source.read()))
 
     @property
     def sampler_only(self) -> bool:
@@ -1008,6 +998,14 @@ class _Reader:
     repeat block. `finish` checks the file as a whole and returns the `XdemModel`.
     """
 
+    __slots__ = (
+        "compact", "ext", "header_line", "nd", "no", "r", "m", "tc", "shift", "columns",
+        "probabilities", "x_ids", "signed_ids", "coord_shift", "coords", "seen_error",
+        "max_det", "max_obs", "max_line", "axes", "axis_line", "absorbed", "lines",
+        "p", "ptr", "idx", "special", "n_lines", "checks", "good_x", "bad_operator",
+        "_plain", "_axis", "_error",
+    )
+
     def __init__(self, compact: bool = False):
         self.compact = compact
         self.ext = False
@@ -1044,7 +1042,6 @@ class _Reader:
     # -------------------------------------------------------------- the whole file
     def finish_plain(self, buffers) -> "XdemModel":
         """Build independent mutable lines from the native reader's validated columns."""
-        from ._backend import _native
         from .dem import _gc_paused
 
         expand = getattr(_native(), "plain_xdem_lines", None)
@@ -1090,8 +1087,6 @@ class _Reader:
             self.start(*items[0])
             first = 1
             if not self.compact and len(items) > 1 and items[1][1].startswith("error("):
-                from ._backend import _native
-
                 parse = getattr(_native(), "plain_xdem", None)
                 if parse is not None:
                     bodies = tuple(b for _, b in itertools.islice(items, 1, None))
@@ -1188,7 +1183,6 @@ class _Reader:
         if val[0] + val[1] > _INT_MAX:
             _refuse(no, f"{val[0] + val[1]} readout columns exceed 2^31 - 1")
         self.nd, self.no, self.r, self.m, self.tc = val
-        from ._backend import _native
         native = _native()
         if self.compact:
             self._plain = getattr(native, "plain_xdem", None)
@@ -1487,34 +1481,36 @@ class _Reader:
     # -------------------------------------------------------------- the checks of the whole file
     def make_checks(self) -> None:
         """xtim's two checks on the axes (its check_header_rank and the kernel of check_operators)."""
-        r = self.r
         rank_refusal = None
         rows: dict = {}
+        hidden_rows: dict = {}
+        kernel = []
+        # Gauge pivots come before every hidden pivot. Carry the hidden
+        # bits through the rank check, then reduce only the residual.
         for a, ax in enumerate(self.axes):
             key, carried, comb = _bits(ax.gauge), _bits(ax.img), 1 << a
+            hidden = _bits(ax.hidden)
             while key:
                 low = key & -key
                 row = rows.get(low)
                 if row is None:
-                    rows[low] = (key, carried, comb)
+                    rows[low] = (key, carried, comb, hidden)
                     break
                 key, carried, comb = key ^ row[0], carried ^ row[1], comb ^ row[2]
-            if not key and carried:
+                hidden ^= row[3]
+            if key:
+                continue
+            if carried and rank_refusal is None:
                 rank_refusal = (self.axis_line[a], "header: rank[img | kappa] != rank kappa (axes "
                                 f"{_axis_list(comb)}: kappa sums to 0, img does not)")
-                break
-        kernel = []
-        rows = {}
-        for a, ax in enumerate(self.axes):
-            key, comb = _bits(ax.gauge) | (_bits(ax.hidden) << r), 1 << a
-            while key:
-                low = key & -key
-                row = rows.get(low)
+            while hidden:
+                low = hidden & -hidden
+                row = hidden_rows.get(low)
                 if row is None:
-                    rows[low] = (key, comb)
+                    hidden_rows[low] = (hidden, comb)
                     break
-                key, comb = key ^ row[0], comb ^ row[1]
-            if not key:
+                hidden, comb = hidden ^ row[0], comb ^ row[1]
+            if not hidden:
                 kernel.append(comb)
         self.checks = (rank_refusal, kernel)
 
@@ -1573,16 +1569,15 @@ class _Reader:
                     _refuse(*self.checks[0])
                 if self.bad_operator is not None:
                     _refuse(*self.bad_operator)
-            model = XdemModel(self.nd, self.no, self.r, self.m, self.tc, self.axes, extended=True,
-                              absorbed=self.absorbed)
             if self.compact:
-                model.lines = _LineTable(np.frombuffer(self.p, dtype=np.float64) if self.p else np.zeros(0),
-                                         np.frombuffer(self.ptr, dtype=np.int64).copy(),
-                                         np.frombuffer(self.idx, dtype=np.int64) if self.idx
-                                         else np.zeros(0, dtype=np.int64), self.special)
+                lines = _LineTable(np.frombuffer(self.p, dtype=np.float64) if self.p else np.zeros(0),
+                                   np.frombuffer(self.ptr, dtype=np.int64),
+                                   np.frombuffer(self.idx, dtype=np.int64) if self.idx
+                                   else np.zeros(0, dtype=np.int64), self.special)
             else:
-                model.lines = self.lines
-            return model
+                lines = self.lines
+            return XdemModel(self.nd, self.no, self.r, self.m, self.tc, self.axes, lines,
+                             extended=True, absorbed=self.absorbed)
         nd, no = self.max_det + 1, self.max_obs + 1
         if nd + no > _INT_MAX:
             _refuse(self.max_line, f"{nd + no} readout columns exceed 2^31 - 1")
@@ -1639,8 +1634,6 @@ def read_xdem(text) -> XdemModel:
     lines = text.split("\n")
     if (type(text) is str and lines[0].startswith("error(")
             and not any(c in text for c in "#\r{}")):
-        from ._backend import _native
-
         parse = getattr(_native(), "plain_dem", None)
         if parse is not None:
             model = _Reader().plain_dem(lines, parse)
@@ -1650,8 +1643,6 @@ def read_xdem(text) -> XdemModel:
     # Canonical plain files need no numbered bodies. Comments can carry absorbed metadata.
     if (type(text) is str and len(lines) > 1 and lines[0].startswith("xdem 1 ")
             and lines[1].startswith("error(") and "#" not in text and "\r" not in text):
-        from ._backend import _native
-
         parse = getattr(_native(), "plain_xdem", None)
         if parse is not None:
             reader.start(1, _body(lines[0]))
@@ -1682,6 +1673,20 @@ def read_xdem(text) -> XdemModel:
     if not (items and _split(items[0][1])[0] == "xdem"):
         reader.absorbed = None
     return reader.read(items)
+
+
+def _read_stream(fh) -> XdemModel:
+    for no, raw in enumerate(fh, start=1):
+        body = _body(raw)
+        if body:
+            if body == "xdem" or body.startswith(("xdem ", "xdem\t")):
+                try:
+                    return _read_one_pass(fh, no, body)
+                except (_Restart, XdemError):
+                    pass
+            break
+    fh.seek(0)
+    return read_xdem(fh.read())
 
 
 def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:

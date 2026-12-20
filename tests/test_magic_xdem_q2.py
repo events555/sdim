@@ -246,6 +246,36 @@ def test_sampler_only_fallback_keeps_the_open_file(tmp_path, text):
     assert model == mx.read_xdem(text)
 
 
+@pytest.mark.parametrize("size", [8191, 8192, 8193])
+def test_file_reader_preserves_newlines_at_buffer_boundary(tmp_path, size):
+    path = tmp_path / "mixed.xdem"
+    text = ("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\r"
+            "axis Q0 img D0 gauge g0\r\nerror(0.25) x Q0 rot +Q0\n#")
+    path.write_bytes(text.encode().ljust(size, b"a"))
+    full = mx.XdemModel.from_file(path)
+    lean = mx.XdemModel.from_file(path, sampler_only=True)
+    assert lean.sampler_only and list(lean.lines) == full.lines == [
+        mx.XdemLine(0.25, frozenset(), frozenset({0}), {0: 1})]
+
+
+@pytest.mark.parametrize("lean", [False, True])
+def test_gauge_and_hidden_pivots_keep_refusal_order(tmp_path, lean):
+    path = tmp_path / "checks.xdem"
+    text = ("xdem 1 detectors 1 observables 0 gauge 1 hidden 1 tc 1\n"
+            "axis Q0 img D0 gauge g0 hidden h0\naxis Q1 img D0 gauge g0\n"
+            "axis Q2 hidden h0\nerror(0.1) x Q2\n")
+    path.write_text(text)
+    with pytest.raises(mx.XdemError) as err:
+        mx.XdemModel.from_file(path, sampler_only=lean)
+    assert str(err.value) == ("xdem: line 5: x field is not an operator (it anticommutes with an odd number "
+                              "of the axes Q0 Q1 Q2, whose gauge and hidden-syndrome parts sum to 0)")
+    path.write_text(text.replace("Q1 img D0", "Q1"))
+    with pytest.raises(mx.XdemError) as err:
+        mx.XdemModel.from_file(path, sampler_only=lean)
+    assert str(err.value) == ("xdem: line 3: header: rank[img | kappa] != rank kappa "
+                              "(axes Q0 Q1: kappa sums to 0, img does not)")
+
+
 def test_loader_conveniences(tmp_path):
     """
     A Stim DEM object reads through its text, sdim's own model text is refused by name, and
