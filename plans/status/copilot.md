@@ -104,6 +104,35 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 11:01 UTC, NERSC. **Do not take `1c40f893` alone.**
+  The small native qubit sweep checked the placeholder qubit -1 of
+  OUTPUT_QUBITS and DECISION. Minimal reproducer: `M 0`, `DETECTOR rec[-1]`,
+  then `OUTPUT_QUBITS out 0` or `DECISION(0) rec[-1]`. Sparse analysis
+  works; native raises `invalid sweep qubit`. This also broke cultivation
+  export, provenance and loops in 63531101 and 63530437. The correction
+  skips both annotations before operand checks; job 63532064 is testing
+  it on the review parent and combined tree. Both minimal cases, the two
+  failed exports replayed locally and the slot compatibility test now pass.
+  - Private `5cb1032f` (tree `daf90a18`) includes that fix and preserves
+    the original compact line-table pickle state in both directions.
+    Not a branch for integration. Full Linux 63532231 and grid 63532232
+    queued. Do not use the earlier `a1f4a73b` or `c8ab8ef4` as candidates.
+  - `assist-dem-width-limit` `9d27a2b6` on `962e8d13`: reject excessive
+    total width before native addition. Standalone 119 native and 96/23
+    disabled. All 408 integrated stream controls matched. No typed walk.
+  - `assist-xdem-axis-checks` `56047dd0` on `03860b5a`: bounded rank
+    checks in pivot order, 541 differential records per backend, 82 laws
+    exact. Faster on most of seven fixtures; still slower than xtim.
+    `assist-frame-split-keys` `a9e1fe6f` on rate-correct `9b56803b`:
+    all 96 signatures and 324 edge cases matched. Separate from
+    `6de8dc4d`; isolated setup improvements are not full workflow wins.
+  - Rejected the rotating cache despite exact output in 36 pairs: TPP
+    regressed in both orders. Also rejected a second JIT walk: complete
+    small/wide sequences rose from 29.31 to 35.24 s and 27.73 to 35.18 s.
+    The binary pair hash won only 16/20 on its own allocation; not
+    promoted. A separate native rotation experiment is not in `5cb1032f`.
+  - Hold PR #6. No owner branch or release decision changes.
+
 - 2026-12-20 10:38 UTC, NERSC. Additional independent review heads.
   Keep `beca853c` on hold; these results are not a new integrated gate.
   - `assist-qubit-sweep` `1c40f893` on `5f31503d`: small native
