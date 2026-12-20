@@ -57,25 +57,53 @@ def _coset_points(law, n: int) -> set:
     return pts
 
 
-def test_small_native_sweep_matches_sparse_phases_and_probes():
+@pytest.mark.parametrize("width", [64, 65, 127, 128, 129, 192, 255, 256, 257])
+def test_native_sweep_matches_sparse_phases_and_probes(width):
     from sdim import _backend, _magic_qubit
 
     native = _backend._native()
     if native is None:
         pytest.skip("requires the native sweep")
     # OUTPUT_QUBITS and DECISION have no qubit. A measurement feeds X on the other qubit.
-    # Targets 0 and 63 meet again at that record, and two probes share a representative.
+    # The first and last targets meet again at that record, and two probes share a representative.
     args = tuple(np.array(a, dtype=np.int64) for a in (
         [1, 14, 35, 1001, 34, 14], [1, 0, -1, 1, -1, 1], [-1, 0, -1, 0, -1, -1],
         [1] * 6, [1] * 6, [-1, 0, -1, -1, -1, 1],
-        [0, 2, 4], [0, 63, 0, 63], [1, 3, 1, 1],
+        [0, 2, 4], [0, width - 1, 0, width - 1], [1, 3, 1, 1],
         [0, 1, 2], [3, 3, -1], [1, 1, 0], [0, 0, 0], [1, 1, 0],
-    )) + (2, 64)
+    )) + (2, width)
     with _backend._without_native():
         expected = _magic_qubit._qubit_kernel(*args)
-    actual = native.qubit_sweep_small(*args)
-    assert expected[3][63] == 2
+    if width <= 256:
+        sweep = native.qubit_sweep_small if width <= 64 else native.qubit_sweep_wide
+        actual = sweep(*args)
+    else:
+        with pytest.raises(ValueError, match="sweep bounds"):
+            native.qubit_sweep_wide(*args)
+        actual = _magic_qubit._qubit_kernel(*args)
+    assert expected[3][-1] == 2
     assert expected[-1].tolist() == [0, 0, -1]
+    for got, want in zip(actual, expected, strict=True):
+        assert got.dtype == want.dtype
+        np.testing.assert_array_equal(got, want)
+
+
+def test_wide_native_sweep_deduplicates_across_all_words(monkeypatch):
+    from sdim import _backend, _magic_qubit
+
+    if not _backend.native_available():
+        pytest.skip("requires the native sweep")
+    # Only the fourth word distinguishes the measurements. Probe 2 is visited first.
+    args = tuple(np.array(a, dtype=np.int64) for a in (
+        [14, 14, 0], [0, 1, -1], [-1] * 3, [1] * 3, [1] * 3, [0, 1, -1],
+        [0, 3, 6], [0, 64, 254, 0, 64, 255], [1] * 6,
+        [2, 0, 1, 3], [-1] * 4, [0, 1, 0, 1], [0] * 4, [1] * 4,
+    )) + (2, 256)
+    with _backend._without_native():
+        expected = _magic_qubit._qubit_kernel(*args)
+    monkeypatch.setattr(_magic_qubit, "_qubit_kernel_jit", lambda *a: pytest.fail("unexpected sparse sweep"))
+    actual = _magic_qubit._qubit_kernel(*args)
+    assert actual[-1].tolist() == [2, 1, 2, 1]
     for got, want in zip(actual, expected, strict=True):
         assert got.dtype == want.dtype
         np.testing.assert_array_equal(got, want)

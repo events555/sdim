@@ -1,5 +1,6 @@
 #pragma once
 #include "numpy_out.hpp"
+#include <array>
 #include <bit>
 #include <unordered_map>
 
@@ -7,26 +8,43 @@ namespace sdim_native {
 namespace qubit_small {
 
 // Two bit planes, one residue mod 4 per target. Probes see only lo; phase needs both.
-struct Row {
-    uint64_t lo = 0, hi = 0;
-    void add(Row b) {
-        hi ^= b.hi ^ (lo & b.lo);
-        lo ^= b.lo;
+template <size_t Words>
+struct Planes {
+    using Bits = std::array<uint64_t, Words>;
+    Bits lo{}, hi{};
+    void add(const Planes& b) {
+        for (size_t k = 0; k < Words; ++k) {
+            hi[k] ^= b.hi[k] ^ (lo[k] & b.lo[k]);
+            lo[k] ^= b.lo[k];
+        }
     }
-    Row times(int64_t c) const {
-        return {c & 1 ? lo : 0, (c & 1 ? hi : 0) ^ (c & 2 ? lo : 0)};
+    Planes times(int64_t c) const {
+        Planes out;
+        for (size_t k = 0; k < Words; ++k) {
+            out.lo[k] = c & 1 ? lo[k] : 0;
+            out.hi[k] = (c & 1 ? hi[k] : 0) ^ (c & 2 ? lo[k] : 0);
+        }
+        return out;
     }
-    Row product(Row b) const {
-        return {lo & b.lo, (hi & b.lo) ^ (lo & b.hi)};
+    Planes product(const Planes& b) const {
+        Planes out;
+        for (size_t k = 0; k < Words; ++k) {
+            out.lo[k] = lo[k] & b.lo[k];
+            out.hi[k] = (hi[k] & b.lo[k]) ^ (lo[k] & b.hi[k]);
+        }
+        return out;
     }
 };
 
 using Vec = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+template <size_t Words>
 inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp, Vec rt, Vec rc,
                         Vec visit, Vec po, Vec pq, Vec pk, Vec dedupe, int64_t nq, int64_t nt) {
+    using Row = Planes<Words>;
+    using Bits = typename Row::Bits;
     const size_t n = gid.shape(0), p = visit.shape(0);
-    if (nt < 0 || nt > 64 || nq < 0 || nq > 128 || n > 4096 || p > 8192)
+    if (nt < 0 || nt > static_cast<int64_t>(64 * Words) || nq < 0 || nq > 128 || n > 4096 || p > 8192)
         throw nb::value_error("outside small sweep bounds");
     for (auto v : {gid, qa, qb, a, inv, rec, rp, rt, rc, visit, po, pq, pk, dedupe})
         if (reinterpret_cast<uintptr_t>(v.data()) % alignof(int64_t))
@@ -46,7 +64,10 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
         for (int64_t i = rp(r); i < rp(r + 1); ++i) {
             if (rt(i) < 0 || rt(i) >= nt) throw nb::value_error("invalid target");
             if (i > rp(r) && rt(i) <= rt(i - 1)) return nb::none();
-            records[r].add(Row{uint64_t{1} << rt(i), 0}.times(rc(i)));
+            const size_t k = static_cast<size_t>(rt(i)) / 64;
+            const auto bit = uint64_t{1} << (rt(i) % 64);
+            if (rc(i) & 1) records[r].lo[k] |= bit;
+            if (rc(i) & 2) records[r].hi[k] |= bit;
         }
     }
     int64_t slots = 0;
@@ -58,9 +79,18 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     }
     std::vector<Row> maps(2 * nq + slots);
     Row phase;
-    std::vector<uint64_t> rows(p);
+    std::vector<Bits> rows(p);
     std::vector<int64_t> rep(p, -1);
-    std::unordered_map<uint64_t, int64_t> seen;
+    // Equality must cover every word, including words where the response is empty.
+    struct Hash {
+        size_t operator()(const Bits& bits) const noexcept {
+            uint64_t h = bits[0];
+            for (size_t k = 1; k < Words; ++k)
+                h ^= bits[k] + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            return static_cast<size_t>(h);
+        }
+    };
+    std::unordered_map<Bits, int64_t, Hash> seen;
     size_t v = 0;
     for (int64_t i = static_cast<int64_t>(n) - 1; i >= -1; --i) {
         while (v < p) {
@@ -72,7 +102,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
                 2 * pq(j) + pk(j) >= 2 * nq + slots)
                 throw nb::value_error("invalid probe map");
             const auto bits = maps[2 * pq(j) + pk(j)].lo;
-            if (dedupe(j) && bits) {
+            if (dedupe(j) && bits != Bits{}) {
                 auto [it, inserted] = seen.emplace(bits, j);
                 rep[j] = it->second;
                 if (!inserted) continue;
@@ -135,9 +165,11 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
         phase.add(maps[2 * u].product(maps[2 * u + 1]).times(-1));
     std::vector<int64_t> phases(nt), ptr(p + 1), tgt;
     for (int64_t t = 0; t < nt; ++t)
-        phases[t] = ((phase.lo >> t) & 1) + 2 * ((phase.hi >> t) & 1);
+        phases[t] = ((phase.lo[t / 64] >> (t % 64)) & 1) + 2 * ((phase.hi[t / 64] >> (t % 64)) & 1);
     for (size_t j = 0; j < p; ++j) {
-        for (auto mask = rows[j]; mask; mask &= mask - 1) tgt.push_back(std::countr_zero(mask));
+        for (size_t k = 0; k < Words; ++k)
+            for (auto mask = rows[j][k]; mask; mask &= mask - 1)
+                tgt.push_back(static_cast<int64_t>(64 * k + std::countr_zero(mask)));
         ptr[j + 1] = static_cast<int64_t>(tgt.size());
     }
     std::vector<int64_t> val(tgt.size(), 1);
@@ -148,9 +180,13 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
 
 inline void bind_qubit_sweep(nb::module_& m) {
     using namespace nb::literals;
-    m.def("qubit_sweep_small", &qubit_small::sweep,
-          "gid"_a.noconvert(), "qa"_a.noconvert(), "qb"_a.noconvert(), "a"_a.noconvert(), "inv"_a.noconvert(),
-          "rec"_a.noconvert(), "rp"_a.noconvert(), "rt"_a.noconvert(), "rc"_a.noconvert(), "visit"_a.noconvert(),
-          "po"_a.noconvert(), "pq"_a.noconvert(), "pk"_a.noconvert(), "dedupe"_a.noconvert(), "nq"_a, "nt"_a);
+    auto bind = [&](const char* name, auto fn) {
+        m.def(name, fn,
+              "gid"_a.noconvert(), "qa"_a.noconvert(), "qb"_a.noconvert(), "a"_a.noconvert(), "inv"_a.noconvert(),
+              "rec"_a.noconvert(), "rp"_a.noconvert(), "rt"_a.noconvert(), "rc"_a.noconvert(), "visit"_a.noconvert(),
+              "po"_a.noconvert(), "pq"_a.noconvert(), "pk"_a.noconvert(), "dedupe"_a.noconvert(), "nq"_a, "nt"_a);
+    };
+    bind("qubit_sweep_small", &qubit_small::sweep<1>);
+    bind("qubit_sweep_wide", &qubit_small::sweep<4>);
 }
 }  // namespace sdim_native
