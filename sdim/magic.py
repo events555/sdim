@@ -4198,6 +4198,31 @@ def _sampler_arrays(model, keep=None) -> _SamplerArrays:
                           axes, row_ptr, row_tgt, row_val, np.asarray(order, dtype=np.int64), gens)
 
 
+def _pack_magic_rows(rows):
+    """Pack dense qubit outcomes without a separate packbits loop per short row."""
+    shots, width = rows.shape
+    if not shots or not width:
+        return _bit_packed_rows(rows)
+    if width == 1:
+        return rows.astype(np.uint8)
+    if width % 8 == 0:
+        out = np.packbits(rows, bitorder="little")
+        out.resize((shots, width // 8))
+        return out
+    if shots < 1024 or width > 64 or rows.dtype != np.uint8:
+        return _bit_packed_rows(rows)
+
+    # Only overwrite the live columns, keeping the padding zero across tiles.
+    stride = (width + 7) // 8
+    tile = np.zeros((min(shots, 16384), 8 * stride), dtype=np.uint8)
+    out = np.empty((shots, stride), dtype=np.uint8)
+    for start in range(0, shots, len(tile)):
+        part = rows[start:start + len(tile)]
+        tile[:len(part), :width] = part
+        out[start:start + len(part)] = np.packbits(tile[:len(part)], bitorder="little").reshape(-1, stride)
+    return out
+
+
 class MagicSampler:
     """
     Draws batches of detector and observable values of a noisy Clifford+T circuit, exactly.
@@ -4500,9 +4525,9 @@ class MagicSampler:
         if append_observables:
             result = (np.concatenate((result[0], result[1]), axis=1),) + tuple(result[2:])
             if bit_packed:
-                result = (_bit_packed_rows(result[0]),) + result[1:]
+                result = (_pack_magic_rows(result[0]),) + result[1:]
         elif bit_packed:
-            result = (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
+            result = (_pack_magic_rows(result[0]), _pack_magic_rows(result[1])) + tuple(result[2:])
         return result
 
     def predict_fired(self, detectors, fired):

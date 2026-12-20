@@ -172,6 +172,15 @@ def test_bit_packed_rows_at_q_2():
     assert np.array_equal(kept_det, np.packbits(det[keep].astype(np.uint8), axis=1, bitorder="little"))
 
 
+@pytest.mark.parametrize("width", [0, 1, 16, 20, 63])
+def test_packed_magic_rows_keep_row_boundaries(width):
+    rows = np.random.default_rng(9).integers(2, size=(16387, width), dtype=np.uint8)
+    for part in (rows[:0], rows):
+        actual = magic._pack_magic_rows(part)
+        assert actual.dtype == np.uint8
+        np.testing.assert_array_equal(actual, np.packbits(part, axis=1, bitorder="little"))
+
+
 def test_counters():
     model = magic.model(noisy_protocol(5))
     s = magic.compile_sampler(model, seed=1)
