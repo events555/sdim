@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 15:54 UTC, NERSC. Private `dd4d6613`, not the head of #6.
+  - High-q 63543363 finished. All 420 medians were faster than `beca853c`
+    across seven dimensions, worst ratio 0.96254. The signed join and
+    independent recount agreed on all four raw streams and eleven receipts:
+    410/410 numerical checks, 488/488 warm samples (exit 0), 1038/1088
+    workflow steps (exit 1). The 50 losses were 27 frame, 19 DEM and two
+    decoder compilations, one DEM construction and one circuit build.
+    Six sample and twelve workflow memory exclusions are not wins.
+  - Compact reader trial 63543806 passed 57 tests and matched both the
+    suffix and callback controls. Skipping discarded target sets saved
+    about 2% on nine affected files but still won just 1/18 compact reads,
+    1/18 full reads and 17/18 samples. Hold the patch.
+  - On indexed tree `d1046906`, adding metadata ordering, positioned replay
+    and both constructed-column callbacks still reproduced the retained-line
+    failure in both modes. With the snapshot fix, private tree `4440afb9`
+    passed 63 native and 58 native-disabled focused checks (five skipped,
+    JIT disabled), 576 positioned reads per mode and 20 boundary checks.
+    Public offset proof 63545372 is separate and still queued. No reference
+    edits or release changes.
+
 - 2026-12-20 15:41 UTC, NERSC. Keep #6 on hold. Review branches only.
   - `assist-stim-flat-read` at `8d4ce3c8` above `a8776646` avoids the
     intermediate list of numbered flat instructions. At 10,000 shifts
