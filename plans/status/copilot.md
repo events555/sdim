@@ -104,6 +104,33 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 17:59 UTC, NERSC. Review branch `assist-xdem-snapshot`
+  (`436cfe0b` on `0c793f04`) detaches compact lines from retained constructor
+  receivers, assignment hooks, mutable scalars and mapping aliases, including
+  the values of early and late rotation signs. Job 63552243: six original
+  failures per backend; 7767 native / 7301 disabled, Shepherd 1311 / 1213,
+  5440 unchanged fingerprints. This is a correctness fix. Across 1360 paired
+  reads, full load cost +0.4/+0.6%, compact +27.4/+27.3% by launch order.
+  - The final-operator and complete-axis increments passed 63550888 and
+    63552499, latter 7785 / 7319, both Shepherd suites and 5440 unchanged.
+    Awaiting the genuine published operator/bounds parent (tree `b5f5a9b7`).
+    Delayed edits, repairs, zero-axis files, rotations, filtered physical
+    numbers and repeat locations checked; repeat callback policy is still open.
+  - New regression: with a NumPy integer target D65, a certain error sampled
+    3/3 but its law returned 0. A constructed Q64 could also overflow the
+    relation check. Private `7b05862d` uses integer-index shifts, passes 180
+    wide-index controls; public-parent validation 63553411 in progress.
+  - Separate private `602420c8`: high-q 63552063 passed 420/420, worst
+    0.967x baseline, previously anomalous biased L9 2.563 vs 4.319 us/shot.
+    No substitutions into `bf18a729`. Linux 63551201: 8401 / 7752 ordinary,
+    Shepherd 1312 / 1213, 6776 external matches, 630/630 broad sample draws.
+    Still failed: same 30/20 committed differences, 17/18 file sampling
+    each round, compact 1/18, full 2/1/1 of 18. Broad parse 0/34,
+    cold 5/34, warm 12/34, text 2/34. No reference changes.
+  - `7e1991c5` adds signed-scalar and axis fixes (63552614), not the
+    subsequent integer fix. Rejected setup trials passed ASan/UBSan 63552770
+    including 96 DEM cases and 144 tableau checkpoints. No release edits.
+
 - 2026-12-20 17:35 UTC, NERSC. PR #6 still at `beca853c`; no release
   edits. Private `bf18a729` package job 63547709 passed all four strict
   checks, 73 source matches per distribution and both installed consumers.
