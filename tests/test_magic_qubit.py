@@ -57,6 +57,29 @@ def _coset_points(law, n: int) -> set:
     return pts
 
 
+def test_small_native_sweep_matches_sparse_phases_and_probes():
+    from sdim import _backend, _magic_qubit
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("requires the native sweep")
+    # A measurement feeds X on the other qubit. Targets 0 and 63 meet
+    # again at that record, and two probes of the same row share a representative.
+    args = tuple(np.array(a, dtype=np.int64) for a in (
+        [1, 14, 1001, 14], [1, 0, 1, 1], [-1, 0, 0, -1], [1, 1, 1, 1], [1, 1, 1, 1], [-1, 0, -1, 1],
+        [0, 2, 4], [0, 63, 0, 63], [1, 3, 1, 1],
+        [0, 1, 2], [2, 2, -1], [1, 1, 0], [0, 0, 0], [1, 1, 0],
+    )) + (2, 64)
+    with _backend._without_native():
+        expected = _magic_qubit._qubit_kernel(*args)
+    actual = native.qubit_sweep_small(*args)
+    assert expected[3][63] == 2
+    assert expected[-1].tolist() == [0, 0, -1]
+    for got, want in zip(actual, expected, strict=True):
+        assert got.dtype == want.dtype
+        np.testing.assert_array_equal(got, want)
+
+
 def test_analysis_matches_the_reference_code():
     """Noiseless values and the acceptance of every detector, sdim against tests/_magic_qubit.py and the oracle."""
     for circ, _ in _random_circuits(13, 40):
