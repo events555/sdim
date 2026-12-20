@@ -239,6 +239,29 @@ def test_flat_coordinates_do_not_buffer_numbered_instructions():
     assert peak < 1 << 20  # Split lines fit, but a second list of numbered pairs does not.
 
 
+def test_repeat_stages_plain_gates_without_empty_parameter_dicts(monkeypatch):
+    import tracemalloc
+
+    calls = 0
+
+    def record(self, *args, **kwargs):
+        nonlocal calls
+        assert args == ("H", 0) and not kwargs
+        calls += 1
+
+    # Measure just parsing and replay, not the storage of the final circuit.
+    from_stim("H 0")
+    monkeypatch.setattr(Circuit, "add_gate", record)
+    tracemalloc.start()
+    try:
+        from_stim("REPEAT 10000 {\nH 0\n}\n")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert calls == 10_000
+    assert peak < 1 << 20
+
+
 def test_coordinates_output_qubits_decisions_and_repeat():
     text = """
     QUBIT_COORDS(1, 2) 0

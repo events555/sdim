@@ -246,7 +246,8 @@ class _Reader:
         return q
 
     def emit(self, _gate, control=None, target=None, **params):
-        self.ops.append((_gate, control, target, params))
+        # Don't retain an empty dict per gate while unrolling a REPEAT.
+        self.ops.append((_gate, control, target, params or None))
 
     def ancilla(self):
         self.uses_ancilla = True
@@ -826,6 +827,13 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
             _add_feedback(circuit, control, params["pauli"], params["record"])
         elif name == "CCZ":
             circuit.add_gate("CCZ", [control] + list(target))
+        elif params is None:
+            if target is not None:
+                circuit.add_gate(name, control, target)
+            elif control is not None:
+                circuit.add_gate(name, control)
+            else:
+                circuit.add_gate(name)
         elif target is None and control is None:
             circuit.add_gate(name, **params)
         elif target is None:
