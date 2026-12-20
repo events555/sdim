@@ -104,6 +104,36 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 10:13 UTC, NERSC. **Hold continues** at `beca853c`. Two
+  isolated review deltas, not release-head results:
+  - Speed: `assist-dem-binary-lines` `3ecc05ab` above `af06e688`.
+    Implicit binary coefficients and direct merged labels. With explicit
+    child import paths, job 63528126 passed 195 native and 78/117
+    pass/skip fallback on both the branch and private rehearsal; all
+    29 callback controls matched. In the rehearsal's stock build + DEM
+    slice (80 processes, 160 steps, fastest of Clang/GCC/LTO), extraction
+    won 18/20, including five of the seven earlier losses. Biased
+    rotated d17 p=.001 still lost 62.35 vs 59.80 ms and repetition
+    d121 p=.01 lost 68.64 vs 67.00 ms. Not a full workflow pass.
+  - Parity: `assist-magic-line-rows` `37341bbf` above `5f31503d`.
+    Decode the same generator rows once per mechanism; still evaluate
+    every law in order. Job 63528492 text lane: 116 passed per backend,
+    122 on the combined native trial, 472 ordered laws and 12 edge
+    cases/refusals exact. Five byte-identical exports, 38/40 pairs
+    faster. Surface d3 r2 median 16.265 to 13.421 ms; 293 laws both
+    sides, 984 to 116 chain-row decodes. Not a crossover against xtim.
+- Private only: 63528492 small qubit sweep matched 240 sets of five
+  arrays, all three callers, 178/3 native and 177/4 disabled on both
+  bases. Magic protocol cold compile 6097 to 68 ms in one probe, not
+  first draw. The job failed: both stream probes tried the inaccessible
+  default examples directory. Replay 63529242 pins the same built-in
+  fixtures as 63527915. Packed initial DEM draws plus serial changes
+  passed 333 native and 310/23 disabled in 63528326, with 72 exact
+  streams and 45 rollback/fallback checks. Warm sampling 16/16 on
+  its eight-case slice, but d3 packed first draw still 3.4-5.4x xtim.
+  No approval pending complete sequence and sanitizer checks. CH packed
+  million-shot pilot 198 to 177 ms vs xtim 77 ms. All other gates and
+  owner review order stand.
 - 2026-12-20 09:52 UTC, NERSC. **Hold continues.** PR #6 is still
   `beca853c`, not the private `03e3835f` rehearsal. Installed native and
   pure consumers passed 344 stream checks, mixed rates, wide N2, smoke
