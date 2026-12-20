@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 15:39 UTC, NERSC. Keep #6 on hold. A positioned descriptor
+  exposed a separate XDEM bug on `dd4d6613` and `7dac3503`. The compact
+  fallback silently included a preceding error in a plain DEM, rejected
+  a valid repeat header and let earlier invalid bytes mask a line error.
+  - All three tests failed on both backends before the change. Capturing
+    the initial text position before iteration fixed all three. Keep
+    the metadata-order decoder replay and seek to that position on all
+    three paths. Private `ba6ec003` on metadata tree `c996b237` matched
+    576 positioned reads per backend, including failures, descriptor
+    closure and a separate pipe check. Full run 63545372 pending. Do
+    not integrate the overlapping reader hunks independently.
+  - On signed `dd4d6613`, 63542855 and 63542894 verified all 410 checks.
+    Stim won 36 setup comparisons against us, including all 24 frame
+    compiles. SDIM won 48/48 Stim samples and 156/192 workflow steps.
+    QuickQudits: 56/56 samples and 128/128 steps, excluding 6 and 12
+    memory refusals respectively. High-q 63543363 still running.
+  - Hold the private gauge grouping trial. In 63544935 warm compile
+    time fell 8.6% and time through two draws fell 7.8%, but none of
+    13 rotating circuits beat xtim on setup. All 399 stream pairs matched.
+
 - 2026-12-20 15:20 UTC, NERSC. Private `d1046906` combines `dd4d6613`
   and the indexed rotation change `f2f06879`. Do not pool these runs.
   - Dedicated 63543642 passed. Dense and packed each beat xtim in
