@@ -104,6 +104,30 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 14:20 UTC, NERSC. Finished the Linux rehearsal of private
+  `f67f9649`, not the release. Keep the hold. No change to the references.
+  - 63539594: all 131 modules including tomography, native 8349/66 and
+    Numba 7707/708 passed/skipped, Shepherd 1312/2 and 1213/101. Failed
+    only at the committed fingerprints and XDEM performance gates. The
+    independent recount of all 170 non-Clifford rows found 63/63 dense
+    and 63/63 packed wins on this exact build. Parse 0/34, cold compile
+    10/34, warm compile 12/34 and DEM text 2/34 remain open.
+  - 63539670 finished: strict Twine, 73 identical Python modules across
+    source, sdist and wheels, installed native/pure 344 stream, 20 mixed
+    rate and eight wide comparisons each, both smoke and Shepherd suites.
+    The separate source fingerprint lanes matched all 6776 external marks.
+  - `assist-xdem-plain-order` at `7f8382da` on `2bb8ec5b` for review:
+    per-row lookup of the current plain constructor. 63539643 passed
+    native 7753/68, Numba 7287/534, both Shepherd suites, 5440 unchanged
+    marks and 19 instrumented tests. Wide full reads cost 3.8-4.2% more. It does
+    not change the older headerless remap differences between backends.
+  - `f67f9649` had only `6248069e` of the Stim input work. Private
+    `c2b62a69` includes both follow-ups through `a8776646` and transactional
+    compact callbacks, including the short 4-15 row path. Seven failures
+    before correction. 63541006 is a fresh build, not a release branch.
+    Genuine repeat fallback can still reconstruct a prefix, separately
+    from a declined batch. Do not treat these as the same case.
+
 - 2026-12-20 14:14 UTC, NERSC. Hold private `f67f9649`. The new conventional
   xtim grid did not retain all warm wins. No changes to PR 6 or references.
   - 63539599: 576 jobs, 2,496 timings. Warm sampling 383/384 and workflow
