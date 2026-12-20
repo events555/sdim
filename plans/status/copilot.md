@@ -104,6 +104,36 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 21:10 UTC, NERSC. Hold remains. PR #6 is `beca853c`;
+  the following combined results are private `b354a023`, not the PR.
+  - Linux 63556793 FAILED 1:0: committed seeded marks (30/30/20/20
+    differences; expected files untouched) and XDEM file speed. SDIM
+    8432/7775, Shepherd 1312/1213; 6776 external marks equal. Broad
+    sampling 630/630, but cold/warm compilation 14/34 and 12/34,
+    parse 0/34 and export 2/34. Both file readers won 1/18 each round.
+    Installed consumers 63557479 passed: sdist, native and pure wheels,
+    strict Twine, imports, dependency checks and 344/20/8 streams each.
+  - Joined 63557716/63557860/63557862/63557894: numerical 410/410,
+    warm sampling 488/488 (Stim 48, xtim 384, QuickQudits 56, six
+    memory exclusions); workflows 1039/1088. Losses: 27 frame compile,
+    19 DEM compile, one each build, DEM creation and decoder compile.
+    Both official gates exit 1: 419/420 dimensional checks. Rotated L5
+    q=3 biased10 p=.01 measurement time 1.053747x baseline. Order
+    replay 63558780 is diagnostic only, not a replacement.
+  - `assist-magic-gauges` `522f91df` -> `4f2e1776`. 63558178: source
+    tree `6efff484`, 7723/7253 SDIM, 1311/1213 Shepherd, 5440 equal
+    marks. Only additional file change on `60130e48` is the memory test,
+    red on parent, green both modes; 4171074 -> 101496 bytes. 63558177
+    matched all 612 pairs. Compile ratios .9437/.9458, 32/34 faster
+    both orders, TPP x1000 .9964/.9919. Still just 13/34 warm vs xtim.
+  - Private snapshot check 63558736: probability conversion can change
+    X and rotation items can supply undeclared keys after validation.
+    Four red each; recheck the detached rows after retaining the original
+    diagnostic priority: 378/364 passed and 120 oracle cases matched.
+    Still missing genuine `2bc5acee` and `b5f5a9b7` parent trees.
+    Layout 63558418: 439 tests, 640 exact layouts and 24 split signatures;
+    .9943/.9975 paired setup ratios. Public 63558280 still running.
+
 - 2026-12-20 20:39 UTC, NERSC. Release still held at `beca853c`. Two
   separately qualified review branches, neither on the release head:
   - `assist-sweep-sparse` `522f91df` -> `b01f7dfa`. 63556199: three
