@@ -1187,6 +1187,10 @@ class _Reader:
             _refuse(no, f"header field '{tok[12]}' (expected the end of the line)")
         return val
 
+    def read_absorbed(self, raw: str) -> None:
+        if match := _ABSORBED.match(raw.strip()):
+            self.absorbed = (int(match.group(1)), float(match.group(2)))
+
     def start(self, no: int, body: str) -> None:
         self.ext = True
         self.header_line = no
@@ -1211,13 +1215,14 @@ class _Reader:
         return True
 
     def handle(self, no: int, body: str) -> None:
+        if (not self.seen_error and self.ext and not self.shift and self._axis is not None
+                and body.startswith("axis Q") and self.try_axis(no, body)):
+            return
         if self.axes and not self.shift and self._error is not None:
             fields = self._error(body, self.nd, self.no, len(self.axes))
             if fields is not None:
-                return self._add_error(no, *fields)
-        if self.ext and not self.seen_error and not self.shift and self._axis is not None:
-            if self.try_axis(no, body):
-                return
+                p, targets, x, rot, late = fields
+                return self._add_error(no, p, targets, x, rot, late)
         head = _HEAD.match(body)
         if head is None:
             _refuse(no, f"unparseable line '{body}'")
@@ -1608,9 +1613,7 @@ def _items(lines, reader: _Reader) -> list:
         if body:
             out.append((no, body))
         elif "xdem absorbed" in raw:
-            mm = _ABSORBED.match(raw.strip())
-            if mm:
-                reader.absorbed = (int(mm.group(1)), float(mm.group(2)))
+            reader.read_absorbed(raw)
     return out
 
 
@@ -1670,17 +1673,18 @@ def read_xdem(text) -> XdemModel:
             if model is not None:
                 return model
             reader = _Reader()
+    # Metadata errors precede line errors. Check for them before dispatch, not by
+    # retrying a failed read that may already have called user constructors.
     if type(text) is str and lines[0].startswith("xdem 1 ") and "{" not in text and "}" not in text:
-        # Without repeats the eager reader needs neither numbered bodies nor a block index.
-        try:
-            if not reader.ext:
-                reader.start(1, _body(lines[0]))
-            end = len(lines) if lines[-1] else len(lines) - 1
-            _read_flat(reader, itertools.islice(lines, 1, end), 2, end - 1)
-            return reader.finish()
-        except XdemError:
-            # The full reader checks absorbed metadata before reporting line errors.
-            reader = _Reader()
+        if "xdem absorbed" in text:
+            for raw in lines:
+                if "xdem absorbed" in raw and not _body(raw):
+                    reader.read_absorbed(raw)
+        if not reader.ext:
+            reader.start(1, _body(lines[0]))
+        end = len(lines) if lines[-1] else len(lines) - 1
+        _read_flat(reader, itertools.islice(lines, 1, end), 2, end - 1)
+        return reader.finish()
     items = _items(lines, reader)
     del lines
     if reader.ext:
@@ -1747,6 +1751,18 @@ def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
 def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
     """Read an unrolled body into either the compact arrays or the eager list of lines."""
     lines = iter(lines)
+    if not reader.compact:
+        # Eager lines are already split on newlines, with repeats ruled out.
+        batch = count >= 16 and hasattr(reader._error, "eager_batch")
+        for no, raw in enumerate(lines, start=start):
+            if (batch and start + count - no >= 16 and reader.axes and not reader.shift
+                    and raw.startswith("error(")):
+                return _read_error_tail(reader, itertools.chain((raw,), lines), no)
+            if raw and raw[0] not in " \t" and raw[-1] != "\r" and "#" not in raw:
+                reader.handle(no, raw)
+            elif body := _body(raw):
+                reader.handle(no, body)
+        return
     for no, raw in enumerate(lines, start=start):
         # The native axis parser validates the entire line. Replay misses with
         # normal comment, spacing and repeat handling.
@@ -1766,9 +1782,7 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
         body = _body(raw)
         if not body:
             if "xdem absorbed" in raw:
-                mm = _ABSORBED.match(raw.strip())
-                if mm:
-                    reader.absorbed = (int(mm.group(1)), float(mm.group(2)))
+                reader.read_absorbed(raw)
             continue
         if "{" in body or "}" in body:
             raise _Restart
@@ -1779,10 +1793,17 @@ def _read_error_tail(reader: _Reader, lines, start: int) -> None:
     """Batch errors for the current axes. Replay a noncanonical batch in file order."""
     from .dem import _gc_paused
 
+    def make_line(p, targets, x, rot, late):
+        # A constructor can replace XdemLine for the next row.
+        return XdemLine(p, targets, x, rot, late)
+
     while batch := tuple(itertools.islice(lines, 4096)):
         with _gc_paused():
-            result = reader._error.batch(batch, reader.nd, reader.no, len(reader.axes), XdemLine,
-                                         reader.compact, reader.n_lines, len(reader.idx) if reader.compact else 0)
+            if reader.compact:
+                result = reader._error.batch(batch, reader.nd, reader.no, len(reader.axes), XdemLine,
+                                             True, reader.n_lines, len(reader.idx))
+            else:
+                result = reader._error.eager_batch(batch, reader.nd, reader.no, len(reader.axes), make_line)
         if result is None:
             return _read_flat(reader, itertools.chain(batch, lines), start)
         records, first, p, ends, idx = result

@@ -773,6 +773,107 @@ def test_full_plain_prefix_preserves_late_syntax_and_line_numbers():
     assert mx.read_xdem(prefix + "# xdem absorbed faults=2 mass=0.25\n").absorbed == (2, 0.25)
 
 
+@pytest.mark.parametrize("axes", [False, True])
+def test_eager_bad_suffix_constructs_only_the_valid_prefix_once(monkeypatch, axes):
+    header = "xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
+    if axes:
+        header += "axis Q0 gauge g0\n"
+    rows = ["error(0.5) D0", "error(0.25) D1"]
+    if axes:
+        rows = [row + " x Q0 rot +Q0" for row in rows] * 8
+    text = header + "\n".join(rows) + "\nerror(0.25) D01"
+    constructor = mx.XdemLine
+    seen = []
+
+    def record(*args):
+        line = constructor(*args)
+        seen.append((line.p, line.targets, line.rot.copy()))
+        line.rot.clear()
+        return line
+
+    monkeypatch.setattr(mx, "XdemLine", record)
+    with pytest.raises(mx.XdemError) as exc:
+        mx.read_xdem(text)
+    assert str(exc.value) == f"xdem: line {19 if axes else 4}: non-canonical integer '01'"
+    rot = {0: 1} if axes else {}
+    assert seen == [(0.5, {0}, rot), (0.25, {1}, rot)] * (8 if axes else 1)
+
+
+@pytest.mark.parametrize("bad_metadata", [False, True])
+def test_eager_bad_suffix_preserves_metadata_and_constructor_precedence(monkeypatch, bad_metadata):
+    text = ("xdem 1 detectors 2 observables 0 gauge 0 hidden 0 tc 1\n"
+            "error(0.5) D0\nerror(0.25) D1\nerror(0.25) D01\n")
+    constructor = mx.XdemLine
+    failure = mx.XdemError("constructor refused")
+    seen = []
+
+    def reject_second(*args):
+        seen.append(args[0])
+        if len(seen) == 2:
+            raise failure
+        return constructor(*args)
+
+    monkeypatch.setattr(mx, "XdemLine", reject_second)
+    if bad_metadata:
+        with pytest.raises(ValueError, match="could not convert string to float"):
+            mx.read_xdem(text + "# xdem absorbed faults=1 mass=bad\n")
+        assert not seen
+    else:
+        with pytest.raises(mx.XdemError) as exc:
+            mx.read_xdem(text)
+        assert exc.value is failure
+        assert seen == [0.5, 0.25]
+
+
+def test_eager_bad_suffix_respects_first_handler_mutation(monkeypatch):
+    header = "xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
+    text = header + "error(0.5) D0 x Q0\n" * 16 + "error(0.25) D01"
+    handle = mx._Reader.handle
+    seen = []
+
+    def restrict(reader, no, body):
+        seen.append(no)
+        if no == 3 and seen.count(3) == 1:
+            reader.nd = 0
+        return handle(reader, no, body)
+
+    monkeypatch.setattr(mx._Reader, "handle", restrict)
+    with pytest.raises(mx.XdemError, match="line 3: undeclared detector D0"):
+        mx.read_xdem(text)
+    assert seen == [2, 3]
+
+
+def test_eager_batch_honors_constructor_replacement(monkeypatch):
+    text = ("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
+            + "error(0.5) D0 x Q0\n" * 16)
+    constructor = mx.XdemLine
+    seen = []
+
+    def replace(*args):
+        line = constructor(*args)
+        seen.append(line)
+        monkeypatch.setattr(mx, "XdemLine", constructor)
+        return line
+
+    monkeypatch.setattr(mx, "XdemLine", replace)
+    model = mx.read_xdem(text)
+    assert seen == [model.lines[0]]
+
+
+def test_eager_batch_checks_constructed_operator(monkeypatch):
+    text = ("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
+            "axis Q0 gauge g0\naxis Q1 gauge g0\n" + "error(0.5) D0 x Q0 Q1\n" * 16)
+    init = mx.XdemLine.__init__
+
+    def change_operator(self, *args):
+        init(self, *args)
+        self.x = frozenset({1})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", change_operator)
+    with pytest.raises(mx.XdemError, match="line 4: x field is not an operator"):
+        mx.read_xdem(text)
+
+
 def test_rotating_fields_keep_both_signs_and_respect_detector_shifts():
     header = ("xdem 1 detectors 3 observables 1 gauge 2 hidden 0 tc 1\n"
               "axis Q0 img D0 gauge g0\naxis Q1 img D1 gauge g1\n")

@@ -581,14 +581,23 @@ nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::
     if (!PyTuple_CheckExact(rows.ptr()) || base < 0 || offset < 0 ||
         rows.size() > static_cast<size_t>(INT64_MAX - base)) return nb::none();
     XdemProbabilities probabilities;
-    nb::list lines;
+    std::vector<Row> pending;
     nb::dict special, first;
     std::vector<double> p;
     std::vector<int64_t> ends, idx;
     if (compact) {
         p.reserve(rows.size());
         ends.reserve(rows.size());
+    } else {
+        pending.reserve(rows.size());
     }
+    auto construct = [&](const Row& row) {
+        nb::float_ weight(row.p);
+        PyObject* args[] = {weight.ptr(), row.targets.ptr(), row.x.ptr(), row.rot.ptr(), row.late.ptr()};
+        nb::object line = nb::steal(PyObject_Vectorcall(line_type.ptr(), args, 5, nullptr));
+        if (!line.is_valid()) throw nb::python_error();
+        return line;
+    };
     for (size_t i = 0; i < rows.size(); ++i) {
         Row row;
         if (!read(rows[i], nd, no, axes, row, &probabilities, compact ? &idx : nullptr,
@@ -599,16 +608,28 @@ nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::
             ends.push_back(offset + static_cast<int64_t>(idx.size()));
             if (!row.x.is_valid()) continue;
         }
-        if (PySet_Size(row.x.ptr()) && !first.contains(row.x)) first[row.x] = i;
-        nb::float_ weight(row.p);
-        PyObject* args[] = {weight.ptr(), row.targets.ptr(), row.x.ptr(), row.rot.ptr(), row.late.ptr()};
-        nb::object line = nb::steal(PyObject_Vectorcall(line_type.ptr(), args, 5, nullptr));
-        if (!line.is_valid()) throw nb::python_error();
-        if (compact) special[nb::int_(base + static_cast<int64_t>(i))] = line;
-        else lines.append(line);
+        if (compact) {
+            if (PySet_Size(row.x.ptr()) && !first.contains(row.x)) first[row.x] = i;
+            special[nb::int_(base + static_cast<int64_t>(i))] = construct(row);
+        } else {
+            pending.push_back(std::move(row));
+        }
     }
     auto bytes = [](const auto& v) { return nb::bytes(v.data(), v.size() * sizeof(v[0])); };
     if (compact) return nb::make_tuple(special, first, bytes(p), bytes(ends), bytes(idx));
+    // A late miss replays the batch in Python. Do not call eager constructors twice.
+    nb::list lines;
+    nb::str x_name("x");
+    for (const Row& row : pending) {
+        nb::object line = construct(row);
+        if (PySet_Size(row.x.ptr())) {
+            // As in _add_error, check the operator returned by the constructor.
+            nb::object x = nb::steal(PyObject_GetAttr(line.ptr(), x_name.ptr()));
+            if (!x.is_valid()) throw nb::python_error();
+            if (!first.contains(x)) first[x] = lines.size();
+        }
+        lines.append(line);
+    }
     return nb::make_tuple(lines, first, nb::none(), nb::none(), nb::none());
 }
 
@@ -767,7 +788,10 @@ NB_MODULE(_native, m) {
             if (!reader.read(line, nd, no, axes, row)) return nb::none();
             return nb::make_tuple(row.p, row.targets, row.x, row.rot, row.late);
         })
-        .def("batch", &XdemErrorReader::batch);
+        .def("batch", &XdemErrorReader::batch)
+        .def("eager_batch", [](XdemErrorReader& reader, nb::tuple rows, int nd, int no, int axes, nb::handle line_type) {
+            return reader.batch(rows, nd, no, axes, line_type, false, 0, 0);
+        });
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_compile(m);
     sdim_native::bind_dem_build(m);
