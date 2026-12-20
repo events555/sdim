@@ -127,8 +127,8 @@ class _LineTable:
     The error lines of a `sampler_only` load, as a read-only sequence of `XdemLine`.
 
     The probabilities and targets of every line are flat arrays (targets in CSR form, sorted per
-    line). Only the lines with an `x`, `rot` or `late` field are kept as objects. Indexing builds
-    the `XdemLine` of a plain line on demand, equal to the one the full loader keeps.
+    line). Only the lines with an `x`, `rot` or `late` field are kept as objects. Indexing returns
+    a detached `XdemLine` for both kinds of line.
     """
 
     __slots__ = ("p", "ptr", "idx", "special")
@@ -149,7 +149,7 @@ class _LineTable:
             raise IndexError(f"line {i} is out of range: the file has {len(self.p)} lines")
         line = self.special.get(i)
         if line is not None:
-            return line
+            return XdemLine(line.p, line.targets, line.x, line.rot.copy(), line.late.copy())
         return XdemLine(float(self.p[i]), frozenset(self.idx[self.ptr[i]:self.ptr[i + 1]].tolist()))
 
     def __iter__(self):
@@ -193,8 +193,8 @@ class XdemModel:
         probabilities, and the targets in CSR form), with objects only for the lines that carry an
         `x`, `rot` or `late` field. Nothing is dropped: every method gives the bytes of the full
         load (`law`, `sample` for the same seed, `exact_law`, `to_text`, `to_model`), and `lines`
-        is a read-only sequence whose items equal the full load's. A plain Stim DEM is read in full
-        (its `repeat` blocks are unrolled), and `sampler_only` is then False, as in xtim.
+        is a read-only sequence of detached values. Use a full load to edit lines. A plain Stim DEM
+        is read in full (its `repeat` blocks are unrolled), and `sampler_only` is then False, as in xtim.
 
         Args:
             path (str or os.PathLike): The file.

@@ -2237,8 +2237,9 @@ On a full load, `law` and `sample` use the current targets and rotation
 fields, including edits to a line's `rot` or `late` dictionary between
 calls. Changes to an axis image, gauge or sign invalidate the derived
 laws even if the number of axes stays the same. Keep edited models valid.
-The line sequence of a compact `sampler_only` load is read-only. Use a
-full load to edit lines.
+The line sequence of a compact `sampler_only` load is read-only. Indexing,
+slicing and iteration return detached lines, including their `rot` and
+`late` dictionaries. Use a full load to edit lines.
 
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 

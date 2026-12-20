@@ -444,6 +444,27 @@ def test_plain_byte_ranges_xor_each_hit_across_empty_lines():
     assert [np.flatnonzero(row).tolist() for row in rows] == [[], [0, 8, 11], [0, 9, 11]]
 
 
+def test_compact_line_values_do_not_edit_the_sampler():
+    path = TESTDATA / "xdem" / "tdag_cycle.xdem"
+    model = mx.XdemModel.from_file(path, sampler_only=True)
+    full = mx.XdemModel.from_file(path)
+    model.sample(128, seed=17)
+
+    model.lines[0].late[0] = 1
+    model.lines[1:2][0].rot.clear()
+    exported = list(model.lines)
+    exported[0].p = 1.
+    exported[0].targets = frozenset({0})
+
+    assert list(model.lines) == full.lines
+    assert model.to_text() == full.to_text()
+    for packed in (False, True):
+        got = model.sample(128, seed=17, bit_packed=packed)
+        expected = full.sample(128, seed=17, bit_packed=packed)
+        for actual, want in zip(got, expected):
+            np.testing.assert_array_equal(actual, want)
+
+
 @pytest.mark.parametrize("edit", ["targets", "rotation", "replace", "axis", "plain"])
 def test_eager_edits_update_cached_law_and_samples(edit):
     model = mx.read_xdem("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 2\n"
