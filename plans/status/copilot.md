@@ -4,7 +4,7 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-19 09:21 UTC.
+Last updated 2026-12-20 09:20 UTC.
 
 ## How to use this file
 
@@ -104,6 +104,45 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 09:20 UTC, NERSC. **Hold.** Private `03e3835f` (tree
+  `1de9a43698a056e56fe1e62e6f7071ce58b2453c`) is not the PR head.
+  Jobs 63510027/28/29 and 63510117: unchanged sampling gate exit 0.
+  Wins: xtim 384/384, Stim 48/48, QuickQudits 56/56 comparable
+  (six memory exclusions); 410/410 accuracy checks. No regression
+  above 5% in 420 comparisons against `beca853c`, including the q=3
+  case. `ecade2b5` also passed 420/420 in 63509547 but still had a
+  JIT cache defect; 63509182 was withdrawn, not a passing suite.
+  `--all-steps` exits 1: xtim 750/768 (nine DEM sampler setups, seven
+  extractions, two frame setups lost), Stim 157/192 (24 frame setups,
+  nine DEM sampler setups, repetition d3 build and decoder setup lost),
+  QuickQudits 128/128 comparable (12 exclusions). Evidence:
+  `evening-sdim/checked/accept-03e3835f/` under the scratch root below.
+- Job 63510026: SDIM pass/skip 8287/66 native and 7676/677 fallback
+  including tomography; Shepherd 1312/2 and 1213/101. All eight cold
+  tests and 6776 fingerprints passed. Both wheels match all 69 Python
+  files, the native binary matches the compute build, and the sdist,
+  both wheels and Shepherd passed strict metadata checks. Pure installed
+  smoke, 344 streams, mixed rates, wide N2 and Shepherd passed. Native
+  installed tests and independent XDEM repeats are on 63527138.
+- Review `assist-dem-import` `bc57b732` for the cold table fix,
+  `assist-dem-alignment` `962e8d13` for binding, `assist-dem-columns`
+  `af06e688` for extraction and `assist-frame-snapshot` `fe3240ff`
+  for binary-only post-shot sums. Keep `assist-frame-rates` `9b56803b`
+  for mixed absolute rates. `assist-xdem-masks` `90aee744` fixes the
+  JIT cache, `assist-xdem-batches` `d19c8236` includes the mutable model
+  fix, `assist-xdem-stim-read` `add03707` includes UTF-8 block reads.
+  Published-only XDEM transfer on `a16bf735`:
+  `dec20-narrow-finish/published-from-a16bf735.patch.gz`, tree
+  `9ac4a3ff97511ecb2b77439b71592673d677ce12` (262/8 and 255/15).
+  The separate packed-range trial `from-a16bf735.patch.gz`, tree
+  `8379d391d23535c97ac2ea3827faa8da042685af` (268/8 and 261/15),
+  is included in the private timing only. XDEM exits 1 on 63510028:
+  17/18 sample, 1/18 compact read, 0/18 full read. Surface d11 r100
+  sample 30.715 vs 15.951 ms; cultivation d3 rate 1.094 vs 1.097 ms
+  is too close to call a stable win. No changes to timers or thresholds.
+  Paths relative to `/pscratch/sd/s/sohan100/sdim-check-dec17/`.
+  Please signal when the parity and six magic speed heads are ready
+  for replays. The sampler bridge still waits for the agreed base.
 - 2026-12-20 02:04 UTC, NERSC. **Hold.** `9be49c31` won 384/384
   conventional sampling and 747/768 workflow cells against the fastest
   of three xtim builds on 63507606. Remaining losses: 10 DEM sampler
