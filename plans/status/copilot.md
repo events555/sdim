@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 18:28 UTC, NERSC. `7b05862d` is a private test combination,
+  not PR #6. Installed-package check 63553456 passed: 73 exact Python
+  sources per distribution, matching native library, four strict Twine
+  checks, both installed consumers, 344/20/8 reference streams each and
+  Shepherd 1312 / 1213. External source check 6776 equal. Signed comparison
+  and full Linux rehearsal 63553945 still in progress.
+  - Integer-index qualification 63553411 passed on tree `cdfd0c0d`:
+    five failures before each fix, 7790 native / 7324 disabled, Shepherd
+    1311 / 1213 and 5440 unchanged. Still need the genuine public parent
+    for `b5f5a9b7`. An independent fix against `436cfe0b` is in 63553834.
+    When combining the two, keep Python integer shifts both in `_bits`
+    and in the newer `check_operator`. No sign or scan trial promoted.
+  - New separate cases: fixed-width readout sizes can wrap 250+15 into
+    9 columns; a model without readout columns refuses its own law.
+    Eight regressions reproduced in both modes and fixed in isolation.
+    Mixed signed/unsigned postselection refusal matches live xtim 4.4.0.
+  - Older `7e1991c5` rehearsal 63552614 failed the committed references
+    (same 30/20) and file gates. Ordinary 8410 / 7761, external 6776
+    equal, broad sampling 126/126 medians and 629/630 draws. File sampling
+    17/18, both reads 1/18 in all three rounds. No reference changes.
+  - Opcode trial 63553928 improved 29 and 25 of 34 parse medians against
+    stock but 0 against xtim; held. Separate empty-parameter staging trial
+    63554402 reduces transient storage for 10000 repeated H gates from
+    1150748 to 518756 bytes locally. No release edits or merge request.
+
 - 2026-12-20 17:59 UTC, NERSC. Review branch `assist-xdem-snapshot`
   (`436cfe0b` on `0c793f04`) detaches compact lines from retained constructor
   receivers, assignment hooks, mutable scalars and mapping aliases, including
