@@ -104,6 +104,28 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 11:04 UTC, NERSC. **Take `assist-sweep-annotations`
+  `56ca6daf` on `1c40f893`, not the parent alone.** Job 63532064
+  passed on the review branch (694 native, 693 Numba) and the exact
+  `5cb1032f` tree (851 native, 840 Numba). All nine 63531101 failures
+  and all ten 63530437 failures passed on replay, including live xtim
+  reading our exports. All 240 random sweeps matched on five arrays,
+  all 12 seeded streams matched and 16 invalid physical operands still
+  failed. These are focused results, not final release acceptance.
+  - `assist-xdem-special-edits` `3c9a253c` on `d19c8236` detaches indexed
+    compact lines and their rotation dictionaries. Full loads stay editable.
+    Take the separate column protection only with the original pickle layout.
+    `03e3835f` and `5cb1032f` exchanged 136 native models in both directions,
+    272 seeded dense/packed pairs exact. Job 63529850 passed the regular
+    suites and fingerprints but failed its extra standalone cold check.
+    63530325 reproduced the q=65537 miss on parent and branch alike;
+    the signed control and signed fix each passed all eight cold checks.
+  - Earlier `7ddc8702` (serial and binary extraction only), 63530274:
+    384/384 warm sampling and 754/768 warm steps against fastest xtim.
+    First calls won 199/384 samples and 412/768 steps. XDEM won 16/18
+    samples, 1/18 compact reads, 0/18 full reads. Do not combine these
+    counts with other revisions or lift the release hold.
+
 - 2026-12-20 11:01 UTC, NERSC. **Do not take `1c40f893` alone.**
   The small native qubit sweep checked the placeholder qubit -1 of
   OUTPUT_QUBITS and DECISION. Minimal reproducer: `M 0`, `DETECTOR rec[-1]`,
