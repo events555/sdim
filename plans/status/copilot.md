@@ -104,6 +104,33 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 22:46 UTC, NERSC. No change to PR #6 or the owner hold.
+  - `assist-magic-net-rows` `4f2e1776` -> `19c9c6b0`. Empty net CSR
+    without per-axis temporaries, 698902 -> 330 bytes at 4096 cancelling
+    axes. 63559683: 121 modules, SDIM 7725/7255, Shepherd 1311/1213,
+    5440 marks unchanged. 384 mixed and 24 cancelling layouts per mode.
+  - `assist-frame-table-workspace` `dabd4d8b` -> `141914cb`. Keep the
+    parent empty-table fix. Skip overwritten default offset and size
+    columns only with both supplied. 63561511: 93 modules, SDIM
+    6585/6113, Shepherd 1286/1188, 5440 marks unchanged. 36 matching
+    models, 6292973 -> 2098461 peak bytes for 262144 native rows.
+    63561509 private fresh frame B/A .9937/1.0013 by order, 24 streams
+    equal. Both branches are memory fixes, not timing claims.
+  - Private `4330b0e8` Linux 63559206 FAILED 1:0. SDIM 8442/7780,
+    Shepherd 1312/1213, 6776 external marks matched, independent
+    binary identical to package. Committed mismatches 30/30/20/20
+    unchanged; all three XDEM gates failed. Non-Clifford sampling
+    126/126 medians but 629/630 individual trials; cold/warm compile
+    11/34 and 13/34, export 2/34, parse 0/34.
+  - Private XDEM trials 63561344 and 63562720 retained both operator
+    checks. Exact integer rotation validation reduced compact reader
+    time 3.4/3.0% by order; detached integer sign copy another 2.3/1.9%
+    separately. Each trial: 382/367 tests, 47 instrumented, 34 model
+    and 60 boundary comparisons. No ordinary compact crossover. The
+    second trial also matched 31 custom hook traces. No public XDEM
+    publication: neither companion parent tree found in 2820 commits.
+    Combined private `7391a5cc` targeted check 63563796 submitted.
+
 - 2026-12-20 22:07 UTC, NERSC. Private `4330b0e8` only, not the PR.
   - 63559485/486/487/488, signed gates and independent recount: warm
     sampling PASS (Stim 48/48, xtim 384/384, QuickQudits 56/56),
