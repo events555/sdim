@@ -78,6 +78,13 @@ class XdemLaw(NamedTuple):
     p_observables_all_zero: float
 
 
+def _ordinary_lines(lines):
+    for line in lines:
+        if type(line) is not XdemLine:
+            return False
+    return True
+
+
 # ------------------------------------------------------------------------------ F_2 helpers on int bitsets
 def _reduce_into(basis: dict, v: int) -> int:
     """v reduced by a reduced basis {pivot bit: row} (each pivot set in its own row only): zero on every pivot."""
@@ -304,7 +311,7 @@ class XdemModel:
         p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
         if (special is None and packed_shots is not None and n * packed_shots < 2 ** 62
                 and self.num_detectors + self.num_observables <= 64 and type(self.lines) is list
-                and all(type(line) is XdemLine for line in self.lines)):
+                and _ordinary_lines(self.lines)):
             from ._backend import _native
             convert = getattr(_native(), "plain_xdem_masks", None)
             if convert is not None:
@@ -925,8 +932,13 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
         if len(bad):
             if not ranges:
                 first = np.r_[0, np.cumsum(counts)]
-            for i in bad.tolist():
-                fs[first[i]:first[i + 1]] = rng.choice(shots, size=int(counts[i]), replace=False)
+            if type(rng) is np.random.Generator and len(bad) >= 16:
+                choice = rng.choice
+                for start, size in zip(first[bad].tolist(), counts[bad].tolist()):
+                    fs[start:start + size] = choice(shots, size=size, replace=False)
+            else:
+                for i in bad.tolist():
+                    fs[first[i]:first[i + 1]] = rng.choice(shots, size=int(counts[i]), replace=False)
     return fs, first if ranges else fl
 
 

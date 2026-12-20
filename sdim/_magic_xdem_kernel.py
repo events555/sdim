@@ -172,13 +172,24 @@ def xor_plain_masks(dets, obs, nd, fs, first, masks):
         if a == b:
             continue
         mask = masks[line]
-        for i in range(dets.shape[1]):
-            byte = np.uint8(mask >> np.uint64(i * 8))
-            if nd & 7 and i == dets.shape[1] - 1:
-                byte &= np.uint8((1 << (nd & 7)) - 1)
-            if byte:
-                for k in range(a, b):
-                    dets[fs[k], i] ^= byte
+        if dets.shape[1] == 3:
+            # Three-byte rows have no aligned integer view. Gather each shot only once.
+            lo = np.uint8(mask)
+            mid = np.uint8(mask >> np.uint64(8))
+            hi = np.uint8(mask >> np.uint64(16)) & np.uint8((1 << (nd - 16)) - 1)
+            for k in range(a, b):
+                s = fs[k]
+                dets[s, 0] ^= lo
+                dets[s, 1] ^= mid
+                dets[s, 2] ^= hi
+        else:
+            for i in range(dets.shape[1]):
+                byte = np.uint8(mask >> np.uint64(i * 8))
+                if nd & 7 and i == dets.shape[1] - 1:
+                    byte &= np.uint8((1 << (nd & 7)) - 1)
+                if byte:
+                    for k in range(a, b):
+                        dets[fs[k], i] ^= byte
         for i in range(obs.shape[1]):
             byte = np.uint8(mask >> np.uint64(nd + i * 8))
             if byte:
