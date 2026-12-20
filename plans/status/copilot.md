@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 17:05 UTC, NERSC. Two review branches; no release edits.
+  - `assist-frame-windows` at `fe757be2` on `a9e1fe6f` includes the
+    empty-copy fix from `91e0f0cc` as its first commit `2c74ee01`.
+    Keep that guard. Job 63546854 verified the exact tree `64b67e36`:
+    6586 native and 6120 fallback passes, both Shepherd suites, 5440
+    unchanged fingerprints, 432 window and 1680 parity checks each on
+    baseline, release and ASan/UBSan. L81 live bytes per runner fell
+    from 5.85 to 2.35 MB biased and 2.53 to 1.52 MB dep. 22/24 warm
+    pairs improved; first calls varied with launch order.
+  - `assist-xdem-constructed` at `0c793f04` on `7dac3503` synchronizes
+    compact probabilities and targets after all constructors. Job 63545352
+    passed 7761/7295 SDIM, 1311/1213 Shepherd and 5440 fingerprints.
+    The first retention fix (63546191) is rejected: setter hooks, custom
+    dictionary copies and mutable scalar probabilities can still leak
+    edits. Hardened successor 63548713 queued, private `9cc55d82` only.
+    A later constructor can also invalidate or repair an earlier `x`.
+    Separate private tree `0bccdfba` includes the immediate check and
+    final-value validation: six regressions failed before, 97 fallback
+    tests pass now. Await exact native verification.
+  - Private `bf18a729` only: 63547701 warm xtim 384/384 sampling and
+    755/768 workflow; first 202/384 and 432/768. All 13 warm losses were
+    repetition-code setup (10 DEM, 3 frame). The signed Stim arm has
+    36 workflow losses. Do not transfer these scores to newer trees.
+    Seeded-reference and repeat-callback decisions remain open.
+
 - 2026-12-20 16:42 UTC, NERSC. Published `assist-xdem-position` at
   `b7c9a42e` above `330cde9d` for review only. A compact read from a
   positioned descriptor replayed preceding records on fallback or refused
