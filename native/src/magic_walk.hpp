@@ -7,14 +7,28 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <bitset>
 #include <cstdint>
 
 namespace sdim_magic {
 namespace nb = nanobind;
 
+struct Image {
+    uint64_t word[2]{};
+
+    void toggle(int t) { word[t >> 6] ^= uint64_t{1} << (t & 63); }
+    explicit operator bool() const { return word[0] || word[1]; }
+    Image& operator^=(Image other) {
+        word[0] ^= other.word[0];
+        word[1] ^= other.word[1];
+        return *this;
+    }
+};
+
 struct Axis {
     int chain_end, run_end, span_end;
-    uint64_t img, gauge;
+    Image img;
+    uint64_t gauge;
     int phase;
 };
 
@@ -23,11 +37,10 @@ struct Axes {
     Axis at[256];
     unsigned prefix[257];
 
-    // Snapshot the chain before releasing the GIL. A piece intersects a run in at
-    // most one term, so no disjoint gauge span of <=64 positions can need >64 bits.
+    // Snapshot the chain before releasing the GIL.
     bool read(nb::tuple axes, int width) {
         int real, cols;
-        if (axes.size() != 18 || !nb::try_cast(axes[0], real, false) || real != width ||
+        if (width < 0 || width > 128 || axes.size() != 18 || !nb::try_cast(axes[0], real, false) || real != width ||
             !nb::try_cast(axes[17], cols, false) || cols < 0 || cols > 64)
             return false;
         using Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -53,7 +66,8 @@ struct Axes {
             }
             if (a[6](r) > end) return false;
             const int stop = static_cast<int>(a[6](r));
-            uint64_t img = 0, gauge = 0;
+            Image img;
+            uint64_t gauge = 0;
             for (int base : {11, 14}) {
                 const auto& ptr = a[base];
                 const auto& idx = a[base + 1];
@@ -66,7 +80,7 @@ struct Axes {
                     const int64_t k = idx(j);
                     if (k < 0 || k >= (base == 11 ? width : cols) || val(j) != 1) return false;
                     if (base == 11) {
-                        img ^= uint64_t{1} << k;
+                        img.toggle(static_cast<int>(k));
                     } else {
                         if (j > ptr(r) && idx(j - 1) >= k) return false;  // coin order
                         gauge |= uint64_t{1} << k;
@@ -74,7 +88,7 @@ struct Axes {
                     }
                 }
             }
-            if (a[9](r) != (img != 0)) return false;
+            if (a[9](r) != static_cast<bool>(img)) return false;
             if (img && ((prefix[stop] - prefix[pos]) & 3)) {
                 if (net == a[8].shape(0) || a[8](net++) != static_cast<int64_t>(r)) return false;
             }
@@ -90,37 +104,45 @@ struct Axes {
                 for (uint64_t v = at[i].gauge; v; v &= v - 1)
                     end = std::max(end, last[std::countr_zero(v)]);
             }
-            if (end - start > 64) return false;
             for (int i = start; i < end; ++i) at[i].span_end = end;
         }
         return true;
     }
 };
 
+template <size_t N>
+int first_set(std::bitset<N> bits) {
+    if constexpr (N == 64) return std::countr_zero(bits.to_ullong());
+    int p = 0;
+    while (!bits[p]) ++p;
+    return p;
+}
+
 // For the odd terms' gauge matrix K, the radical of ker(K^T) is
 // im(K) intersect ker(K^T). Eliminate columns of K^T K carrying the
 // columns of K; zero remainders give exactly this intersection. As in
 // _odd_word_mask, use the lowest pivots of its *reduced* basis.
-inline uint64_t correction(const Axis* const* terms, int n) {
-    if (n < 2) return 0;
-    if (n == 2)
-        return terms[0]->gauge && terms[0]->gauge == terms[1]->gauge ? terms[0]->img : 0;
-    uint64_t columns[64]{}, gram[64]{}, used = 0;
+template <size_t N>
+Image correction_of(const Axis* const* terms, int n) {
+    std::bitset<N> columns[64];
+    uint64_t gram[64]{}, used = 0;
     for (int i = 0; i < n; ++i) {
         const uint64_t row = terms[i]->gauge;
         used |= row;
         for (uint64_t v = row; v; v &= v - 1) {
             const int k = std::countr_zero(v);
-            columns[k] |= uint64_t{1} << i;
+            columns[k][i] = true;
             gram[k] ^= row;
         }
     }
     int pivot[64];
-    uint64_t pivots = 0, basis = 0, reduced[64];
+    uint64_t pivots = 0;
+    std::bitset<N> basis, reduced[N];
     while (used) {
         const int k = std::countr_zero(used);
         used &= used - 1;
-        uint64_t g = gram[k], col = columns[k];
+        uint64_t g = gram[k];
+        auto col = columns[k];
         while (g && (g & -g & pivots)) {
             const int p = pivot[std::countr_zero(g)];
             g ^= gram[p];
@@ -134,26 +156,37 @@ inline uint64_t correction(const Axis* const* terms, int n) {
             columns[k] = col;
             continue;
         }
-        while (col & basis) col ^= reduced[std::countr_zero(col & basis)];
-        if (!col) continue;
-        const int p = std::countr_zero(col);
-        for (uint64_t v = basis; v; v &= v - 1) {
-            uint64_t& b = reduced[std::countr_zero(v)];
-            if ((b >> p) & 1) b ^= col;
+        while ((col & basis).any()) col ^= reduced[first_set(col & basis)];
+        if (col.none()) continue;
+        const int p = first_set(col);
+        for (auto v = basis; v.any();) {
+            const int i = first_set(v);
+            if (reduced[i][p]) reduced[i] ^= col;
+            v[i] = false;
         }
         reduced[p] = col;
-        basis |= uint64_t{1} << p;
+        basis[p] = true;
     }
-    uint64_t image = 0;
-    for (; basis; basis &= basis - 1) {
-        const int p = std::countr_zero(basis);
-        if (std::popcount(reduced[p]) & 2) image ^= terms[p]->img;
+    Image image;
+    while (basis.any()) {
+        const int p = first_set(basis);
+        if (reduced[p].count() & 2) image ^= terms[p]->img;
+        basis[p] = false;
     }
     return image;
 }
 
+inline Image correction(const Axis* const* terms, int n) {
+    if (n < 2) return {};
+    if (n == 2)
+        return terms[0]->gauge && terms[0]->gauge == terms[1]->gauge ? terms[0]->img : Image{};
+    // Only the actual odd terms, not the full gauge span, need a bit each.
+    return n <= 64 ? correction_of<64>(terms, n) : correction_of<256>(terms, n);
+}
+
 struct Shot {
-    uint64_t touched[4]{}, value[4]{}, image = 0;
+    uint64_t touched[4]{}, value[4]{};
+    Image image;
 
     void fire(const uint32_t* list, uint32_t mask, int width) {
         for (uint32_t j = 1; j <= list[0]; ++j)
@@ -162,7 +195,7 @@ struct Shot {
 
     void add(int t, int width) {
         if (t < width) {
-            image ^= uint64_t{1} << t;
+            image.toggle(t);
         } else {
             t -= width;
             const uint64_t bit = uint64_t{1} << (t & 63);
@@ -175,7 +208,8 @@ struct Shot {
     template <typename Draw>
     void rotate(const Axes& axes, Draw draw) {
         uint64_t seen = 0, coins = 0;
-        const Axis* odd[64];
+        // Each term covers at least one distinct position of the validated chain.
+        const Axis* odd[256];
         int count = 0, span = 0, end = 0;
         bool active = false;
         int word = 0;
@@ -220,9 +254,10 @@ struct Shot {
 
 // For fixed touches the image is affine in the ordered gauge coins. Obtain
 // the constant and columns with zero and unit inputs, never the live stream.
-struct Response {
+template <int MaxDraws>
+struct Affine {
     int first, end, draws;
-    uint64_t base, flip[4];
+    uint64_t base, flip[MaxDraws]{};
 
     bool prepare(const Axes& axes, const Shot& effect) {
         first = end = axes.size;
@@ -236,15 +271,16 @@ struct Response {
         Shot zero = effect;
         draws = 0;
         zero.rotate(axes, [&]() { ++draws; return uint64_t{0}; });
-        if (draws > 4) return false;
-        base = zero.image;
+        if (draws > MaxDraws) return false;
+        base = zero.image.word[0];
         for (int i = 0; i < draws; ++i) {
             Shot unit = effect;
             int j = 0;
             unit.rotate(axes, [&]() { return uint64_t(j++ == i) << 63; });
-            flip[i] = unit.image ^ base;
+            flip[i] = unit.image.word[0] ^ base;
         }
         return true;
     }
 };
+using Response = Affine<4>;
 }  // namespace sdim_magic

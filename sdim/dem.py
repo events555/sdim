@@ -4285,7 +4285,7 @@ def _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d, keep
 
 
 def _native_magic_walk(axes, pack, d, tab_info):
-    if (d == 2 and not len(tab_info) and pack.dtype == np.int32 and axes[0] <= 64
+    if (d == 2 and not len(tab_info) and pack.dtype == np.int32 and axes[0] <= 128
             and axes[-1] <= 64 and len(axes[3]) <= 256 and hasattr(_backend._native(), "magic_walk")):
         return _native_walk()
     return None

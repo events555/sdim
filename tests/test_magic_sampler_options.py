@@ -84,6 +84,84 @@ def test_native_packed_blocks_keep_dense_remainders(rotate, monkeypatch):
             np.testing.assert_array_equal(rows, pack(dense) if packed else dense)
 
 
+@pytest.mark.parametrize("pairs,nd", [(33, 1), (1, 64), (128, 127)])
+def test_native_rotations_cross_word_boundaries(pairs, nd, monkeypatch):
+    from sdim import _backend, dem
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    text = ("RX 0\n" + "T 0\nX_ERROR(0.35) 0\nT_DAG 0\n" * pairs + "MX 0\n"
+            + "DETECTOR rec[-1]\n" * nd + "OBSERVABLE_INCLUDE(0) rec[-1]\n")
+    model = magic.model(from_stim(text), merge=False)
+    sampler, reference = [magic.compile_sampler(model, seed=53, dtype="auto") for _ in range(2)]
+    assert sampler.num_rotating and sampler.num_gauge == 1
+    for n, packed in [(257, True), (512, False), (255, True)]:
+        want = reference.sample(n, threads=1, bit_packed=packed)
+        with monkeypatch.context() as patch:
+            patch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
+            got = sampler.sample(n, bit_packed=packed)
+        for rows, expected in zip(got, want, strict=True):
+            np.testing.assert_array_equal(rows, expected)
+
+
+def test_native_rotation_corrects_more_than_64_simultaneous_odd_terms(monkeypatch):
+    from sdim import _backend, dem
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    axes = ["Z0*Z1", "Z0*Z2"] * 34
+    text = "\n".join([
+        "H 0 1 2", *(f"TPP {q}" for q in axes), "X_ERROR(0.03125) 0",
+        *(f"TPP_DAG {q}" for q in reversed(axes)), "H 0 1 2", "M 0 1 2",
+        "DETECTOR rec[-1]", "DETECTOR rec[-2]", "DETECTOR rec[-3]",
+        *(["DETECTOR rec[-1]"] * 62), "OBSERVABLE_INCLUDE(0) rec[-2]",
+    ])
+    model = magic.model(from_stim(text))
+    sampler, reference = [magic.compile_sampler(model, seed=1, dtype="auto") for _ in range(2)]
+    # Each gauge class has 34 terms. Both half-weights are odd, so an
+    # active fault flips both images; truncating at 32 + 32 would flip neither.
+    for n, packed in [(256, False), (4096, True)]:
+        det, obs = reference.sample(n, threads=1)
+        assert obs.any()
+        expected = np.repeat(obs, 65, axis=1)
+        expected[:, 2] = 0
+        np.testing.assert_array_equal(det, expected)
+        with monkeypatch.context() as patch:
+            patch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
+            got = sampler.sample(n, bit_packed=packed)
+        for actual, dense in zip(got, (det, obs), strict=True):
+            want = np.packbits(dense, axis=1, bitorder="little") if packed else dense
+            np.testing.assert_array_equal(actual, want)
+
+
+def test_native_rotations_mix_bins_and_overlapping_touches(monkeypatch):
+    from sdim import _backend, dem
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    sites = " ".join(map(str, range(12)))
+    rates = (0.1, 0.101, 0.0625, 0.025)
+    # Two probabilities share a bin. X and Y can cancel a rotation without
+    # cancelling the direct readout, and positions 7 and 23 collide in the map.
+    text = "\n".join([
+        f"RX {sites}", f"T {sites}", *(f"X_ERROR({rates[i % 4]}) {i}" for i in range(12)),
+        "Y_ERROR(0.125) 3 11", f"T_DAG {sites}", f"MX {sites}",
+        *(f"DETECTOR rec[-{i + 1}]" for i in range(12)), "OBSERVABLE_INCLUDE(0) rec[-1]",
+    ])
+    model = magic.model(from_stim(text), merge=False)
+    sampler, reference = [magic.compile_sampler(model, seed=5, dtype="auto") for _ in range(2)]
+    for n, packed in [(4096, True), (4353, False), (255, True)]:
+        want = reference.sample(n, threads=1, bit_packed=packed)
+        with monkeypatch.context() as patch:
+            patch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
+            got = sampler.sample(n, bit_packed=packed)
+        for actual, expected in zip(got, want, strict=True):
+            np.testing.assert_array_equal(actual, expected)
+
+
 def test_declined_native_rotation_preserves_output_and_stream(monkeypatch):
     from sdim import _backend
     from sdim.stim_io import from_stim

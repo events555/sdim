@@ -4234,9 +4234,10 @@ class MagicSampler:
     with the same seed, row for row, and the default call of `sample` then runs that walk itself
     (natively when sdim's extension is built). A shot with a rotated axis draws its coins from the
     same stream after its faults. The default walk can also run natively for qubit subgroup
-    models with at most 64 outputs, 64 gauge columns and 256 chain positions when each span
-    connected by shared gauge columns fits in 64 positions. Other models and requests for
-    fired faults, coins or an explicit thread count retain the general walk.
+    models with at most 128 outputs, 64 gauge columns and 256 chain positions.
+    Other models and requests for fired faults, coins or an explicit thread count retain the
+    general walk. On long draws the native walk can precompute how short chains respond to
+    the gauge coins. It still draws the coins in shot order, after the shot's faults.
     On eligible packed draws, complete blocks go straight into packed output.
     A partial block stays dense so a later draw can request another layout.
 
@@ -4252,6 +4253,8 @@ class MagicSampler:
     two residues is reduced before the next, and no table is indexed by a residue. Each call
     allocates its output, shots x (detectors + observables) in the sampler's dtype, and per task
     the scratch of the walk plus a few int64 values per axis, per run and per gauge column.
+    The optional short-chain tables are local to a task and bounded by 8192 fault effects
+    and 512 rotation responses.
 
     A sampler cannot be copied or pickled (copy.copy, copy.deepcopy and pickle raise TypeError),
     since a copy would return the same rows as the original. Compile one sampler per consumer,
