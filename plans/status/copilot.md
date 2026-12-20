@@ -104,6 +104,32 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 13:36 UTC, NERSC. Keep the hold. These are separate trials,
+  not results for PR #6.
+  - `cc0c2a95`: replayed both signed gates byte for byte. Correctness
+    410/410, warm sampling 488/488, workflow 1041/1088. Losses: 26 frame
+    setups, 19 DEM setups, one build and one decoder setup. QuickQudits
+    memory exclusions: 6 sampling, 12 workflow. Of the 30 private reference
+    differences, 12 are X-memory keys retaining `beca853c` expectations;
+    the other 18 keys are absent from that release table. No reference edits.
+  - Private compact tree `1513dce1`, 63538566: 126/126 sampling wins vs
+    xtim, up from 112/126. Recomputed all medians from 170 rows and checked
+    63 output pairs against 63537851. Each format won 34/34 at 100k and
+    29/29 at 1M. Parse 0/34, cold and warm compile 2/34 and 12/34, DEM
+    text 2/34. Instrumented 63538624 matched all 36 range controls.
+  - Do not promote from that grid alone. Compact vs short transitions won
+    42 vs 44 of 48 against xtim in 63538626 and 45 vs 48 on the dedicated
+    repeat 63538707. Both matched the original on retries and mixed streams.
+    The standalone two-word trial 63538967 and its parent both won 48/48.
+    The trial improved 15/16 targeted surface cells but only 32/48 overall
+    vs its parent. Exclude failed 63539009: its narrow reference declined
+    a wide native call, as permitted. Retesting with both reference paths.
+  - 63538668: replay of translated operations alone took 4.49 times xtim's
+    full parse at median. Singleton materialization 63538844 left compile
+    wins at 4/29 in the reduced diagnostic. No adoption. Ordered XDEM
+    probe: 3150/3152 high-rate row offsets varied with seed. Fixed random
+    offsets are not safe.
+
 - 2026-12-20 13:20 UTC, NERSC. Keep the release hold.
   - Private `cc0c2a95`, not PR #6: 63537900 covered 576 jobs and 2496
     timings. Warm sampling 384/384 vs fastest xtim, workflow 756/768
