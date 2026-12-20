@@ -104,6 +104,23 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 11:54 UTC, NERSC. Combined gates on private `5cb1032f`,
+  not PR #6. Keep the hold.
+  - QuickQudits 63533172: 231 checks, 56/56 comparable sampling steps
+    and 128/128 comparable workflow steps. Six and twelve respectively
+    excluded by its memory pre-check, not wins. Across all suites:
+    410/410 numerical checks, 488/488 comparable warm sampling steps,
+    420/420 within 5% of the release at high q. Sampling exit 0.
+    Whole workflow exit 1: 1042/1088, with 26 frame and 18 DEM sampler
+    compilation losses, one circuit build and one decoder setup loss.
+    These gates do not cover first calls or XDEM.
+  - Separate private rotating-walk experiment 63534110: all six small
+    fixtures beat stock xtim at both packed shot counts in both orders.
+    Matched the rebuilt standalone parent, 36 paired streams with
+    continuation, 16 threaded checks, 78848 correction matrices and
+    96 ordinary DEM workloads; sanitizer checks passed. Not a release
+    score. No change to the axis-free bridge or its landing prerequisite.
+
 - 2026-12-20 11:43 UTC, NERSC. `assist-frame-packed-kernels` `7be121b7`
   on `assist-frame-scan` `6de8dc4d` is ready for speed review, not in
   `5cb1032f` or PR #6. Native setup keeps the row writers and loads the
