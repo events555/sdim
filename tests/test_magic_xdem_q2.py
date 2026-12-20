@@ -924,6 +924,50 @@ def test_eager_batch_checks_constructed_operator(monkeypatch, tmp_path, compact)
             mx.read_xdem(text)
 
 
+@pytest.mark.parametrize("padding", [0, 12])
+def test_compact_sampling_uses_constructed_special_lines(monkeypatch, tmp_path, padding):
+    path = tmp_path / "columns.xdem"
+    path.write_text("xdem 1 detectors 4 observables 1 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
+                    "error(0) D0 x Q0\nerror(1) D2\nerror(1) D1 x Q0\nerror(1) D0 x Q0\n"
+                    + "error(0) D0\n" * padding)
+    init = mx.XdemLine.__init__
+    seen = []
+
+    def edit(self, *args):
+        init(self, *args)
+        if self.x:
+            seen.append(self)
+            if len(seen) == 2:
+                seen[0].p = 1.0
+                seen[0].targets = frozenset({0, 4})
+                self.targets = frozenset()
+            elif len(seen) == 3:
+                self.targets = frozenset({3})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mx.XdemLine, "__init__", edit)
+        compact = mx.XdemModel.from_file(path, sampler_only=True)
+    assert compact.sampler_only and len(seen) == 3
+    det, obs = compact.sample(5, seed=7)
+    np.testing.assert_array_equal(det, [[1, 0, 1, 1]] * 5)
+    np.testing.assert_array_equal(obs, [[1]] * 5)
+
+
+def test_compact_rejects_constructed_target_outside_readout(monkeypatch, tmp_path):
+    path = tmp_path / "target.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\nerror(1) D0 x Q0\n")
+    init = mx.XdemLine.__init__
+
+    def edit(self, *args):
+        init(self, *args)
+        self.targets = frozenset({1})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    with pytest.raises(mx.XdemError, match="target outside the readout"):
+        mx.XdemModel.from_file(path, sampler_only=True)
+
+
 @pytest.mark.parametrize("tail", ["shift_detectors 1\nerror(0.5) D0 x Q0\n", "error(0.25) D01\n"])
 def test_compact_batch_constructs_prefix_once(monkeypatch, tmp_path, tail):
     path = tmp_path / "prefix.xdem"

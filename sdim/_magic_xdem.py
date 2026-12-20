@@ -1014,7 +1014,7 @@ class _Reader:
         "probabilities", "x_ids", "signed_ids", "coord_shift", "coords", "seen_error",
         "max_det", "max_obs", "max_line", "axes", "axis_line", "absorbed", "lines",
         "p", "ptr", "idx", "special", "n_lines", "checks", "good_x", "bad_operator",
-        "_plain", "_axis", "_error",
+        "_plain", "_axis", "_error", "_special_targets",
     )
 
     def __init__(self, compact: bool = False):
@@ -1034,6 +1034,7 @@ class _Reader:
         self.lines: list = []
         if compact:
             self.p, self.ptr, self.idx, self.special = array("d"), array("q", [0]), array("q"), {}
+            self._special_targets = []
         self.n_lines = 0
         self.checks = None          # (refusal of the header rank, kernel of (kappa | sigma)), made once
         self.good_x: set = set()
@@ -1481,10 +1482,16 @@ class _Reader:
             _refuse(no, f"empty {_LINE_FIELDS[cur]} field")
         self._add_error(no, p, targets, x, rot, late)
 
+    def _compact_line(self, p, targets, x, rot, late):
+        # Scalar and batched constructors receive immutable targets in file order.
+        self._special_targets.append(targets)
+        return XdemLine(p, targets, x, rot, late)
+
     def _add_error(self, no, p, targets, x, rot, late):
         self.seen_error = True
         if not self.compact or x or rot or late:
-            line = XdemLine(p, frozenset(targets), frozenset(x), rot, late)
+            make_line = self._compact_line if self.compact else XdemLine
+            line = make_line(p, frozenset(targets), frozenset(x), rot, late)
             if x and line.x not in self.good_x:
                 self.check_operator(no, line.x)
             if self.compact:
@@ -1577,6 +1584,33 @@ class _Reader:
                 self.check_operator(start + i, x)
                 break
 
+    def _sync_special_columns(self) -> None:
+        """A constructor can change its line or a previously constructed line."""
+        edits = {}
+        for (i, line), original in zip(self.special.items(), self._special_targets, strict=True):
+            self.p[i] = line.p
+            if line.targets is original:
+                continue
+            targets = sorted(line.targets)
+            if targets and (targets[0] < 0 or targets[-1] >= self.nd + self.no):
+                raise XdemError(f"xdem: error {i} has a constructed target outside the readout")
+            edits[i] = targets
+        if not edits:
+            return
+        # Rebuild once, copying runs of unchanged targets without materializing plain lines.
+        ptr = np.frombuffer(self.ptr, dtype=np.int64)
+        counts = np.diff(ptr)
+        idx = array("q")
+        start = 0
+        for i, targets in sorted(edits.items()):
+            idx.extend(self.idx[start:self.ptr[i]])
+            idx.extend(targets)
+            counts[i] = len(targets)
+            start = self.ptr[i + 1]
+        idx.extend(self.idx[start:])
+        self.idx = idx
+        np.cumsum(counts, out=ptr[1:])
+
     def finish(self) -> "XdemModel":
         n = self.n_lines
         if self.ext:
@@ -1590,6 +1624,8 @@ class _Reader:
                 if self.bad_operator is not None:
                     _refuse(*self.bad_operator)
             if self.compact:
+                if self.special:
+                    self._sync_special_columns()
                 lines = _LineTable(np.frombuffer(self.p, dtype=np.float64) if self.p else np.zeros(0),
                                    np.frombuffer(self.ptr, dtype=np.int64),
                                    np.frombuffer(self.idx, dtype=np.int64) if self.idx
@@ -1832,7 +1868,7 @@ def _read_error_tail(reader: _Reader, lines, start: int) -> None:
     while batch := tuple(itertools.islice(lines, 4096)):
         with _gc_paused():
             if reader.compact:
-                result = reader._error.compact_batch(batch, reader.nd, reader.no, len(reader.axes), make_line,
+                result = reader._error.compact_batch(batch, reader.nd, reader.no, len(reader.axes), reader._compact_line,
                                                      reader.n_lines, len(reader.idx))
             else:
                 result = reader._error.eager_batch(batch, reader.nd, reader.no, len(reader.axes), make_line)

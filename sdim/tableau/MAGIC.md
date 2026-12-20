@@ -2253,7 +2253,9 @@ retains the original line number for each. If a batch includes a shift, a repeat
 another unsupported spelling, the reader replays it from its first line. Both
 loaders validate the batch before constructing its lines, so a declined batch
 does not construct the valid prefix twice. They resolve the constructor for
-each stored row and check the constructed operator. A compact read that raises
+each stored row and check the constructed operator. Compact sampling uses the
+probabilities and targets of the stored lines after construction, including
+changes made by a later constructor. A compact read that raises
 `XdemError` checks metadata and repeat syntax without reconstructing the rows.
 Reusing a validated suffix never shares
 mutable `rot` or `late` dictionaries between lines.
