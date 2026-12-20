@@ -675,6 +675,34 @@ def test_full_plain_file_preserves_distinct_lines_and_final_target():
     assert model.to_text().endswith(" D0 D2 L0\n")
 
 
+def test_full_plain_block_constructs_independent_rows_without_row_strings(tmp_path, monkeypatch):
+    from sdim import _backend
+
+    native = _backend._native()
+    if not hasattr(native, "compact_xdem"):
+        pytest.skip("needs the native block reader")
+    path = tmp_path / "plain.xdem"
+    path.write_text("xdem 1 detectors 2 observables 1 gauge 0 hidden 0 tc 2\n"
+                    "error(0.125) D1 L0\nerror(0.125) D1 L0")
+    calls = []
+
+    class Line(mx.XdemLine):
+        def __init__(self, p, targets):
+            calls.append(self)
+            super().__init__(p, targets)
+
+    monkeypatch.setattr(mx, "XdemLine", Line)
+    monkeypatch.setattr(native, "plain_xdem", lambda *_: pytest.fail("materialized row strings"))
+    model = mx.XdemModel.from_file(path)
+    assert len(calls) == 2 and all(model.lines[i] is line for i, line in enumerate(calls))
+    a, b = calls
+    assert a is not b and a.targets is not b.targets
+    assert type(a.targets) is frozenset and a.targets == b.targets == {1, 2}
+    a.rot[0] = 1
+    a.late[1] = -1
+    assert b.rot == b.late == {}
+
+
 def test_compact_block_preserves_offsets_and_rejects_partial_rows():
     from sdim import _backend
 

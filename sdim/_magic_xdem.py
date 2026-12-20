@@ -184,7 +184,9 @@ class XdemModel:
         """
         Reads an xdem file, or a plain Stim DEM, from disk (UTF-8): xtim's `XdemSampler.from_file`.
 
-        The default is `read_xdem` on the file's text. With `sampler_only=True`, an `xdem 1` file
+        The default is `read_xdem` on the file's text. A full load constructs independent,
+        mutable lines even when the native reader parses plain errors as one block.
+        With `sampler_only=True`, an `xdem 1` file
         is read in one pass, in blocks of complete lines, and the error lines are kept as flat arrays (the
         probabilities, and the targets in CSR form), with objects only for the lines that carry an
         `x`, `rot` or `late` field. Nothing is dropped: every method gives the bytes of the full
@@ -1631,26 +1633,34 @@ def read_xdem(text) -> XdemModel:
     if not isinstance(text, str):
         raise TypeError(f"read_xdem expects xdem or DEM text (str) or a stim.DetectorErrorModel, "
                         f"got {type(text).__name__}")
+    reader = _Reader()
+    # Validate all targets before constructing lines. Comments can carry absorbed metadata.
+    if type(text) is str and text.startswith("xdem 1 "):
+        end_header = text.find("\n")
+        if (end_header >= 0 and text.startswith("error(", end_header + 1)
+                and "#" not in text and "\r" not in text):
+            native = _native()
+            block = getattr(native, "compact_xdem", None)
+            parse = getattr(native, "plain_xdem", None)
+            if block is not None or parse is not None:
+                reader.start(1, _body(text[:end_header]))
+                if block is not None:
+                    buffers = block(text[end_header + 1:], reader.nd, reader.no, 0)
+                else:
+                    rows = tuple(text[end_header + 1:].removesuffix("\n").split("\n"))
+                    buffers = parse(rows, reader.nd, reader.no, 0)
+                    del rows
+                if buffers is not None:
+                    return reader.finish_plain(buffers)
     lines = text.split("\n")
     if (type(text) is str and lines[0].startswith("error(")
             and not any(c in text for c in "#\r{}")):
         parse = getattr(_native(), "plain_dem", None)
         if parse is not None:
-            model = _Reader().plain_dem(lines, parse)
+            model = reader.plain_dem(lines, parse)
             if model is not None:
                 return model
-    reader = _Reader()
-    # Canonical plain files need no numbered bodies. Comments can carry absorbed metadata.
-    if (type(text) is str and len(lines) > 1 and lines[0].startswith("xdem 1 ")
-            and lines[1].startswith("error(") and "#" not in text and "\r" not in text):
-        parse = getattr(_native(), "plain_xdem", None)
-        if parse is not None:
-            reader.start(1, _body(lines[0]))
-            end = len(lines) if lines[-1] else len(lines) - 1
-            buffers = parse(tuple(itertools.islice(lines, 1, end)), reader.nd, reader.no, 0)
-            if buffers is not None:
-                del lines
-                return reader.finish_plain(buffers)
+            reader = _Reader()
     if type(text) is str and lines[0].startswith("xdem 1 ") and "{" not in text and "}" not in text:
         # Without repeats the eager reader needs neither numbered bodies nor a block index.
         try:
