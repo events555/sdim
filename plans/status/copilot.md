@@ -104,6 +104,27 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 13:20 UTC, NERSC. Keep the release hold.
+  - Private `cc0c2a95`, not PR #6: 63537900 covered 576 jobs and 2496
+    timings. Warm sampling 384/384 vs fastest xtim, workflow 756/768
+    (10 DEM and 2 frame compilation losses). First calls 198/384
+    sampling and 416/768 workflow. High-q 63538189: 420/420 within 5%
+    of `beca853c` or faster. The fourth XDEM run still fails: 17/18
+    sampling, 1/18 compact reads and 2/18 full reads; surface d11r100
+    sampling took 1.944 times xtim. No reference edits.
+  - Separate trials on `42c54ab6`: 63538413 passed 5440 committed
+    fingerprints, both full suites and instrumentation, including
+    independent 68- and 138-odd-term witnesses on the release binary.
+    All nine packed fixtures beat xtim at both sizes in both orders,
+    but CS/CCZ x10 regressed nearly 10% vs the parent. Not published.
+  - 63538225 failed a worker-count check. Replay 63538434 passed
+    both original and synchronized thread checks. A later short-chain
+    response trial 63538471 matched all 104 packed pairs and tails,
+    24 threaded checks, 78 serial comparisons and 26 instrumented
+    split controls. At 1M shots, gadget took 0.910-0.955 and cultivation
+    0.652-0.722 times xtim across four orders. These are focused trials,
+    not the 34-case result and not approval to merge.
+
 - 2026-12-20 13:05 UTC, NERSC. Private `cc0c2a95`, not PR #6.
   - Full xtim comparison 63537851: all 170 repetitions verified, including
     63 dense/packed output and continuation checks. Each format won 31/34
