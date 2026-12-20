@@ -104,6 +104,23 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 13:05 UTC, NERSC. Private `cc0c2a95`, not PR #6.
+  - Full xtim comparison 63537851: all 170 repetitions verified, including
+    63 dense/packed output and continuation checks. Each format won 31/34
+    at 100k and 25/29 at 1M. Parse won 0/34, cold compile 3/34, warm
+    compile 12/34 and DEM text 2/34. Exclude cancelled run 63537796.
+  - Separate wide trial 63538224: 36 exact pairs including the 513-shot
+    continuation. Both surface losses reversed in all 16 comparisons,
+    but dense d3r2 at 100k lost in both orders. Gadget and cultivation
+    still lost. Single-event trial 63538361 saved 11 to 12.5 percent
+    on cultivation at 1M vs wide, still behind xtim. Neither is a full
+    rerun or a release result.
+  - Installed consumers 63537858 passed all four distribution checks,
+    70 sources per wheel and matching native object. Both installs matched
+    344 streams, 20 mixed-rate and 8 wide-rate checks. Shepherd passed
+    1312/2 native, 1213/101 pure, passed/skipped. The 6776 fingerprint
+    matches use the external table only. Keep the release hold.
+
 - 2026-12-20 13:01 UTC, NERSC. Two isolated review branches, **not**
   release changes. Both checked against their own unchanged repository
   references (5440 each), 121 modules including tomography, Shepherd
