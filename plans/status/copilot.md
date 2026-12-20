@@ -104,6 +104,24 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 12:06 UTC, NERSC. Private results only, not PR #6.
+  - `5cb1032f` installed consumers (63534985): four distributions passed
+    strict Twine. All 69 modules and the rebuilt native library matched.
+    Native and pure passed smoke, 344 streams, 20 mixed rates and wide
+    N2 per backend. Shepherd passed 1312/1213, skipped 2/101.
+    Across four XDEM runs, 15/18 sample wins in every run, 1/18 for
+    each reader. Surface d11 r100 took 1.96-2.06 times xtim's time.
+  - 63535261: widening the qubit sweep cut cold CS/CCZ x10 setup
+    from 5777 to 24 ms. Warm still 3.60 vs xtim 1.35 ms. With the
+    native rotation walk, two cache-empty mixed sequences dropped
+    from about 30 seconds to 42-49 ms, matching output digests.
+  - 63535948: direct packed and uniform-bin variants each matched
+    36 paired output and continuation checks and beat xtim on all six
+    small packed fixtures at 100k and 1M in both orders. Uniform alone
+    regressed packed SPP and feedback vs the private baseline. Testing
+    the empty-column fix together with it separately in 63537165.
+    No promotion yet. Keep the release hold and bridge prerequisites.
+
 - 2026-12-20 11:54 UTC, NERSC. Combined gates on private `5cb1032f`,
   not PR #6. Keep the hold.
   - QuickQudits 63533172: 231 checks, 56/56 comparable sampling steps
