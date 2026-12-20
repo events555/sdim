@@ -226,6 +226,7 @@ from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SA
                   _segments)
 from ._magic_feedback import read as _feedback_ops
 from ._magic_feedback import splice as _splice_feedback
+from ._magic_feedback import insert_ops as _insert_ops
 from .dem import _fired_rows, _join_fired, _no_fired
 from ._sampling import _bit_packed_rows
 from .program import Program
@@ -659,14 +660,10 @@ class _Sweep:
         # Put the T gates back as ops of their own.
         n_axes = len(t_before)
         if n_axes:
-            at = np.array(t_before, dtype=np.int64)
-            gid = np.insert(gid, at, np.where(np.array(t_sign) > 0, _T, _T_INV))
             # Each T op carries its weight in t_sign (the kernel reads every T op the same way).
-            qa = np.insert(qa, at, np.array(t_qudit, dtype=np.int64))
-            qb = np.insert(qb, at, -1)
-            mul_a = np.insert(mul_a, at, 1)
-            mul_inv = np.insert(mul_inv, at, 1)
-            instruction = np.insert(np.array(kept_instr, dtype=np.int64), at, np.array(t_instr, dtype=np.int64))
+            gid, qa, qb, mul_a, mul_inv, instruction = _insert_ops(
+                (gid, qa, qb, mul_a, mul_inv, kept_instr), t_before,
+                (np.where(np.array(t_sign) > 0, _T, _T_INV), t_qudit, -1, 1, 1, t_instr))
         else:
             instruction = np.array(kept_instr, dtype=np.int64)
         if feedback:
