@@ -703,6 +703,53 @@ def test_full_plain_block_constructs_independent_rows_without_row_strings(tmp_pa
     assert b.rot == b.late == {}
 
 
+@pytest.mark.parametrize("header", ["", "xdem 1 detectors 2 observables 1 gauge 0 hidden 0 tc 1\n"])
+@pytest.mark.parametrize("mode", ["restore", "init", "raise"])
+def test_eager_plain_resolves_constructor_per_row(monkeypatch, header, mode):
+    text = header + "error(0.125) D1 L0\n" * 16
+    constructor = mx.XdemLine
+    init = constructor.__init__
+    failure = mx.XdemError("later row")
+    calls = []
+
+    def later(p, targets, /):
+        calls.append("later")
+        if len(calls) == 3:
+            raise failure
+        return constructor(p, targets)
+
+    def replace(p, targets, /):
+        calls.append("first")
+        monkeypatch.setattr(mx, "XdemLine", later if mode == "raise" else constructor)
+        return constructor(p, targets)
+
+    class Next(constructor):
+        pass
+
+    def swap(self, p, targets, /):
+        calls.append("init")
+        monkeypatch.setattr(mx, "XdemLine", Next)
+        init(self, p, targets)
+
+    if mode == "init":
+        monkeypatch.setattr(Next, "__init__", init)
+        monkeypatch.setattr(constructor, "__init__", swap)
+    else:
+        monkeypatch.setattr(mx, "XdemLine", replace)
+    if mode == "raise":
+        with pytest.raises(mx.XdemError) as exc:
+            mx.read_xdem(text)
+        assert exc.value is failure
+        assert calls == ["first", "later", "later"]
+    else:
+        model = mx.read_xdem(text)
+        assert calls == ["init" if mode == "init" else "first"]
+        assert len(model.lines) == 16
+        assert all(line.p == 0.125 and line.targets == {1, 2} for line in model.lines)
+        if mode == "init":
+            assert all(type(line) is Next for line in model.lines[1:])
+
+
 def test_compact_block_preserves_offsets_and_rejects_partial_rows():
     from sdim import _backend
 
