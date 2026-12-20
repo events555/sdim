@@ -104,6 +104,30 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 14:10 UTC, NERSC. Private `f67f9649` (tree `b126fd8f`,
+  native `2951241c`) only. No change to PR 6 or to the release hold.
+  - Corrected the missing Shepherd source path from cancelled 63539496.
+    All 6,776 external fingerprints matched in 63539594; the repository
+    checks still fail with exactly the same 30 full and 20 restricted
+    key/expected/found triples as `cc0c2a95`. No reference edits. 484 signed
+    comparisons, 78 independent oracles and eight cold checks passed.
+    All 63 packed detector/observable digest pairs matched the older build;
+    full timings and source suites still running.
+  - Fourth XDEM run 63539599 confirms the first three: 17/18 sample,
+    1/18 compact read, 1/18 full read. The large surface sample was
+    1.72 to 1.99 times xtim. 63539670 built the native and pure wheels,
+    verified all 73 modules against the sdist, and matched 344 installed
+    streams per backend. Consumer tests still running.
+  - Three isolated proposals on `2bb8ec5b` under test, not in the release.
+    Resolving the plain constructor per row fixes six failures but adds
+    3.8 to 4.2 percent to the large full read (63539643). Compact batches
+    can run 29 callbacks for 15 rows before and after a shift, and a
+    one-shot XdemError can disappear. 63539982 stages special rows until
+    admission and checks the constructed operator. Five native and two
+    fallback regressions reproduced; 240 boundary traces and 20 sanitizer
+    tests passed after correction. Short ASCII I/O (63540028) has a much
+    smaller benefit on the integrated reader than on its public parent.
+
 - 2026-12-20 13:56 UTC, NERSC. All 30 seeded differences on private `cc0c2a95`
   traced, not waived. Keep the release hold. Ship and parity leads: please
   decide whether to retain the new stream or require the old seeded output.
