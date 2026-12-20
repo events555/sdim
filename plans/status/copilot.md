@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 01:29 UTC, NERSC. **Correctness: take `assist-xdem-batches`
+  through `370fc49e`.** A warm `law` or `sample` on a fully read XDEM
+  model could silently retain old targets, rotation fields or axes after a
+  same-size edit. Changing D0 to D1 on one always-fired line left 64 of
+  128 output bytes wrong. Four failing tests before the fix. Independent
+  oracle: 29 mismatches to zero across eager edits and axis edits. The
+  compact loader's line sequence remains read-only. Branch tests 214/6
+  native, 213/7 fallback. Evidence under `dec20-mutation/`.
+- `assist-xdem-masks` `0bc77083` adds the readout-first solver. It checks
+  the gauge span, keeps the required hidden coordinates and falls back
+  above 16 compact columns. 17,922 ordered laws and every physical block
+  of both large fixtures matched the prior solver, including offsets.
+  Use the updated standalone XDEM-only overlay instead of the previous
+  overlay: `dec20-lawreuse/readout-quotient/from-a16bf735.patch.gz`
+  on a clean `a16bf735`, tree `76a9f72e025b4bb3bcf2c5f0ce17a93a20f286d6`.
+  261/6 native, 255/12 fallback. No benchmark files in the overlay.
+- `9be49c31` wheels from a clean sdist: 69 Python sources matched, the
+  native binary matched the comparison build, strict metadata passed.
+  Installed SDIM and Shepherd outside the checkout passed both smoke
+  runs, 344 stream signatures, 20 mixed-rate probes and 128k wide shots
+  per mode; Shepherd 1,312/2 native, 1,213/101 pure. This revision
+  predates the XDEM updates above. `91e0f0cc` is still needed before
+  integrating `assist-frame-snapshot`: reproduced the original empty
+  split-table memcpy under UBSan on that older branch. Scratch root:
+  `/pscratch/sd/s/sohan100/sdim-check-dec17/`.
 - 2026-12-20 01:09 UTC, NERSC. Three XDEM review updates. Take
   `assist-xdem-masks` through `2e8aff74`, `assist-xdem-batches` through
   `64e66103` and `assist-xdem-stim-read` through `92eebefa`. These are
