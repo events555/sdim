@@ -407,7 +407,8 @@ class _Reader:
             self.flip(q, "f", p)
             self.emit("P", q)
 
-    def instruction(self, name, args, targets, line_no):
+    def instruction(self, name, args, target_text, line_no):
+        targets = target_text.split()
         d = self.d
         name = _ALIASES.get(name, name)
         if self.chain and name != "ELSE_CORRELATED_ERROR":
@@ -430,7 +431,8 @@ class _Reader:
             return
         if name in _REFUSED:
             self.fail(line_no, f"{name} is refused: {_REFUSED[name]}")
-        if any(t.startswith("sweep[") for t in targets):
+        # Skip the token scan when the prefix is absent. Embedded matches are not targets.
+        if "sweep[" in target_text and any(t.startswith("sweep[") for t in targets):
             self.fail(line_no, f"{name}: sweep[k] targets are refused (sdim has no sweep bits)")
         if d != 2 and name not in _QUDIT_OK:
             self.fail(line_no, f"{name} is a qubit instruction: at d = {d} sdim reads only the instructions "
@@ -487,7 +489,7 @@ class _Reader:
         if name in ("I_ERROR", "II_ERROR"):
             return
         if name in ONE_QUBIT or name in TWO_QUBIT:
-            if any(t.startswith("rec[") for t in targets):
+            if "rec[" in target_text and any(t.startswith("rec[") for t in targets):
                 if name in ("CX", "CY", "CZ"):
                     self.feedback(name, targets, line_no)
                     return
@@ -794,7 +796,7 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         if m is None:
             raise ValueError(f"line {no}: cannot read {s!r}")
         name, args, rest = m.group(1).upper(), _parse_args(m.group(2), no), m.group(3)
-        reader.instruction(name, args, rest.split(), no)
+        reader.instruction(name, args, rest, no)
     if reader.chain:
         reader.flush_chain()
     n_stim = reader.max_qubit + 1
