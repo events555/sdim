@@ -362,11 +362,37 @@ nb::object flat_generators(nb::handle mechanisms) {
                           sdim_native::numpy_wrap<int64_t>(val_data, n_entries, 0, own_val));
 }
 
+// A narrow plain line needs no sorted column list when sampling packed bytes.
+nb::object plain_xdem_masks(nb::list targets, int width) {
+    if (width < 0 || width > 64 || !PyList_CheckExact(targets.ptr())) return nb::none();
+    const auto n = PyList_GET_SIZE(targets.ptr());
+    std::vector<uint64_t> masks(static_cast<size_t>(n));
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        if (PyList_GET_SIZE(targets.ptr()) != n) return nb::none();
+        nb::object row = nb::borrow(PyList_GET_ITEM(targets.ptr(), i));
+        if (!PyFrozenSet_CheckExact(row.ptr())) return nb::none();
+        nb::object it = nb::steal(PyObject_GetIter(row.ptr()));
+        if (!it.is_valid()) throw nb::python_error();
+        uint64_t mask = 0;
+        while (PyObject* item = PyIter_Next(it.ptr())) {
+            int64_t col;
+            const bool ok = sdim_native::instruction_int64(item, col);
+            Py_DECREF(item);
+            if (!ok || col < 0 || col >= width) return nb::none();
+            mask |= uint64_t{1} << col;
+        }
+        if (PyErr_Occurred()) throw nb::python_error();
+        masks[static_cast<size_t>(i)] = mask;
+    }
+    return sdim_native::numpy_array(std::move(masks));
+}
+
 }  // namespace
 
 NB_MODULE(_native, m) {
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
+    m.def("plain_xdem_masks", &plain_xdem_masks, "targets"_a.noconvert(), "width"_a);
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_compile(m);
     sdim_native::bind_dem_build(m);

@@ -414,6 +414,27 @@ def test_repeated_ranges_stamp_boundary(lines):
     np.testing.assert_array_equal(repeated_ranges(np.array([0, 1, 0, 2, 2]), first, 4), [lines - 1])
 
 
+def test_narrow_plain_masks_preserve_padding_and_live_targets():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    targets = [frozenset(), frozenset([0, 1, 8, 12, 13, 63])]
+    masks = native.plain_xdem_masks(targets, 64)
+    assert masks.tolist() == [0, (1 << 63) | (1 << 13) | (1 << 12) | (1 << 8) | 3]
+    assert native.plain_xdem_masks(targets, 63) is None
+    assert native.plain_xdem_masks([frozenset([-1])], 4) is None
+    assert native.plain_xdem_masks([frozenset([0]), [0, 0]], 4) is None
+    model = mx.XdemModel(13, 51, lines=[mx.XdemLine(0.33, row) for row in targets] * 40)
+    for row in (targets[1], frozenset([12, 13, 16, 28])):
+        model.lines[1].targets = row
+        reference = model.sample(4097, seed=31)
+        packed = model.sample(4097, seed=31, bit_packed=True)
+        for got, raw in zip(packed, reference):
+            np.testing.assert_array_equal(got, np.packbits(raw, axis=1, bitorder="little"))
+
+
 def test_plain_byte_ranges_xor_each_hit_across_empty_lines():
     from sdim._magic_xdem_kernel import xor_plain_ranges
 

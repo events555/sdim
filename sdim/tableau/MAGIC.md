@@ -2244,6 +2244,11 @@ records the last line seen at each shot to find repeats in one pass. Very sparse
 sorted pairs instead. Both redraw each affected line once in file order. A worker may evaluate
 several blocks of short readouts together, but draws their coins from separate block streams.
 
+For a plain file with at most 64 readout bits, the native sampler can form one target
+mask per line from its current `frozenset`. It splits the mask at the detector count
+before XORing packed bytes, so observable bits never enter detector padding.
+The masks are rebuilt on each call; changing a line between calls changes the next draw.
+
 For a plain file, both packed and unpacked output can use one contiguous range of shot
 indices per line instead of expanding a line index for every firing. The sampler checks
 the same draws for repeats and redraws affected lines in file order before applying flips.

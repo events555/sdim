@@ -279,8 +279,8 @@ class XdemModel:
         memo["kernel"] = tables
         return tables
 
-    def _arrays(self, *, omit_empty_mask=False) -> tuple:
-        """Probabilities, special-line mask (optionally None if all plain), and CSR target pointers and indices."""
+    def _arrays(self, *, omit_empty_mask=False, packed_shots=None) -> tuple:
+        """Probabilities, special-line mask and CSR targets, or (None, masks) for narrow plain packed rows."""
         n = len(self.lines)
         fields = self._special_lines()
         special = None
@@ -291,6 +291,15 @@ class XdemModel:
         if isinstance(self.lines, _LineTable):
             return self.lines.p, special, self.lines.ptr, self.lines.idx
         p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
+        if (special is None and packed_shots is not None and n * packed_shots < 2 ** 62
+                and self.num_detectors + self.num_observables <= 64 and type(self.lines) is list
+                and all(type(line) is XdemLine for line in self.lines)):
+            from ._backend import _native
+            convert = getattr(_native(), "plain_xdem_masks", None)
+            if convert is not None:
+                masks = convert([line.targets for line in self.lines], self.num_detectors + self.num_observables)
+                if masks is not None:
+                    return p, special, None, masks
         ptr = np.zeros(n + 1, dtype=np.int64)
         np.cumsum([len(line.targets) for line in self.lines], out=ptr[1:])
         idx = np.fromiter((t for line in self.lines for t in sorted(line.targets)), dtype=np.int64, count=int(ptr[-1]))
@@ -650,14 +659,17 @@ class XdemModel:
         else:
             out = np.zeros((shots, n), dtype=np.uint8)
             dets, obs = out[:, :nd], out[:, nd:]
-        p, extended, ptr, idx = self._arrays(omit_empty_mask=True)
+        p, extended, ptr, idx = self._arrays(omit_empty_mask=True, packed_shots=shots if bit_packed else None)
         rows = ()
         subsets = None
         if extended is None and len(p) * shots < 2 ** 62:
             fs, first = _fired(rng, shots, p, ranges=True)
             if len(fs):
                 from ._magic_xdem_kernel import xor_plain_ranges
-                if bit_packed:
+                if ptr is None:
+                    from ._magic_xdem_kernel import xor_plain_masks
+                    xor_plain_masks(dets, obs, nd, fs, first, idx)
+                elif bit_packed:
                     xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx)
                 else:
                     xor_plain_ranges(out, None, nd, fs, first, ptr, idx)

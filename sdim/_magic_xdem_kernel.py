@@ -165,6 +165,28 @@ def _repeated_stamps(fs, first, last):
 
 
 @_kernel(nogil=True, boundscheck=True)
+def xor_plain_masks(dets, obs, nd, fs, first, masks):
+    """Flip each affected output byte once per firing, including at an unaligned split."""
+    for line in range(len(masks)):
+        a, b = first[line], first[line + 1]
+        if a == b:
+            continue
+        mask = masks[line]
+        for i in range(dets.shape[1]):
+            byte = np.uint8(mask >> np.uint64(i * 8))
+            if nd & 7 and i == dets.shape[1] - 1:
+                byte &= np.uint8((1 << (nd & 7)) - 1)
+            if byte:
+                for k in range(a, b):
+                    dets[fs[k], i] ^= byte
+        for i in range(obs.shape[1]):
+            byte = np.uint8(mask >> np.uint64(nd + i * 8))
+            if byte:
+                for k in range(a, b):
+                    obs[fs[k], i] ^= byte
+
+
+@_kernel(nogil=True, boundscheck=True)
 def xor_plain_ranges(dets, obs, nd, fs, first, ptr, idx):
     """Apply each line's range of hits to separate packed arrays or one combined byte array."""
     for line in range(len(first) - 1):
