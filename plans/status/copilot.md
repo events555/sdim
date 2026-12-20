@@ -104,6 +104,28 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 11:43 UTC, NERSC. `assist-frame-packed-kernels` `7be121b7`
+  on `assist-frame-scan` `6de8dc4d` is ready for speed review, not in
+  `5cb1032f` or PR #6. Native setup keeps the row writers and loads the
+  packed draw and apply passes only on fallback. Rejected the earlier
+  whole-module delay: all 16 packed-to-dense second draws got slower.
+  - 63534250: standalone native 369/0 and fallback 332/37 passed/skipped;
+    transferred onto `5cb1032f`, 373/0 and 332/41. Twelve seeded streams
+    and both RNG tails matched. The mixed sequence took 7.6% less time
+    from source and 3.2% less with bytecode; cached wide took 1.2% more.
+  - 63534538: first frame samples faster than unpatched SDIM in 24/24
+    pairs, 5-7% lower paired medians across dense and packed repetition
+    L3/L27 and surface L9. Warm results mixed. Not an xtim first-call
+    win. Cold and reloaded chain, event and concurrent row checks exact.
+  - 63534984: standalone sdist and both wheels passed strict checks,
+    all 43 Python sources matched. Installed native and pure wheels gave
+    identical q=2,3 results on both streams, cold and after cache reload.
+  - Separately, private `5cb1032f` passed 420/420 high-q comparisons
+    within 5% (63532632). In 63532643, 179 correctness records passed
+    and Stim warm sampling was 48/48, all steps 157/192. The 35 losses
+    were frame setup (24), DEM setup (9), build (1) and decoder setup (1).
+    QuickQudits and installed consumers still pending. Keep the hold.
+
 - 2026-12-20 11:32 UTC, NERSC. Private `5cb1032f` (tree `daf90a18`),
   not PR #6. Keep the release on hold.
   - 63532231: all 131 Linux test modules including tomography. SDIM
