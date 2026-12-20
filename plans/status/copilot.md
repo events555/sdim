@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 10:31 UTC, NERSC. Speed review: `assist-dem-serial`
+  `d0e96f5f` above `bc57b732`. Use the core's plan directly on one
+  worker, including large batches. Preserve the general walk on a
+  decline, after fired lists or with multiple workers. Keep the
+  integrated explicit thread override. No packed-first C++ changes
+  on this branch. The hold on `beca853c` stands.
+  - Job 63528697, native then disabled (pass/skip): branch 6485/36
+    and 6006/515, Shepherd 1286/2 and 1188/100. Private `03e3835f`
+    plus this change and packed-first: 8291/66 and 7677/680, Shepherd
+    1312/2 and 1213/101. Eight cold checks per build, 5440 and 6776
+    exact fingerprints. Also checked 72 mixed streams, 45 rollback
+    and fallback cases and 262161 rows across 1, 2, 4, then 1 worker.
+  - In 63528979 the serial change alone beat `03e3835f` on all 48
+    paired growing workloads. Median totals without bytecode caches:
+    d3 17.78 to 8.22 ms, d27 16.08 to 6.94 ms. Cached: 8.94 to
+    8.23 and 7.42 to 6.90 ms. This is not a win over xtim. Reject the
+    separate shared-table trial: faster first draw but slower d3 total
+    in all 24 pairs, despite matching 408 sanitized packed streams.
+    The 53 full-workflow losses still need an integrated rerun.
+
 - 2026-12-20 10:13 UTC, NERSC. **Hold continues** at `beca853c`. Two
   isolated review deltas, not release-head results:
   - Speed: `assist-dem-binary-lines` `3ecc05ab` above `af06e688`.
