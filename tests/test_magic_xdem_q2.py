@@ -718,14 +718,18 @@ def test_compact_block_preserves_offsets_and_rejects_partial_rows():
         assert native.compact_xdem(prefix + "error(0.5) " + tail, 3, 1, 9) is None
 
 
-def test_compact_block_preserves_utf8_error_position(tmp_path):
+@pytest.mark.parametrize("lean", [False, True])
+def test_compact_block_preserves_utf8_error_position(tmp_path, lean):
     path = tmp_path / "invalid.xdem"
     header = b"xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\n"
     path.write_bytes(header + b"# comment\n" + b"error(0.25) D0\n" * 71000 + b"\xff")
     with pytest.raises(UnicodeDecodeError) as original, open(path, encoding="utf-8") as fh:
-        list(fh)
+        if lean:
+            list(fh)
+        else:
+            fh.read()
     with pytest.raises(UnicodeDecodeError) as got:
-        mx.XdemModel.from_file(path, sampler_only=True)
+        mx.XdemModel.from_file(path, sampler_only=lean)
     assert got.value.args == original.value.args
 
 

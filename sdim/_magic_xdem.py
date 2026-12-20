@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
 import re
 from array import array
 from dataclasses import dataclass, field
@@ -213,6 +214,14 @@ class XdemModel:
         if not isinstance(sampler_only, bool):
             raise TypeError(f"sampler_only must be a bool, got {type(sampler_only).__name__}")
         _check_threads(threads)
+        if not sampler_only and isinstance(path, (str, bytes, os.PathLike)):
+            # A full path read needs no incremental decoder. Keep the text
+            # wrapper for passed-in descriptors, which may be nonblocking.
+            with open(path, "rb", buffering=0) as source:
+                text = source.read().decode("utf-8")
+                if "\r" in text:
+                    text = text.replace("\r\n", "\n").replace("\r", "\n")
+                return read_xdem(text)
         with open(path, encoding="utf-8") as source:
             if not sampler_only:
                 return read_xdem(source.read())
