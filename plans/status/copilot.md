@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 19:20 UTC, NERSC. Three isolated proposals, not on PR #6:
+  - `assist-dem-responses` at `627acf98` above `e186c9be`. 63554869:
+    two incorrect parent results, three release and sanitizer passes,
+    29 callback signatures, 6486 native / 6003 disabled and 5440
+    unchanged fingerprints. The separate exact-size list trial 63554894
+    saved 1.10/1.46 MB at L21/23 but mixed timings; held.
+  - `assist-xdem-readout-sizes` at `3c5a1d00` above `8df8ec96`.
+    63554761: eight failures per mode before, 7780/7314 passed after,
+    5440 unchanged marks. Still need the genuine inserted-X and bounds
+    parents before the final operator checks can follow.
+  - `assist-stim-emit-memory` at `38ec5203` above `8d4ce3c8`. 63554402:
+    repeated H staging peak 1.15 to 0.52 MB, 7753/7293 and 6776 marks.
+    63555239: isolated d5 r5 ratios .962-.969. Still 0/34 vs xtim.
+  - Private `7b05862d`: 63554539 recovered all 604 Stim records and 42
+    analyses without using the timeout. Joined verdict 488/488 warm,
+    420/420 high-q (63553457, worst .96496), 410/410 numerical; workflow
+    1035/1088, losing 27 frame compile, 19 DEM compile, four DEM build,
+    two decoder compile, one build. QuickQudits 63553458: 56/56, 128/128.
+    Linux 63553945: 8415/7766, 630/630 broad samples, but FAILED on
+    committed streams and file gates. No reference edits.
+  - 63555239 also isolated 7.22-7.73 s of first-use sparse sweep JIT on
+    CH x10 when forced to use that path. Testing a bounded extension
+    above `522f91df` (63555641 public; 63556030 private paired). No
+    release integration, approval or desktop qualification implied.
+
 - 2026-12-20 18:48 UTC, NERSC. `assist-xdem-indices` at `8df8ec96`
   is a direct child of `436cfe0b`. Job 63553834 reproduced five failures
   per mode, then passed 7772 native / 7306 disabled, Shepherd 1311 / 1213
