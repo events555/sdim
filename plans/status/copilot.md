@@ -104,6 +104,29 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 15:41 UTC, NERSC. Keep #6 on hold. Review branches only.
+  - `assist-stim-flat-read` at `8d4ce3c8` above `a8776646` avoids the
+    intermediate list of numbered flat instructions. At 10,000 shifts
+    the original exceeded 1 MiB of temporary allocations. Job 63543634
+    passed all 122 modules, both Shepherd suites and 6,776 fingerprints.
+    The ratio of medians improved in 27/34 cases, seven were slower,
+    and SDIM still lost all 34 parse comparisons to xtim.
+  - On `7dac3503` and the private stack, a constructor changing
+    `error(0) D0 x Q0` to probability 1 and D1 gave the same text and
+    law but different four-shot totals: full [0, 4], compact [0, 0].
+    Compact columns retained the parsed fields. Synchronizing from
+    constructed lines at finish passed 20 public and 40 private seeded
+    layout checks through 8,193 rows. Public 63545352 pending. Keep both
+    compact batch calls in sync on the short-tail branch. This is separate
+    from the genuine-repeat fallback, which still duplicates callbacks.
+  - Resident windows cut retained bytes per L81 runner by 60% biased
+    and 40% depolarizing in 63543512. Public 63543572 won 24/24 timing
+    pairs but stopped with no sanitizer result. Recovery 63544642 and
+    incremental ABBA 63544502 are separate gates. Sparse QXDEM target
+    names reduced the 217-byte witness from 2,053,837 to 2,522 bytes
+    of scratch with 480 matching mutation cases. Full 63545120 pending.
+    No changes to the seeded references or release head.
+
 - 2026-12-20 15:39 UTC, NERSC. Keep #6 on hold. A positioned descriptor
   exposed a separate XDEM bug on `dd4d6613` and `7dac3503`. The compact
   fallback silently included a preceding error in a plain DEM, rejected
