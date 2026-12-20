@@ -645,7 +645,7 @@ print(state.rotations, state.clifford_paulis)    # (('Z0', 1),) (('X0', 0),)
 | `RF_OUTPUT_NOT_STRICT` | the construction of section 22.3 does not show the noiseless output to be one pure state, for example when it depends on a measurement outcome. The message lists the output Paulis that are fixed. A Pauli controlled by the outcomes (`CNOT rec[-1] q`) closes such a frame, and `extract_frame` names the records it must read |
 | `RF_CORRECTION_OFF_OUTPUT` | a correction is not of the shape (shots, 2, n_O) |
 | `RF_BORN_RECORD` | `RecordFidelity` only: a combination of records has a law that is not uniform on a coset given the faults, as an `M_X` of a qudit in a T state has |
-| `RF_CORRECTION_ROTATES_OUTPUT` | `RecordFidelity` only: the correction anticommutes with a rotation of the undo and the shots hold no coins (shots built by hand). `sample` keeps the coins, and such a shot is replayed with them |
+| `RF_CORRECTION_ROTATES_OUTPUT` | `RecordFidelity` only: a correction rotates an axis of the undo and the shots hold no coins. Use `OutputFidelity.sample` to draw shots for replay. Shots with decisions have no replay coins. |
 
 Four helpers describe the noiseless output of a circuit on any list of qudits, with xtim's names. `output_candidates(circuit)` lists the qudits whose last event is a gate, not a measurement or a reset. `output_is_deterministic(circuit, qudits)` decides whether their state is pure and the same for every outcome, and raises `RF_OUTPUT_UNDECIDED` when it can prove neither answer, as when a rotation acts on the qudits and on the rest of the circuit together. `output_state(circuit, qudits)` returns the state as `R |S>`: the rotations R about output Paulis, the Pauli stabilizers of the state in reduced row echelon form, and the Paulis that complete them to the stabilizers of `|S>`. `extract_frame(circuit, pauli)` returns the records whose combination fixes the value of a Pauli at the end of the circuit, as pairs `(k, alpha)` for `rec[-k]`, preferring the earliest records. A qudit measured after its last gate raises `RF_OUTPUT_MEASURED`, and a Pauli that no records fix raises `RF_NO_FRAME`.
 
@@ -673,7 +673,20 @@ With every noise rate raised to 0.01, a million shots of `cultivation_d3_faithfu
 | `cultivation_d5` | 0.001 | 0.79680 ± 0.00127 | 0.79776 ± 0.00090 |
 | `color5_cultivation` | 0.001 | 0.80026 ± 0.00126 | 0.80090 ± 0.00089 |
 
-sdim draws 200,000 shots at 0.01 and 100,000 at 0.001, and xtim draws a million and 200,000. `cube_ccz` has no noise, and F = 1 on every shot in both. `compile_fidelity` refuses the two code switching examples as `NONDETERMINISTIC_DETECTOR`. Their observable is the parity of the records of the old block after the transversal CNOT, which is random without noise. xtim samples it as a fair coin, and its F does not read it. The two rows of the table leave out `OBSERVABLE_INCLUDE`.
+sdim draws 200,000 shots at 0.01 and 100,000 at 0.001, and xtim draws a million and 200,000. `cube_ccz` has no noise, and F = 1 on every shot in both.
+
+The two code switching rows above omit `OBSERVABLE_INCLUDE`. In the original circuits, L0 is the parity of records from the old block after the transversal CNOT. It is random even without noise, so `compile_fidelity` raises `NONDETERMINISTIC_DETECTOR` by default. To keep L0, pass the original circuit with the following option:
+
+```python
+from sdim.magic import compile_fidelity
+
+fidelity = compile_fidelity(circuit, allow_independent_observables=True)
+shots = fidelity.sample(1024, seed=113)
+assert fidelity.independent_observables == (0,)
+assert shots.observables.shape == (1024, 1)
+```
+
+At q = 2, for circuits without decisions, the compiler checks that the random logical bits are jointly uniform and independent of the other readouts for each fault pattern and output correction. It returns these **raw bits** in their original columns. Other observable columns remain shifts from their noiseless values. The option does not admit random detectors, correlated logical bits or a record that fails the `RecordFidelity` check.
 
 ## Clifford corrections
 
