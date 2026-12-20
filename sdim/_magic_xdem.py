@@ -232,15 +232,28 @@ class XdemModel:
             return sorted(self.lines.special.items())
         return [(i, line) for i, line in enumerate(self.lines) if line.x or line.rot or line.late]
 
-    def _kernel_tables(self) -> tuple:
+    def _kernel_tables(self, targets=None) -> tuple:
         """
         The file as the arrays of `_magic_xdem_kernel.block_laws`: the targets, exponents and x fields
         of the lines as CSR, and img, gauge and sign of the axes as words. Kept with `_bitsets`.
         """
         memo = self._bitsets()
-        tables = memo.get("kernel")
-        if tables is not None:
-            return tables
+        if targets is None:
+            _, _, ptr, idx = self._arrays()
+            targets = ptr, idx
+        # The compact sequence is read-only. An eager list can change even
+        # when its length and every line object's identity stay the same.
+        cached = memo.get("kernel")
+        compact = isinstance(self.lines, _LineTable)
+        if cached is not None and compact and cached[0] is self.lines:
+            return targets + cached[1]
+        fields = self._special_lines()
+        if cached is not None and not compact and isinstance(cached[0], list):
+            previous = cached[0]
+            if len(previous) == len(fields) and all(
+                    i == j and line.x == x and line.rot == rot and line.late == late
+                    for (i, line), (j, x, rot, late) in zip(fields, previous)):
+                return targets + cached[1]
         n = self.num_detectors + self.num_observables
         words = max(1, (n + 63) // 64)
         n_axes = self.num_axes
@@ -254,14 +267,11 @@ class XdemModel:
             for k in ax.gauge:
                 gauge[a, k >> 6] |= np.uint64(1) << np.uint64(k & 63)
             sign[a] = ax.sign
-        _, _, t_ptr, t_idx = self._arrays()
         n_lines = len(self.lines)
         e_ptr = np.zeros(n_lines + 1, dtype=np.int64)
         x_ptr = np.zeros(n_lines + 1, dtype=np.int64)
         e_axis, e_val, x_axis = [], [], []
-        special = memo["special"]
-        for i in sorted(special):
-            line = special[i]
+        for i, line in fields:
             for a in sorted(set(line.rot) | set(line.late)):
                 e = line.exponent(a)
                 if e:
@@ -273,11 +283,12 @@ class XdemModel:
         # the pointers of the plain lines between the special ones: running maxima
         e_ptr = np.maximum.accumulate(e_ptr)
         x_ptr = np.maximum.accumulate(x_ptr)
-        tables = (np.asarray(t_ptr, dtype=np.int64), np.asarray(t_idx, dtype=np.int64), e_ptr,
-                  np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
+        tables = (e_ptr, np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
                   np.array(x_axis, dtype=np.int64), img, gauge, sign)
-        memo["kernel"] = tables
-        return tables
+        snapshot = self.lines if compact else [
+            (i, frozenset(line.x), dict(line.rot), dict(line.late)) for i, line in fields]
+        memo["kernel"] = snapshot, tables
+        return targets + tables
 
     def _arrays(self, *, omit_empty_mask=False, packed_shots=None) -> tuple:
         """Probabilities, special-line mask and CSR targets, or (None, masks) for narrow plain packed rows."""
@@ -326,16 +337,14 @@ class XdemModel:
     # -------------------------------------------------------------- the law
     def _bitsets(self) -> dict:
         """
-        The axes and lines as int bitsets: img and gauge per axis, the targets per line (filled on use),
-        and the lines with an `x`, `rot` or `late` field. Kept while the numbers of axes and lines stay
-        the same: the fields of a read model are its file, and are not meant to change.
+        The image and gauge bitsets and derived laws depend on the current axis definitions.
         """
-        key = (len(self.axes), len(self.lines))
+        key = (self.num_detectors, self.num_observables, self.num_gauge, len(self.lines),
+               tuple((ax.sign, frozenset(ax.img), frozenset(ax.gauge)) for ax in self.axes))
         memo = self.__dict__.get("_memo")
         if memo is None or memo["key"] != key:
             memo = {"key": key, "img": [_bits(ax.img) for ax in self.axes],
-                    "gauge": [_bits(ax.gauge) for ax in self.axes], "special": dict(self._special_lines()),
-                    "targets": {}, "odd": {}}
+                    "gauge": [_bits(ax.gauge) for ax in self.axes], "odd": {}}
             self.__dict__["_memo"] = memo
         return memo
 
@@ -348,18 +357,13 @@ class XdemModel:
             if not 0 <= i < n:
                 raise IndexError(f"line {i} is out of range: the file has {n} lines")
             count[i] = count.get(i, 0) ^ 1
-        memo = self._bitsets()
-        special, targets = memo["special"], memo["targets"]
         F = 0
         tau: set = set()
         eta: dict = {}
         for i in sorted(k for k, c in count.items() if c):
-            t = targets.get(i)
-            if t is None:
-                t = targets[i] = _bits(self.lines[i].targets)
-            F ^= t
-            line = special.get(i)
-            if line is None:
+            line = self.lines[i]
+            F ^= _bits(line.targets)
+            if not (line.x or line.rot or line.late):
                 continue
             for a in set(line.rot) | set(line.late):
                 e = line.exponent(a)
@@ -704,7 +708,7 @@ class XdemModel:
         if len(rows):
             from ._magic_xdem_kernel import apply_coins, block_laws
 
-            tables = self._kernel_tables()
+            tables = self._kernel_tables((ptr, idx))
             # _fired is in file order. Stable grouping preserves it even for plain lines
             # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
             if subsets is not None:

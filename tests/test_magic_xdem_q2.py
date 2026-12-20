@@ -444,6 +444,34 @@ def test_plain_byte_ranges_xor_each_hit_across_empty_lines():
     assert [np.flatnonzero(row).tolist() for row in rows] == [[], [0, 8, 11], [0, 9, 11]]
 
 
+@pytest.mark.parametrize("edit", ["targets", "rotation", "replace", "axis", "plain"])
+def test_eager_edits_update_cached_law_and_samples(edit):
+    model = mx.read_xdem("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 2\n"
+                         "axis Q0 img D0 gauge g0\nerror(1) D0 x Q0 rot +Q0\nerror(1) D1\n")
+    model.law([0, 1])
+    model.sample(64, seed=2)
+    if edit == "targets":
+        model.lines[0].targets = frozenset({1})
+    elif edit == "rotation":
+        model.lines[0].rot.clear()
+    elif edit == "replace":
+        model.lines[0] = mx.XdemLine(1., frozenset(), late={0: -1})
+    elif edit == "axis":
+        model.axes[0].img = frozenset({1})
+    else:
+        model.lines[1].rot[0] = 1
+    fresh = mx.read_xdem(model.to_text())
+    for packed in (False, True):
+        got = model.sample(64, seed=2, bit_packed=packed)
+        expected = fresh.sample(64, seed=2, bit_packed=packed)
+        for actual, want in zip(got, expected):
+            np.testing.assert_array_equal(actual, want)
+    for ids in ([0], [1], [0, 1]):
+        actual, want = model.law(ids), fresh.law(ids)
+        np.testing.assert_array_equal(actual.offset, want.offset)
+        np.testing.assert_array_equal(actual.coins, want.coins)
+
+
 def test_plain_lines_sample_the_exact_law():
     """The vectorized XOR of the plain lines against the exact law, with overlapping targets and p = 1."""
     model = mx.read_xdem("error(0.3) D0 D1\nerror(0.2) D1 D2 L0\nerror(0.4) D0 L0\nerror(1) D2\nerror(0) D0\n")
