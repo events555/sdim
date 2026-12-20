@@ -240,6 +240,31 @@ def small_text(d=5):
     ]) + "\n"
 
 
+def test_sparse_text_does_not_build_names_for_all_columns():
+    import tracemalloc
+
+    text = (small_text().replace("DETECTORS 2", "DETECTORS 16384")
+            .replace("OBSERVABLES 1", "OBSERVABLES 16384")
+            .replace("D1=2", "D16383=2").replace("L0=2", "L16383=2"))
+    dem = MagicDetectorErrorModel.from_text(text)
+    tracemalloc.start()
+    try:
+        rendered = str(dem)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert rendered == text
+    assert peak < 512 << 10  # Naming all 32,768 columns takes about 2 MiB.
+    dem.f_target[0] = 16384
+    assert str(dem) == text.replace("D16383=2", "L0=2")
+    dem.f_target[0] = 32768
+    with pytest.raises(IndexError, match="list index out of range"):
+        str(dem)
+    dem.f_target = np.array([1.5, 0.0])
+    with pytest.raises(TypeError, match="list indices"):
+        str(dem)
+
+
 def test_text_form_by_hand():
     """A model written by hand: the parts land where the format says."""
     dem = MagicDetectorErrorModel.from_text(small_text())
