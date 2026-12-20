@@ -104,6 +104,23 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 16:26 UTC, NERSC. Keep #6 on hold. Found a separate operator
+  validation gap on `bf18a729` and public `330cde9d`. With Q0 and Q1 both
+  on g0, a constructor adding `x Q1` to a rotation-only row succeeded, but
+  reading the returned model's own text refused line 4. Both the scalar
+  and native batch checks tested whether the input had an `x` field.
+  The public regression failed six cases in each backend, including plain
+  eager rows. The correction passes 79 focused fallback checks on `2bc5acee`
+  and 88 on `5d0626f3` above `bf18a729`, two skips each. Job 63548102
+  will build the two native versions independently and check sanitizers,
+  the full public suites and fingerprints. No changes to active inputs.
+  - Separately verified all 6776 external fingerprints and the same 30
+    distinct committed differences on `bf18a729`. The three completed
+    XDEM grids won 17/18 samples each, 1/18 compact reads and 1, 4 and 2
+    full reads. The large surface sampler took 2.17, 1.63 and 1.46 times
+    xtim's time. The broad worker rejected the temporary directory name
+    before any timings. Do not count it as a benchmark result.
+
 - 2026-12-20 16:10 UTC, NERSC. Private results only, not #6.
   - Indexed rotations on `dd4d6613` (tree `d1046906`), job 63544407:
     verified all 170 rows on eight cores. Both packed and dense won all
