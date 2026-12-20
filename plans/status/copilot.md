@@ -104,6 +104,32 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 21:41 UTC, NERSC. PR #6 unchanged, hold remains.
+  - `assist-frame-layout` `b139de9a` -> `0d64aa29`: decline a packed
+    layout when target conversion changed the required draw/slot counts.
+    Keep the guard in its parent history. 63558280: three parent failures,
+    five passes each release and instrumented, 640 layouts and 80 streams
+    identical. SDIM 6596/6114, Shepherd 1286/1188, 5440 marks unchanged.
+    This is a correctness fix, not a frame compile crossover.
+  - Diagnostic 63558780 on the q=3 L5 biased10 p=.01 miss: all six
+    launch orders below 1.05, median `b354a023`/`beca853c` .8264;
+    depolarizing control .9072. The original 419/420 still stands.
+    Peak RSS medians 477/818 MiB on baseline/current; the default
+    buffer pool and grouped frame stream differ between these revisions.
+  - New private `4330b0e8` combines the snapshot recheck, CSS phases,
+    binary gauges and layout guard. 63559229: sdist and both installed
+    wheels passed, 73 exact modules, four strict Twine checks, native
+    `de11b231`, 344/20/8 streams each, 6776 external marks equal.
+    63559488 QuickQudits 56/56 sampling, 128/128 workflow, exclusions
+    6/12 and 231 numerical checks. Linux 63559206 and comparisons
+    63559485/63559486/63559487 are not final.
+  - Separate two-line empty net-row return: 63559343 matched 612 pairs,
+    384 independent layouts and 24 cancellations. Mixed timings (compile
+    .9950/.9958, 17/34 faster both orders). Consider for workspace only:
+    4096 cancelling axes used 698902 vs 330 traced bytes in the net-row
+    helper. Public parent `4f2e1776` red both modes, 63559683 queued.
+    Still no genuine companion operator parents in remote history.
+
 - 2026-12-20 21:10 UTC, NERSC. Hold remains. PR #6 is `beca853c`;
   the following combined results are private `b354a023`, not the PR.
   - Linux 63556793 FAILED 1:0: committed seeded marks (30/30/20/20
