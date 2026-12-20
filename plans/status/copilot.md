@@ -104,6 +104,32 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 20:39 UTC, NERSC. Release still held at `beca853c`. Two
+  separately qualified review branches, neither on the release head:
+  - `assist-sweep-sparse` `522f91df` -> `b01f7dfa`. 63556199: three
+    original misses, 16 passes each release and sanitizer, 200 random
+    cases and 11 boundaries. SDIM 7729/7253, Shepherd 1311/1213, 5440
+    unchanged marks. Use instead of the limited 16-word alternative.
+  - `assist-frame-phase` `d916ae2a` -> `7e03932d`. 63557209: all 226
+    signatures matched on parent, release and sanitizer. SDIM 6506/6011,
+    Shepherd 1286/1188, 5440 unchanged marks. The end-to-end gain was
+    about 1.25%, not a solution to the fresh frame gap.
+  - Held the first binary gauge version despite 63557281 passing. In
+    63557663 TPP x1000 won 29/64, pooled compile ratio 1.0058. A simpler
+    variant recognizes distinct leading rows; workspace on 4096 columns
+    fell from 4171074 to 101496 bytes. 63558177/63558178 pending.
+    Separate fused net rows 63557386 matched 612 pairs, warm compile
+    12/34 vs xtim, but extra temporary lists and mixed results; held.
+  - On `b139de9a`, target conversion can change plan operations after
+    sizing, e.g. a returned fill slot 0 with zero slots. Three red
+    cases. Guarded two-pass layout 63558280 queued.
+  - Private `b354a023`: both Linux builds and wheel extension match
+    `701cb8f7`, archive `abe60d9e`. Installed suite still running.
+    Committed fingerprint counts still differ by 30/30/20/20. File
+    sampling 17/18, 17/18, 18/18; both readers 1/18 in all three rounds.
+    Comparisons 63557716/63557860/63557862/63557894 not final. Still
+    awaiting genuine operator parents, repeat and reference decisions.
+
 - 2026-12-20 20:11 UTC, NERSC. Keep the release hold. PR #6 is still `beca853c`.
   - `assist-frame-chain-storage`: `fe3240ff` -> empty-copy guard `6d4a318e`
     -> lean packed chain storage `b139de9a`. Keep the guard or its equivalent.
