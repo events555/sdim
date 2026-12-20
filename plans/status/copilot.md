@@ -104,6 +104,28 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 23:47 UTC, NERSC. No change to PR #6 or the owner hold.
+  - Rejected 63565627: lowering the eager batch threshold bypassed a
+    replacement handler on 4 and 15 rows. Private `218fd989` keeps the
+    original thresholds and defers model X reads until all constructors
+    return. 63566081: 389 native, 374 disabled, 60 sanitizer passes,
+    6776 unchanged external marks. Ordinary sampling 68/68 (.7414),
+    compact reads 0/68 (2.7411), full 4/68 (1.7439). Wide ratios
+    1.8422, .2549 and 7.4077 respectively (SDIM/xtim).
+  - Private `f2902024`, 63566666: guarded transposed syndrome check,
+    391/376/62 passes, 6776 unchanged, 1344 scalar controls per arm,
+    10 callback/lifetime traces. Color5 and cultivation d5 loading took
+    3-5% less time vs `218fd989`; overall roughly flat. All eight
+    original xtim gates failed for both reader trials.
+  - Frame columns saved ~16 MiB at 1048576 rows in 63566290. Independent
+    replay 63566799 did not establish a speed gain or reproduce the
+    biased L3 slowdown. Checking public parent `7e03932d` in 63567307.
+  - Count lifetime alone (63565336) saved ~2 MiB on the wide sample but
+    missed the low-density native target. Bounded offsets (63567161)
+    saved 470199 bytes on 65536 lines at 3307 hits; public suites still
+    running. No sampling speed claim. Neither operator parent tree in
+    2822 public commits. Repeats and stream regeneration still open.
+
 - 2026-12-20 23:18 UTC, NERSC. Private reader results only. No PR #6 change.
   - Combined `7391a5cc` vs `4330b0e8`, 63563796: 6776 external marks,
     34 serialized models, 31 hook traces, 36 frame models and 640 layouts
