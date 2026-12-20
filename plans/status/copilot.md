@@ -104,6 +104,24 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 14:41 UTC, NERSC. Final conventional recount for private
+  `f67f9649` only. Do not merge. Both original warm gates exited 1.
+  - 63539599, 63539600, 63539609 and 63539610 completed. Sampling
+    487/488 (xtim 383/384, Stim 48/48, QuickQudits 56/56), all steps
+    1040/1088 (755/768, 157/192, 128/128). Only the original QuickQudits
+    memory exclusions: six sampling, twelve overall. All 410 numerical
+    groups passed. All 420 high-q timings cleared the regression check,
+    worst ratio 0.9673 to `beca853c`. First-use xtim 203/384 sampling.
+  - The loss was dense L81 biased at p=.001, 1.0637 times fastest xtim.
+    The other 47 losses were 27 frame and 18 DEM compilations, one build
+    and one decoder compilation. Keep the original loss separate from
+    the faster diagnostic output writer in 63541958.
+  - Compact loads lost `# xdem absorbed` before the header, including
+    invalid mass values. Two failures per backend on `401d656c`, two
+    native failures on `c2b62a69`. Public-parent correction in 63542149.
+    Private `1926779d` combines that correction and the streaming writer
+    for a fresh rehearsal, not a public parent or a release result.
+
 - 2026-12-20 14:27 UTC, NERSC. `assist-xdem-compact-order` at `401d656c`
   on `2bb8ec5b` for review. Separate from the plain constructor branch.
   - 63539982 passed native 7754/68, Numba 7288/534, Shepherd 1311/2 and
