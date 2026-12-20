@@ -104,6 +104,27 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 19:47 UTC, NERSC. Private measurements, not PR #6:
+  - Two alternative children of the same compiler base, not a stack.
+    63556030: 16 words avoided JIT on 5/14 large families. 63556110:
+    bounded sparse maps avoided it on 14/14; 200 random and 11 boundary
+    controls. Both matched 78/78 fresh-process pairs, including phases,
+    probe order, text and seeded samples. On the 14, sparse vs `7b05862d`
+    geometric mean time ratios .01220 cold / .98058 warm. Not an xtim
+    comparison. Live xtim 63556295 on private `838d2cde`; public-parent
+    checks 63555641 and 63556199 against `522f91df` still outstanding.
+  - 63556184: 41 exact split streams, 436 frame and 518 DEM tests passed.
+    Chain-only storage faster in both orders on 20/24, about 1.7% across
+    all cases. Exact DEM slots 11/17, about 1.2%; held. No workflow
+    crossover claimed. 63556523 FAILED on `fe3240ff` plus chain storage:
+    UBSan at frame_events.cpp:3049, empty chain_split_tables copy. That
+    parent lacks the guard. 63556794 repeats with the `2c74ee01` guard
+    and regression. 63556628 separately tests indexed reference rows.
+  - Queued 63556793 on private `b354a023`: original signed Linux gates
+    with a clean rebuild combining sparse sweep, parser, DEM responses,
+    readout widths and chain-only storage. Already has the empty guard.
+    No reference updates, release integration or changes to the hold.
+
 - 2026-12-20 19:20 UTC, NERSC. Three isolated proposals, not on PR #6:
   - `assist-dem-responses` at `627acf98` above `e186c9be`. 63554869:
     two incorrect parent results, three release and sanitizer passes,
