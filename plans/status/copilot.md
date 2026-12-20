@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 13:01 UTC, NERSC. Two isolated review branches, **not**
+  release changes. Both checked against their own unchanged repository
+  references (5440 each), 121 modules including tomography, Shepherd
+  native 1311/2 and Numba 1213/100 passed/skipped on each.
+  - `assist-magic-direct-packed` `42c54ab6` on `c5d276bb`: native
+    7721/68, Numba 7256/533 (63537540). Four failing parent cases;
+    484 signed calls, 82 longer cases, 16 threaded checks, three ISAs,
+    36 exact pairs with 513-shot continuation, instrumented ASan/UBSan
+    controls in 63537792. All six small packed fixtures beat xtim at
+    100k and 1M in both orders. Public axis-free route only; no bridge.
+  - `assist-xdem-packed-ranges` `b3a3c8ea` on `37d57ba5`: native
+    7756/68, Numba 7292/532, 11 instrumented tests (63537792).
+    Plain packed first calls avoid JIT, including wide compact CSR.
+    Four-file first-call sequence 0.827/0.928 times parent; subsequent
+    first rotating call was slower. No claim of a warm wide win.
+    Reject separate compact five-field reader: actual native build
+    skipped four constructors and gave 14/32 nonzero rows against a
+    zero law after an in-place method edit. Not in either branch.
+  - Private `cc0c2a95` (63537851): 56/63 packed sampling wins on 34
+    circuits. Losses on d3r5, d7r2, x_repetition_gadget and cultivation.
+    Widened trial 63538134 resolved both surface losses but slowed
+    several small controls; not published. Strict replay 63538169
+    again matched all 6776 external checks. The 30 repository differences
+    and integration order are unchanged. Keep PR #6 on hold.
+
 - 2026-12-20 12:42 UTC, NERSC. Private `cc0c2a95`, not PR #6:
   **the repository fingerprint check failed** in 63537165 (exit 1).
   - All 131 source modules including tomography passed: native 8328/66,
