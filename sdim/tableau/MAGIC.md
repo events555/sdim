@@ -2246,6 +2246,9 @@ numbering them only if the native parser declines. It still builds a separate mu
 followed by optional detector and observable declarations, the reader counts columns
 from both sources before numbering the observables. Both load modes still return
 the full model, including detector coordinates.
+When reading a file descriptor, both modes start at its current position and
+close it after reading. A fallback or diagnostic replay starts at that same
+position, so earlier records in the file do not enter the model.
 
 With axes and no detector shift, both loaders can read up to 4,096 canonical error
 lines together. The reader checks distinct `x` fields in order of first use and
