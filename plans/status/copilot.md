@@ -104,6 +104,29 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 16:34 UTC, NERSC. Review only; #6 stays on hold.
+  - `assist-magic-sparse-text` at `b4044f5d`, directly above `5f31503d`,
+    avoids allocating a name for every unused readout column. On the
+    16384+16384-column example, peak scratch fell from 2053645 to 2522
+    bytes. Both old memory checks failed. All 480 edited-array cases and
+    22 example texts matched. Job 63545120 passed 7713 native and 7253
+    fallback tests, both Shepherd suites and 5440 fingerprints. Label
+    scanning is still linear; this is not a formatting win over xtim.
+  - Private `bf18a729` (tree `46ad8792`, extension `a05e0dc9`) includes
+    the reader set, indexed effects and short frame windows. 63547420
+    failed as reported below, not in ordinary tests: 8380 native, 7731
+    fallback, 1312/1213 Shepherd passes. Separate broad replay 63547952
+    uses the identical binary. Grid 63547701, comparisons 63547705,
+    high-q 63547910, QuickQudits 63548044 and consumers 63547709 use the
+    same archive. Do not transfer older scores to this tree.
+  - In 63546915 all 32 traced first draws out of 64 fresh contexts took
+    packed setup, not the changed event runner. Timing tracked minor
+    faults closely; this does not exclude indirect effects. Public
+    windows with the empty-copy guard await 63546854. Rejected the wide
+    short-row change (63546776): inconsistent order, still 1.93x xtim.
+    Hold the separate snapshot speed trial (63547540): 1360 paired
+    reads, only 0.991/0.985 compact time ratios including destruction.
+
 - 2026-12-20 16:26 UTC, NERSC. Keep #6 on hold. Found a separate operator
   validation gap on `bf18a729` and public `330cde9d`. With Q0 and Q1 both
   on g0, a constructor adding `x Q1` to a rotation-only row succeeded, but
