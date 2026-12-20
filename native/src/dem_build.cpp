@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace nb = nanobind;
@@ -245,8 +244,10 @@ struct MechScratch {
     std::vector<int64_t> code, ir, q0, q1, rank, scaled, lo, hi;
     std::vector<char> keep, solo;
     std::vector<Py_ssize_t> ones;
-    std::vector<std::size_t> first, next, tail;
-    void trim() { trim_vectors(kScratchBound, code, ir, q0, q1, rank, scaled, lo, hi, keep, solo, ones, first, next, tail); }
+    std::vector<std::size_t> first, next, tail, slots;
+    void trim() {
+        trim_vectors(kScratchBound, code, ir, q0, q1, rank, scaled, lo, hi, keep, solo, ones, first, next, tail, slots);
+    }
 };
 
 // The probe layout of dem_mechanisms' n gates (probe_start, ptr and val): false for anything but
@@ -426,11 +427,13 @@ constexpr std::size_t kNoLine = ~std::size_t{0};
 std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::object>& pi_of, const int64_t* tgt) {
     const std::vector<Py_ssize_t>& ones = w.ones;
     const ScaledLines lines{w.lo, w.hi, tgt, w.scaled.data()};
-    // For a few lines, store group indices plus one in a half-full stack table.
-    unsigned char small[64] = {};
+    // Store group indices plus one in a table at most half full. Compare the
+    // first line of each candidate group, never the hash alone.
+    std::size_t small[64] = {};
     const bool compact = ones.size() <= 32;
-    std::unordered_map<std::size_t, std::size_t, ScaledLineHash, ScaledLineEqual> first_of(
-        compact ? 0 : ones.size() * 2 + 1, ScaledLineHash{&lines}, ScaledLineEqual{&lines});
+    if (!compact) w.slots.assign(std::bit_ceil(ones.size() * 2), 0);
+    auto* slots = compact ? small : w.slots.data();
+    const std::size_t mask = (compact ? 64 : w.slots.size()) - 1;
     std::vector<nb::object> prob;
     if (compact) prob.reserve(ones.size());
     std::vector<std::size_t>&first = w.first, &next = w.next, &tail = w.tail;
@@ -441,15 +444,12 @@ std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::obj
         std::size_t g;
         if (w.solo[j]) {
             g = prob.size();
-        } else if (compact) {
-            auto slot = ScaledLineHash{&lines}(j) % sizeof small;
-            while (small[slot] && !ScaledLineEqual{&lines}(first[small[slot] - 1], j))
-                slot = (slot + 1) % sizeof small;
-            if (!small[slot]) small[slot] = static_cast<unsigned char>(prob.size() + 1);
-            g = small[slot] - 1;
         } else {
-            auto [it, fresh] = first_of.try_emplace(j, prob.size());
-            g = it->second;
+            auto slot = ScaledLineHash{&lines}(j) & mask;
+            while (slots[slot] && !ScaledLineEqual{&lines}(first[slots[slot] - 1], j))
+                slot = (slot + 1) & mask;
+            if (!slots[slot]) slots[slot] = prob.size() + 1;
+            g = slots[slot] - 1;
         }
         PyObject* pj = pi_of[static_cast<std::size_t>(ones[j])].ptr();
         if (g == prob.size()) {
