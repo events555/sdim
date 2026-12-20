@@ -2264,6 +2264,10 @@ stored model. A compact read that raises
 Reusing a validated suffix never shares
 mutable `rot` or `late` dictionaries between lines.
 
+NumPy integer indices in edited lines have the same bit positions as Python
+integers, even above bit 63. This applies both to readout targets in the
+exact law and to axes in the operator check.
+
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 
 1. Each line $i$ gets a count $k_i \sim \mathrm{Binomial}(N, p_i)$.

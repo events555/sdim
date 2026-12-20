@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import operator
 import os
 import re
 from array import array
@@ -139,7 +140,8 @@ def _rref_bits(rows) -> list:
 def _bits(indices) -> int:
     v = 0
     for i in indices:
-        v |= 1 << i
+        # A NumPy shift count would limit the result to the scalar's width.
+        v |= 1 << operator.index(i)
     return v
 
 
@@ -812,7 +814,6 @@ def _check_threads(threads):
     """A `threads` argument: None or a positive integer."""
     if threads is None:
         return None
-    import operator
 
     try:
         threads = operator.index(threads)

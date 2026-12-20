@@ -404,6 +404,33 @@ def test_rows_do_not_depend_on_the_threads(tmp_path):
     assert not mx.read_xdem("error(0.1) D0\n").extended
 
 
+@pytest.mark.parametrize("index", [np.uint32(32), np.int64(63), np.int64(65)])
+def test_wide_integer_target_law_matches_samples(index):
+    model = mx.read_xdem("xdem 1 detectors 66 observables 0 gauge 0 hidden 0 tc 1\nerror(1) D0\n")
+    model.lines[0].targets = frozenset({index})
+    expected = np.zeros(66, dtype=np.uint8)
+    expected[index] = 1
+    np.testing.assert_array_equal(model.law([0]).offset, expected)
+    np.testing.assert_array_equal(model.sample(1, seed=0)[0][0], expected)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_constructed_operator_with_wide_integer_axis(monkeypatch, tmp_path, compact):
+    path = tmp_path / "wide.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 64 hidden 0 tc 1\n"
+                    + "".join(f"axis Q{i} gauge g{i % 64}\n" for i in range(65))
+                    + "error(1) D0 x Q0 Q64\n")
+    init = mx.XdemLine.__init__
+
+    def edit(self, *args):
+        init(self, *args)
+        self.x = frozenset({np.int64(64)})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    with pytest.raises(mx.XdemError, match="line 67: x field is not an operator"):
+        mx.XdemModel.from_file(path, sampler_only=compact)
+
+
 def test_plain_lines_sample_the_exact_law():
     """The vectorized XOR of the plain lines against the exact law, with overlapping targets and p = 1."""
     model = mx.read_xdem("error(0.3) D0 D1\nerror(0.2) D1 D2 L0\nerror(0.4) D0 L0\nerror(1) D2\nerror(0) D0\n")
