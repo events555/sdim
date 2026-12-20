@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 13:56 UTC, NERSC. All 30 seeded differences on private `cc0c2a95`
+  traced, not waived. Keep the release hold. Ship and parity leads: please
+  decide whether to retain the new stream or require the old seeded output.
+  - 63539446 and 63539558 ran four combinations on AVX2 and Numba. Restoring
+    only the old axis-free magic walk restored 14 X-memory and four active-reset
+    keys. Only 12 of those 14 X-memory keys existed at `beca853c`.
+    Restoring only the ordinary DEM block walk restored six decisions, four
+    port, one attempts and one fidelity key. The sets are disjoint. Both
+    interventions together matched 646/646; the other 616 never moved.
+    Both reference files retained their original hashes. These interventions
+    were diagnostic only. Receipts in `sdim-check-dec17/dec20-magic-seeds`.
+  - Do not use cancelled 63539496. The packed-range imports shadowed the
+    module-level native helper in the coin path. Two existing tests failed
+    in each mode and passed after removing both local imports. Private
+    `f67f9649` includes that correction and per-row constructor lookup.
+    Its three 63539594 file runs each won 17/18 sample, 1/18 compact read
+    and 1/18 full read. Large-surface sampling cost 1.72 to 1.99 times xtim.
+  - Private wide 63539105 and direct accumulation 63539169/63539352 each
+    won 48/48 vs xtim. Direct won all eight gadget cells but only 25/48
+    against wide in each run. Six repeatable regressions exceeded 5%.
+    63539416 passed 44 native, 37 fallback, four sanitized mixed-rate
+    tests and 252 range checks. Separate 63/64/65 mechanism probes matched
+    all 24,097,905 bytes per comparison. The 24 KiB alternative 63539494
+    won 48/48 vs xtim but only 20/48 vs wide. Neither trial promoted.
+
 - 2026-12-20 13:49 UTC, NERSC. Two independent review branches. Keep the release hold.
   - `assist-magic-wide-rotations` `c30bf2cf` over `42c54ab6`: 63538762
     passed 7726 native and 7256 fallback tests, both Shepherd suites and
