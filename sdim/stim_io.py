@@ -241,7 +241,8 @@ class _Reader:
         if not token.isdigit():
             self.fail(line_no, f"expected a qubit index, got {token!r}")
         q = int(token)
-        self.max_qubit = max(self.max_qubit, q)
+        if q > self.max_qubit:
+            self.max_qubit = q
         return q
 
     def emit(self, _gate, control=None, target=None, **params):
@@ -333,9 +334,11 @@ class _Reader:
                 m = _PAULI_FACTOR.match(part)
                 if m is None:
                     self.fail(line_no, f"expected a Pauli target such as X3 or !Z1, got {part!r}")
-                q = int(m.group(3))
-                self.max_qubit = max(self.max_qubit, q)
-                factors.append((1 if m.group(1) else 0, m.group(2), q))
+                inverted, letter, index = m.groups()
+                q = int(index)
+                if q > self.max_qubit:
+                    self.max_qubit = q
+                factors.append((1 if inverted else 0, letter, q))
             products.append(factors)
         return products
 
@@ -795,8 +798,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         m = _INSTRUCTION.match(s)
         if m is None:
             raise ValueError(f"line {no}: cannot read {s!r}")
-        name, args, rest = m.group(1).upper(), _parse_args(m.group(2), no), m.group(3)
-        reader.instruction(name, args, rest, no)
+        name, args, rest = m.groups()
+        reader.instruction(name.upper(), _parse_args(args, no), rest, no)
     if reader.chain:
         reader.flush_chain()
     n_stim = reader.max_qubit + 1
