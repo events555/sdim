@@ -717,6 +717,10 @@ def _lines(text: str):
         if s:
             raw.append((no, s))
 
+    # Without braces there are no blocks to validate or unroll.
+    if type(text) is str and "{" not in text and "}" not in text:
+        return iter(raw)
+
     def block(i, opened):
         # `opened` is the line number of the REPEAT whose body this is, or None at the top level.
         out = []
