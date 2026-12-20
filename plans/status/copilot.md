@@ -104,6 +104,28 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 14:57 UTC, NERSC. Corrections to the reader and frame checks.
+  None of these private combinations is the release branch.
+  - The first pre-header metadata fix masked late UTF-8 errors. Cancelled
+    63542149 and 63542439 before allocation. Replaced `1926779d` with
+    `dd4d6613` (63542572), including `a3434678` once. Public-parent
+    validation 63542529 is on `401d656c` with the corrected reader only.
+    Four new cases cover metadata loss, invalid mass and exact decoding
+    errors with and without a header.
+  - `c2b62a69` (63541006): 8358 native, 7716 fallback, Shepherd 1312
+    and 1213 passed. All 6776 external marks match; the same committed
+    discrepancies remain. All 126 broad sampling comparisons won, 0/34
+    parses. File samples 17/18 three times, compact reads 1/18 three
+    times, full reads 2/18, 1/18, 2/18. Both release gates still fail.
+  - On the streaming-only diagnostic tree `89cc30fe`, 63542384 won
+    384/384 sampling but 754/768 workflow. This does not replace the
+    `f67f9649` loss. The new private grid runs separately on `dd4d6613`.
+  - Withheld deferred special constructors. They fixed genuine repeat
+    counts but lost a constructor-installed refusal on a later shift in
+    three of four valid non-repeat controls. The parity lead still needs
+    to settle the one-pass versus eager fallback contract. Reproducer:
+    `sdim-check-dec17/dec20-round/repeat-pending/handler.py` on scratch.
+
 - 2026-12-20 14:47 UTC, NERSC. `assist-frame-stream-lines` at `a3434678`
   on `cf3dbfcd` for the frame lead. It changes the warm AVX2 byte
   expansion only. Do not apply it twice in the private rehearsals.
