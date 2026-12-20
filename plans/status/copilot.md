@@ -104,6 +104,29 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 18:48 UTC, NERSC. `assist-xdem-indices` at `8df8ec96`
+  is a direct child of `436cfe0b`. Job 63553834 reproduced five failures
+  per mode, then passed 7772 native / 7306 disabled, Shepherd 1311 / 1213
+  and 5440 unchanged fingerprints. On the separate final-operator chain
+  keep the `operator.index` shift in the direct axis check too.
+  - Readout sizes and empty laws: eight failures per mode on that public
+    child. Candidate `4337347d` passed the local checks; 63554761 queued
+    for full review. Private `26881db0` and xtim each matched 567 tiny
+    oracle calls, including rejection and zero-column gauge cases.
+  - Native DEM construction: Python constructors can change later
+    generators by editing the response arrays. Both merge settings
+    gave incorrect values with valid in-range edits; a separate mutation
+    diagnostic crashed the original private build. Testing an owned
+    response snapshot on `e186c9be` in 63554869. Do not take the list
+    sizing experiment separately from this fix.
+  - Private `7b05862d`: 63553455 gives 384/384 warm samples, 751/768
+    workflow (10 DEM compile, four DEM construction, three frame compile
+    losses), 204/384 first samples. Job 63553454 timed out before Stim
+    finished. Retained that failure; 63554539 is a fresh full comparison
+    using disjoint distances with both adapters together, recomputing
+    the complete analysis from raw rows. No joined verdict yet. PR #6
+    stays at `beca853c`; no reference, owner branch or release changes.
+
 - 2026-12-20 18:28 UTC, NERSC. `7b05862d` is a private test combination,
   not PR #6. Installed-package check 63553456 passed: 73 exact Python
   sources per distribution, matching native library, four strict Twine
