@@ -263,6 +263,20 @@ def test_bad_mass_before_header_keeps_utf8_error(tmp_path, extended):
     assert got.value.args == original.value.args
 
 
+@pytest.mark.parametrize("target", ["D0", "D01"])
+def test_compact_metadata_keeps_late_utf8_error(tmp_path, target):
+    path = tmp_path / "invalid.xdem"
+    prefix = ("xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 1\n"
+              f"error(0.1) {target}\n# xdem absorbed faults=2 mass=bad\n")
+    # Leave the bad byte beyond the first block and its line-ending read.
+    path.write_bytes(prefix.encode() + (b"#" + b" " * 4094 + b"\n") * 264 + b"\xff")
+    with pytest.raises(UnicodeDecodeError) as original, open(path, encoding="utf-8") as fh:
+        list(fh)
+    with pytest.raises(UnicodeDecodeError) as got:
+        mx.XdemModel.from_file(path, sampler_only=True)
+    assert got.value.args == original.value.args
+
+
 @pytest.mark.parametrize("text", [
     "# plain\nerror(0.125) D0\n",
     "xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\nrepeat 2 {\nerror(0.125) D0\n}\n",

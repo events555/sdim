@@ -934,6 +934,10 @@ class _Restart(Exception):
     """A one-pass read met what it does not take (a repeat block, a refusal): the full reader reads the file again."""
 
 
+class _BadMetadata(Exception):
+    """Only metadata conversion failures, not ValueErrors from line constructors."""
+
+
 def _refuse(no: int, msg: str):
     raise XdemError(f"xdem: line {no}: {msg}")
 
@@ -1719,19 +1723,21 @@ def _read_stream(fh) -> XdemModel:
                             pass
                         raise metadata_error
                     return _read_one_pass(fh, reader)
-                except UnicodeDecodeError:
+                except (UnicodeDecodeError, _BadMetadata) as error:
                     # A block read can change the decoder's buffer-relative error position.
-                    # Replay line by line on the same file to report the original location.
+                    # Finish decoding line by line before reporting malformed metadata.
                     fh.seek(0)
                     for _ in fh:
                         pass
+                    if isinstance(error, _BadMetadata):
+                        raise error.args[0] from None
                     raise
                 except XdemError:
                     # The full reader checks metadata and repeat syntax before
                     # handling rows. Preserve that precedence without calling
                     # constructors again or swallowing a constructor's refusal.
                     fh.seek(0)
-                    text = fh.read()
+                    text = "".join(fh)
                     if "xdem absorbed" in text or "{" in text or "}" in text:
                         reader = _Reader()
                         items = _items(text.split("\n"), reader)
@@ -1814,7 +1820,10 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
         body = _body(raw)
         if not body:
             if "xdem absorbed" in raw:
-                reader.read_absorbed(raw)
+                try:
+                    reader.read_absorbed(raw)
+                except ValueError as exc:
+                    raise _BadMetadata(exc) from exc
             continue
         if "{" in body or "}" in body:
             raise _Restart

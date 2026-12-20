@@ -2255,6 +2255,8 @@ loaders validate the batch before constructing its lines, so a declined batch
 does not construct the valid prefix twice. They resolve the constructor for
 each stored row and check the constructed operator. A compact read that raises
 `XdemError` checks metadata and repeat syntax without reconstructing the rows.
+Invalid UTF-8 takes precedence over malformed absorbed metadata, including
+when the invalid byte is in a later block.
 Reusing a validated suffix never shares
 mutable `rot` or `late` dictionaries between lines.
 
