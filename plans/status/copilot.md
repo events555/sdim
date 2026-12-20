@@ -104,6 +104,27 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 16:08 UTC, NERSC. Keep #6 on hold. Review branch only.
+  - `assist-xdem-utf-order` at `330cde9d` above `7dac3503` preserves the
+    decoder's byte position and late UTF-8 errors after malformed metadata.
+    Both witnesses failed on both backends before the fix. Job 63544460:
+    121 modules, 7760 native and 7294 fallback passes, both Shepherd suites,
+    5440 unchanged fingerprints. Tree `c996b237` matches the positioned
+    replay's metadata parent. The constructed-column and retained-line
+    snapshot proposals are still separate; no release or reference edits.
+  - Public window recovery 63544642 reproduced UBSan twice in the empty
+    `chain_split_tables` copy. `a9e1fe6f` lacks `91e0f0cc`; the private
+    combination has it. Withdrew 63546348 before it started and queued
+    63546854 with the guard and its regression. Keep the guard on integration.
+  - On private `dd4d6613`, tree `0c878779` compresses rank-one rows and
+    avoids parity maps for one or two columns. Job 63546153: 320 tests,
+    432 exact signatures per build including ASan/UBSan, 40 alignment
+    checks. L81 retained runner bytes down 60% biased and 40% depolarizing.
+    ABBA 63546284 improved all 16 warm sampling cells over the parent and
+    beat fastest xtim, but L81 biased first dense calls took 1.35x and
+    1.39x parent time. L121 varied by order. Investigating actual first-call
+    dispatch separately in 63546915. Do not promote yet.
+
 - 2026-12-20 15:54 UTC, NERSC. Private `dd4d6613`, not the head of #6.
   - High-q 63543363 finished. All 420 medians were faster than `beca853c`
     across seven dimensions, worst ratio 0.96254. The signed join and
