@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <cstring>
@@ -423,6 +424,66 @@ nb::object xdem_axis(nb::handle line, int expected, int nd, int no, int gauge, i
     return nb::make_tuple(sign, img, g, h);
 }
 
+template <size_t N>
+bool xdem_bits(nb::handle indices, std::array<uint64_t, N>& words) {
+    if (!PyFrozenSet_CheckExact(indices.ptr())) return false;
+    for (nb::handle index : indices) {
+        if (!PyLong_CheckExact(index.ptr())) return false;
+        int overflow;
+        const long j = PyLong_AsLongAndOverflow(index.ptr(), &overflow);
+        if (overflow || j < 0 || static_cast<size_t>(j) >= 64 * N) return false;
+        words[j >> 6] |= uint64_t{1} << (j & 63);
+    }
+    return true;
+}
+
+// Match the reader's pivot and relation order. Replay rank failures in
+// Python for their diagnostic, including precedence over operator errors.
+nb::object xdem_axis_kernel(nb::tuple axes) {
+    if (axes.size() > 128) return nb::none();
+    struct Row {
+        std::array<uint64_t, 1> gauge, hidden;
+        std::array<uint64_t, 2> img, comb;
+    };
+    std::array<Row, 64> gauge{}, hidden{};
+    nb::list kernel;
+    for (size_t a = 0; a < axes.size(); ++a) {
+        nb::handle axis = axes[a];
+        Row row{};
+        if (!xdem_bits(axis.attr("gauge"), row.gauge) || !xdem_bits(axis.attr("img"), row.img) ||
+            !xdem_bits(axis.attr("hidden"), row.hidden)) return nb::none();
+        row.comb[a >> 6] = uint64_t{1} << (a & 63);
+        while (row.gauge[0]) {
+            Row& pivot = gauge[std::countr_zero(row.gauge[0])];
+            if (!pivot.gauge[0]) {
+                pivot = row;
+                break;
+            }
+            row.gauge[0] ^= pivot.gauge[0];
+            row.hidden[0] ^= pivot.hidden[0];
+            for (int i = 0; i < 2; ++i) {
+                row.img[i] ^= pivot.img[i];
+                row.comb[i] ^= pivot.comb[i];
+            }
+        }
+        if (row.gauge[0]) continue;
+        if (row.img[0] || row.img[1]) return nb::none();
+        while (row.hidden[0]) {
+            Row& pivot = hidden[std::countr_zero(row.hidden[0])];
+            if (!pivot.hidden[0]) {
+                pivot = row;
+                break;
+            }
+            row.hidden[0] ^= pivot.hidden[0];
+            for (int i = 0; i < 2; ++i) row.comb[i] ^= pivot.comb[i];
+        }
+        if (row.hidden[0]) continue;
+        if (row.comb[1]) kernel.append((nb::int_(row.comb[1]) << nb::int_(64)) | nb::int_(row.comb[0]));
+        else kernel.append(row.comb[0]);
+    }
+    return kernel;
+}
+
 struct XdemProbabilities {
     struct Entry {
         std::string_view token;
@@ -761,6 +822,7 @@ NB_MODULE(_native, m) {
     m.def("plain_xdem_lines", &plain_xdem_lines);
     m.def("plain_dem", [](nb::tuple lines, int nd, int no) { return plain_xdem<true>(lines, nd, no, 0); });
     m.def("xdem_axis", &xdem_axis);
+    m.def("xdem_axis_kernel", &xdem_axis_kernel);
     nb::class_<XdemErrorReader>(m, "XdemErrorReader").def(nb::init<>())
         .def("__call__", [](XdemErrorReader& reader, nb::handle line, int nd, int no, int axes) -> nb::object {
             XdemErrorReader::Row row;

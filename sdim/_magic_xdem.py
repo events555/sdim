@@ -1481,6 +1481,13 @@ class _Reader:
     # -------------------------------------------------------------- the checks of the whole file
     def make_checks(self) -> None:
         """xtim's two checks on the axes (its check_header_rank and the kernel of check_operators)."""
+        if 4 <= len(self.axes) <= 128 and self.nd + self.no <= 128 and max(self.r, self.m) <= 64:
+            solve = getattr(_native(), "xdem_axis_kernel", None)
+            if solve is not None:
+                relations = solve(tuple(self.axes))
+                if relations is not None:
+                    self.checks = (None, relations)
+                    return
         rank_refusal = None
         rows: dict = {}
         hidden_rows: dict = {}

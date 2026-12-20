@@ -276,6 +276,25 @@ def test_gauge_and_hidden_pivots_keep_refusal_order(tmp_path, lean):
                               "(axes Q0 Q1: kappa sums to 0, img does not)")
 
 
+def test_native_axis_checks_keep_order_across_word_boundaries():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    axis = mx.XdemAxis(0, frozenset({127}), frozenset({63}), frozenset())
+    hidden = mx.XdemAxis(0, axis.img, axis.gauge, frozenset({63}))
+    axes = (axis,) * 64 + (hidden,) * 64
+    kernel = native.xdem_axis_kernel(axes)
+    assert kernel == [1 | 1 << j for j in range(1, 64)] + [
+        (1 << 64) | (1 << j) for j in range(65, 128)]
+    assert native.xdem_axis_kernel(axes + (axis,)) is None
+    for image, gauge, hidden_bits in (({126}, {63}, set()), ({128}, {63}, set()),
+                                      ({127}, {64}, set()), ({127}, {63}, {64})):
+        other = mx.XdemAxis(0, frozenset(image), frozenset(gauge), frozenset(hidden_bits))
+        assert native.xdem_axis_kernel((axis, other)) is None
+
+
 def test_loader_conveniences(tmp_path):
     """
     A Stim DEM object reads through its text, sdim's own model text is refused by name, and
