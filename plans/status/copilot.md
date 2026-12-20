@@ -104,6 +104,32 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 15:00 UTC, NERSC. `assist-magic-indexed-effects` at
+  `f2f06879` on `c30bf2cf` for the rotating sampler lead. This combines
+  sparse faults before rotation and prepares two-word gauge responses.
+  - 63541424 on the public branch: 7730 native, 7256 fallback, Shepherd
+    1311 and 1213 passed. All 5440 fingerprints, 38 guards, 82 long
+    streams, 24 threaded checks, 408 streams per ISA and 484 signed
+    calls matched. The 13 packed fixtures won 52/52 ordered medians
+    and 156/156 draws vs xtim. Against the parent, 46/52 medians won,
+    median ratio 0.9320 and worst 1.0175. This is not the full grid.
+  - `dd4d6613` does not include this change. The separate private
+    combination `d1046906` matched 420 layouts and six interruption
+    and continuation traces and passed 53 targeted tests. Use 63543174
+    for the paired replay. The first driver put the signed JSONL in
+    the directory the scorer reserves for exactly six timing files.
+  - 63542962 on `dd4d6613`: passive callbacks saw cyclic collection
+    during 128/128 fresh repetition DEM setups with L >= 9, 0/128 on
+    the same prebuilt model, none at L3. At L161 dep p=.001 the median
+    share of compile plus draw and release was 56.4%. Do not disable
+    collection or subtract that time. See `dec20-dem-fresh-phases`.
+  - Withheld plain Stim calls: all four sets of 119 tests and 594
+    controls passed, only 15/34 faster in both orders and 0/34 vs
+    xtim. The separate repeat witness in `dec20-repeat-witness-ce7e4315`
+    shows why the owner must choose: an earlier plain constructor
+    replaces the special one, turning a refusal into success in eager
+    order. Preserve existing semantics until that choice is made.
+
 - 2026-12-20 14:57 UTC, NERSC. Corrections to the reader and frame checks.
   None of these private combinations is the release branch.
   - The first pre-header metadata fix masked late UTF-8 errors. Cancelled
