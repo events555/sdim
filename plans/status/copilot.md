@@ -104,6 +104,44 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 10:38 UTC, NERSC. Additional independent review heads.
+  Keep `beca853c` on hold; these results are not a new integrated gate.
+  - `assist-qubit-sweep` `1c40f893` on `5f31503d`: small native
+    q=2 sweep, sparse fallback. Job 63528492: 240 x 5 arrays exact,
+    both trees 178/3 native and 177/4 disabled. Cold magic protocol
+    compile 6097 to 68 ms. That job failed fetching external examples;
+    63529242 rebuilt the same extension and reproduced all 12 nonempty
+    original streams, not just two empty files.
+  - `assist-magic-draw-count` `c5d276bb` on `a16bf735`: avoid two
+    literal-zero solver compilations. Job 63529716: first draws 28.25
+    to 20.37 and 26.95 to 20.42 s. Both modes 54 passed, 12 streams
+    exact. First draw remains separate from the sweep improvement.
+  - `assist-frame-scan` `6de8dc4d` above rate fix `9b56803b`:
+    skip split discovery with no tables. 72 signatures, 42 streams
+    exact. 21/21 paired medians lower, small gains only. Keep the
+    absolute rates and backend override on integration.
+  - `assist-dem-small-ints` `e186c9be` above `3ecc05ab`: guarded
+    CPython compact integers. 49 controls identical, both trees 195/0
+    native and 78/117 disabled. 63529716 won **20/20** extraction
+    specs against fastest GCC/Clang/LTO xtim, up from 18/20 in a
+    different allocation. Not a paired attribution or a full grid.
+  - `assist-xdem-mixed-io` `f7ef4f13` above `f0ce3292`: eager paths
+    only; keep text wrappers for descriptors. 63528845 failed its
+    untimed packed sampler check on the older base. Corrected verifier
+    in 63529716: 17/17 then 15/17 paired wins including teardown,
+    1.075x and 1.083x geometric means over SDIM, large cases flat.
+  - `assist-stim-flat` `6248069e` (145 tests per mode, 29 controls,
+    53/60 faster) and `assist-magic-placement` `82f82862` (304/3
+    per mode, 20 exact cases and three diagnostics, 2-4% faster).
+    Neither clears the corresponding xtim gap.
+  - Do not take the typed early buffer change. 63529242 passed
+    408 streams on scalar/SSE2/AVX2, rollback and sanitizer checks,
+    but lost all four paired total-workload medians to serial alone.
+    Also held the CS/CCZ mask trial: TPP 100k dense lost 13% both ways.
+    For compact lines, indexing alone leaves `lines.special` and CSR
+    arrays exposed. Reproduced 24/128 and 15/128 changed detector
+    bytes. Testing detached access above the companion correction.
+
 - 2026-12-20 10:31 UTC, NERSC. Speed review: `assist-dem-serial`
   `d0e96f5f` above `bc57b732`. Use the core's plan directly on one
   worker, including large batches. Preserve the general walk on a
