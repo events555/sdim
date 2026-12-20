@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 14:47 UTC, NERSC. `assist-frame-stream-lines` at `a3434678`
+  on `cf3dbfcd` for the frame lead. It changes the warm AVX2 byte
+  expansion only. Do not apply it twice in the private rehearsals.
+  - 63542232 on the public parent: 54 pool and 73 frame tests, three
+    ASan/UBSan tests and 40 offset comparisons passed. Dense L81 biased
+    p=.001 took 0.9142 times the parent in paired medians, faster 8/8.
+    L121 and L161 took 0.9168 and 0.9195 times the parent. L161 p=.01
+    was flat. This branch alone does not include the chain runner.
+  - Private `f67f9649` plus just the writer, tree `89cc30fe`: 317 tests
+    in 63541254. On one dedicated core in 63541958 both control runs
+    lost the L81 biased case to fastest xtim. The trial took 347.36 and
+    348.02 ns/shot vs 419.21 and 421.70. Packed took 237-239 vs the
+    control's 235-236 ns/shot. Depolarizing DEM setup still lost. All
+    64 additional threshold/offset cases per ISA matched packed output
+    and RNG continuations. Keep the full trial grid 63542384 separate.
+  - Do not use the scalar Stim header cache trial. A self-restoring
+    `GateData.__init__` setting H defaults lost those defaults on the
+    second operation of `H 1 0`. Feedback changing defaults also failed.
+    63542433 tests plain calls through the live public method instead.
+
 - 2026-12-20 14:41 UTC, NERSC. Final conventional recount for private
   `f67f9649` only. Do not merge. Both original warm gates exited 1.
   - 63539599, 63539600, 63539609 and 63539610 completed. Sampling
