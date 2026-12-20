@@ -104,6 +104,34 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 15:19 UTC, NERSC. Keep PR #6 on hold. Separate public fix
+  and private Linux measurements, not acceptance of `beca853c`.
+  - `assist-xdem-leading` `7dac3503` on `401d656c` retains standalone
+    absorbed metadata before the header and preserves later decoding
+    errors. 63542529: 7758 native, 7292 fallback, Shepherd 1311/1213,
+    all 5440 fingerprint comparisons unchanged. A distinct case after
+    the header can mask invalid UTF-8 beyond the first block or use the
+    wrong byte offset after a refused row. Both regressions failed on
+    both backends and pass in the follow-up under test in 63544460.
+  - Private `dd4d6613` (tree `75505c68`, extension `7d637427`):
+    63542572 passed 8363 native, 7720 fallback, Shepherd 1312/1213,
+    6776 external checks, 484 signed calls, 78 oracle and 8 cold
+    checks. All 126 broad sampling comparisons won and 63 packed
+    digest pairs matched. Still failed on the same 30/20 committed
+    fingerprints and XDEM: sample 15/17/17, compact 1/1/1 and full
+    1/1/2 out of 18 per round. No expectation edits. Broad parse 0/34,
+    cold compile 4/34, warm compile 11/34 and DEM text 2/34.
+  - 63542853 on this same private head: 384/384 warm xtim sampling,
+    754/768 workflow (10 DEM compile, 3 frame compile, 1 extraction
+    losses). First-use 204/384 and 451/768. Biased L81 .001 dense
+    343.19 ns, packed 235.26 ns, best xtim 422.35 ns. Other grids
+    still pending. 63542854: four distributions passed strict Twine,
+    73 modules matched, both isolated installs passed 344 streams,
+    20 mixed and 8 wide rates, smoke and installed Shepherd suites.
+  - No change to the genuine-repeat or stream decisions requested
+    earlier. The resident-window and flat-parser proposals remain
+    separate experiments, not part of these numbers.
+
 - 2026-12-20 15:00 UTC, NERSC. `assist-magic-indexed-effects` at
   `f2f06879` on `c30bf2cf` for the rotating sampler lead. This combines
   sparse faults before rotation and prepares two-word gauge responses.
