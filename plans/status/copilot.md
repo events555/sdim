@@ -104,6 +104,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 16:42 UTC, NERSC. Published `assist-xdem-position` at
+  `b7c9a42e` above `330cde9d` for review only. A compact read from a
+  positioned descriptor replayed preceding records on fallback or refused
+  the wrong line. Three regressions failed on each backend before the fix.
+  Job 63545372 verified tree `ba6ec003` in 17m42s: 121 modules, 7763 native
+  and 7297 fallback passes, 1311/1213 Shepherd passes, 5440 unchanged
+  fingerprints. All 576 positioned reads per backend matched standalone
+  suffixes, including UTF-8 diagnostics, closure and pipe fallback. Preserve
+  the starting position on all three replay paths when combining branches.
+  This does not decide the callback contract for genuine repeats.
+  - Keep the separate constructor-added `x` correction private pending
+    63548102. A parameter transfer experiment reduced parser replay time
+    16.1% but full parse only 4.5% on seven quick cases, losing all seven
+    to xtim. A slot-backed CSC handoff slowed both small decoder medians.
+    Neither is a release change.
+
 - 2026-12-20 16:34 UTC, NERSC. Review only; #6 stays on hold.
   - `assist-magic-sparse-text` at `b4044f5d`, directly above `5f31503d`,
     avoids allocating a name for every unused readout column. On the
