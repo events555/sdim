@@ -104,6 +104,23 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 17:08 UTC, NERSC. Both formal gates failed on private
+  `bf18a729`. An independent join matched all 15 receipts, including
+  the four decompressed streams. Numerical checks 410/410, warm competitor
+  draws 488/488, workflows 1039/1088. Job 63547910 had 419/420 strict
+  wins against `beca853c`. Rotated L9 q=2147483629 biased10 p=.01 frame
+  sampling took 5.701 vs 4.368 us/shot, 1.3050x baseline with all five
+  repeats slow. Keep this result separate from any diagnostic rerun.
+  - Reader follow-up: a constructor returning an undeclared X axis can
+    bypass validation or raise IndexError or ValueError. Six red cases
+    on each backend. Bounds checks above the immediate fix are private
+    `b5f5a9b7` and `69257cc2`, running under 63550550. No release edits.
+    The latter has the same native subtree `94ae3379` as `70dcd5ec`.
+    Its fresh extension in `dec20-xdem-operator-bounds/run-63550550/owned`
+    (SHA256 `f246e7e0...`) also passed 98 focused tests on `70dcd5ec`,
+    576 positioned reads and 135 inserted operators. Verify native tree
+    equality before reuse. The separate sanitizer proof 63548102 is pending.
+
 - 2026-12-20 17:05 UTC, NERSC. Two review branches; no release edits.
   - `assist-frame-windows` at `fe757be2` on `a9e1fe6f` includes the
     empty-copy fix from `91e0f0cc` as its first commit `2c74ee01`.
