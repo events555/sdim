@@ -24,12 +24,16 @@ from .dem import _segments
 
 def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
                   probe_dedupe, n_qudits, n_targets):
-    """Use one or four words per native bit plane through 256 targets, otherwise the sparse kernel."""
+    """Use bit planes for small sweeps and bounded sparse rows for larger native sweeps."""
     args = (gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
             probe_dedupe, n_qudits, n_targets)
-    if n_targets <= 256 and n_qudits <= 128 and len(gid) <= 4096 and len(visit) <= 8192:
+    if n_targets <= 32768 and n_qudits <= 4096 and len(gid) <= 65536 and len(visit) <= 65536:
         from ._backend import _native
-        sweep = getattr(_native(), "qubit_sweep_small" if n_targets <= 64 else "qubit_sweep_wide", None)
+        if n_targets <= 256 and n_qudits <= 128 and len(gid) <= 4096 and len(visit) <= 8192:
+            name = "qubit_sweep_small" if n_targets <= 64 else "qubit_sweep_wide"
+        else:
+            name = "qubit_sweep_sparse"
+        sweep = getattr(_native(), name, None)
         if sweep is not None:
             result = sweep(*args)
             if result is not None:
