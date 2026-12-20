@@ -471,6 +471,29 @@ def _law(model, m: int, coefficients: tuple):
     return model.law([(m, coefficients)])
 
 
+def _alternative_laws(model, m, rows):
+    """Decode the same sparse generator rows only once per rotating mechanism."""
+    from .magic import MagicDetectorErrorModel, MagicModel, _law_chain
+
+    alts = alternatives(model, m)
+    if len(alts) < 2 or type(model) not in (MagicModel, MagicDetectorErrorModel):
+        for alt in alts:
+            yield alt, _law(model, m, alt.coefficients)
+        return
+    generators = [(model.f(r), model._chain_row(r)) for r in rows]
+    d = model.dimension
+    for alt in alts:
+        if len(alt.coefficients) != len(generators):
+            yield alt, _law(model, m, alt.coefficients)
+            continue
+        f, chain = {}, {}
+        for (shift, increment), c in zip(generators, alt.coefficients):
+            if c:
+                _add(f, shift, c, d)
+                _add(chain, increment, c, d)
+        yield alt, _law_chain(model._axes, f, chain)
+
+
 def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split:
     """
     Splits the mechanisms of a model into Pauli mechanisms and Clifford records.
@@ -514,8 +537,7 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
         shifts: dict = {}
         laws: dict = {}
         order = []
-        for alt in alternatives(model, m):
-            law = _law(model, m, alt.coefficients)
+        for alt, law in _alternative_laws(model, m, rows):
             if not law.basis:
                 if law.offset:
                     key = _key(law.offset)
