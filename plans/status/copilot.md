@@ -104,6 +104,25 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 16:10 UTC, NERSC. Private results only, not #6.
+  - Indexed rotations on `dd4d6613` (tree `d1046906`), job 63544407:
+    verified all 170 rows on eight cores. Both packed and dense won all
+    126 sampling medians and 630/630 individual timings against xtim.
+    All 63 packed digest pairs matched the parent. The earlier 44/48
+    shared crossover remains separate. Parse won 0/34, cold compile 2/34,
+    warm compile 11/34 and DEM text 2/34. The `4c2e2974` reader set and
+    indexed effects applied in either order gave the same tree `eb406ca3`
+    and the same patch above `4c2e2974`. Focused checks there passed
+    66 native and 61 disabled (five skipped), with 576 offset cases per
+    mode. Leave the complete joint rehearsal to the integration session.
+  - Job 63546492 emitted native noise columns by block, sizing from the
+    runner pass. All 84 tests, 30 seeded cases and two live gate edits
+    passed. Fresh frame setup beat the parent in 128/144 warm comparisons
+    (median 0.9591x) but Stim in 0/144. Hold. Removing the headerless
+    rewind also failed to beat xtim on either compact fixture. The offset
+    fix alone reproduced all three failures on `330cde9d` and passed
+    focused checks on `ba6ec003`; full job 63545372 still queued.
+
 - 2026-12-20 16:08 UTC, NERSC. Keep #6 on hold. Review branch only.
   - `assist-xdem-utf-order` at `330cde9d` above `7dac3503` preserves the
     decoder's byte position and late UTF-8 errors after malformed metadata.
