@@ -358,6 +358,30 @@ def test_compiled_laws_with_many_odd_axes():
     _kernel_matches_python(model, sets)
 
 
+@pytest.mark.parametrize("name", ["color5_cultivation", "cultivation_d5"])
+def test_shared_odd_sets_keep_shifts_and_block_coins(monkeypatch, name):
+    from sdim import _magic_xdem_kernel as kernel
+
+    model = mx.XdemModel.from_file(TESTDATA / "xdem" / f"{name}.xdem", sampler_only=True)
+    original = kernel.distinct_masks
+    counts = []
+
+    def record(*args):
+        result = original(*args)
+        ids, _, keys = result
+        counts.append((len(ids), len(keys)))
+        return result
+
+    for seed in (43, np.random.SeedSequence(27, spawn_key=(1, 4))):
+        monkeypatch.setattr(kernel, "distinct_masks", record)
+        got = model.sample(32771, seed=seed)
+        monkeypatch.setattr(kernel, "distinct_masks", lambda *args: None)
+        want = model.sample(32771, seed=seed)
+        for actual, expected in zip(got, want):
+            np.testing.assert_array_equal(actual, expected)
+    assert len(counts) == 2 and all(unique < rows for rows, unique in counts)
+
+
 def test_rows_do_not_depend_on_the_threads(tmp_path):
     """
     The same seed gives the same rows with 1, 2 or 4 threads and with None, on a file with

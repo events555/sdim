@@ -601,6 +601,31 @@ class XdemModel:
         return DetectorErrorModel(2, self.num_detectors, self.num_observables, mechanisms)
 
     # -------------------------------------------------------------- sampling
+    @staticmethod
+    def _draw_distinct(root, rows, cuts, lines, tables, masks, out):
+        """Share solves by odd axes, but keep the shifts and each block's own coin stream."""
+        from ._magic_xdem_kernel import block_laws, distinct_masks, draw_masks
+
+        indexed = distinct_masks(cuts, lines, masks, tables[7])
+        if indexed is None:
+            return False
+        ids, shifts, keys = indexed
+        offsets, ptr, coins = block_laws(cuts, lines, *tables, odd_sets=keys)
+        counts = np.diff(ptr)[ids]
+        blocks = rows >> 8
+        edges = np.flatnonzero(np.r_[True, blocks[1:] != blocks[:-1], True])
+        pool = np.empty(int(counts.sum()), dtype=np.uint8)
+        pos = 0
+        for a, b in zip(edges[:-1], edges[1:]):
+            size = int(counts[a:b].sum())
+            seed = np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, int(blocks[a])))
+            pool[pos:pos + size] = np.random.default_rng(seed).integers(0, 2, size=size, dtype=np.uint8)
+            pos += size
+        draw_masks(ids, shifts, offsets, ptr, coins, pool)
+        data = shifts.astype("<u8", copy=False).view(np.uint8)
+        out[rows] = np.unpackbits(data, axis=1, count=out.shape[1], bitorder="little")
+        return True
+
     def sample(self, shots: int, *, seed=None, postselect=None, threads=None):
         """
         Exact samples of the detectors and observables of the file, relative to their noiseless values.
@@ -608,7 +633,8 @@ class XdemModel:
         Each line fires with its probability, independently (section 23.5 of `MAGIC.md`). A shot
         whose fired lines are all plain (no `x`, `rot` or `late`) is the XOR of their targets. Any
         other shot draws from the law of its fired lines (`law`): its offset plus a uniform element
-        of its coin space. The laws are kept per set of fired lines.
+        of its coin space. Large two-word readouts can share the solve for
+        equal odd-axis sets within a call, never the drawn coins.
 
         Seeding and threads: the fired lines of all shots are drawn from the first child of the
         seed's `SeedSequence`, and the coins of shots 256 b to 256 b + 255 from a generator that
@@ -659,11 +685,6 @@ class XdemModel:
             order = np.lexsort((sl, ss))
             ss, sl = ss[order], sl[order]
             blocks: dict = {}
-            if len(ss):
-                cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
-                sl_list = sl.tolist()
-                for a, b, shot in zip(cuts[:-1].tolist(), cuts[1:].tolist(), ss[cuts[:-1]].tolist()):
-                    blocks.setdefault(shot >> 8, []).append((shot, tuple(sl_list[a:b])))
             tables = self._kernel_tables()
             reuse = None
             masks = None
@@ -676,6 +697,16 @@ class XdemModel:
                     if len(self.lines) <= min(count, 16384):
                         from ._magic_xdem_kernel import line_masks
                         masks = line_masks(tables)
+            if len(ss):
+                cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
+                rows = ss[cuts[:-1]]
+                shared = (masks is not None and n > 64 and self.num_gauge <= 32
+                          and 16384 <= len(rows) <= 131072 and (threads or 1) == 1
+                          and self._draw_distinct(root, rows, cuts, sl, tables, masks, out))
+                if not shared:
+                    sl_list = sl.tolist()
+                    for a, b, shot in zip(cuts[:-1].tolist(), cuts[1:].tolist(), rows.tolist()):
+                        blocks.setdefault(shot >> 8, []).append((shot, tuple(sl_list[a:b])))
 
             def draw(block: int) -> tuple:
                 """The rows and values (uint64 words) of the shots of one block, with the block's own coins."""

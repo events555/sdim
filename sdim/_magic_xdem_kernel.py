@@ -297,18 +297,20 @@ def line_masks(tables):
 def _compose_masks(F, lines, first, end, masks, img):
     # Adding an odd exponent toggles the high bit for a previous odd
     # exponent (carry), and negating it toggles that bit for a previous X.
-    lo = hi = prev0 = prev1 = flip0 = flip1 = np.uint64(0)
+    lo = hi = prev0 = prev1 = flip0 = flip1 = a = b = np.uint64(0)
     for j in range(first, end):
         i = lines[j]
-        F[0] ^= masks[i, 0]
-        if img.shape[1] == 2:
-            F[1] ^= masks[i, 1]
+        a ^= masks[i, 0]
+        b ^= masks[i, 1]
         flip0 ^= prev0 & masks[i, 2]
         flip1 ^= prev1 & masks[i, 3]
         lo ^= masks[i, 2]
         hi ^= masks[i, 3]
         prev0 ^= masks[i, 4]
         prev1 ^= masks[i, 5]
+    F[0] ^= a
+    if img.shape[1] == 2:
+        F[1] ^= b
     for w in range(2):
         flips = flip0 if w == 0 else flip1
         while flips:
@@ -318,8 +320,64 @@ def _compose_masks(F, lines, first, end, masks, img):
 
 
 @_kernel(nogil=True)
+def distinct_masks(cuts, lines, masks, img):
+    """Keep signed shifts per shot. Decline excessive distinct sets or probe lengths."""
+    n = len(cuts) - 1
+    size = 1 << 16
+    slots = np.full(size, -1, dtype=np.int32)
+    ids = np.empty(n, dtype=np.int32)
+    shifts = np.zeros((n, 2), dtype=np.uint64)
+    keys = np.empty((min(n, size // 2), 2), dtype=np.uint64)
+    count = 0
+    for i in range(n):
+        lo, hi = _compose_masks(shifts[i], lines, cuts[i], cuts[i + 1], masks, img)
+        h = np.multiply(lo, np.uint64(0x9E3779B97F4A7C15)) ^ np.multiply(hi, np.uint64(0xBF58476D1CE4E5B9))
+        h = np.multiply(h ^ (h >> np.uint64(32)), np.uint64(0x94D049BB133111EB))
+        pos = np.int64(h >> np.uint64(48))
+        for _ in range(64):
+            key = slots[pos]
+            if key < 0:
+                if count == len(keys):
+                    return None
+                keys[count, 0], keys[count, 1] = lo, hi
+                slots[pos] = count
+                count += 1
+                break
+            if keys[key, 0] == lo and keys[key, 1] == hi:
+                break
+            pos = (pos + 1) & (size - 1)
+        else:
+            return None
+        ids[i] = slots[pos]
+    return ids, shifts, keys[:count]
+
+
+@_kernel(nogil=True)
+def draw_masks(ids, shifts, offsets, ptr, coins, pool):
+    """Reduce the shot shift by the shared RREF and add fresh coins in pivot order."""
+    at = 0
+    for i in range(len(ids)):
+        key = ids[i]
+        s0, s1 = shifts[i, 0], shifts[i, 1]
+        lo = s0 ^ offsets[key, 0]
+        hi = s1 ^ offsets[key, 1]
+        for j in range(ptr[key], ptr[key + 1]):
+            a, b = coins[j, 0], coins[j, 1]
+            pivot = a if a else b
+            # Each pivot occurs in exactly one basis row. The shared offset
+            # is already reduced, so only the original shift controls reduction.
+            value = s0 if a else s1
+            reduce = (value & (pivot & (~pivot + np.uint64(1)))) != 0
+            mask = ~np.uint64(0) if reduce != (pool[at] != 0) else np.uint64(0)
+            lo ^= a & mask
+            hi ^= b & mask
+            at += 1
+        shifts[i, 0], shifts[i, 1] = lo, hi
+
+
+@_kernel(nogil=True)
 def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, x_axis, img, gauge, sign,
-               cache=None, masks=None):
+               cache=None, masks=None, odd_sets=None):
     """
     The law of the fired lines of each shot, as `XdemModel._law_bits` computes it.
 
@@ -333,18 +391,19 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
         cache: Optional worker-local rows: two exact odd-ID words, two half-weight image
             words, packed rank/pivots and up to eight two-word basis rows.
         masks: Optional shared output and axis masks from `line_masks`.
+        odd_sets: Instead of CSR, solve these distinct two-word sets with zero initial shift.
 
     Returns:
         tuple: (offsets uint64[m, W], coin_ptr int64[m + 1], coins uint64[c, W]): the offset of each
             shot, reduced by its coins, and its coins in reduced row echelon form, sorted by pivot.
     """
-    m = shot_ptr.shape[0] - 1
+    m = len(odd_sets) if odd_sets is not None else shot_ptr.shape[0] - 1
     n_axes, words = img.shape
     offsets = np.zeros((m, words), dtype=np.uint64)
     coin_ptr = np.zeros(m + 1, dtype=np.int64)
     # A cache hit that runs out of room must repeat the solve. Reserve
     # several short basis rows per shot in masked batches, then grow as needed.
-    cap = max(16, 4 * m) if masks is not None else 16
+    cap = max(16, 4 * m) if masks is not None or odd_sets is not None else 16
     coins = np.empty((cap, words), dtype=np.uint64)
     eta = np.zeros(n_axes, dtype=np.int64)
     tau = np.zeros(n_axes, dtype=np.bool_)
@@ -367,7 +426,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     correction = np.empty(2, dtype=np.uint64)
     for s in range(m):
         F = offsets[s]
-        other = _previous_shot(s, shot_ptr, shot_lines, seen)
+        other = -1 if odd_sets is not None else _previous_shot(s, shot_ptr, shot_lines, seen)
         if other >= 0:
             first = coin_ptr[other]
             size = coin_ptr[other + 1] - first
@@ -381,7 +440,10 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                         coins[start + j, w] = coins[first + j, w]
                 coin_ptr[s + 1] = start + size
                 continue
-        if masks is not None:
+        if odd_sets is not None:
+            lo, hi = odd_sets[s, 0], odd_sets[s, 1]
+            n_odd = _weight(lo) + _weight(hi)
+        elif masks is not None:
             lo, hi = _compose_masks(F, shot_lines, shot_ptr[s], shot_ptr[s + 1], masks, img)
             n_odd = _weight(lo) + _weight(hi)
         else:
@@ -465,7 +527,7 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
                                     F[w] ^= v_word
                         coin_ptr[s + 1] = start + k
                         continue
-            if masks is not None:
+            if masks is not None or odd_sets is not None:
                 # Enumerate in axis order only on a cache miss.
                 j = 0
                 for w in range(2):

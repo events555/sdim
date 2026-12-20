@@ -2258,6 +2258,16 @@ running XOR of **earlier** $x \oplus o$ masks. This includes the effect of
 lines with $x$ but no rotation. The sampler limits the masks to 16,384 lines
 and at least as many rotating shots as lines, at most 768 KiB shared per call.
 
+For 65 to 128 readouts and at most 32 gauge columns, a single worker can
+instead index distinct odd-axis sets across the batch. This path keeps
+each shot's signed shift and solves once per set with zero initial shift.
+Each pivot occurs in exactly one row of the reduced basis. XORing the
+corresponding shift bit with that row's fresh coin therefore reduces the
+shift and applies the coin in one step. The generator for each block of
+256 attempted shots still draws its own coins in shot and pivot order.
+The index holds at most 32,768 sets. A full table or 64 unsuccessful
+probes returns to the per-block solver before drawing any coins.
+
 **Proposition 23.3.** The lines fire independently, each in each shot with its own probability.
 
 *Proof.* Fix a line with count $k$ and a $k$-subset $A$ of the shots. Given that the draw of step 2 has no repeat, it is uniform over the ordered $k$-tuples of distinct shots, so its set is $A$ with probability $1/\binom{N}{k}$. Given a repeat, step 3 gives $A$ with the same probability. So the set of the line's shots is a uniform $k$-subset, and with $k \sim \mathrm{Binomial}(N, p)$ this is $N$ independent trials of probability $p$. Each line's count, draws and redraw use only its own random values, so the lines are independent. $\square$
