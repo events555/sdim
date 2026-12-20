@@ -28,6 +28,13 @@ using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, n
 
 bool exact_int(PyObject* value, int64_t& out) {
     if (!PyLong_CheckExact(value)) return false;
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API)
+    auto* integer = reinterpret_cast<PyLongObject*>(value);
+    if (PyUnstable_Long_IsCompact(integer)) {
+        out = static_cast<int64_t>(PyUnstable_Long_CompactValue(integer));
+        return true;
+    }
+#endif
     int overflow = 0;
     const long long v = PyLong_AsLongLongAndOverflow(value, &overflow);
     if (overflow || (v == -1 && PyErr_Occurred())) {
