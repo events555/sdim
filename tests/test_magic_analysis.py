@@ -48,6 +48,26 @@ def rank(rows, d):
     return len(sparse.row_reduce(rows, d))
 
 
+def test_triangular_binary_gauges_keep_column_order_with_bounded_workspace():
+    import tracemalloc
+
+    n = 4096
+    ptr = 8 * np.arange(n + 1, dtype=np.int64)
+    # Overlapping supports, with the leading targets in reverse order and far from zero.
+    first = (1 << 40) + np.arange(n, dtype=np.int64)[::-1]
+    tgt = (first[:, None] + np.arange(8)).ravel()
+    val = np.ones_like(tgt)
+    magic._column_basis(ptr[:3], tgt[:16], val[:16], 2)
+    tracemalloc.start()
+    try:
+        kept = magic._column_basis(ptr, tgt, val, 2)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_array_equal(kept, np.arange(n))
+    assert peak < 1 << 20  # A Python echelon basis for these columns takes several MiB.
+
+
 def check_against_reference(circ):
     """
     Every object of analyze against tests/_magic_sparse.py on one test circuit. The raw objects

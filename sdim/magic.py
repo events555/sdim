@@ -217,7 +217,7 @@ from . import _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
 from .gatedata import signed_t_weight, t_phase_order
 from .circuit import Circuit, CircuitInstruction
-from .dem import (_CODE_TABLE, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
+from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _RESET, _SAMPLE_CHUNK, _SURROGATE_PAIR,
                   _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
                   _BlockStream, _canonical_line, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
                   _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
@@ -1153,6 +1153,9 @@ def _column_basis(cptr, ctgt, cval, d: int) -> np.ndarray:
     n = len(cptr) - 1
     if n == 0:
         return np.zeros(0, dtype=np.int64)
+    # Distinct leading rows give a triangular minor, regardless of column order.
+    if d == 2 and len(np.unique(ctgt[cptr[:-1]])) == n:
+        return np.arange(n, dtype=np.int64)
     scaled, _ = _scale_lines(cptr, cval, d)
     group = _line_groups(cptr, ctgt, scaled)
     _, first = np.unique(group, return_index=True)
@@ -1865,27 +1868,31 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     # (or z for M_X), so the response of an M probe is negated.
     sizes = np.diff(ptr[n_axes:gauge_end + 1])
     live = np.flatnonzero(sizes > 0)
+    counts = sizes[live]
     cptr = np.zeros(len(live) + 1, dtype=np.int64)
-    np.cumsum(sizes[live], out=cptr[1:])
+    np.cumsum(counts, out=cptr[1:])
     gauge_stop = int(ptr[gauge_end])
     ctgt = tgt[end:gauge_stop]
     cval = val[end:gauge_stop]
-    is_m = np.zeros(len(sizes), dtype=bool)
-    is_m[n_qudits:] = gid[events] == _M
-    flip = np.repeat(is_m[live], sizes[live])
-    cval = np.where(flip, d - cval, cval)
+    if d != 2:
+        is_m = np.zeros(len(sizes), dtype=bool)
+        is_m[n_qudits:] = gid[events] == _M
+        flip = np.repeat(is_m[live], counts)
+        cval = np.where(flip, d - cval, cval)
     num_events = int((rep >= 0).sum()) if compress else len(live)
     if compress:
         kept = _column_basis(cptr, ctgt, cval, d)
     else:
         kept = np.arange(num_events, dtype=np.int64)
     n_cols = len(kept)
-    counts = cptr[kept + 1] - cptr[kept]
-    entries = _segments(cptr[kept], counts)
+    row, value = ctgt, cval
+    if n_cols != len(live):
+        counts = counts[kept]
+        entries = _segments(cptr[kept], counts)
+        row, value = ctgt[entries], cval[entries]
     col = np.repeat(np.arange(n_cols, dtype=np.int64), counts)
-    row = ctgt[entries]
     by_row = np.argsort(row, kind="stable")
-    row, col, value = row[by_row], col[by_row], cval[entries][by_row]
+    row, col, value = row[by_row], col[by_row], value[by_row]
     row_ptr = np.zeros(n_real + n_axes + 1, dtype=np.int64)
     np.cumsum(np.bincount(row, minlength=n_real + n_axes), out=row_ptr[1:])
     split = int(row_ptr[n_real])
@@ -2122,7 +2129,8 @@ def _gauge_shifts(cptr, ctgt, cval, row_ptr, row_tgt, row_val, d: int) -> np.nda
     """
     Marks the unit-fault rows that are a scalar multiple of the column of one gauge event.
 
-    Such a fault changes no law (see `MagicModel`). The columns and the non-empty rows are
+    Such a fault changes no law (see `MagicModel`). At q = 2 proportionality is equality:
+    group columns and rows together when they fit in a batch. Otherwise the columns and non-empty rows are
     scaled to a leading 1 and hashed (`sdim.dem._line_hashes`). The column hashes form a small
     lookup table. Each row looks up its hash there, and a row that hits is checked entry by entry
     against the columns with that hash. The cost is linear in the entries of the rows, plus
@@ -2143,6 +2151,11 @@ def _gauge_shifts(cptr, ctgt, cval, row_ptr, row_tgt, row_val, d: int) -> np.nda
     out = np.zeros(len(row_sizes), dtype=bool)
     if n_cols == 0 or not row_sizes.any():
         return out
+    if d == 2 and n_cols + len(row_sizes) <= _LINE_BATCH and len(ctgt) + len(row_tgt) <= _LINE_BATCH:
+        ptr = np.concatenate((cptr, row_ptr[1:] + len(ctgt)))
+        groups = _line_groups(ptr, np.concatenate((ctgt, row_tgt)), np.concatenate((cval, row_val)))
+        # Group numbers follow first appearance, and no gauge column is empty.
+        return groups[n_cols:] <= groups[:n_cols].max()
     col_val, _ = _scale_lines(cptr, cval, d)
     keep = row_sizes > 0
     rows = np.flatnonzero(keep)
