@@ -740,7 +740,8 @@ std::unique_ptr<DemSamplerCore> make_core(nb::handle mechanisms, nb::handle mech
                                           nb::handle no_loose, nb::handle seed) {
     if (!PyDict_CheckExact(cache.ptr()) || chunk < 1 || !PyTuple_CheckExact(constants.ptr())
         || PyTuple_GET_SIZE(constants.ptr()) != 2 || !PyTuple_CheckExact(no_tables.ptr())
-        || PyTuple_GET_SIZE(no_tables.ptr()) != 4 || n_det < 0 || n_obs < 0 || !numpy_out_detail::numpy().ok())
+        || PyTuple_GET_SIZE(no_tables.ptr()) != 4 || n_det < 0 || n_obs < 0
+        || n_det >= (int64_t{1} << 62) - n_obs || !numpy_out_detail::numpy().ok())
         return nullptr;
     uint64_t consts[2];
     for (int k = 0; k < 2; ++k) {

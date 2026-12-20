@@ -90,6 +90,15 @@ def test_dem_sampler_core_refuses_rows_narrower_than_the_targets():
     assert _outside(buf, det, obs) == 0
 
 
+@pytest.mark.parametrize("nd,no", [(2**62 - 1, 1), (10, 2**63 - 1)])
+def test_dem_sampler_core_refuses_excessive_total_width(nd, no):
+    native = _walk()
+    model = _model()
+    assert native.dem_sampler_core(model.mechanisms, ErrorMechanism, 2, nd, no, False,
+                                   D._LOG_KEEP_CACHE, D._log_keep, D._SAMPLE_CHUNK, D._montgomery(2),
+                                   D._NO_TABLES, D._NO_LOOSE, 5) is None
+
+
 @pytest.mark.parametrize("d", [2, 3])
 def test_dem_walk_refuses_a_pack_other_than_the_plans(d):
     native = _walk()
