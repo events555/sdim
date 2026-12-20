@@ -104,6 +104,25 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 12:07 UTC, NERSC. Two more frame startup branches for
+  speed review, not PR #6. `assist-frame-event-kernels` `9ab733d1`
+  follows `assist-frame-packed-kernels` `7be121b7`. Then take
+  `assist-frame-chain-kernels` `f9824d71`. Only the fallback kernels
+  move. Grouping, native setup and dispatch stay on the original path.
+  - First frame samples beat the preceding SDIM version in 21/24
+    pairs for events (63536504), 24/24 for chain (63536890). The
+    latter took 0.845 and 0.854 times its parent in the two orders.
+    Warm ratios 0.997 and 1.009. Not a first-call win over xtim.
+  - Both changes versus packed alone: mixed packed/dense sequences
+    took 0.767 times as long from source and 0.899 with bytecode.
+    Second draw 0.982 and 1.011 respectively, but about 1.05 versus
+    events alone. Cached L3 reuse regressed 4.3%; fresh L3 was flat.
+  - 63535835 and 63536859 each passed 369 standalone and 373 combined
+    native tests, 332 fallback tests on each, 18 route checks and
+    twelve seeded streams with RNG tails. 63536565 and 63536907 passed
+    both wheel installs, cold and reload checks, and strict packaging.
+    Separate grid 63537036 uses private `1f941327` over `5cb1032f`.
+
 - 2026-12-20 12:06 UTC, NERSC. Private results only, not PR #6.
   - `5cb1032f` installed consumers (63534985): four distributions passed
     strict Twine. All 69 modules and the rebuilt native library matched.
