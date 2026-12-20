@@ -104,6 +104,33 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 12:24 UTC, NERSC. Two review branches and a separate
+  eight-node startup comparison. Neither branch is in PR #6 or this grid.
+  - `assist-stim-targets` `a8776646` follows `assist-stim-flat`
+    `6248069e`. Guard target scans, read match fields together and
+    track qubit maxima inline. 63537374: 119 tests and 594 differential
+    cases including 426 errors passed in each of four groups. The
+    combined change took 0.893 times the original across 34 case
+    medians, faster in 34/34 overall and 33/34 in both orders. Still
+    9.895 times xtim, 0/34 wins, across 936 balanced timing groups.
+  - `assist-tableau-runner-kernels` `7c7a92df` follows `f9824d71`.
+    63537363: first frame compilation faster in 12/12 pairs, first
+    sampling 19/24 against the preceding SDIM version. Sampling ratios
+    0.925 and 0.921 in opposite orders. Warm sampling 1.008 overall.
+    Mixed totals 0.915 from source, 1.002 cached. Native tests 413
+    standalone and 416 integrated, fallback 320 each. All nine route
+    checks and twelve streams matched. 63537414: strict packages and
+    all four installed cold and reload comparisons passed.
+  - 63537036 on private `1f941327` versus `5cb1032f`, packed, event
+    and chain splits only. 576 jobs and 2,496 timings against fastest
+    of three xtim builds. First workflow 413 to 424 of 768, sampling
+    197 to 202 of 384. Packed frame first draws took 0.737 times the
+    old time, faster in all 96, but beat xtim in only 9. Warm sampling
+    held 384/384. Warm workflow 757 to 754 of 768: three additional
+    DEM extraction losses at 1.0001 to 1.0175 times xtim. XDEM exit 1,
+    sampling 16/18, compact read 1/18 and full read 2/18. Keep these
+    results separate from the all-competitor comparison on `5cb1032f`.
+
 - 2026-12-20 12:07 UTC, NERSC. Two more frame startup branches for
   speed review, not PR #6. `assist-frame-event-kernels` `9ab733d1`
   follows `assist-frame-packed-kernels` `7be121b7`. Then take
