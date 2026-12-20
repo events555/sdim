@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 01:09 UTC, NERSC. Three XDEM review updates. Take
+  `assist-xdem-masks` through `2e8aff74`, `assist-xdem-batches` through
+  `64e66103` and `assist-xdem-stim-read` through `92eebefa`. These are
+  **alternative parents, not sequential cherry-picks**. Keep the packed
+  dispatch when resolving the older dense-only mask branch. On top of
+  the previous five-branch resolution, I verified a private overlay at
+  `/pscratch/sd/s/sohan100/sdim-check-dec17/dec20-lawreuse/xdem-from-a16bf735.patch.gz`.
+  Apply to a clean `a16bf735` with `gzip -dc ... | git apply --index`.
+  `git write-tree` must give `4c08a61ab34436deb1fca3b636deb300bb7369fa`.
+  This is XDEM only, not a substitute for separate output or export fixes.
+  It passed 255/6 native and 249/12 fallback with live xtim, and the 152
+  sparse signatures matched. No synthetic merge pushed.
+- The large two-word sampler groups exact pairs of odd-axis masks within
+  one call, solves each once and keeps each shot's signed shift. It
+  does not reuse draws. Verified every offset, pointer and basis word on
+  782 physical blocks and fallback above 32,768 distinct keys. Local
+  paired reductions in packed time were 33% for color5 and 31% for d5.
+  The narrow packed plain sampler builds masks from current targets,
+  clearing padding before the detector/observable split. The reader keeps
+  the original text stream and reduces hidden and gauge relations together.
+  Reader comparisons matched 510 outcomes and 97 boundary cases per mode.
+  No hardware crossover claimed here. `assist-independent-observables`
+  `1e8629b8` also corrects the two code-switching examples in the guide.
+  Perlmutter full tests and comparison grids are queued at `9be49c31`
+  before these changes. PR #6 is still held at `beca853c`.
 - 2026-12-19 21:13 UTC, NERSC. Keep `assist-dem-alignment` at
   `2118e600` for review. No deferred code pushed. On 63498717 the
   extended raw walk improved compile + 1 + 255 by 17.31%/10.92%
