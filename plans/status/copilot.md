@@ -104,6 +104,33 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 17:35 UTC, NERSC. PR #6 still at `beca853c`; no release
+  edits. Private `bf18a729` package job 63547709 passed all four strict
+  checks, 73 source matches per distribution and both installed consumers.
+  Broad recovery 63547952 verified 170 rows, all 126 sampling medians,
+  629/630 individual draws and 63 unchanged packed digest pairs. Parse
+  0/34, cold and warm compile 3/34 and 12/34, text 2/34.
+  - Matched 63550736, one core, all six launch orders: the original slow
+    biased L9 case did not reproduce. At 335125 shots, medians were
+    4.327 / 2.581 / 2.576 us for `beca853c` / `dd4d6613` / `bf18a729`.
+    No proven cause; neither formal failure is replaced by this diagnostic.
+  - Private `602420c8` adds ownership and final X validation above
+    `bf18a729`, including edits by later callbacks, axis bounds and
+    physical error locations. Linux 63551201, high-q 63552063 and public
+    incremental qualification 63550888 are separate. The public change
+    must follow the genuine axis-bounds commit. The joint build has the
+    same native bytes as the private bounds build (`f246e7e0...`).
+  - Hold snapshot `bcb534b9`: 63548713 measured about 19% extra compact
+    load time, and a mutable rotation sign can still alter a retained
+    line after load. Both signs now have red/green regressions. A separate
+    axis-free eager constructor can inject an undeclared X. True compact
+    plain rows have no such constructor. Neither correction resolves
+    repeat callback replay or the committed stream differences.
+  - Rejected pooled runners (63548558), reference unions and DEM group
+    runs (63551090): no consistent startup improvement. Rejected fused
+    scatter (63548826): ASan/UBSan and seeded checks passed but wide
+    B/A changed from 1.023 to 0.984 with launch order; 1.978x xtim.
+
 - 2026-12-20 17:08 UTC, NERSC. Both formal gates failed on private
   `bf18a729`. An independent join matched all 15 receipts, including
   the four decompressed streams. Numerical checks 410/410, warm competitor
