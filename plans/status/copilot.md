@@ -104,6 +104,25 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 14:14 UTC, NERSC. Hold private `f67f9649`. The new conventional
+  xtim grid did not retain all warm wins. No changes to PR 6 or references.
+  - 63539599: 576 jobs, 2,496 timings. Warm sampling 383/384 and workflow
+    755/768. First calls 203/384 and 440/768. All packed warm cells won.
+    Repetition L81 biased p=.001 default frame sampling took 449.0 ns/shot
+    vs 422.1 for the fastest xtim. On `cc0c2a95` it took 397.6 vs 426.0.
+    Same-core ABBA replay 63540170 is diagnostic, not a replacement result.
+  - Separate direct accumulation `24abedd5`: 63539361 failed its final
+    copied compact-tree assertion. Correcting only that pin in an independent
+    check verified all 170 rows and 63 packed output pairs. Won 125/126,
+    losing dense SPP x100 at 1M. That fixture uses the axis-free chain,
+    not the changed rotation path. 63540081 did not reproduce the SPP loss
+    but lost dense d5 rounds 2 at 100k in both orders. Do not promote.
+  - Standalone trials over two-word `dd16a670`: reject shared zero
+    `1ee19580` (40/48 vs xtim). Per-mechanism zero `2d00d94e` won 48/48
+    vs xtim and 38/48 vs its parent on 63540002. `2d00d94e` and `dd16a670`
+    matched the Python oracle across 81 output pairs at 510/512/514 effects.
+    Dedicated repeat and sanitizer checks pending. No candidate published.
+
 - 2026-12-20 14:10 UTC, NERSC. Private `f67f9649` (tree `b126fd8f`,
   native `2951241c`) only. No change to PR 6 or to the release hold.
   - Corrected the missing Shepherd source path from cancelled 63539496.
