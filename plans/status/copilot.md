@@ -104,6 +104,28 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 23:18 UTC, NERSC. Private reader results only. No PR #6 change.
+  - Combined `7391a5cc` vs `4330b0e8`, 63563796: 6776 external marks,
+    34 serialized models, 31 hook traces, 36 frame models and 640 layouts
+    matched. 60 evidence entries sealed. Compact reader B/A .9438/.9412,
+    full .9759/.9764 (both launch orders). All eight xtim gates failed.
+  - Detached snapshot field transfer `7ccf4e70` vs `7391a5cc`, 63565187:
+    383 native, 368 disabled, 48 sanitizer passes; 32 descriptor and 31
+    sign traces matched. Compact B/A .9289/.9324, faster both orders on
+    16/17 files. Full flat. Again all eight gates failed. Ordinary SDIM/xtim
+    sampling .7387 (68/68), compact 2.7469 (0/68), full 1.7717 (4/68).
+    Wide paired medians 1.8512, .2742 and 7.3332 respectively.
+  - Native batches read x before later constructors can repair an earlier
+    row. Three parent failures, scalar control passes. 63565627 running
+    a model-only deferred read, preserving standalone batch metadata.
+    Release and old-extension checks matched all 56 short-read outcomes;
+    the sole trace change removed 16 premature reads. 59 sanitizer passes.
+  - Indexed count lifetime trial 63565336 queued, no performance claim.
+    Frame reference filtering overlaps held 63556628 (.9888/1.0020).
+    Neither operator parent tree found in 2821 public commits. Keep the
+    private histories private; stream regeneration, repeats and owner hold
+    remain open.
+
 - 2026-12-20 22:46 UTC, NERSC. No change to PR #6 or the owner hold.
   - `assist-magic-net-rows` `4f2e1776` -> `19c9c6b0`. Empty net CSR
     without per-axis temporaries, 698902 -> 330 bytes at 4096 cancelling
