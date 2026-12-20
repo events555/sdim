@@ -224,6 +224,21 @@ def test_correlated_error_chains_and_pauli_channels():
     assert np.all(np.abs(ours - theirs) < 5 * sigma + 1e-9)
 
 
+def test_flat_coordinates_do_not_buffer_numbered_instructions():
+    import tracemalloc
+
+    text = "SHIFT_COORDS(1)\n" * 10_000 + "M 0\nDETECTOR(2) rec[-1]\n"
+    from_stim("M 0\nDETECTOR(2) rec[-1]\n")
+    tracemalloc.start()
+    try:
+        _, info = from_stim(text, return_info=True)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert info.detector_coords == [(10_002.0,)]
+    assert peak < 1 << 20  # Split lines fit, but a second list of numbered pairs does not.
+
+
 def test_coordinates_output_qubits_decisions_and_repeat():
     text = """
     QUBIT_COORDS(1, 2) 0

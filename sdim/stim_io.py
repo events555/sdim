@@ -794,7 +794,17 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
         raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
     reader = _Reader(int(dimension))
-    for no, s in _lines(text):
+    # Flat strings need no numbered line buffer. Keep block validation and
+    # custom splitlines callbacks eager on the original route.
+    flat = type(text) is str and "{" not in text and "}" not in text
+    lines = enumerate(text.splitlines(), start=1) if flat else _lines(text)
+    for no, s in lines:
+        if flat:
+            if "#" in s:
+                s = s.split("#", 1)[0]
+            s = s.strip()
+            if not s:
+                continue
         m = _INSTRUCTION.match(s)
         if m is None:
             raise ValueError(f"line {no}: cannot read {s!r}")
