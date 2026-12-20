@@ -81,7 +81,8 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
         }
         if (i < 0) break;
         const auto g = gid(i), b = qb(i);
-        if (g == 0 || g == 22 || (g >= 17 && g <= 21)) continue;
+        // OUTPUT_QUBITS and DECISION have no qubit operand (SKIPPED_ANNOTATION_IDS).
+        if (g == 0 || (g >= 17 && g <= 22) || g == 34 || g == 35) continue;
         if (qa(i) < 0 || qa(i) >= nq) throw nb::value_error("invalid sweep qubit");
         Row& x = maps[2 * qa(i)];
         Row& z = maps[2 * qa(i) + 1];

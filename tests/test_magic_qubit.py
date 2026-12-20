@@ -63,12 +63,13 @@ def test_small_native_sweep_matches_sparse_phases_and_probes():
     native = _backend._native()
     if native is None:
         pytest.skip("requires the native sweep")
-    # A measurement feeds X on the other qubit. Targets 0 and 63 meet
-    # again at that record, and two probes of the same row share a representative.
+    # OUTPUT_QUBITS and DECISION have no qubit. A measurement feeds X on the other qubit.
+    # Targets 0 and 63 meet again at that record, and two probes share a representative.
     args = tuple(np.array(a, dtype=np.int64) for a in (
-        [1, 14, 1001, 14], [1, 0, 1, 1], [-1, 0, 0, -1], [1, 1, 1, 1], [1, 1, 1, 1], [-1, 0, -1, 1],
+        [1, 14, 35, 1001, 34, 14], [1, 0, -1, 1, -1, 1], [-1, 0, -1, 0, -1, -1],
+        [1] * 6, [1] * 6, [-1, 0, -1, -1, -1, 1],
         [0, 2, 4], [0, 63, 0, 63], [1, 3, 1, 1],
-        [0, 1, 2], [2, 2, -1], [1, 1, 0], [0, 0, 0], [1, 1, 0],
+        [0, 1, 2], [3, 3, -1], [1, 1, 0], [0, 0, 0], [1, 1, 0],
     )) + (2, 64)
     with _backend._without_native():
         expected = _magic_qubit._qubit_kernel(*args)
