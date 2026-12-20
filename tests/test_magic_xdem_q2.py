@@ -675,6 +675,32 @@ def test_full_plain_file_preserves_distinct_lines_and_final_target():
     assert model.to_text().endswith(" D0 D2 L0\n")
 
 
+def test_compact_block_preserves_offsets_and_rejects_partial_rows():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    prefix = "error(0.125) D0 D2 L0\n"
+    p, ends, idx = native.compact_xdem(prefix + "error(0.125e-2) D1", 3, 1, 9)
+    np.testing.assert_array_equal(np.frombuffer(p, dtype=np.float64), [0.125, 0.00125])
+    np.testing.assert_array_equal(np.frombuffer(ends, dtype=np.int64), [12, 13])
+    np.testing.assert_array_equal(np.frombuffer(idx, dtype=np.int64), [0, 2, 3, 1])
+    for tail in ("D01", "L1", "D2 D2", "L0 D1", "D0\n D1", "D0\n\n", "D0\0"):
+        assert native.compact_xdem(prefix + "error(0.5) " + tail, 3, 1, 9) is None
+
+
+def test_compact_block_preserves_utf8_error_position(tmp_path):
+    path = tmp_path / "invalid.xdem"
+    header = b"xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\n"
+    path.write_bytes(header + b"# comment\n" + b"error(0.25) D0\n" * 71000 + b"\xff")
+    with pytest.raises(UnicodeDecodeError) as original, open(path, encoding="utf-8") as fh:
+        list(fh)
+    with pytest.raises(UnicodeDecodeError) as got:
+        mx.XdemModel.from_file(path, sampler_only=True)
+    assert got.value.args == original.value.args
+
+
 def test_plain_batch_keeps_complete_probability_tokens_and_validates_every_target():
     from sdim import _backend
 

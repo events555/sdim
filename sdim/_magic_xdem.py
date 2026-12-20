@@ -185,7 +185,7 @@ class XdemModel:
         Reads an xdem file, or a plain Stim DEM, from disk (UTF-8): xtim's `XdemSampler.from_file`.
 
         The default is `read_xdem` on the file's text. With `sampler_only=True`, an `xdem 1` file
-        is read in one pass, line by line, and the error lines are kept as flat arrays (the
+        is read in one pass, in blocks of complete lines, and the error lines are kept as flat arrays (the
         probabilities, and the targets in CSR form), with objects only for the lines that carry an
         `x`, `rot` or `late` field. Nothing is dropped: every method gives the bytes of the full
         load (`law`, `sample` for the same seed, `exact_law`, `to_text`, `to_model`), and `lines`
@@ -1185,7 +1185,7 @@ class _Reader:
         self.nd, self.no, self.r, self.m, self.tc = val
         native = _native()
         if self.compact:
-            self._plain = getattr(native, "plain_xdem", None)
+            self._plain = getattr(native, "compact_xdem", None)
         self._axis = getattr(native, "xdem_axis", None)
         self._error = native.XdemErrorReader() if hasattr(native, "XdemErrorReader") else None
 
@@ -1682,6 +1682,13 @@ def _read_stream(fh) -> XdemModel:
             if body == "xdem" or body.startswith(("xdem ", "xdem\t")):
                 try:
                     return _read_one_pass(fh, no, body)
+                except UnicodeDecodeError:
+                    # A block read can change the decoder's buffer-relative error position.
+                    # Replay line by line on the same file to report the original location.
+                    fh.seek(0)
+                    for _ in fh:
+                        pass
+                    raise
                 except (_Restart, XdemError):
                     pass
             break
@@ -1697,20 +1704,24 @@ def _read_one_pass(fh, first_no: int, first_body: str) -> XdemModel:
     if parse is None:
         _read_flat(reader, fh, first_no + 1)
         return reader.finish()
-    while batch := fh.readlines(1 << 20):
-        buffers = (parse(tuple(batch), reader.nd, reader.no, len(reader.idx))
-                   if parse is not None and batch[0].startswith("error(") else None)
-        if buffers is not None:
-            reader.p.frombytes(buffers[0])
-            reader.ptr.frombytes(buffers[1])
-            reader.idx.frombytes(buffers[2])
-            reader.seen_error = True
-            reader.n_lines += len(batch)
-        else:
+    while block := fh.read(1 << 20):
+        # Finish the last line, as readlines(hint) does when it exceeds the hint.
+        block += fh.readline()
+        buffers = parse(block, reader.nd, reader.no, len(reader.idx)) if block.startswith("error(") else None
+        if buffers is None:
             # Only a plain prefix is independent of shifts and axes.
-            parse = None
-            _read_flat(reader, batch, first_no + 1, len(batch))
-        first_no += len(batch)
+            batch = block.removesuffix("\n").split("\n")
+            while batch:
+                _read_flat(reader, batch, first_no + 1, len(batch))
+                first_no += len(batch)
+                batch = fh.readlines(1 << 20)
+            break
+        reader.p.frombytes(buffers[0])
+        reader.ptr.frombytes(buffers[1])
+        reader.idx.frombytes(buffers[2])
+        reader.seen_error = True
+        first_no += len(reader.p) - reader.n_lines
+        reader.n_lines = len(reader.p)
     return reader.finish()
 
 

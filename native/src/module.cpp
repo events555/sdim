@@ -612,6 +612,48 @@ nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::
     return nb::make_tuple(lines, first, nb::none(), nb::none(), nb::none());
 }
 
+// Decode complete rows from one UTF-8 block. Publish no partial columns on a miss.
+nb::object compact_xdem(nb::handle block, int nd, int no, int64_t offset) {
+    if (nd < 0 || no < 0 || no > INT32_MAX - nd || offset < 0 ||
+        !PyUnicode_CheckExact(block.ptr()) || !PyUnicode_IS_ASCII(block.ptr())) return nb::none();
+    Py_ssize_t size;
+    const char* at = PyUnicode_AsUTF8AndSize(block.ptr(), &size);
+    if (!at) throw nb::python_error();
+    if (!size) return nb::none();
+    const char* end = at + size;
+    std::vector<double> prob;
+    std::vector<int64_t> ptr, idx;
+    prob.reserve(size / 24);
+    ptr.reserve(size / 24);
+    idx.reserve(size / 8);
+    XdemProbabilities probabilities;
+    auto* cache = size >= 1024 ? &probabilities : nullptr;
+    while (at != end) {
+        double p;
+        if (prob.size() == 512 && probabilities.hits < 64) cache = nullptr;
+        at = xdem_probability(std::string_view(at, end - at), p, cache);
+        if (!at) return nb::none();
+        int prev = -1;
+        do {
+            if (end - at < 3 || *at != ' ' || (at[1] != 'D' && at[1] != 'L')) return nb::none();
+            const bool det = at[1] == 'D';
+            at += 2;
+            int j;
+            if (!xdem_index(at, end, det ? nd : no, j)) return nb::none();
+            const int col = det ? j : nd + j;
+            if (col <= prev || offset == INT64_MAX) return nb::none();
+            idx.push_back(col);
+            ++offset;
+            prev = col;
+        } while (at != end && *at != '\n');
+        prob.push_back(p);
+        ptr.push_back(offset);
+        if (at != end) ++at;
+    }
+    auto bytes = [](const auto& v) { return nb::bytes(v.data(), v.size() * sizeof(v[0])); };
+    return nb::make_tuple(bytes(prob), bytes(ptr), bytes(idx));
+}
+
 // A headerless DEM gives only lower bounds from its declarations. Keep L
 // targets above every D until the last error has established the width.
 template <bool infer>
@@ -715,6 +757,7 @@ NB_MODULE(_native, m) {
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem<false>);
+    m.def("compact_xdem", &compact_xdem);
     m.def("plain_xdem_lines", &plain_xdem_lines);
     m.def("plain_dem", [](nb::tuple lines, int nd, int no) { return plain_xdem<true>(lines, nd, no, 0); });
     m.def("xdem_axis", &xdem_axis);
