@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 12:26 UTC, NERSC. `assist-sweep-wide` `522f91df`
+  follows `assist-sweep-annotations` `56ca6daf`. For review, not PR #6.
+  - 63536609: four packed words through 256 targets, distinguishing
+    probes in word four; 257 stays sparse. Ten compiled boundary checks,
+    121 modules including tomography, native 7723/68 and Numba 7253/538
+    passed/skipped, Shepherd 1311/2 and 1213/100, all 5440 fingerprints.
+    Hold the separate detector-word-only change: 61/120 noobs wins.
+  - 63536906 exited 1 comparing standalone affine `c5d276bb` lineage
+    against a different integrated stream. 63537426 rebuilt the actual
+    parent: all 408 streams identical for parent and trial on scalar,
+    SSE2 and AVX2. No golden changes. Standalone affine won only CH
+    consistently at packed 1M; direct packed review queued as 63537540.
+  - Private `cc0c2a95` 63537165, not a public parent: 36 exact pairs,
+    packed 100k and 1M faster than xtim on six fixtures in both orders.
+    Packed SPP and feedback also faster than `5cb1032f`. Three XDEM runs
+    each won 17/18 sampling (surface d11 r100 still 1.60-2.02 times xtim),
+    with 1/18 compact and 2/18 full reads won in all three. Linux suite
+    still running. No new conventional aggregate yet. Release hold and
+    parity-before-speed bridge prerequisite unchanged.
+
 - 2026-12-20 12:24 UTC, NERSC. Two review branches and a separate
   eight-node startup comparison. Neither branch is in PR #6 or this grid.
   - `assist-stim-targets` `a8776646` follows `assist-stim-flat`
