@@ -2248,10 +2248,12 @@ the full model, including detector coordinates.
 With axes and no detector shift, both loaders can read up to 4,096 canonical error
 lines together. The reader checks distinct `x` fields in order of first use and
 retains the original line number for each. If a batch includes a shift, a repeat or
-another unsupported spelling, the reader replays it from its first line. The full
-reader validates the batch before constructing its lines, so this fallback does
-not construct the valid prefix twice. It resolves the constructor for each row
-and checks the constructed operator. Reusing a validated suffix never shares
+another unsupported spelling, the reader replays it from its first line. Both
+loaders validate the batch before constructing its lines, so a declined batch
+does not construct the valid prefix twice. They resolve the constructor for
+each stored row and check the constructed operator. A compact read that raises
+`XdemError` checks metadata and repeat syntax without reconstructing the rows.
+Reusing a validated suffix never shares
 mutable `rot` or `late` dictionaries between lines.
 
 The sampler draws the fired lines of all $N$ shots at once, as follows.

@@ -1106,7 +1106,7 @@ class _Reader:
                         return self.finish_plain(buffers)
         return self.read_blocks(items, first)
 
-    def read_blocks(self, items: list, first: int) -> "XdemModel":
+    def _blocks(self, items: list, first: int) -> tuple[list, list]:
         # blocks: `repeat N {` opens (a line of its own, as Stim writes it), a line `}` closes
         n = len(items)
         count = [-1] * n
@@ -1138,6 +1138,10 @@ class _Reader:
             opened.append(i)
         if opened:
             _refuse(items[opened[-1]][0], "repeat block not closed")
+        return count, close
+
+    def read_blocks(self, items: list, first: int) -> "XdemModel":
+        count, close = self._blocks(items, first)
 
         def walk(b: int, e: int) -> None:
             i = b
@@ -1150,7 +1154,7 @@ class _Reader:
                     i = close[i]
                 i += 1
 
-        walk(first, n)
+        walk(first, len(items))
         return self.finish()
 
     # -------------------------------------------------------------- the header
@@ -1712,7 +1716,19 @@ def _read_stream(fh) -> XdemModel:
                     for _ in fh:
                         pass
                     raise
-                except (_Restart, XdemError):
+                except XdemError:
+                    # The full reader checks metadata and repeat syntax before
+                    # handling rows. Preserve that precedence without calling
+                    # constructors again or swallowing a constructor's refusal.
+                    fh.seek(0)
+                    text = fh.read()
+                    if "xdem absorbed" in text or "{" in text or "}" in text:
+                        reader = _Reader()
+                        items = _items(text.split("\n"), reader)
+                        reader.start(no, body)
+                        reader._blocks(items, 1)
+                    raise
+                except _Restart:
                     pass
             break
     fh.seek(0)
@@ -1772,7 +1788,7 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
         # With axes, the native reader accepts only complete canonical errors.
         # A miss still needs normal comment, whitespace and repeat handling.
         if reader.axes and not reader.shift and reader._error is not None and raw.startswith("error("):
-            if start + count - no >= 16 and hasattr(reader._error, "batch"):
+            if start + count - no >= 16 and hasattr(reader._error, "compact_batch"):
                 return _read_error_tail(reader, itertools.chain((raw,), lines), no)
             fields = reader._error(raw.removesuffix("\n"), reader.nd, reader.no, len(reader.axes))
             if fields is not None:
@@ -1800,8 +1816,8 @@ def _read_error_tail(reader: _Reader, lines, start: int) -> None:
     while batch := tuple(itertools.islice(lines, 4096)):
         with _gc_paused():
             if reader.compact:
-                result = reader._error.batch(batch, reader.nd, reader.no, len(reader.axes), XdemLine,
-                                             True, reader.n_lines, len(reader.idx))
+                result = reader._error.compact_batch(batch, reader.nd, reader.no, len(reader.axes), make_line,
+                                                     reader.n_lines, len(reader.idx))
             else:
                 result = reader._error.eager_batch(batch, reader.nd, reader.no, len(reader.axes), make_line)
         if result is None:

@@ -843,7 +843,8 @@ def test_eager_bad_suffix_respects_first_handler_mutation(monkeypatch):
     assert seen == [2, 3]
 
 
-def test_eager_batch_honors_constructor_replacement(monkeypatch):
+@pytest.mark.parametrize("compact", [False, True])
+def test_eager_batch_honors_constructor_replacement(monkeypatch, tmp_path, compact):
     text = ("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
             + "error(0.5) D0 x Q0\n" * 16)
     constructor = mx.XdemLine
@@ -856,11 +857,18 @@ def test_eager_batch_honors_constructor_replacement(monkeypatch):
         return line
 
     monkeypatch.setattr(mx, "XdemLine", replace)
-    model = mx.read_xdem(text)
+    if compact:
+        path = tmp_path / "replacement.xdem"
+        path.write_text(text)
+        model = mx.XdemModel.from_file(path, sampler_only=True)
+        assert model.sampler_only
+    else:
+        model = mx.read_xdem(text)
     assert seen == [model.lines[0]]
 
 
-def test_eager_batch_checks_constructed_operator(monkeypatch):
+@pytest.mark.parametrize("compact", [False, True])
+def test_eager_batch_checks_constructed_operator(monkeypatch, tmp_path, compact):
     text = ("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
             "axis Q0 gauge g0\naxis Q1 gauge g0\n" + "error(0.5) D0 x Q0 Q1\n" * 16)
     init = mx.XdemLine.__init__
@@ -871,7 +879,66 @@ def test_eager_batch_checks_constructed_operator(monkeypatch):
 
     monkeypatch.setattr(mx.XdemLine, "__init__", change_operator)
     with pytest.raises(mx.XdemError, match="line 4: x field is not an operator"):
-        mx.read_xdem(text)
+        if compact:
+            path = tmp_path / "operator.xdem"
+            path.write_text(text)
+            mx.XdemModel.from_file(path, sampler_only=True)
+        else:
+            mx.read_xdem(text)
+
+
+@pytest.mark.parametrize("tail", ["shift_detectors 1\nerror(0.5) D0 x Q0\n", "error(0.25) D01\n"])
+def test_compact_batch_constructs_prefix_once(monkeypatch, tmp_path, tail):
+    path = tmp_path / "prefix.xdem"
+    path.write_text("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
+                    + "error(0.5) D0 x Q0\n" * 15 + tail)
+    init = mx.XdemLine.__init__
+    seen = []
+
+    def record(self, *args):
+        init(self, *args)
+        seen.append(self.targets)
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", record)
+    if tail.startswith("shift"):
+        model = mx.XdemModel.from_file(path, sampler_only=True)
+        assert model.sampler_only and seen == [{0}] * 15 + [{1}]
+    else:
+        with pytest.raises(mx.XdemError, match="line 18: non-canonical integer '01'"):
+            mx.XdemModel.from_file(path, sampler_only=True)
+        assert seen == [{0}] * 15
+
+
+def test_compact_batch_keeps_constructor_exception(monkeypatch, tmp_path):
+    path = tmp_path / "exception.xdem"
+    path.write_text("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
+                    + "error(0.5) D0 x Q0\n" * 16)
+    constructor = mx.XdemLine
+    failure = mx.XdemError("constructor refused")
+    calls = 0
+
+    def reject_second(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise failure
+        return constructor(*args)
+
+    monkeypatch.setattr(mx, "XdemLine", reject_second)
+    with pytest.raises(mx.XdemError) as exc:
+        mx.XdemModel.from_file(path, sampler_only=True)
+    assert exc.value is failure and calls == 2
+
+
+@pytest.mark.parametrize("tail, message", [
+    ("repeat 2 {\n", "line 3: repeat block not closed"),
+    ("# xdem absorbed faults=1 mass=bad\n", "could not convert string to float"),
+])
+def test_compact_refusal_keeps_file_error_precedence(tmp_path, tail, message):
+    path = tmp_path / "invalid.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\nerror(0.5) D01\n" + tail)
+    with pytest.raises(ValueError, match=message):
+        mx.XdemModel.from_file(path, sampler_only=True)
 
 
 def test_rotating_fields_keep_both_signs_and_respect_detector_shifts():
