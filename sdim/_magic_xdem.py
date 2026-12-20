@@ -62,6 +62,30 @@ class XdemLine:
         return (self.rot.get(a, 0) + self.late.get(a, 0)) % 4
 
 
+def _stored_rotations(rotations: dict) -> dict:
+    # A shallow copy can still contain a mutable scalar, e.g. a 0-d array.
+    result = {}
+    for axis, sign in rotations.items():
+        if sign == 1:
+            result[axis] = 1
+        elif sign == -1:
+            result[axis] = -1
+        else:
+            raise XdemError(f"xdem: constructed rotation on Q{axis} must have sign +1 or -1")
+    return result
+
+
+def _stored_line(line: XdemLine, p: float, line_type=XdemLine) -> XdemLine:
+    # A constructor or assignment hook can retain its receiver. Keep the copy private.
+    stored = object.__new__(line_type)
+    object.__setattr__(stored, "p", p)
+    object.__setattr__(stored, "targets", frozenset(line.targets))
+    object.__setattr__(stored, "x", frozenset(line.x))
+    object.__setattr__(stored, "rot", _stored_rotations(line.rot))
+    object.__setattr__(stored, "late", _stored_rotations(line.late))
+    return stored
+
+
 class XdemLaw(NamedTuple):
     """
     xtim's `XdemLaw`: the law of one set of fired lines, as bit vectors over the detectors then the observables.
@@ -1587,8 +1611,9 @@ class _Reader:
     def _sync_special_columns(self) -> None:
         """A constructor can change its line or a previously constructed line."""
         edits = {}
-        for (i, line), original in zip(self.special.items(), self._special_targets, strict=True):
-            self.p[i] = line.p
+        for (i, constructed), original in zip(self.special.items(), self._special_targets, strict=True):
+            self.p[i] = constructed.p
+            line = self.special[i] = _stored_line(constructed, self.p[i])
             if line.targets is original:
                 continue
             targets = sorted(line.targets)

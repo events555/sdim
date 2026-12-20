@@ -953,6 +953,72 @@ def test_compact_sampling_uses_constructed_special_lines(monkeypatch, tmp_path, 
     np.testing.assert_array_equal(obs, [[1]] * 5)
 
 
+@pytest.mark.parametrize("hook", ["constructor", "assignment", "mapping", "probability"])
+def test_compact_load_detaches_retained_constructor_fields(monkeypatch, tmp_path, hook):
+    path = tmp_path / "retained.xdem"
+    path.write_text("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\nerror(1) D0 x Q0 rot +Q0\n")
+    init = mx.XdemLine.__init__
+    retained = []
+
+    class Shared(dict):
+        def copy(self):
+            return self
+
+    def capture(self, *args):
+        init(self, *args)
+        retained.append(self)
+        if hook == "mapping":
+            self.rot, self.late = Shared(self.rot), Shared(self.late)
+        elif hook == "probability":
+            self.p = np.array(self.p)
+
+    def assign(self, name, value):
+        if name == "p":
+            retained.append(self)
+        object.__setattr__(self, name, value)
+
+    with monkeypatch.context() as patch:
+        if hook == "assignment":
+            patch.setattr(mx.XdemLine, "__setattr__", assign)
+        else:
+            patch.setattr(mx.XdemLine, "__init__", capture)
+        compact = mx.XdemModel.from_file(path, sampler_only=True)
+    line, = retained
+    if hook == "probability":
+        line.p[...] = 0.
+    elif hook != "mapping":
+        line.p = 0.
+        line.targets = frozenset({1})
+    line.rot.clear()
+    line.late[0] = -1
+    full = mx.XdemModel.from_file(path)
+    assert list(compact.lines) == full.lines
+    assert compact.to_text() == full.to_text()
+    for actual, expected in zip(compact.sample(5, seed=7), full.sample(5, seed=7)):
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("field", ["rot", "late"])
+def test_compact_snapshot_detaches_rotation_sign(monkeypatch, tmp_path, field):
+    path = tmp_path / "sign.xdem"
+    path.write_text("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
+                    f"axis Q0 gauge g0\nerror(1) D0 x Q0 {field} +Q0\n")
+    init = mx.XdemLine.__init__
+    sign = np.array(-1)
+
+    def capture(self, *args):
+        init(self, *args)
+        getattr(self, field)[0] = sign
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mx.XdemLine, "__init__", capture)
+        compact = mx.XdemModel.from_file(path, sampler_only=True)
+    sign[...] = 1
+    assert getattr(compact.lines[0], field) == {0: -1}
+    assert f"{field} -Q0" in compact.to_text()
+
+
 def test_compact_rejects_constructed_target_outside_readout(monkeypatch, tmp_path):
     path = tmp_path / "target.xdem"
     path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
