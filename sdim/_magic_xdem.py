@@ -131,29 +131,54 @@ class _LineTable:
     a detached `XdemLine` for both kinds of line.
     """
 
-    __slots__ = ("p", "ptr", "idx", "special")
+    __slots__ = ("_p", "_ptr", "_idx", "_special")
 
     def __init__(self, p: np.ndarray, ptr: np.ndarray, idx: np.ndarray, special: dict):
-        self.p, self.ptr, self.idx, self.special = p, ptr, idx, special
+        self._p, self._ptr, self._idx, self._special = p, ptr, idx, special
+
+    def __getstate__(self):
+        # Keep the original slotted pickle layout even though the columns are now private.
+        return None, dict(p=self._p, ptr=self._ptr, idx=self._idx, special=self._special)
+
+    def __setstate__(self, state):
+        _, columns = state
+        self.__init__(**columns)
+
+    @property
+    def p(self) -> np.ndarray:
+        return self._p.copy()
+
+    @property
+    def ptr(self) -> np.ndarray:
+        return self._ptr.copy()
+
+    @property
+    def idx(self) -> np.ndarray:
+        return self._idx.copy()
+
+    @property
+    def special(self) -> dict:
+        """Detached values, as for indexing the read-only sequence."""
+        return {i: self[i] for i in self._special}
 
     def __len__(self) -> int:
-        return len(self.p)
+        return len(self._p)
 
     def __getitem__(self, i):
         if isinstance(i, slice):
             return [self[j] for j in range(*i.indices(len(self)))]
         i = int(i)
         if i < 0:
-            i += len(self.p)
-        if not 0 <= i < len(self.p):
-            raise IndexError(f"line {i} is out of range: the file has {len(self.p)} lines")
-        line = self.special.get(i)
+            i += len(self._p)
+        if not 0 <= i < len(self._p):
+            raise IndexError(f"line {i} is out of range: the file has {len(self._p)} lines")
+        line = self._special.get(i)
         if line is not None:
             return XdemLine(line.p, line.targets, line.x, line.rot.copy(), line.late.copy())
-        return XdemLine(float(self.p[i]), frozenset(self.idx[self.ptr[i]:self.ptr[i + 1]].tolist()))
+        return XdemLine(float(self._p[i]), frozenset(self._idx[self._ptr[i]:self._ptr[i + 1]].tolist()))
 
     def __iter__(self):
-        return (self[i] for i in range(len(self.p)))
+        return (self[i] for i in range(len(self._p)))
 
 
 # ------------------------------------------------------------------------------ the model
@@ -236,7 +261,7 @@ class XdemModel:
     def _special_lines(self):
         """(index, line) of the lines with an `x`, `rot` or `late` field, in file order."""
         if isinstance(self.lines, _LineTable):
-            return sorted(self.lines.special.items())
+            return sorted(self.lines._special.items())
         return [(i, line) for i, line in enumerate(self.lines) if line.x or line.rot or line.late]
 
     def _kernel_tables(self, targets=None) -> tuple:
@@ -307,7 +332,7 @@ class XdemModel:
             for i, _ in fields:
                 special[i] = True
         if isinstance(self.lines, _LineTable):
-            return self.lines.p, special, self.lines.ptr, self.lines.idx
+            return self.lines._p, special, self.lines._ptr, self.lines._idx
         p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
         if (special is None and packed_shots is not None and n * packed_shots < 2 ** 62
                 and self.num_detectors + self.num_observables <= 64 and type(self.lines) is list

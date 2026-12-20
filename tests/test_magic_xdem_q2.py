@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import pickle
 import random
 from pathlib import Path
 
@@ -444,6 +445,21 @@ def test_plain_byte_ranges_xor_each_hit_across_empty_lines():
     assert [np.flatnonzero(row).tolist() for row in rows] == [[], [0, 8, 11], [0, 9, 11]]
 
 
+def test_compact_model_pickle_keeps_the_original_line_table_layout(monkeypatch):
+    path = TESTDATA / "xdem" / "tdag_cycle.xdem"
+    model = mx.XdemModel.from_file(path, sampler_only=True)
+    old_table = type("_LineTable", (), {"__module__": mx.__name__, "__slots__": ("p", "ptr", "idx", "special")})
+    current = pickle.dumps(model)
+    with monkeypatch.context() as patch:
+        patch.setattr(mx, "_LineTable", old_table)
+        saved = pickle.dumps(pickle.loads(current))
+
+    restored = pickle.loads(saved)
+    assert restored.to_text() == model.to_text()
+    for got, expected in zip(restored.sample(128, seed=17), model.sample(128, seed=17)):
+        np.testing.assert_array_equal(got, expected)
+
+
 def test_compact_line_values_do_not_edit_the_sampler():
     path = TESTDATA / "xdem" / "tdag_cycle.xdem"
     model = mx.XdemModel.from_file(path, sampler_only=True)
@@ -455,6 +471,11 @@ def test_compact_line_values_do_not_edit_the_sampler():
     exported = list(model.lines)
     exported[0].p = 1.
     exported[0].targets = frozenset({0})
+    special = model.lines.special
+    special[0].late[0] = 1
+    special[1].rot.clear()
+    special.pop(0)
+    model.lines.p[0] = 1.
 
     assert list(model.lines) == full.lines
     assert model.to_text() == full.to_text()
@@ -463,6 +484,17 @@ def test_compact_line_values_do_not_edit_the_sampler():
         expected = full.sample(128, seed=17, bit_packed=packed)
         for actual, want in zip(got, expected):
             np.testing.assert_array_equal(actual, want)
+
+
+@pytest.mark.parametrize("column", ["idx", "ptr"])
+def test_compact_target_columns_are_detached(tmp_path, column):
+    path = tmp_path / "plain.xdem"
+    path.write_text("xdem 1 detectors 2 observables 0 gauge 0 hidden 0 tc 1\nerror(0.25) D1\n")
+    model = mx.XdemModel.from_file(path, sampler_only=True)
+    full = mx.XdemModel.from_file(path)
+    getattr(model.lines, column)[:] = 0
+    assert list(model.lines) == full.lines
+    assert model.to_text() == full.to_text()
 
 
 @pytest.mark.parametrize("edit", ["targets", "rotation", "replace", "axis", "plain"])
