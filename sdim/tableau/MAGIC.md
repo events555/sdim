@@ -2268,6 +2268,25 @@ shift and applies the coin in one step. The generator for each block of
 The index holds at most 32,768 sets. A full table or 64 unsuccessful
 probes returns to the per-block solver before drawing any coins.
 
+For two-word readouts the solver can reduce the number of gauge columns
+before processing the sets. On their union, let $A$ hold the gauge rows
+and $I$ the nonzero readout columns in bit order. Require
+$\mathrm{rank}[I\ A]=\mathrm{rank}(A)$. Append the trailing pivot columns
+of $[I\ A]$ to $I$ to obtain $K$. Its columns span exactly the column
+space of $A$, also after restricting to each odd set. This path uses
+at most 16 columns in $K$ and 32 original gauge bits.
+
+For the restricted matrix, the row space of $G=K^T K$ projected to the
+readout prefix is the coin space. Pivots in the trailing columns vanish
+under projection. For every dependency $Gz=0$, the vector $Kz$ lies in
+the radical of the column space and these vectors span it. The correction
+therefore satisfies $d\cdot z=|Kz|/2\bmod 2$. Eliminate the rows of $G$
+in order. Since $G$ is symmetric, the first independent inputs are the
+pivot columns. Set those coordinates of $d$ to zero. Each dependent
+input now fixes its own coordinate by the half-weight rule. Dropping the
+trailing coordinates gives the reduced readout offset in the original
+pivot order.
+
 **Proposition 23.3.** The lines fire independently, each in each shot with its own probability.
 
 *Proof.* Fix a line with count $k$ and a $k$-subset $A$ of the shots. Given that the draw of step 2 has no repeat, it is uniform over the ordered $k$-tuples of distinct shots, so its set is $A$ with probability $1/\binom{N}{k}$. Given a repeat, step 3 gives $A$ with the same probability. So the set of the line's shots is a uniform $k$-subset, and with $k \sim \mathrm{Binomial}(N, p)$ this is $N$ independent trials of probability $p$. Each line's count, draws and redraw use only its own random values, so the lines are independent. $\square$

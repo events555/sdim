@@ -280,6 +280,31 @@ def test_compiled_laws_are_the_python_laws(name):
                                    for _ in range(200)])
 
 
+def test_readout_coordinates_keep_hidden_gauge_and_half_weight():
+    from sdim._magic_xdem_kernel import _readout_coordinates, block_laws
+
+    # The first two equal axes give a fixed flip. Replacing the second by
+    # the third gives a coin instead, despite the identical readout column.
+    axes = [mx.XdemAxis(0, frozenset([127]), frozenset(g), frozenset())
+            for g in ([0], [0], [0, 1])]
+    axes.append(mx.XdemAxis(0, frozenset([1, 65]), frozenset([2]), frozenset()))
+    model = mx.XdemModel(127, 1, 3, 0, 0, axes, [], extended=True)
+    tables = model._kernel_tables()
+    keys = np.array([(i, 0) for i in range(16)], dtype=np.uint64)
+    assert _readout_coordinates(keys, tables[7], tables[8])[:2] == (3, 4)
+    empty = np.zeros(1, dtype=np.int64)
+    offsets, ptr, coins = block_laws(empty, empty, *tables, odd_sets=keys)
+    assert _words(offsets[3]) == 1 << 127 and ptr[3] == ptr[4]
+    assert _words(offsets[5]) == 0 and ptr[6] == ptr[5] + 1
+    assert _words(coins[ptr[5]]) == 1 << 127
+    assert [_words(v) for v in coins[ptr[13]:ptr[14]]] == [(1 << 1) | (1 << 65), 1 << 127]
+
+    # Equal gauges with inconsistent readouts do not admit this quotient.
+    img = tables[7].copy()
+    img[1, 0] = 1
+    assert _readout_coordinates(keys, img, tables[8]) is None
+
+
 def test_repeated_laws_include_plain_lines_and_preserve_the_basis():
     axes = [mx.XdemAxis(0, frozenset([i]), frozenset([i]), frozenset()) for i in (0, 1)]
     lines = [mx.XdemLine(0.1, frozenset([2])) for _ in range(258)]

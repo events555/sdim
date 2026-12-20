@@ -375,6 +375,171 @@ def draw_masks(ids, shifts, offsets, ptr, coins, pool):
         shifts[i, 0], shifts[i, 1] = lo, hi
 
 
+@njit()
+def _readout_coordinates(sets, img, gauge):
+    """Keep occupied readouts first, then enough gauge columns to span all gauges.
+
+    On the union of odd axes, compare rank(gauge) with rank([img | gauge]).
+    If equal, the readouts and the additional pivot columns span exactly the
+    gauge column space. Restricting to any one odd set preserves this equality.
+    """
+    one = np.uint64(1)
+    n = len(img)
+    active = np.zeros(2, dtype=np.uint64)
+    for s in range(len(sets)):
+        active[0] |= sets[s, 0]
+        active[1] |= sets[s, 1]
+    occupied = np.zeros(2, dtype=np.uint64)
+    for i in range(n):
+        if _bit(active, i):
+            occupied[0] |= img[i, 0]
+            occupied[1] |= img[i, 1]
+    visible = _weight(occupied[0]) + _weight(occupied[1])
+    if visible > 16:
+        return None
+    coords = np.zeros(n, dtype=np.uint64)
+    pivots = np.zeros((2, 64), dtype=np.uint64)
+    ranks = np.zeros(2, dtype=np.int64)
+    extra = np.uint64(0)
+    for i in range(n):
+        if not _bit(active, i):
+            continue
+        compact = np.uint64(0)
+        bit = one
+        for w in range(2):
+            mask = occupied[w]
+            while mask:
+                if img[i, w] & (mask & (~mask + one)):
+                    compact |= bit
+                bit <<= one
+                mask &= mask - one
+        g = gauge[i, 0]
+        if g >> np.uint64(32):
+            return None
+        coords[i] = compact
+        for t in range(2):
+            x = g if t == 0 else compact | (g << np.uint64(16))
+            while x:
+                j = _low_bit(x)
+                if not pivots[t, j]:
+                    pivots[t, j] = x
+                    ranks[t] += 1
+                    if t == 1 and j >= 16:
+                        extra |= one << np.uint64(j - 16)
+                    break
+                x ^= pivots[t, j]
+    width = visible + _weight(extra)
+    if ranks[0] != ranks[1] or width > 16:
+        return None
+
+    # Four packed 16-bit Gram rows per word. The transpose is used to
+    # evaluate half weights on dependencies, including the hidden coordinates.
+    outer = np.zeros((n, 4), dtype=np.uint64)
+    cols = np.zeros((16, 2), dtype=np.uint64)
+    expand = np.zeros((2, 256, 2), dtype=np.uint64)
+    j = 0
+    for w in range(2):
+        x = occupied[w]
+        while x:
+            bit = x & (~x + one)
+            for v in range(256):
+                if v & (1 << (j & 7)):
+                    expand[j >> 3, v, w] |= bit
+            j += 1
+            x &= x - one
+    for i in range(n):
+        if not _bit(active, i):
+            continue
+        a = coords[i]
+        j = visible
+        x = extra
+        while x:
+            if gauge[i, 0] & (x & (~x + one)):
+                a |= one << np.uint64(j)
+            j += 1
+            x &= x - one
+        x = a
+        while x:
+            j = _low_bit(x)
+            cols[j, i >> 6] |= one << np.uint64(i & 63)
+            outer[i, j >> 2] |= a << np.uint64(16 * (j & 3))
+            x &= x - one
+    return visible, width, outer, cols, expand
+
+
+@njit()
+def _readout_laws(sets, visible, width, outer, cols, expand):
+    """For compact columns K on the odd axes, eliminate G = K.T K once.
+
+    The coin space is the row space of G projected onto its readout prefix.
+    Symmetry makes the earliest independent input rows exactly the pivot
+    columns. Hence setting their offset bits to zero gives the reduced
+    representative. Dependencies z give the radical vectors K z and determine
+    the remaining bits by offset.z = weight(K z)/2 mod 2.
+    """
+    one = np.uint64(1)
+    low = (one << np.uint64(visible)) - one
+    offsets = np.empty((len(sets), 2), dtype=np.uint64)
+    ptr = np.zeros(len(sets) + 1, dtype=np.int64)
+    coins = np.empty((len(sets) * visible, 2), dtype=np.uint64)
+    gram = np.empty(4, dtype=np.uint64)
+    basis = np.empty(16, dtype=np.uint64)
+    images = np.empty((16, 2), dtype=np.uint64)
+    count = 0
+    for s in range(len(sets)):
+        lo, hi = sets[s, 0], sets[s, 1]
+        a = b = c = d = np.uint64(0)
+        for w in range(2):
+            x = sets[s, w]
+            while x:
+                i = 64 * w + _low_bit(x)
+                a ^= outer[i, 0]
+                b ^= outer[i, 1]
+                c ^= outer[i, 2]
+                d ^= outer[i, 3]
+                x &= x - one
+        gram[0], gram[1], gram[2], gram[3] = a, b, c, d
+        used = np.uint64(0)
+        offset = np.uint64(0)
+        for i in range(width):
+            v = (gram[i >> 2] >> np.uint64(16 * (i & 3))) & np.uint64(65535)
+            u0, u1 = cols[i, 0], cols[i, 1]
+            while v and (v & (~v + one) & used):
+                p = _low_bit(v)
+                v ^= basis[p]
+                u0 ^= images[p, 0]
+                u1 ^= images[p, 1]
+            if v:
+                p = _low_bit(v)
+                basis[p] = v
+                images[p, 0], images[p, 1] = u0, u1
+                used |= one << np.uint64(p)
+            elif (_weight(u0 & lo) + _weight(u1 & hi)) & 2:
+                # The eliminated relation has this coordinate plus only earlier
+                # independent inputs, whose offset bits we chose to be zero.
+                offset |= one << np.uint64(i)
+        x = used
+        while x:
+            p = _low_bit(x)
+            x &= x - one
+            v = basis[p]
+            while v & x:
+                v ^= basis[_low_bit(v & x)]
+            basis[p] = v
+        # Dropping trailing gauge coordinates preserves all visible RREF pivots.
+        for w in range(2):
+            offsets[s, w] = expand[0, offset & np.uint64(255), w] ^ expand[1, offset >> np.uint64(8), w]
+        x = used & low
+        while x:
+            row = basis[_low_bit(x)]
+            for w in range(2):
+                coins[count, w] = expand[0, row & np.uint64(255), w] ^ expand[1, row >> np.uint64(8), w]
+            count += 1
+            x &= x - one
+        ptr[s + 1] = count
+    return offsets, ptr, coins[:count]
+
+
 @_kernel(nogil=True)
 def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, x_axis, img, gauge, sign,
                cache=None, masks=None, odd_sets=None):
@@ -399,6 +564,10 @@ def block_laws(shot_ptr, shot_lines, t_ptr, t_idx, e_ptr, e_axis, e_val, x_ptr, 
     """
     m = len(odd_sets) if odd_sets is not None else shot_ptr.shape[0] - 1
     n_axes, words = img.shape
+    if odd_sets is not None and words == 2 and n_axes <= 128 and gauge.shape[1] == 1:
+        coords = _readout_coordinates(odd_sets, img, gauge)
+        if coords is not None:
+            return _readout_laws(odd_sets, *coords)
     offsets = np.zeros((m, words), dtype=np.uint64)
     coin_ptr = np.zeros(m + 1, dtype=np.int64)
     # A cache hit that runs out of room must repeat the solve. Reserve
