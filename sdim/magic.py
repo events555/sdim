@@ -4236,8 +4236,9 @@ class MagicSampler:
     same stream after its faults. The default walk can also run natively for qubit subgroup
     models with at most 128 outputs, 64 gauge columns and 256 chain positions.
     Other models and requests for fired faults, coins or an explicit thread count retain the
-    general walk. On long draws the native walk can precompute how short chains respond to
-    the gauge coins. It still draws the coins in shot order, after the shot's faults.
+    general walk. On long sparse draws the native walk can precompute the readout and
+    rotation effects of a fault. It combines overlapping faults before rotating a chain
+    and still draws the gauge coins in shot order, after the shot's faults.
     On eligible packed draws, complete blocks go straight into packed output.
     A partial block stays dense so a later draw can request another layout.
 

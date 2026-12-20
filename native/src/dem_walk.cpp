@@ -2080,13 +2080,21 @@ struct MagicOut {
     std::vector<uint32_t> offsets;
     std::vector<Effect> effects;
     std::vector<Transition> transitions;
+    struct WideEffect {
+        sdim_magic::Image image;
+        uint64_t touched[2], value[2];
+    };
+    std::vector<WideEffect> wide;
+    std::vector<sdim_magic::Affine<4, sdim_magic::Image>> maps;
 
     static size_t slot(uint64_t touched, uint64_t value) {
         return ((touched ^ std::rotl(value, 23)) * 0x9e3779b97f4a7c15ULL) >> 55;
     }
 
     void prepare_short(const Model<int32_t>& m, int64_t blocks, int64_t chunk) {
-        if (!sparse || width > 64 || axes.size > 64 || m.n_mech > 1024) return;
+        if (!sparse || axes.size > 128 || m.n_mech > 1024) return;
+        const bool two_words = width > 64 || axes.size > 64;
+        if (two_words && blocks < (65536 + chunk - 1) / chunk) return;
         size_t total = 0;
         for (int64_t k = 0; k < m.n_mech; ++k) {
             const auto n = m.meta[k] & kMetaSlow;
@@ -2096,14 +2104,31 @@ struct MagicOut {
         // Amortize expansion over at least eight attempted shots per effect.
         if (total > 8192 || blocks < (8 * static_cast<int64_t>(total) + chunk - 1) / chunk) return;
         offsets.resize(m.n_mech);
-        effects.reserve(total);
-        transitions.resize(512);
+        if (two_words) {
+            wide.reserve(total);
+            maps.resize(total);
+        } else {
+            effects.reserve(total + m.n_mech);
+            transitions.resize(512);
+        }
         for (int64_t k = 0; k < m.n_mech; ++k) {
-            offsets[k] = static_cast<uint32_t>(effects.size());
+            offsets[k] = static_cast<uint32_t>(two_words ? wide.size() : effects.size());
+            if (!two_words) effects.push_back({});  // Slot zero also covers a rejected draw.
             const uint32_t limit = 1u << (m.meta[k] & kMetaSlow);
             for (uint32_t mask = 1; mask < limit; ++mask) {
                 sdim_magic::Shot shot;
                 shot.fire(m.flip + m.foff[k], mask, width);
+                if (two_words) {
+                    auto& map = maps[wide.size()];
+                    wide.push_back({shot.image, {shot.touched[0], shot.touched[1]}, {shot.value[0], shot.value[1]}});
+                    if (!(shot.value[0] | shot.value[1])) {
+                        map.base = shot.image;
+                        map.draws = 0;
+                    } else if (!map.prepare(axes, shot)) {
+                        map.draws = -1;
+                    }
+                    continue;
+                }
                 const uint64_t touched = shot.touched[0], value = shot.value[0];
                 effects.push_back({shot.image.word[0], touched, value});
                 if (!value) continue;
@@ -2119,15 +2144,8 @@ struct MagicOut {
         }
     }
 
-    void short_draw(const Event* events, int64_t count, const GeoTables& g, Stream& st, int64_t row) const {
-        uint64_t touched = 0, value = 0, image = 0;
-        for (int64_t i = 0; i < count; ++i) {
-            const auto& e = effects[offsets[events[i].k] + events[i].val - 1];
-            image ^= e.image;
-            // A cancelled toggle still separates two pieces of the same run.
-            touched |= e.touched;
-            value ^= e.value;
-        }
+    void short_draw(Effect sum, const GeoTables& g, Stream& st, int64_t row) const {
+        auto [image, touched, value] = sum;
         if (value) {
             const auto& t = transitions[slot(touched, value)];
             if (t.touched == touched && t.value == value) {
@@ -2145,9 +2163,37 @@ struct MagicOut {
         put_word(row, image, 0);
     }
 
+    void wide_draw(const Event* events, int64_t count, const GeoTables& g, Stream& st, int64_t row) const {
+        auto index = [&](Event e) { return offsets[e.k] + e.val - 1; };
+        if (count == 1) {
+            const auto& map = maps[index(events[0])];
+            if (map.draws >= 0) {
+                auto image = map.base;
+                for (int i = 0; i < map.draws; ++i) {
+                    const uint64_t mask = uint64_t{0} - (st.draw(g) >> 63);
+                    for (int w = 0; w < 2; ++w) image.word[w] ^= mask & map.flip[i].word[w];
+                }
+                put(row, image);
+                return;
+            }
+        }
+        // Multiple faults can cancel toggles or share gauge coins. Rotate their combined effect once.
+        sdim_magic::Shot shot;
+        for (int64_t i = 0; i < count; ++i) {
+            const auto& e = wide[index(events[i])];
+            shot.image ^= e.image;
+            for (int w = 0; w < 2; ++w) {
+                shot.touched[w] |= e.touched[w];
+                shot.value[w] ^= e.value[w];
+            }
+        }
+        if (shot.value[0] | shot.value[1]) shot.rotate(axes, [&]() { return st.draw(g); });
+        put(row, shot.image);
+    }
+
     void prepare(const Model<int32_t>& m, int64_t blocks, int64_t chunk) {
         prepare_short(m, blocks, chunk);
-        if (!effects.empty()) return;
+        if (!effects.empty() || !wide.empty()) return;
         const int64_t n = m.n_mech + m.n_always;
         if (!n || n > 64 || width > 64) return;
         for (int64_t k = 0; k < n; ++k)
@@ -2212,9 +2258,9 @@ struct MagicOut {
     // Schedule only the bins with a candidate in this shot. Reuse the lane
     // thresholds and exact quotient, but finish the shot before the next bin
     // event of a later shot can consume a gauge coin's place in the stream.
-    template <typename Finish>
+    template <bool Combine, typename Finish>
     void decide_sparse(const Model<int32_t>& m, const GeoTables& g, Stream& st, int64_t shots,
-                       int64_t* next, uint64_t* active, Event* events, Finish finish) const {
+                       int64_t* next, uint64_t* active, Event* events, Finish finish, int64_t lo) const {
         for (int64_t b = 0; b < m.n_bins; ++b) {
             const auto& bin = bins[b];
             const int64_t total = bin.n_b * shots;
@@ -2231,6 +2277,7 @@ struct MagicOut {
             if (!bits) continue;
             active[s] = 0;
             int count = 0;
+            Effect sum{};
             for (; bits; bits &= bits - 1) {
                 const int b = std::countr_zero(bits);
                 const auto& bin = bins[b];
@@ -2246,8 +2293,16 @@ struct MagicOut {
                     const auto at = st.i++;
                     const uint64_t draw = st.buf[at];
                     const uint32_t mask = static_cast<uint32_t>(draw) & ((1u << (meta & kMetaSlow)) - 1);
-                    events[count] = {k, mask};
-                    count += fires & (mask != 0);
+                    if constexpr (Combine) {
+                        const auto& e = effects[offsets[k] + (fires ? mask : 0)];
+                        sum.image ^= e.image;
+                        // A cancelled toggle still separates two pieces of the same run.
+                        sum.touched |= e.touched;
+                        sum.value ^= e.value;
+                    } else {
+                        events[count] = {k, mask};
+                        count += fires & (mask != 0);
+                    }
                     const int64_t left = total - pos - 1;
                     const double x = skip_from_ln(g, st.ln[at], draw, bin.lk, bin.inv, left);
                     pos += 1 + (x >= left ? left : static_cast<int64_t>(x));
@@ -2257,7 +2312,11 @@ struct MagicOut {
                     active[(pos * bin.magic) >> bin.shift] |= uint64_t{1} << b;
                 }
             }
-            if (count) finish(s, 0, count);
+            if constexpr (Combine) {
+                short_draw(sum, g, st, lo + s);
+            } else if (count) {
+                finish(s, 0, count);
+            }
         }
     }
 
@@ -2341,10 +2400,19 @@ void walk(const GeoTables& g, const Model<P>& m, Out& out, int64_t shots, int64_
     std::unique_ptr<Stream> st(new Stream);
     st->level = level;
     Walker<P, Masked> w{g, m, *st, {}, {}, 0};
-    w.ev.resize(4096);
     if constexpr (std::is_same_v<Out, MagicOut>) {
         if (c_hi - c_lo >= (4096 + chunk - 1) / chunk) out.prepare(m, c_hi - c_lo, chunk);
+        if (!out.effects.empty()) {
+            for (int64_t c = c_lo; c < c_hi; ++c) {
+                st->start(states + 4 * c);
+                const int64_t lo = c * chunk;
+                out.template decide_sparse<true>(m, g, *st, std::min(chunk, shots - lo), nxt.data(),
+                                                 active.data(), nullptr, nullptr, lo);
+            }
+            return;
+        }
     }
+    w.ev.resize(4096);
     for (int64_t c = c_lo; c < c_hi; ++c) {
         st->start(states + 4 * c);
         const int64_t lo = c * chunk;
@@ -2354,8 +2422,8 @@ void walk(const GeoTables& g, const Model<P>& m, Out& out, int64_t shots, int64_
         auto finish = [&](int64_t s, int64_t first, int64_t last) {
             if constexpr (std::is_same_v<Out, MagicOut>) {
                 if (first == last) return;
-                if (!out.effects.empty()) {
-                    out.short_draw(w.ev.data() + first, last - first, g, *st, lo + s);
+                if (!out.wide.empty()) {
+                    out.wide_draw(w.ev.data() + first, last - first, g, *st, lo + s);
                     return;
                 }
                 if (out.independent(w.ev.data() + first, last - first, g, *st, lo + s)) return;
@@ -2377,7 +2445,7 @@ void walk(const GeoTables& g, const Model<P>& m, Out& out, int64_t shots, int64_
                 continue;
             }
             if (out.sparse && m.n_mech <= static_cast<int64_t>(w.ev.size())) {
-                out.decide_sparse(m, g, *st, n_shots, nxt.data(), active.data(), w.ev.data(), finish);
+                out.template decide_sparse<false>(m, g, *st, n_shots, nxt.data(), active.data(), w.ev.data(), finish, lo);
                 continue;
             }
         }

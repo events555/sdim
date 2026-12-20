@@ -9,6 +9,7 @@
 #include <bit>
 #include <bitset>
 #include <cstdint>
+#include <type_traits>
 
 namespace sdim_magic {
 namespace nb = nanobind;
@@ -254,12 +255,16 @@ struct Shot {
 
 // For fixed touches the image is affine in the ordered gauge coins. Obtain
 // the constant and columns with zero and unit inputs, never the live stream.
-template <int MaxDraws>
+template <int MaxDraws, typename Output = uint64_t>
 struct Affine {
     int first, end, draws;
-    uint64_t base, flip[MaxDraws]{};
+    Output base, flip[MaxDraws]{};
 
     bool prepare(const Axes& axes, const Shot& effect) {
+        const auto extract = [](Image image) {
+            if constexpr (std::is_same_v<Output, uint64_t>) return image.word[0];
+            else return image;
+        };
         first = end = axes.size;
         for (int w = 0; w < 4; ++w) {
             const uint64_t touched = effect.touched[w];
@@ -272,12 +277,13 @@ struct Affine {
         draws = 0;
         zero.rotate(axes, [&]() { ++draws; return uint64_t{0}; });
         if (draws > MaxDraws) return false;
-        base = zero.image.word[0];
+        base = extract(zero.image);
         for (int i = 0; i < draws; ++i) {
             Shot unit = effect;
             int j = 0;
             unit.rotate(axes, [&]() { return uint64_t(j++ == i) << 63; });
-            flip[i] = unit.image.word[0] ^ base;
+            flip[i] = extract(unit.image);
+            flip[i] ^= base;
         }
         return true;
     }

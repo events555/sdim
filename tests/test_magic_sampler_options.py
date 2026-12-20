@@ -105,6 +105,40 @@ def test_native_rotations_cross_word_boundaries(pairs, nd, monkeypatch):
             np.testing.assert_array_equal(rows, expected)
 
 
+@pytest.mark.parametrize("gauges,width,packed", [(8, 16, False), (9, 16, True), (4, 128, False), (5, 128, True)])
+def test_native_rotations_preserve_coin_order(gauges, width, packed, monkeypatch):
+    from sdim import _backend, dem
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    sites = " ".join(map(str, range(gauges + 1)))
+    axes = [f"Z0*Z{i}" for i in range(1, gauges + 1)]
+    text = "\n".join([
+        f"RX {sites}", *(f"TPP {p}" for p in axes),
+        "X_ERROR(0.125) 0", "X_ERROR(0.13) 1", "Y_ERROR(0.03125) 0",
+        "X_ERROR(0.015625) 1", "Z_ERROR(0.0625) 2",
+        *(f"TPP_DAG {p}" for p in reversed(axes)), f"MX {sites}",
+        *(["DETECTOR rec[-1]"] * (width - gauges - 2)),
+        *(f"DETECTOR rec[-{i + 1}]" for i in range(gauges + 1)), "OBSERVABLE_INCLUDE(0) rec[-2]",
+    ])
+    model = magic.model(from_stim(text), merge=False)
+    sampler, reference = [magic.compile_sampler(model, seed=5, dtype="auto") for _ in range(2)]
+    # X on 0 draws every gauge coin. Cross the eight- and four-coin map limits.
+    count = 4096 if width == 16 else 65536
+    det, obs, fired, coins = reference.sample(count, return_fired=True, return_coins=True, threads=1)
+    assert np.any((np.diff(fired.offsets) == 1) & (np.diff(coins.offsets) == gauges))
+    assert np.any(np.diff(fired.offsets) > 1)
+    assert obs.any() and det[:, width // 2:].any()
+    monkeypatch.setattr(dem, "_thread_count", lambda: 1)
+    monkeypatch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
+    for got, dense in zip(sampler.sample(count, bit_packed=packed), (det, obs), strict=True):
+        want = np.packbits(dense, axis=1, bitorder="little") if packed else dense
+        np.testing.assert_array_equal(got, want, strict=True)
+    for got, want in zip(sampler.sample(513), reference.sample(513, threads=1), strict=True):
+        np.testing.assert_array_equal(got, want, strict=True)
+
+
 def test_native_rotation_corrects_more_than_64_simultaneous_odd_terms(monkeypatch):
     from sdim import _backend, dem
     from sdim.stim_io import from_stim
