@@ -370,6 +370,9 @@ if _backend.native_available():
         clean.add_gate('M', [1, 2])
     packed = sdim.Program(clean).sample_measurements(1, method='tableau', bit_packed=True)
     assert packed.shape == (1, 5)
+    from sdim.tableau import tableau_runner
+    assert '_run_kernel' not in vars(tableau_runner)
+    assert 'sdim.tableau._runner_kernel' not in sys.modules
     assert 'sdim.dem' not in sys.modules
     model = sdim.dem.DetectorErrorModel.from_circuit(c)
     assert model.compile_sampler(1).sample(16)[0].shape == (16, 8)
