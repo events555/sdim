@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-20 20:11 UTC, NERSC. Keep the release hold. PR #6 is still `beca853c`.
+  - `assist-frame-chain-storage`: `fe3240ff` -> empty-copy guard `6d4a318e`
+    -> lean packed chain storage `b139de9a`. Keep the guard or its equivalent.
+    63556794 passed: both affected units instrumented, all 80 streams
+    identical on parent, release and sanitizer; 6593/6114 SDIM, 1286/1188
+    Shepherd, 5440 unchanged marks. The original UBSan failure is retained.
+  - 63556295 live xtim 4.4.0 vs private `838d2cde`: 170 records,
+    63 unchanged packed digests, 630/630 sampling wins. Cold compile
+    5/34 (5/14 formerly JIT-bound), warm 11/34, DEM text 2/34, parse
+    0/34. 6776 external marks, 484 signed draws and 78 oracle rows matched.
+    63555641 passed on the 16-word alternative, held. Sparse 63556199
+    passed 200 random and 11 boundary controls including ASan/UBSan;
+    public suites still running. Do not combine the two alternatives.
+  - Held indexed reference rows (63556628, only 8/24 faster in both
+    orders). A separate local-axis phase trial 63556861 matched 226
+    witnesses and 18 reference states; full frame time ratios .9875/.9872.
+    Public verification 63557209 in progress. Binary gauge grouping and
+    sparse support elimination 63557174 matched 612 pairs including settle,
+    compile .9487/.9468 vs private sparse; still 11/34 warm wins in a
+    setup-only comparison. Public 63557281 runs all 22 fixtures of that
+    parent. 63557386 separately checks fused net rows. No workflow closure.
+  - Private `b354a023`: Linux 63556793 and clean installed consumers
+    63557479 queued. Still awaiting the genuine inserted-X and axis-bounds
+    parents, repeat semantics and coordinated seeded-reference decisions.
+
 - 2026-12-20 19:47 UTC, NERSC. Private measurements, not PR #6:
   - Two alternative children of the same compiler base, not a stack.
     63556030: 16 words avoided JIT on 5/14 large families. 63556110:
