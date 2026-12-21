@@ -22,9 +22,24 @@ from ._lazy_jit import _kernel, njit
 from .dem import _segments
 
 
-@_kernel(nogil=True)
 def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
                   probe_dedupe, n_qudits, n_targets):
+    """Use one or four words per native bit plane through 256 targets, otherwise the sparse kernel."""
+    args = (gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
+            probe_dedupe, n_qudits, n_targets)
+    if n_targets <= 256 and n_qudits <= 128 and len(gid) <= 4096 and len(visit) <= 8192:
+        from ._backend import _native
+        sweep = getattr(_native(), "qubit_sweep_small" if n_targets <= 64 else "qubit_sweep_wide", None)
+        if sweep is not None:
+            result = sweep(*args)
+            if result is not None:
+                return result
+    return _qubit_kernel_jit(*args)
+
+
+@_kernel(nogil=True)
+def _qubit_kernel_jit(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit,
+                      probe_kind, probe_dedupe, n_qudits, n_targets):
     """
     One backward sweep over a qubit Clifford+T circuit, on labels lifted to Z_4 (section 19.2 of `MAGIC.md`).
 

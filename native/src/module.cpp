@@ -16,6 +16,7 @@
 
 #include "axpy_mod.hpp"
 #include "numpy_out.hpp"
+#include "qubit_sweep.hpp"
 #include "compile.hpp"
 #include "cpu.hpp"
 #include "dem_walk.hpp"
@@ -365,6 +366,7 @@ nb::object flat_generators(nb::handle mechanisms) {
 }  // namespace
 
 NB_MODULE(_native, m) {
+    sdim_native::bind_qubit_sweep(m);
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     sdim_native::bind_tableau_run(m);

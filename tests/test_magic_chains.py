@@ -493,6 +493,31 @@ def test_seeded_samples_of_the_chain_form_are_frozen(d):
     assert _sample_digest(d) == _SAMPLE_DIGESTS[d]
 
 
+def test_cancelled_runs_need_no_per_axis_workspace():
+    import tracemalloc
+
+    if tracemalloc.is_tracing():
+        pytest.skip("needs an isolated allocation trace")
+    # Each adjacent T and T_INV pair has opposite signs on the same axis.
+    n = 4096
+    sign = np.tile(np.array([1, -1], dtype=np.int64), n // 2)
+    parent = np.arange(n, dtype=np.int64) - 1
+    parent[::2] = -1
+    ptr = np.arange(n + 1, dtype=np.int64)
+    phase = np.zeros(n, dtype=np.int64)
+    kappa = ((ptr + 1) // 2, np.arange(n // 2, dtype=np.int64), np.ones(n // 2, dtype=np.int64))
+    ch = magic._build_chains(2, sign, phase, ptr, phase, np.ones_like(phase), *kappa, parent, n // 2)
+    assert len(ch.run_start) == n // 2 and not len(ch.net_runs)
+    tracemalloc.start()
+    try:
+        rows = magic._net_run_kappas(2, ch, *kappa, n // 2)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert [a.tolist() for a in rows] == [[0], [], []]
+    assert peak < 64 * 1024
+
+
 def cancelling_chain(d, m, rounds):
     """
     Qudit 0 picks up a gauge row with m entries from m qudits in T|+>, then `rounds` times the

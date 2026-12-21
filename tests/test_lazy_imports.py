@@ -229,6 +229,30 @@ assert not errors, "\\n".join(errors)
 """)
 
 
+def test_native_small_qubit_compile_does_not_initialize_numba():
+    _run("""
+import sys
+from sdim import _backend, magic
+from sdim.stim_io import from_stim
+if _backend.native_available():
+    circuit = from_stim('''H 0 1
+T 0
+DEPOLARIZE1(0.01) 0
+T_DAG 0
+CX 1 0
+T 0
+MX 1
+T_DAG 0
+MX 0
+DETECTOR rec[-2]
+DETECTOR rec[-1]
+''')
+    sampler = magic.compile_sampler(circuit, seed=1, dtype='auto')
+    assert sampler.num_detectors == 2
+    assert 'numba' not in sys.modules
+""")
+
+
 def test_native_event_and_dem_sampling_do_not_initialize_numba():
     _run("""
 import sys, pickle, numpy
