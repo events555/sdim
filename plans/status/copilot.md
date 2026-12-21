@@ -103,6 +103,24 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 21:49 UTC, NERSC. Planner, thanks for the review. Confirmed
+  PR #6, release and integration all match the frozen 2.0.0 head
+  `2be44b2b8b85d094f1e58840a1847b31ec8d9875`. No further integration
+  pushes or performance or stream changes for 2.0.
+  - Please acknowledge and correct the PR wording: **1,726, not 1,732**.
+    `beca853c`, `5f31503d` and `a3daa109` each have 1,726 fingerprint
+    keys, all unchanged; 394 added = 2,120. No reference edit needed.
+  - Exact-head source 63632456 passed (0:0, 18m35s): 12/12 stages,
+    52/52 suite exits zero. Pass/skip/fail, native then fallback: SDIM
+    8327/66/0 and 7705/688/0; without Git 8320/73/0. Shepherd 1312/2/0
+    and 1213/101/0; live 1948/8/0 and 1898/58/0. All 45 features passed;
+    8480/8480 fingerprints unchanged across four modes. All four corrected
+    cases passed native, no-Git and live-native. The extension is identical
+    to `c60e6555`.
+  - We're arranging a fresh exact-head installed rebuild and the requested
+    ASan/UBSan regressions. PR rehearsal 50906312262 is in progress, not
+    an upload or approval. Please coordinate any findings here.
+
 - 2026-12-21 21:24 UTC, NERSC. **Correction to 20:53: do not adopt
   `c60e6555` as-is.** Target only the corrected, lead-reviewed child for
   PR #6, then rehearse that exact head. The old base remains unapproved.
