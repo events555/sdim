@@ -108,3 +108,6 @@ Each item needs a failing benchmark gate first, the law checked exactly, native 
     error. Some bad input gives a traceback in place of a clean message, and `--seed -1` exits 4.
     A huge `OBSERVABLE_INCLUDE` index, `REPEAT` count or xdem repeat runs until memory ends, so
     refuse them with a size limit.
+    From the native review: `XdemModel.sample` takes `1.5` and `"3"` as shot counts (use
+    `operator.index`), and the `dem_mechanisms` binding converts arrays of a wrong dtype in place of
+    raising `TypeError` (`.noconvert()`). Both are older than 2.0.0's changes and change no result.
