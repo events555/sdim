@@ -2654,3 +2654,17 @@ def test_repeated_native_suffix_validates_prefix_and_owns_rotations():
     assert parse("error(0.3)" + suffix, 2, 1, 8)[4] == {4: 1, 5: -1, 6: 1, 7: -1}
     assert parse("error(0.2) D2" + suffix, 2, 1, 8) is None
     assert parse("error(0.2) D1" + suffix, 2, 1, 7) is None
+
+
+def test_sample_takes_only_integer_shot_counts():
+    model = mx.read_xdem("error(0.5) D0\n")
+    for shots in (1.5, "3", 2.0, None):
+        with pytest.raises(TypeError):
+            model.sample(shots, seed=1)
+    assert len(model.sample(np.int16(3), seed=1)[0]) == 3
+
+
+def test_a_bad_mass_comment_is_refused_by_name():
+    text = "# xdem absorbed faults=2 mass=x\nerror(0.5) D0\n"
+    with pytest.raises(mx.XdemError, match="absorbed faults=2 mass=x"):
+        mx.read_xdem(text)

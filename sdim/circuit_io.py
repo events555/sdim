@@ -66,11 +66,12 @@ def _check_expression(text: str) -> None:
     except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
         raise ValueError(f"the expression {text!r} is not valid: {error}") from None
     indexed = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Subscript)}
+    records = set(indexed)
     indexed.update(id(e) for node in ast.walk(tree) if isinstance(node, ast.List) for e in node.elts)
     for node in ast.walk(tree):
         refused = not isinstance(node, _EXPRESSION_NODES)
         if isinstance(node, ast.Name):
-            refused = node.id != "rec"
+            refused = node.id != "rec" or id(node) not in records
         elif isinstance(node, ast.Constant):
             refused = type(node.value) not in (int, float, bool)
         elif isinstance(node, ast.List):
@@ -136,21 +137,22 @@ def _format_param(key, value, pauli_texts: dict = None) -> str:
     return key + '="' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _split_gate_line(line: str) -> list:
+def _split_gate_line(line: str, comments: bool = False) -> list:
     """
     Splits a gate line into its tokens, like shlex.split, and tells which values were quoted.
 
     Returns a list of (word, value, quoted): value is None for a token without '=', otherwise
     word is the key.  A line that write_circuit would not write (single quotes, a backslash or
     a quote outside a value, ...) is split by shlex.split, with every value taken as quoted text,
-    which is how older versions read every line.
+    which is how older versions read every line.  With comments, a word that starts with '#' ends
+    the line.
     """
     tokens = []
     position = 0
     while True:
         while position < len(line) and line[position].isspace():
             position += 1
-        if position == len(line):
+        if position == len(line) or comments and line[position] == "#":
             return tokens
         match = _TOKEN.match(line, position)
         if match is None:
@@ -163,12 +165,22 @@ def _split_gate_line(line: str) -> list:
         position = match.end()
     tokens = []
     for part in shlex.split(line):
+        if comments and part.startswith("#"):
+            break
         if "=" in part:
             key, value = part.split("=", 1)
             tokens.append((key, value, True))
         else:
             tokens.append((part, None, True))
     return tokens
+
+
+def _tokens(line: str, filename) -> list:
+    """The tokens of a line without its comment, and an error that names the line."""
+    try:
+        return _split_gate_line(line, comments=True)
+    except ValueError as error:
+        raise ValueError(f"{filename}: gate line {line.strip()!r}: {error}") from error
 
 
 def _parse_number(text: str):
@@ -274,6 +286,8 @@ def _share_pauli_probs(circuit: Circuit, gate_name: str, params: dict, stored_ta
 # The names of the gates that take a Pauli product (with their aliases), and a measurement record word.
 _PAULI_PRODUCT_NAMES = frozenset(PAULI_PRODUCT_GATES) | {"TPP_DAG", "SPP_DAG"}
 _RECORD_WORD = re.compile(r"rec\[[+-]?[0-9]+\]")
+# A qudit index. No index has more than 18 digits, and int() refuses text of thousands of digits.
+_INDEX = re.compile(r"-?[0-9]{1,18}")
 
 
 class _PauliText(str):
@@ -282,7 +296,7 @@ class _PauliText(str):
 
 def _pauli_qudits(text: str) -> list:
     """The qudits that a Pauli product names, read leniently: add_gate checks the product itself."""
-    return [int(qudit) for qudit in re.findall(r"[XYZxyz]\s*([0-9]+)", text)]
+    return [int(qudit) for qudit in re.findall(r"[XYZxyz]\s*([0-9]{1,18})", text)]
 
 
 def _line_params(tokens: list, filename, line: str, cache: dict):
@@ -292,7 +306,8 @@ def _line_params(tokens: list, filename, line: str, cache: dict):
         if value is None:
             continue
         if not key:
-            raise ValueError("Extra parameter doesn't have the correct format.")
+            raise ValueError(f"{filename}: gate line {line.strip()!r}: Extra parameter doesn't have the correct "
+                             "format: write key=value.")
         if params_dict is None:
             params_dict = dict()
         if key in params_dict:
@@ -307,6 +322,21 @@ def _line_params(tokens: list, filename, line: str, cache: dict):
     return params_dict
 
 
+def _dimension_line(tokens: list, filename, line: str) -> tuple:
+    """The dimension and the declared number of qudits (0 if none) of the line `d <dimension> qudits=<n>`."""
+    words = [word for word, value, _ in tokens[1:] if value is None]
+    params = {key.lower(): value for key, value, _ in tokens[1:] if value is not None}
+    if len(words) == 1 and set(params) <= {"qudits"} and len(words) + len(params) == len(tokens) - 1:
+        try:
+            dimension, num_qudits = int(words[0]), int(params.get("qudits", 0))
+        except ValueError:
+            dimension = 0
+        if dimension > 1 and num_qudits >= 0:
+            return dimension, num_qudits
+    raise ValueError(f"{filename}: dimension line {line.strip()!r}: expected d <dimension>, or "
+                     "d <dimension> qudits=<number of qudits>")
+
+
 def read_circuit(filename):
     """
     Reads a circuit from a file and creates a Circuit object.
@@ -314,7 +344,8 @@ def read_circuit(filename):
     The file holds an optional comment, a line with only '#', an optional dimension line
     "d <dimension>" (with "qudits=<n>" in files written by write_circuit), then one gate per line:
     the gate name, its qudit indices (negative ones count back from the end), and its parameters
-    as key="text" or key=value (see write_circuit for which values come back with which type).
+    as key="text" or key=value (see write_circuit for which values come back with which type).  A word
+    that starts with '#' starts a comment, up to the end of the line.  Any other word is refused.
     Files written by older versions hold only key="text": prob, a / scalar and prob_dist are read
     from them as numbers, and the other parameters as text.  A pauli_probs value lists one
     word:probability entry per Pauli, such as pauli_probs="X:0.001 X2Z:0.0005" on N1 or
@@ -335,9 +366,10 @@ def read_circuit(filename):
 
     Raises:
         FileNotFoundError: If the file exists in neither place.
-        ValueError: If the file has no line with only '#', a gate has more than two qudit indices,
-            a pauli_probs value is not a list of word:probability entries, an expr is not
-            arithmetic on the records, or a gate line is not a valid gate (Circuit.add_gate
+        ValueError: If the file has no line with only '#', the dimension line is not valid, a gate
+            has more than two qudit indices, a word of a gate line is neither a qudit index nor a
+            parameter, a pauli_probs value is not a list of word:probability entries, an expr is
+            not arithmetic on the records, or a gate line is not a valid gate (Circuit.add_gate
             rejects it).
     """
     path = filename
@@ -356,8 +388,8 @@ def read_circuit(filename):
     if start_index is None:
         raise ValueError(f"{filename} has no line with only '#' before the gates.")
 
-    # Extract the non-blank lines after '#'
-    gate_lines = [line for line in lines[start_index + 1:] if line.strip()]
+    # Extract the lines after '#' that are neither blank nor a comment
+    gate_lines = [line for line in lines[start_index + 1:] if line.strip()[:1] not in ("", "#")]
 
     # Default dimension and qudit count (the qudit count is otherwise the largest index + 1)
     dimension = 2
@@ -365,12 +397,8 @@ def read_circuit(filename):
 
     # Check the line immediately after '#'
     if gate_lines:
-        parts = gate_lines[0].split()
-        if parts[0].upper() == 'D':
-            dimension = int(parts[1])
-            for part in parts[2:]:
-                if part.lower().startswith('qudits='):
-                    declared_qudits = int(part.split('=', 1)[1])
+        if gate_lines[0].split()[0].upper() == 'D':
+            dimension, declared_qudits = _dimension_line(_tokens(gate_lines[0], filename), filename, gate_lines[0])
             gate_lines = gate_lines[1:]
 
     # Parse every gate line: qudit indices are the integer arguments (negative ones count from the end),
@@ -379,18 +407,24 @@ def read_circuit(filename):
     gates = []
     prob_dist_cache = {}
     for line in gate_lines:
-        tokens = _split_gate_line(line)
+        if line.split(None, 1)[0].upper() == "OUTPUT_QUBITS":
+            # The name may hold any character but a space, so the line is not split like a gate line.
+            words = line.split()[1:]
+            end = next((i for i, word in enumerate(words) if i and word[0] == "#"), len(words))
+            if not words or not all(_INDEX.fullmatch(word) for word in words[1:end]):
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: expected OUTPUT_QUBITS <name> <qudit> ...")
+            gates.append(("OUTPUT_QUBITS", [], {"name": words[0], "qudits": [int(w) for w in words[1:end]]},
+                          line.strip()))
+            continue
+        tokens = _tokens(line, filename)
         gate_name = tokens[0][0].upper()
-        if gate_name in ("OUTPUT_QUBITS", "DECISION"):
-            # OUTPUT_QUBITS <name> <qudit> ... and DECISION <index> rec[k]: annotations whose words are parameters.
+        if gate_name == "DECISION":
+            # DECISION <index> rec[k]: an annotation whose words are parameters.
             words = [word for word, value, _ in tokens[1:] if value is None]
-            if gate_name == "OUTPUT_QUBITS" and words:
-                params = {"name": words[0], "qudits": [int(w) for w in words[1:]]}
-            elif gate_name == "DECISION" and len(words) == 2 and words[0].isdigit():
+            if len(words) == 2 and len(tokens) == 3 and _INDEX.fullmatch(words[0]):
                 params = {"index": int(words[0]), "rec": words[1]}
             else:
-                raise ValueError(f"{filename}: gate line {line.strip()!r}: expected OUTPUT_QUBITS <name> <qudit> ... or "
-                                 "DECISION <index> rec[k]")
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: expected DECISION <index> rec[k]")
             gates.append((gate_name, [], params, line.strip()))
             continue
         if gate_name in _PAULI_PRODUCT_NAMES:
@@ -399,12 +433,25 @@ def read_circuit(filename):
             gates.append((gate_name, [_PauliText(text) for text in re.sub(r"\s*\*\s*", "*", words).split()],
                           _line_params(tokens, filename, line, prob_dist_cache), line.strip()))
             continue
-        gate_qubits = [int(word) if word[:1] != "r" else word for word, value, _ in tokens[1:]
-                       if value is None and (word.isdigit() or word[:1] == "-" and word[1:].isdigit()
-                                             or _RECORD_WORD.fullmatch(word))]
+        gate_qubits = []
+        for word, value, _ in tokens[1:]:
+            if value is not None:
+                continue
+            if _INDEX.fullmatch(word):
+                gate_qubits.append(int(word))
+            elif _RECORD_WORD.fullmatch(word):
+                gate_qubits.append(word)
+            else:
+                # A word that was left out would give another circuit: N1 0 0.2 is not N1 0 prob=0.2.
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: {word!r} is neither a qudit index nor a "
+                                 "parameter key=value (a comment starts with #)")
+        if gate_name == "D" and gate_qubits and all(key != "expr" for key, _, _ in tokens):
+            raise ValueError(f"{filename}: gate line {line.strip()!r}: the dimension line must be the first line after "
+                             "the line with only '#'")
         if len(gate_qubits) > 2 and not (gate_name == "CCZ" and len(gate_qubits) % 3 == 0
                                          and all(type(q) is int for q in gate_qubits)):
-            raise ValueError(f"Unexpected number of arguments for gate {gate_name}")
+            raise ValueError(f"{filename}: gate line {line.strip()!r}: Unexpected number of arguments for gate "
+                             f"{gate_name}")
         params_dict = _line_params(tokens, filename, line, prob_dist_cache)
         gates.append((gate_name, gate_qubits, params_dict, line.strip()))
 

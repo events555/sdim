@@ -9,6 +9,7 @@ samples with `sdim.magic.compile_sampler`, which takes circuits with and without
 from __future__ import annotations
 
 import math
+import operator
 import warnings
 from dataclasses import dataclass, field
 
@@ -189,7 +190,7 @@ def postselected_logical_error_rate(circuit: Circuit, *, p: float | None = _DEFA
     """
     from .gatedata import _MAGIC_ONLY_GATE_IDS
 
-    shots = int(shots)
+    shots = operator.index(shots)
     if shots <= 0:
         raise ValueError(f"shots must be positive, got {shots}")
     if int(chunk) <= 0:

@@ -56,7 +56,10 @@ qubits.
 
 Malformed text is refused with its line: a zero-count or unclosed `REPEAT` block, an unmatched `}`,
 numeric arguments on argument-free Stim gates, a noise instruction without its probability, a
-probability outside [0, 1], and noise above full mixing.
+probability outside [0, 1], noise above full mixing, and a qubit index above Stim's largest, 16777215.
+Text that would run until memory ends is refused too: `REPEAT` blocks that unroll to more than
+`MAX_INSTRUCTIONS` instructions and an observable index of `MAX_OBSERVABLES` or more. Both are
+variables of this module, so a program that needs more can raise them.
 
 At an odd prime q, `from_stim(text, dimension=q)` reads the instructions that have a qudit meaning in
 sdim: `H`, `S` / `S_DAG` (sdim's `P`, `P_INV`), `CX` / `CNOT`, `CZ`, `SWAP`, `X`, `Z`, `I`, `M`, `MX`, `R`,
@@ -155,6 +158,10 @@ _REFUSED = {
     "IF": "sdim circuits have no IF blocks",
     "ELSE": "sdim circuits have no IF blocks",
 }
+# Stim's largest qubit index, and the sizes above which text is refused (module docstring).
+_MAX_QUBIT = 2 ** 24 - 1
+MAX_INSTRUCTIONS = 10 ** 8
+MAX_OBSERVABLES = 10 ** 6
 _PAULI_FACTOR = re.compile(r"(!?)([XYZ])(\d+)$")
 _REC = re.compile(r"rec\[(-\d+)\]$")
 _NO_ARGUMENTS = (ONE_QUBIT.keys() | TWO_QUBIT.keys() | _MAGIC_ONE.keys() | _MAGIC_TWO.keys()
@@ -238,10 +245,12 @@ class _Reader:
         raise ValueError(f"line {line_no}: {message}")
 
     def qubit(self, token: str, line_no: int) -> int:
-        if not token.isdigit():
+        if not (token.isdigit() and token.isascii()):
             self.fail(line_no, f"expected a qubit index, got {token!r}")
-        q = int(token)
+        q = int(token) if len(token) < 1000 else _MAX_QUBIT + 1
         if q > self.max_qubit:
+            if q > _MAX_QUBIT:
+                self.fail(line_no, f"the qubit index {token[:40]} is above {_MAX_QUBIT}, the largest that Stim reads")
             self.max_qubit = q
         return q
 
@@ -515,8 +524,11 @@ class _Reader:
             self.info.num_detectors += 1
             return
         if name == "OBSERVABLE_INCLUDE":
-            if len(args) != 1 or args[0] != int(args[0]) or args[0] < 0:
+            if len(args) != 1 or args[0] < 0 or not args[0].is_integer():
                 self.fail(line_no, "OBSERVABLE_INCLUDE takes one non-negative integer index")
+            if args[0] >= MAX_OBSERVABLES:
+                self.fail(line_no, f"the observable index {args[0]:.0f} makes more than {MAX_OBSERVABLES} "
+                                   "observables; raise sdim.stim_io.MAX_OBSERVABLES to read it")
             obs = self.observables.setdefault(int(args[0]), {})
             for t in targets:
                 if not t.startswith("rec["):
@@ -533,7 +545,7 @@ class _Reader:
             self.emit("OUTPUT_QUBITS", name=targets[0], qudits=qudits)
             return
         if name == "DECISION":
-            if len(args) != 1 or len(targets) != 1 or args[0] != int(args[0]) or args[0] < 0:
+            if len(args) != 1 or len(targets) != 1 or args[0] < 0 or not args[0].is_integer():
                 self.fail(line_no, "DECISION(k) takes a non-negative integer k and one record")
             record = self.record(targets[0], line_no)
             self.info.decisions[int(args[0])] = record
@@ -579,6 +591,8 @@ class _Reader:
             if len(qs) % 3:
                 self.fail(line_no, "CCZ takes qubits in threes")
             for i in range(0, len(qs), 3):
+                if len(set(qs[i:i + 3])) < 3:
+                    self.fail(line_no, f"CCZ acts on three different qubits, not {qs[i:i + 3]}")
                 self.emit("CCZ", qs[i], [qs[i + 1], qs[i + 2]])
             return
         if name in ("TPP", "TPP_INV", "SPP", "SPP_INV"):
@@ -744,12 +758,14 @@ class _Reader:
                 control, target = target, control
             if not control.startswith("rec["):
                 q, t = self.qubit(control, line_no), self.qubit(target, line_no)
+                if q == t:
+                    self.fail(line_no, f"{name} acts on qubit {q} twice")
                 for g, idx in TWO_QUBIT[name]:
                     qs = (q, t)
                     self.emit(g, qs[idx[0]], *([qs[idx[1]]] if len(idx) == 2 else []))
                 continue
             k = self.record(control, line_no)
-            self.emit("_FEEDBACK", int(self.qubit(target, line_no)), None, pauli=name[1], record=k)
+            self.emit("_FEEDBACK", self.qubit(target, line_no), None, pauli=name[1], record=k)
 
 
 def _expression(terms: dict, d: int) -> str:
@@ -788,19 +804,24 @@ def _lines(text: str):
 
     def block(i, opened):
         # `opened` is the line number of the REPEAT whose body this is, or None at the top level.
-        out = []
+        # Returns the nodes, the next position and the number of instructions once unrolled.
+        out, size = [], 0
         while i < len(raw):
             no, s = raw[i]
             if s == "}":
                 if opened is None:
                     raise ValueError(f"line {no}: unmatched '}}'")
-                return out, i + 1
+                return out, i + 1, max(size, 1)
             m = re.match(r"REPEAT\s+(\d+)\s*\{$", s)
             if m:
-                count = int(m.group(1))
+                count = int(m.group(1)) if len(m.group(1)) < 1000 else 10 ** 1000
                 if count == 0:
                     raise ValueError(f"line {no}: REPEAT count must be positive")
-                body, i = block(i + 1, no)
+                body, i, unrolled = block(i + 1, no)
+                size += count * unrolled
+                if size > MAX_INSTRUCTIONS:
+                    raise ValueError(f"line {no}: the REPEAT blocks unroll to more than {MAX_INSTRUCTIONS} "
+                                     "instructions; raise sdim.stim_io.MAX_INSTRUCTIONS to read them")
                 out.append(("REPEAT", count, body, no))
                 continue
             if s.startswith("IF") and s.endswith("{"):
@@ -808,12 +829,16 @@ def _lines(text: str):
             if s.endswith("{"):
                 raise ValueError(f"line {no}: unknown block {s!r}")
             out.append((no, s))
+            size += 1
             i += 1
         if opened is not None:
             raise ValueError(f"line {opened}: REPEAT block is not closed by '}}'")
-        return out, i
+        return out, i, size
 
-    tree, _ = block(0, None)
+    try:
+        tree, _, _ = block(0, None)
+    except RecursionError:
+        raise ValueError("REPEAT blocks are nested too deep to read") from None
 
     def walk(nodes):
         for node in nodes:
@@ -858,26 +883,33 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     # custom splitlines callbacks eager on the original route.
     flat = type(text) is str and "{" not in text and "}" not in text
     lines = enumerate(text.splitlines(), start=1) if flat else _lines(text)
-    for no, s in lines:
-        if flat:
-            if "#" in s:
-                s = s.split("#", 1)[0]
-            s = s.strip()
-            if not s:
-                continue
-        # An ASCII identifier followed by a space or end of line is the
-        # complete name. Keep attached arguments and unusual syntax on the
-        # general grammar, which also accepts targets without a separator.
-        if type(s) is str and "(" not in s:
-            name, _, rest = s.partition(" ")
-            if name.isascii() and name.isidentifier():
-                reader.instruction(name.upper(), [], rest, no)
-                continue
-        m = _INSTRUCTION.match(s)
-        if m is None:
-            raise ValueError(f"line {no}: cannot read {s!r}")
-        name, args, rest = m.groups()
-        reader.instruction(name.upper(), _parse_args(args, no), rest, no)
+    no = 0
+    try:
+        for no, s in lines:
+            if flat:
+                if "#" in s:
+                    s = s.split("#", 1)[0]
+                s = s.strip()
+                if not s:
+                    continue
+            # An ASCII identifier followed by a space or end of line is the
+            # complete name. Keep attached arguments and unusual syntax on the
+            # general grammar, which also accepts targets without a separator.
+            if type(s) is str and "(" not in s:
+                name, _, rest = s.partition(" ")
+                if name.isascii() and name.isidentifier():
+                    reader.instruction(name.upper(), [], rest, no)
+                    continue
+            m = _INSTRUCTION.match(s)
+            if m is None:
+                raise ValueError(f"line {no}: cannot read {s!r}")
+            name, args, rest = m.groups()
+            reader.instruction(name.upper(), _parse_args(args, no), rest, no)
+    except ValueError as error:
+        # A few errors come from conversions and gate checks that do not know the line.
+        if str(error).startswith("line "):
+            raise
+        raise ValueError(f"line {no}: {error}") from error
     if reader.chain:
         reader.flush_chain()
     n_stim = reader.max_qubit + 1

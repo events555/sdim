@@ -672,3 +672,48 @@ def test_read_circuit_keeps_arithmetic_expressions(tmp_path, expr):
     again = tmp_path / "again.chp"
     write_circuit(circuit, str(again))
     assert read_circuit(str(again)).operations[-1].params["expr"] == expr
+
+
+# ------------------------------------------------------------------- words that the reader does not know
+@pytest.mark.parametrize("line", [
+    "N1 0 0.2", "N1 0 prob", "H 0; H 1", "M 0 1.5", "CNOT 0 1 2x", "TICK foo", "H +1", "H 1_0", "H \u00b2", "H 0 1 2",
+    "M 0 \"", "H 0 =3", "OUTPUT_QUBITS a x", "OUTPUT_QUBITS", "DECISION 0", "DECISION x rec[-1]", "d 3", "D 3 foo=1"])
+def test_read_circuit_refuses_words_it_does_not_know(tmp_path, line):
+    # They were left out, so `N1 0 0.2` read as N1 with prob=0.01 and `H 0; H 1` as H 1 alone.
+    with pytest.raises(ValueError, match="c.chp: gate line") as info:
+        read_circuit(_chp(tmp_path, "M 0", "M 1", line))
+    assert repr(line) in str(info.value)
+
+
+@pytest.mark.parametrize("line", ["d", "d x", "d 3.0", "d 1", "d -3", "d 3 foo", "d 3 4", "d 3 qudits=x", "d 3 qudits=-1",
+                                  "d 3 foo=2", "d 3 qudits=2 qudits=3"])
+def test_read_circuit_names_a_dimension_line_it_cannot_read(tmp_path, line):
+    path = tmp_path / "c.chp"
+    path.write_text(f"c\n#\n{line}\nH 0\n")
+    with pytest.raises(ValueError, match="c.chp: dimension line .* expected d <dimension>"):
+        read_circuit(str(path))
+
+
+def test_read_circuit_reads_comments(tmp_path):
+    path = tmp_path / "c.chp"
+    path.write_text("c\n#\n# don't read this\nd 3 qudits=4 # four\n\nN1 1 prob=0.2 # 2 not \"this\n  # nor this\n"
+                    "M 0#\nOUTPUT_QUBITS out 1 2 # 3\nTPP X0*Z1 # Z2\nDETECTOR expr=\"rec[0]\" #0\n".replace("0#", "0 #"))
+    circuit = read_circuit(str(path))
+    plain = Circuit(4, 3)
+    plain.add_gate("N1", 1, prob=0.2)
+    plain.add_gate("M", 0)
+    plain.add_gate("OUTPUT_QUBITS", name="out", qudits=[1, 2])
+    plain.add_gate("TPP", pauli="X0*Z1")
+    plain.add_gate("DETECTOR", expr="rec[0]")
+    assert (circuit.dimension, circuit.num_qudits) == (3, 4)
+    assert [(o.name, o.qudit_index, o.target_index, o.params) for o in circuit.operations] == \
+        [(o.name, o.qudit_index, o.target_index, o.params) for o in plain.operations]
+
+
+@pytest.mark.parametrize("name", ["out", "a=b", "#a", "a#b", "'q", 'x"y', "\\z", "0", "rec[0]"])
+def test_any_register_name_survives_a_round_trip(tmp_path, name):
+    # `a=b` came back as the register "0" on qudit 1 alone, and a quote could not be read back.
+    circuit = Circuit(3, 3)
+    circuit.add_gate("OUTPUT_QUBITS", name=name, qudits=[0, 1, -1])
+    back = read_circuit(write_circuit(circuit, "names.chp", directory=str(tmp_path)))
+    assert back.operations[0].params == circuit.operations[0].params

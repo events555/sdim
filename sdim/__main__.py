@@ -95,6 +95,8 @@ def _read(path: str, stim_text: bool, dimension):
             raise _Exit(_PARSE, str(error)) from None
     try:
         circuit = read_circuit(str(p))
+    except (OSError, UnicodeDecodeError) as error:
+        raise _Exit(_USAGE, f"cannot read {path}: {error}") from None
     except ValueError as error:
         raise _Exit(_PARSE, str(error)) from None
     if dimension is not None and dimension != circuit.dimension:
@@ -248,6 +250,16 @@ def _analyze(args) -> None:
             out.close()
 
 
+def _seed(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = -1
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"expected a non-negative integer, not {text!r}")
+    return value
+
+
 def _cutoff(text: str):
     if text == "inf":
         return "inf"
@@ -277,7 +289,7 @@ def main(argv=None) -> int:
     dp = sub.add_parser("detect", help="sample detectors (and observables)")
     common(dp)
     dp.add_argument("--shots", type=int, required=True)
-    dp.add_argument("--seed", type=int, default=None)
+    dp.add_argument("--seed", type=_seed, default=None, help="a non-negative integer (default: a random seed)")
     dp.add_argument("--out_format", choices=("01", "b8", "dets", "r8", "txt"), default=None,
                     help="01 (default at q = 2), b8, dets, r8 or txt (default at q > 2)")
     dp.add_argument("--obs_out", default=None, metavar="FILE", help="also write the observables here")
@@ -301,6 +313,10 @@ def main(argv=None) -> int:
         return error.code
     except BrokenPipeError:
         return 0
+    except MemoryError as error:
+        print(f"not enough memory for this circuit and these options{f': {error}' if str(error) else ''}",
+              file=sys.stderr)
+        return _USAGE
     return 0
 
 

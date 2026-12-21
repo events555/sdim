@@ -160,3 +160,99 @@ def test_load_example_refuses_a_dimension_that_is_not_prime(name):
 
     with pytest.raises(ValueError, match="prime"):
         load_example(name, dimension=4)
+
+
+# --- malformed files end with one line and an exit code -------------------------------------------
+
+@pytest.mark.parametrize("suffix, text, code", [
+    (".stim", "OBSERVABLE_INCLUDE(inf)", 2), (".stim", "OBSERVABLE_INCLUDE(nan)", 2), (".stim", "H 99999999999", 2),
+    (".stim", "H \u00b2", 2), (".stim", "M 0\nCX rec[-1] 0 1 1", 2), (".stim", "CCZ 0 0 1", 2),
+    (".stim", "M 0\nDECISION(inf) rec[-1]", 2), (".stim", "TPP X" + "9" * 5000, 2),
+    (".chp", "d", 2), (".chp", "d x", 2), (".chp", "SWAP 0 1 2", 2), (".chp", "M 0 \"", 2),
+    (".chp", "TPP X" + "9" * 5000, 2), (".chp", "M 0\nDETECTOR expr=\"rec\"", 2),
+    (".chp", "M 0\nDETECTOR expr=\"rec[0]/0\"", 4), (".chp", "M 0\nDETECTOR expr=\"rec[0] + [1][3]\"", 4)])
+@pytest.mark.parametrize("verb", [["detect", "--shots", "1"], ["analyze_errors"]])
+def test_cli_reports_malformed_files_without_a_traceback(tmp_path, capsys, suffix, text, code, verb):
+    path = tmp_path / f"c{suffix}"
+    path.write_text(text if suffix == ".stim" else f"c\n#\n{text}\n", encoding="utf-8")
+    got, err = _run(capsys, [*verb, "--in", str(path)])
+    assert got == code and len(err.strip().splitlines()) == 1
+    if code == 2:
+        assert f"line {1 + text.count(chr(10))}: " in err if suffix == ".stim" else "c.chp: " in err
+    else:
+        assert "detector D0 cannot be evaluated" in err
+
+
+def test_cli_refuses_a_file_that_is_not_text(tmp_path, capsys):
+    path = tmp_path / "c.chp"
+    path.write_bytes(b"\xff#")
+    code, err = _run(capsys, ["detect", "--in", str(path), "--shots", "1"])
+    assert code == 1 and err.startswith("cannot read")
+
+
+@pytest.mark.parametrize("seed", ["-1", "x", "1.5"])
+def test_cli_refuses_a_bad_seed_as_a_usage_error(tmp_path, capsys, seed):
+    # -1 exited with 4, the code of a circuit with no detector error model.
+    path = tmp_path / "c.stim"
+    path.write_text("M 0\nDETECTOR rec[-1]\n")
+    with pytest.raises(SystemExit) as info:
+        main(["detect", "--in", str(path), "--shots", "1", "--seed", seed])
+    assert info.value.code == 1 and "--seed" in capsys.readouterr().err
+
+
+def test_cli_reports_a_batch_that_does_not_fit_in_memory(tmp_path, capsys):
+    path = tmp_path / "c.stim"
+    path.write_text("M 0\nDETECTOR rec[-1]\n")
+    code, err = _run(capsys, ["detect", "--in", str(path), "--shots", str(2 ** 60)])
+    assert code == 1 and "not enough memory" in err
+
+
+# --- files that would run until memory ends ---------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "REPEAT 1000000000000 {\nH 0\n}", "REPEAT 1000000000000 {\n}", "REPEAT 10001 {\nREPEAT 10001 {\nH 0\n}\n}",
+    "REPEAT " + "9" * 5000 + " {\nH 0\n}"])
+def test_from_stim_refuses_repeat_blocks_that_never_end(text):
+    with pytest.raises(ValueError, match="line 1: the REPEAT blocks unroll to more than 100000000 instructions"):
+        from_stim(text)
+
+
+def test_from_stim_limits_can_be_raised(monkeypatch):
+    from sdim import stim_io
+
+    text = "REPEAT 3 {\nREPEAT 4 {\nM 0\n}\nH 0\n}\nX 0\nOBSERVABLE_INCLUDE(9) rec[-1]\n"
+    monkeypatch.setattr(stim_io, "MAX_INSTRUCTIONS", 15)
+    monkeypatch.setattr(stim_io, "MAX_OBSERVABLES", 10)
+    circuit = from_stim(text)
+    assert [op.name for op in circuit.operations].count("M") == 12
+    assert [op.name for op in circuit.operations].count("LOGICAL_OBSERVABLE") == 10
+    monkeypatch.setattr(stim_io, "MAX_INSTRUCTIONS", 14)
+    with pytest.raises(ValueError, match="line 1: .*MAX_INSTRUCTIONS"):
+        from_stim(text)
+    monkeypatch.setattr(stim_io, "MAX_INSTRUCTIONS", 15)
+    monkeypatch.setattr(stim_io, "MAX_OBSERVABLES", 9)
+    with pytest.raises(ValueError, match="line 8: the observable index 9 .*MAX_OBSERVABLES"):
+        from_stim(text)
+
+
+def test_from_stim_refuses_what_is_out_of_range():
+    for index in ("5000000", "1e30"):
+        with pytest.raises(ValueError, match="line 1: the observable index"):
+            from_stim(f"OBSERVABLE_INCLUDE({index})")
+    from_stim("H 16777215")
+    with pytest.raises(ValueError, match="line 1: the qubit index 16777216 is above 16777215"):
+        from_stim("H 16777216")
+    with pytest.raises(ValueError, match="nested too deep"):
+        from_stim("REPEAT 1 {\n" * 5000 + "H 0\n" + "}\n" * 5000)
+
+
+@pytest.mark.parametrize("header", ["", "xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\n"])
+def test_xdem_refuses_repeat_blocks_that_never_end(header):
+    from sdim import _magic_xdem as mx
+
+    line = 1 + bool(header)
+    for text in ("repeat 1000000000 {\nerror(0.1) D0\n}\n", "repeat 1000000000 {\n}\n",
+                 "repeat 10001 {\nrepeat 10001 {\nerror(0.1) D0\n}\n}\n"):
+        with pytest.raises(mx.XdemError, match=f"line {line}: the repeat blocks unroll to more than 100000000 lines"):
+            mx.read_xdem(header + text)
+    assert len(mx.read_xdem(header + "repeat 3 {\nrepeat 2 {\nerror(0.1) D0\n}\n}\n").lines) == 6

@@ -5218,9 +5218,9 @@ def _detector_coefficients(detector_info, dimension: int):
 
     Raises:
         ValueError: If an expression has a non-zero constant term, is found
-            not to be linear in its records, or is plain arithmetic too large
-            to check. The message names the detector (Dk) or observable (Lk) by
-            index, and by label if it has one.
+            not to be linear in its records, cannot be evaluated (1/0), or is
+            plain arithmetic too large to check. The message names the detector
+            (Dk) or observable (Lk) by index, and by label if it has one.
     """
     dets, obs, det_labels, obs_labels = [], [], [], []
     cache: dict = {}
@@ -5239,7 +5239,13 @@ def _detector_coefficients(detector_info, dimension: int):
             key = (fn.__code__, n, dimension) if _compiled_by_sdim(fn) else None
             form = None if key is None else known.get(key)
             if form is None:
-                form = _decide_form(fn, n, dimension, cache, numeric_cache)
+                try:
+                    form = _decide_form(fn, n, dimension, cache, numeric_cache)
+                except (ArithmeticError, LookupError, TypeError) as error:
+                    if key is None:
+                        raise
+                    # An expression such as 1/0 or [1][3]: the error names the detector.
+                    form = f"cannot be evaluated: {type(error).__name__}: {error}"
                 if key is not None:
                     known[key] = form
             if key is not None:

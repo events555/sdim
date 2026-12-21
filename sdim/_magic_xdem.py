@@ -756,7 +756,7 @@ class XdemModel:
                 ceil(D / 8) and ceil(O / 8) when packed. With `postselect`, the kept shots
                 and a third item, a dict with `attempts`, `passed` and `discarded`.
         """
-        shots = int(shots)
+        shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"shots must be non-negative, not {shots}")
         threads = _check_threads(threads)
@@ -1272,6 +1272,8 @@ def _half_weight_solution(kappas: list) -> int:
 # The reader follows xtim's (`Reader` in cpp/src/xdem_file.cpp at 112136d): the same rules, in the same
 # order, and the same refusal texts, so a file that one refuses the other refuses with the same message.
 _INT_MAX = 2**31 - 1
+# A file whose repeat blocks unroll to more lines is refused: reading it would run until memory ends.
+MAX_LINES = 10 ** 8
 _WS = " \t"
 _LINE_FIELDS = ("x", "rot", "late")
 _AXIS_FIELDS = ("sign", "img", "gauge", "hidden")
@@ -1483,14 +1485,23 @@ class _Reader:
         count = [-1] * n
         close = [0] * n
         opened: list = []
+        # The number of lines of each open block once unrolled, with the whole file first.
+        sizes = [0]
         for i in range(first, n):
             no, b = items[i]
             t = b.rstrip(" \t")
+            sizes[-1] += 1
             if t == "}":
                 if not opened:
                     _refuse(no, "'}' closes no repeat block")
-                close[opened.pop()] = i
+                start = opened.pop()
+                close[start] = i
                 count[i] = -2
+                # An empty block still takes a step per repeat.
+                inner = max(sizes.pop(), 1)
+                sizes[-1] += count[start] * inner
+                if sizes[-1] > MAX_LINES:
+                    _refuse(items[start][0], f"the repeat blocks unroll to more than {MAX_LINES} lines")
                 continue
             if not t.endswith("{"):
                 if "{" in t or "}" in t:
@@ -1507,6 +1518,7 @@ class _Reader:
                 _refuse(no, f"bad repeat block header '{t}'")
             count[i] = reps
             opened.append(i)
+            sizes.append(0)
         if opened:
             _refuse(items[opened[-1]][0], "repeat block not closed")
         return count, close
@@ -1564,7 +1576,10 @@ class _Reader:
 
     def read_absorbed(self, raw: str) -> None:
         if match := _ABSORBED.match(raw.strip()):
-            self.absorbed = (int(match.group(1)), float(match.group(2)))
+            try:
+                self.absorbed = (int(match.group(1)), float(match.group(2)))
+            except ValueError as error:
+                raise XdemError(f"xdem: comment {raw.strip()[:80]!r}: {error}") from None
 
     def start(self, no: int, body: str) -> None:
         self.ext = True
