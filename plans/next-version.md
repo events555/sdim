@@ -1,8 +1,8 @@
 # After 2.0.0: win every comparison
 
-Last updated 2026-12-21 22:00 UTC. q is the qudit dimension, d the code distance.
+Last updated 2026-12-21 23:05 UTC. q is the qudit dimension, d the code distance.
 
-2.0.0 ships commit `1e3c2c25` (PR #6). This page holds everything left for later. Rules, correctness
+2.0.0 ships commit `94add435` (PR #6). This page holds everything left for later. Rules, correctness
 gates and commit rules are those of `plans/release-2.0.md`.
 
 ## Where 2.0.0 stands
@@ -103,15 +103,3 @@ Each item needs a failing benchmark gate first, the law checked exactly, native 
 12. **Features Stim has and sdim lacks:** shortest error search, detecting regions, flows, diagrams,
     a tableau from a unitary, and expectation values without measuring.
 13. **GPU sampling**, which xtim has (row 6.11 of `docs/xtim-features.md`). Needs a GPU machine.
-14. **Stricter file and command-line input**, from the packaging review. `read_circuit` silently drops
-    words it does not understand (`N1 0 0.2` reads as `prob=0.01`, `M 0 1.5` as `M 0`), so make each an
-    error. Some bad input gives a traceback in place of a clean message, and `--seed -1` exits 4.
-    A huge `OBSERVABLE_INCLUDE` index, `REPEAT` count or xdem repeat runs until memory ends, so
-    refuse them with a size limit.
-    From the native review: `XdemModel.sample` takes `1.5` and `"3"` as shot counts (use
-    `operator.index`), and the `dem_mechanisms` binding converts arrays of a wrong dtype in place of
-    raising `TypeError` (`.noconvert()`). Both are older than 2.0.0's changes and change no result.
-15. **Narrower refusal of input frames** for carried states (`_check_frame` in `sdim/_magic_decisions.py`).
-    When the axes commute only with a merge across one port, every non-zero frame is refused, also one
-    on another port. Run the merge check per port coordinate, and test frames that use several allowed
-    coordinates at once, since each one alone being allowed does not prove them together.

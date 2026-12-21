@@ -81,8 +81,9 @@ owns the base branch reviews and merges them.
 
 Scope, set by the owner on 2026-12-21: push what we have now to the pull request, leave the other
 upgrades for later, and speed up the merge. This replaces the hold of 2026-12-17. PR #6 points to
-`1e3c2c25`, which is frozen: only a fix for a wrong result, a crash or a failed check goes in. It is
-`2be44b2b` plus the fixes of three wrong results in `sdim.magic` that the final review found. The
+`94add435`, which is frozen: only a fix for a wrong result, a crash or a failed check goes in. It is
+`2be44b2b` plus the fixes of everything the final reviews found, the small points included, as the
+owner asked on 2026-12-21. The
 chain streams, the xdem gate and the setup gate against Stim no longer hold 2.0.0. They are in
 `plans/next-version.md`. The merge itself still needs the owner's word, because it uploads 2.0.0 to
 PyPI and that can't be undone.
@@ -91,7 +92,7 @@ PR #6 stays open and no second PR is opened. How #6 lands is the owner's choice,
 fast-forward of `main` to #6's head (step 5 below, which marks #6 merged and keeps every commit by
 Sohan100) or GitHub's merge of #6 (which adds a merge commit made by GitHub).
 
-1. Done: `1e3c2c25` holds `magic-parity` (`5f31503d`), `speed-xtim` (`a3daa109`) and the later fixes.
+1. Done: `94add435` holds `magic-parity` (`5f31503d`), `speed-xtim` (`a3daa109`) and the later fixes.
 2. The planner runs the final check on that head: three independent reviews, both suites, fingerprints.
 3. Check all of this on the same head:
    1. every CI job green, including the publish dry run;
