@@ -133,7 +133,7 @@ Every refusal is a `ValueError` (`MagicCircuitError` is a subclass whose message
 | `sdim.magic` | a gate of [Gates beyond T](#gates-beyond-t) that `sdim.magic` has no decomposition for yet. `err.gates` holds its instruction index | `MagicCircuitError` `UNSUPPORTED_GATE` |
 | `sdim.magic` | two T gates whose axes do not commute after merging. The message names both gates, and `err.gates` holds their instruction indices. `T; H; T` on one qudit is refused, and so is `T; H; T; T` at q >= 5, where `T T` is not a Clifford gate | `MagicCircuitError` `NONCOMMUTING_T_GATES` |
 | `sdim.magic` | two gates about one axis that would merge, and make the axes commute, but a noise gate between them can fire a fault that does not commute with their axis. `err.gates` holds the two gates and `err.noise_gates` the noise gate | `MagicCircuitError` `FAULT_BETWEEN_MERGED_GATES` |
-| `sdim.magic` | detectors or observables that are random without noise. The message names them (`D0`, `L1`, ...), and `err.targets` holds every one | `MagicCircuitError` `NONDETERMINISTIC_DETECTOR` |
+| `sdim.magic` | detectors or observables that are random without noise. Only `compile_fidelity` and `OutputFidelity` can opt in to certified independent logical bits, not random detectors. The message names the targets (`D0`, `L1`, ...), and `err.targets` holds every one | `MagicCircuitError` `NONDETERMINISTIC_DETECTOR` |
 | `sdim.magic.model`, `to_dem`, `compile_sampler` | a noise gate that `sdim.dem` refuses, for example a `pauli_probs` channel of class keys with no exact split into independent mechanisms (`analyze` also refuses an `N2` on one qudit twice) | `ValueError` |
 | `to_generator_lines()` | a model with table mechanisms (`pauli_probs` with Pauli keys, or `prob_dist`) unless `approximate=True` | `ValueError` |
 | `compile_corrector(dem, lines=...)` | first-order lines of a model of another dimension or size | `ValueError` |
@@ -687,12 +687,16 @@ With every noise rate raised to 0.01, a million shots of `cultivation_d3_faithfu
 
 sdim draws 200,000 shots at 0.01 and 100,000 at 0.001, and xtim draws a million and 200,000. `cube_ccz` has no noise, and F = 1 on every shot in both.
 
-The two code switching rows above omit `OBSERVABLE_INCLUDE`. In the original circuits, L0 is the parity of records from the old block after the transversal CNOT. It is random even without noise, so `compile_fidelity` raises `NONDETERMINISTIC_DETECTOR` by default. To keep L0, pass the original circuit with the following option:
+The two code switching rows above omit `OBSERVABLE_INCLUDE`. In the original circuits, L0 is the parity of records from the old block after the transversal CNOT. It is random even without noise, so `compile_fidelity` raises `NONDETERMINISTIC_DETECTOR` by default. To keep L0, pass the original circuit with `allow_independent_observables=True`.
+
+Here is a minimal example with one independent bit.
 
 ```python
+from sdim.stim_io import from_stim
 from sdim.magic import compile_fidelity
 
-fidelity = compile_fidelity(circuit, allow_independent_observables=True)
+independent = from_stim("H 0 1\nT 1\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\nOUTPUT_QUBITS out 1\n")
+fidelity = compile_fidelity(independent, allow_independent_observables=True)
 shots = fidelity.sample(1024, seed=113)
 assert fidelity.independent_observables == (0,)
 assert shots.observables.shape == (1024, 1)
