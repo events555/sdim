@@ -289,6 +289,17 @@ def test_simulate_one_shot_calls_a_replaced_result_class(d, monkeypatch):
     assert [vars(r) for r in flat] == [vars(r) for r in oracle]
 
 
+def test_one_shot_respects_result_initializer_default(monkeypatch):
+    from sdim.tableau.dataclasses import MeasurementResult
+
+    marker = object()
+    monkeypatch.setattr(MeasurementResult.__init__, "__defaults__", (marker,))
+    program, flat, _, _ = _simulate_once(_measurement_heavy(65537, 9, 200, 9), 4, True, monkeypatch)
+    assert len(flat) > 1 and all(r.stabilizer_tableau is marker for r in flat)
+    nested = [group[0] for q in program.measurement_results for group in q]
+    assert all(a is b for a, b in zip(flat, nested, strict=True))
+
+
 def _marking_init(self, qudit_index, deterministic, measurement_value, stabilizer_tableau=None):
     self.qudit_index = qudit_index
     self.deterministic = deterministic
@@ -441,10 +452,12 @@ def test_simulate_builds_a_replaced_options_class_by_keyword(monkeypatch):
     assert [vars(r) for r in flat] == [vars(r) for r in expected]
 
 
-def test_fill_results_without_the_extension_matches(monkeypatch):
+@pytest.mark.parametrize("default", [None, "changed"])
+def test_fill_results_without_the_extension_matches(monkeypatch, default):
     import sdim._backend
     import sdim.program as program_module
 
+    monkeypatch.setattr(program_module.MeasurementResult.__init__, "__defaults__", (default,))
     circuit = _measurement_heavy(3, 9, 200, 13)
     program = Program(circuit)
     runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
@@ -794,6 +807,18 @@ def test_direct_list_program_preserves_indices_and_declines_unusual_rows():
     ops[0].target_index = 299
     c.add_gate("MUL", 0, a=2)
     assert compile_list() is None
+
+
+def test_store_runner_metadata_rejects_partial_program():
+    from sdim.tableau import tableau_runner as tr
+
+    rows = np.zeros((5, 5), dtype=np.int64)
+    rows[:, 0] = [tr._MEASURE_X, tr._RESET, tr._NOISE, tr._MEASURE, tr._SKIP]
+    rows[:, 1] = [300, 2, 1, 300, 0]
+    args = (tr._MEASURE, tr._MEASURE_X, tr._RESET, tr._NOISE)
+    assert _native().store_runner_metadata(rows, *args) == ({0: 300, 1: 2, 3: 300}, True)
+    rows[-1, 0] = -1
+    assert _native().store_runner_metadata(rows, *args) is None
 
 
 @pytest.mark.parametrize("expose", [False, True])

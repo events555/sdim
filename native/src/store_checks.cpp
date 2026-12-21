@@ -46,6 +46,41 @@ int64_t relative_records_needed(nb::handle source) {
     return needed;
 }
 
+// Changes to the params dicts of detector blocks that store_detector_exprs_watched read.  A dict
+// watcher (Python 3.12 and later) counts every event of a watched dict: a key set, changed or
+// deleted, a clear, an update, a clone into it, or its deallocation.  While the count stays at the
+// value a check read before it read the dicts, none of them changed since.  The count is read and
+// changed with the GIL held.  Dicts stay watched for their life: the watcher only adds to a count.
+#if PY_VERSION_HEX >= 0x030C0000
+int params_watcher = -1;
+bool params_watcher_failed = false;
+uint64_t params_events = 0;
+
+int on_params_event(PyDict_WatchEvent, PyObject*, PyObject*, PyObject*) {
+    ++params_events;
+    return 0;
+}
+
+bool params_watching() {
+    if (params_watcher < 0 && !params_watcher_failed) {
+        params_watcher = PyDict_AddWatcher(on_params_event);
+        if (params_watcher < 0) {
+            PyErr_Clear();
+            params_watcher_failed = true;
+        }
+    }
+    return params_watcher >= 0;
+}
+#endif
+
+// The count of events of the watched params dicts, or None where there is no watcher.
+nb::object params_event_count() {
+#if PY_VERSION_HEX >= 0x030C0000
+    if (params_watcher >= 0) return nb::int_(params_events);
+#endif
+    return nb::none();
+}
+
 // The 'expr' of the params of each DETECTOR and LOGICAL_OBSERVABLE block with operations, in block
 // order, or None when one of them is not a dict with a str 'expr' (as store_detector_records).
 nb::object store_detector_exprs(ConstInt64Vector ends, ConstInt64Vector block_gid, nb::list params) {
@@ -238,6 +273,39 @@ bool store_params_same(nb::list blocks, Py_ssize_t count, nb::list snapshot) {
     return at == total;
 }
 
+// store_detector_exprs, with each params dict it reads watched first, and the event count from
+// before it watched or read any of them: (expressions or None, count or None).  The expressions are
+// those of the dicts as they are now; while params_event_count() returns the count, none of them
+// has changed.  The count is None where dicts cannot be watched (Python 3.11, or no watcher left).
+nb::tuple store_detector_exprs_watched(ConstInt64Vector ends, ConstInt64Vector block_gid, nb::list params) {
+    nb::object count = nb::none();
+#if PY_VERSION_HEX >= 0x030C0000
+    bool watch = params_watching();
+    if (watch) count = nb::int_(params_events);
+    const size_t n_blocks = ends.shape(0);
+    if (watch && block_gid.shape(0) == n_blocks && params.size() == n_blocks) {
+        const int64_t* e = ends.data();
+        const int64_t* g = block_gid.data();
+        int64_t start = 0;
+        for (size_t b = 0; b < n_blocks; ++b) {
+            const int64_t end = e[b];
+            const bool has_operations = end > start;
+            start = end;
+            if ((g[b] != 19 && g[b] != 20) || !has_operations) continue;
+            if (static_cast<size_t>(PyList_GET_SIZE(params.ptr())) != n_blocks) break;
+            PyObject* p = PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(b));
+            if (!PyDict_CheckExact(p)) break;   // store_detector_exprs returns None for it
+            if (PyDict_Watch(params_watcher, p) < 0) {
+                PyErr_Clear();
+                count = nb::none();
+                break;
+            }
+        }
+    }
+#endif
+    return nb::make_tuple(store_detector_exprs(ends, block_gid, params), count);
+}
+
 }  // namespace
 
 void bind_store_checks(nb::module_& m) {
@@ -250,6 +318,11 @@ void bind_store_checks(nb::module_& m) {
           "cache"_a, "needed"_a);
     m.def("store_detector_exprs", &store_detector_exprs, "ends"_a.noconvert(), "block_gid"_a.noconvert(),
           "params"_a, "The 'expr' of each detector block of a store, or None.");
+    m.def("store_detector_exprs_watched", &store_detector_exprs_watched, "ends"_a.noconvert(),
+          "block_gid"_a.noconvert(), "params"_a,
+          "store_detector_exprs with the params dicts watched: (expressions or None, event count or None).");
+    m.def("params_event_count", &params_event_count,
+          "The count of changes to the watched params dicts, or None where dicts cannot be watched.");
 }
 
 }  // namespace sdim_native

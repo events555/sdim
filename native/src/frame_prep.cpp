@@ -267,6 +267,22 @@ nb::object runner_codes(ConstInt64Vector gid, ConstInt64Vector q, ConstInt64Vect
     return numpy_array<int64_t>(std::move(program), count, 5);
 }
 
+// Scan the five-column store program once instead of making separate masks for
+// pending gates, measurements and noise. Pending rows need Python compilation.
+nb::object store_runner_metadata(nb::ndarray<const int64_t, nb::shape<-1, 5>, nb::c_contig, nb::device::cpu> program,
+                                 int64_t measure, int64_t measure_x, int64_t reset, int64_t noise) {
+    nb::dict measured;
+    bool has_noise = false;
+    for (size_t i = 0; i < program.shape(0); ++i) {
+        const int64_t code = program(i, 0);
+        if (code < 0) return nb::none();
+        if (code == measure || code == measure_x || code == reset)
+            measured[nb::int_(i)] = nb::int_(program(i, 1));
+        if (code == noise) has_noise = true;
+    }
+    return nb::make_tuple(measured, has_noise);
+}
+
 // A materialized list has to be read anew. Compile ordinary instructions directly,
 // keeping the actual qudit objects rather than rebuilding them from the program.
 nb::object list_runner_program(nb::list operations, nb::handle instruction, int64_t n, int64_t d,
@@ -376,6 +392,8 @@ void bind_frame_prep(nb::module_& m) {
           "q_none"_a.noconvert(), "no_target"_a.noconvert(), "n"_a, "d"_a, "one_table"_a.noconvert(),
           "two_table"_a.noconvert(), "annotation_table"_a.noconvert(), "pauli_table"_a.noconvert(),
           "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip_code"_a);
+    m.def("store_runner_metadata", &store_runner_metadata, "program"_a.noconvert(), "measure"_a,
+          "measure_x"_a, "reset"_a, "noise"_a);
     m.def("list_runner_program", &list_runner_program, "operations"_a, "instruction"_a, "n"_a, "d"_a,
           "one_table"_a.noconvert(), "two_table"_a.noconvert(), "annotation_table"_a.noconvert(),
           "pauli_table"_a.noconvert(), "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip"_a,

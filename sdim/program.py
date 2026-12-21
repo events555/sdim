@@ -2217,7 +2217,18 @@ def _check_simulation(circuits: list) -> None:
             if arrays is not None and store._derived.get("non_clifford") is False and kept is not None:
                 expressions, (excess, _, _, _) = kept
                 if excess is not None and excess <= 0:
-                    if not expressions or expressions == native.store_detector_exprs(arrays[0], arrays[1], arrays[3]):
+                    if not expressions:
+                        return
+                    # The expressions are the ones checked while no watched params dict has changed
+                    # since they were last read (store_detector_exprs_watched): a dict watcher counts
+                    # every change.  The count is dropped with the rest of _derived on an append.
+                    watched = store._derived.get("detector_events")
+                    if watched is not None and watched == native.params_event_count():
+                        return
+                    current, events = native.store_detector_exprs_watched(arrays[0], arrays[1], arrays[3])
+                    if expressions == current:
+                        if events is not None:
+                            store._derived["detector_events"] = events
                         return
     _check_record_references(circuits, check_gates=True)
 
@@ -3308,8 +3319,11 @@ def _fast_result_class(cls) -> bool:
     Whether sdim._native may make `cls`'s results as the unchanged dataclass's __init__ makes them
     (else it calls the class).
     """
+    # Both native result paths store None for the omitted stabilizer_tableau argument.
+    defaults = _MEASUREMENT_RESULT_INIT.__defaults__
     return (cls is _MEASUREMENT_RESULT and type(cls) is type and cls.__init__ is _MEASUREMENT_RESULT_INIT
             and cls.__init__.__code__ is _MEASUREMENT_RESULT_CODE
+            and type(defaults) is tuple and len(defaults) == 1 and defaults[0] is None
             and cls.__new__ is object.__new__ and cls.__setattr__ is object.__setattr__)
 
 
@@ -5262,6 +5276,12 @@ class Program:
                 _check_bit_packed(dimension)
         # simulate's checks, up front.
         _check_simulation(self.circuits)
+        if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
+            values = self._lazy_array_shot()
+            if values is not None:
+                # As the loop below: the row view reduced into an independent (1, count) array.
+                values = values[None, :]
+                return values & 1 if dimension == 2 else values % dimension
         out = None
         options = SimulationOptions(shots=1)
         single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
@@ -5280,6 +5300,46 @@ class Program:
                         for circuit in self.circuits for instruction in circuit.operations)
             out = np.empty((0, count), dtype=dtype)
         return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
+
+    def _lazy_array_shot(self):
+        """
+        `_simulate_tableau(SimulationOptions(shots=1), array=True)` for a plain Program whose shot
+        runs as a lazy single shot (TableauRunner.lazy_shot) on a runner an earlier call compiled
+        and kept (TableauRunner.kept_runner): the same steps as _run_tableau's lazy array branch,
+        and the same state left behind, without the options and the general loop.  For
+        sample_measurements(1, method="tableau") only; call it with the program's and its circuits'
+        locks held, after _check_simulation.
+
+        Returns None where the shot does not run that way, and at once without sdim._native.
+        Then nothing has changed but measurement_results, made empty as _run_tableau makes it
+        first, and the caller runs _simulate_tableau, which does the same steps again and
+        compiles as before.
+        """
+        if (type(self) is not Program or self._pending_reference is not None
+                or Program.measurement_results is not _PROGRAM_RESULTS
+                or Program.stabilizer_tableau is not _PROGRAM_TABLEAU or _backend._native() is None):
+            return None
+        num_qudits = self._tableau_size()[0]
+        self._measurement_results = [[] for _ in range(num_qudits)]
+        initial = self._shot_initial()
+        noise_on = self._tableau_noise_enabled
+        found, runner = _sdim_module("tableau.tableau_runner").TableauRunner.kept_runner(
+            self.circuits, initial, noise_on, 1)
+        if runner is None:
+            return None
+        lazy, bits = runner.lazy_shot_draws(initial, noise_on)
+        if lazy is None:
+            return None
+        # From here as _run_tableau's lazy branch, which runs no code of others before the shot, so
+        # the generator `bits` came from is the one the shot reads.
+        self._stabilizer_tableau = None
+        self.__dict__["_lazy_tableau"] = lazy
+        arrays = runner.record_arrays()
+        try:
+            runner.run_lazy_shot(lazy, *arrays, bits=bits)
+        finally:
+            values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
+        return values
 
     def _keep_records(self, runner, num_qudits: int, arrays, count: int) -> np.ndarray:
         """Keeps the first `count` records of `arrays` as the shot's measurement_results; returns the outcomes."""

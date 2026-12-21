@@ -131,6 +131,8 @@ _QUDIT_INDEX = operator.attrgetter("qudit_index")
 # Below these numbers of operations times shots the gate-by-gate loop is as fast or faster, measured
 # on random circuits and surface code circuits of 2 to 30 qudits (see `TableauRunner.compile`).
 _MIN_WORK = 64
+# What `run_lazy_shot` takes for `bits` when the caller did not read it.
+_UNREAD = object()
 _MIN_WORK_NOISY = 512
 # Each shot also sets up its own arrays: the gate-by-gate loop stays below 16 operations per shot,
 # or below n**2 / 8192 for n qudits (the X counts read n**2 entries).
@@ -504,6 +506,44 @@ class TableauRunner:
                 and tableau._fast_params() is not None and tableau._writeable())
 
     @classmethod
+    def kept_runner(cls, circuits, tableau, noise_on=False, shots=1):
+        """
+        What `compile` returns when an earlier call kept a runner for these circuits (one circuit
+        whose operations are still in its store), without compiling: (True, the runner or None, as
+        compile returns it), else (False, None).  For Program's single-shot array path.
+
+        The runner was kept for this store, n and d (see compile's cache_key) by a compile whose
+        tableau of that n and d passed `supports`; the store's arrays and the tables are checked to
+        be the same objects, and the checks of compile whose answers can change between calls run
+        as there.
+        """
+        shot_work = max(int(shots), 1)
+        if (type(circuits) is not list or len(circuits) != 1 or not JIT_ENABLED
+                or (type(tableau) is not ExtendedTableau and type(tableau) is not PendingIdentity)):
+            return False, None
+        n, d = tableau.num_qudits, tableau.dimension
+        store = getattr(circuits[0], "__dict__", {}).get("operations")
+        if type(n) is not int or type(d) is not int or type(store) is not _OperationStore or _backend._native() is None:
+            return False, None
+        arrays = store.block_arrays()   # first: an append since drops what _derived kept
+        kept = None if arrays is None else store._derived.get(("tableau_runner", cls, n, d))
+        if kept is None or kept[0] is not arrays or not arrays[4]:
+            return False, None
+        per_shot = arrays[4]
+        work = per_shot * shot_work
+        if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
+            return True, None
+        if work < _MIN_WORK or per_shot < _MIN_PER_SHOT:
+            if int(shots) != 1 or not _NATIVE_RUN or stock_getrandbits(measurement_outcome) is None:
+                return True, None
+        if not all(map(operator.is_, kept[1], (*_runner_tables(), _QUDIT_INDEX))):
+            return False, None
+        runner = kept[2]
+        if work < _MIN_WORK_NOISY and noise_on and runner._has_noise:
+            return True, None
+        return True, runner
+
+    @classmethod
     def compile(cls, circuits, tableau, qudit_positions, noise_on=False, shots=1):
         """
         Compiles the operations of a list of circuits for shots that start from `tableau`.
@@ -591,10 +631,20 @@ class TableauRunner:
                     arrays[0], arrays[1], arrays[2], arrays[5], arrays[6], n, d, _ONE_QUDIT_TABLE,
                     _TWO_QUDIT_TABLE, _ANNOTATION_TABLE, _PAULI_TABLE, _PAULI_A_TABLE, _PAULI_B_TABLE, _SKIP)
         if program is not None:
+            metadata = native.store_runner_metadata(program, _MEASURE, _MEASURE_X, _RESET, _NOISE)
+            if metadata is not None:
+                measured, has_noise = metadata
+                # Keep only the compiled blocks, not a back edge to the store caching this runner
+                # (which would also retain any list later made by Circuit.operations).
+                blocks = len(arrays[0])
+                instructions = _OperationStore(operations.blocks[:blocks])
+                instructions._cache = (blocks, arrays)
+                runner = _construct(cls, instructions, *program.T, measured, d, n, program, has_noise)
+                operations._derived[cache_key] = (arrays, tables, runner)
+                return runner
             fields = (None, arrays[5])
             common = True
         else:
-            cache_key = None
             # The fields in one pass through sdim._native, as int64 with None masks; else as lists.
             fields = _circuit_fields(parts) if count else None
             common = fields is not None
@@ -655,8 +705,6 @@ class TableauRunner:
             ts[two] = t[two]
         measured = {}
         pending = (codes < 0).nonzero()[0].tolist()
-        if pending:
-            cache_key = None
         for i in pending:
             # Everything else, one at a time.
             try:
@@ -681,17 +729,7 @@ class TableauRunner:
         else:
             # The common case gave these their qudit as it is in the operation, a plain int.
             measured.update(zip(rest, fields[1][rest].tolist()))
-        instructions = operations
-        if cache_key is not None:
-            # Keep only the compiled blocks, not a back edge to the store caching this runner
-            # (which would also retain any list later made by Circuit.operations).
-            blocks = len(arrays[0])
-            instructions = _OperationStore(operations.blocks[:blocks])
-            instructions._cache = (blocks, arrays)
-        runner = _construct(cls, instructions, codes, qs, ts, args_a, args_b, measured, d, n, program)
-        if cache_key is not None and program is not None:
-            operations._derived[cache_key] = (arrays, tables, runner)
-        return runner
+        return _construct(cls, operations, codes, qs, ts, args_a, args_b, measured, d, n, program)
 
     def run(self, tableau, apply_gate, noise_on):
         """
@@ -833,19 +871,35 @@ class TableauRunner:
             return None
         return LazyTableau.of(initial, native)
 
+    def lazy_shot_draws(self, initial, noise_on):
+        """
+        `lazy_shot`, and the `stock_getrandbits(measurement_outcome)` it reads: (lazy, bits), lazy
+        None as there.  A caller that runs no code of others before the shot passes bits to
+        `run_lazy_shot`, which would read the same.  For Program's single-shot array path.
+        """
+        if not _NATIVE_RUN or (bool(noise_on) and self._has_noise):
+            return None, None
+        bits = stock_getrandbits(measurement_outcome)
+        if bits is None:
+            return None, None
+        return self.lazy_shot(initial, noise_on), bits
+
     def record_arrays(self):
         """Empty arrays for the records of one shot: operation (int64), outcome (int64), deterministic (bool)."""
         count = self._num_measurements
         return np.empty(count, dtype=np.int64), np.empty(count, dtype=np.int64), np.empty(count, dtype=np.bool_)
 
-    def run_lazy_shot(self, lazy, ops, values, deterministic):
+    def run_lazy_shot(self, lazy, ops, values, deterministic, bits=_UNREAD):
         """
         Runs the shot of `lazy_shot` with the same draws as `run`, writing the records of
         `run_records` into the arrays of `record_arrays`: `lazy.shot.count` of them, also when
         something raises (a draw), with the tableau where the shot stopped, as `run` leaves them.
+        `bits` is what `lazy_shot_draws` read, when no other code ran since.
         """
         draw = measurement_outcome
-        lazy.shot.run(self._program, _BIT_CODES, ops, values, deterministic, draw, stock_getrandbits(draw))
+        if bits is _UNREAD:
+            bits = stock_getrandbits(draw)
+        lazy.shot.run(self._program, _BIT_CODES, ops, values, deterministic, draw, bits)
 
     def run_lazy_results(self, lazy, cls, fast, results, *, defer_rounds=False):
         """

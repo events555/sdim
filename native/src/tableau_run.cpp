@@ -1107,12 +1107,15 @@ nb::object BitsShot::run_reference(Program program, ConstVector codes, I64 cap, 
 // order, `results[measured[op]].append([MeasurementResult(measured[op], deterministic, value)])`,
 // then the flat list `[rounds[0] for per_qudit in results for rounds in per_qudit]`.  With `fast`
 // (the caller checked that `cls` is the unchanged dataclass, whose __init__ only sets the four
-// fields in order) a result is `object.__new__(cls)` on which `cls.__init__` is then called with
-// the four fields, all results after the first allocated once the first is initialized; else
+// fields in order) each result is `object.__new__(cls)` and the first runs `cls.__init__`; else
 // `cls(qudit_index, deterministic, value)` is called.  `table`, a list or None, is
 // `measured` by operation index (None where an operation is not in it), read before `measured`.
 // Lists of lists are read in place; anything else as Python reads it. With defer_rounds the
 // caller supplied private lists: keep the actual objects and wrap each in [result] on first read.
+// With `fast`, the results after the first get their four fields by PyObject_GenericSetAttr in the
+// order of the dataclass's fields, which is what its __init__ does with the class's
+// object.__setattr__ (the caller checked both), without a Python frame per result: the same
+// attributes in the same order, so the same __dict__, equality, repr and pickle.
 template <typename Det>
 nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle table, const I64* op,
                    const I64* value, const Det* is_det, I64 count, nb::handle results, bool defer_rounds = false) {
@@ -1126,15 +1129,22 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
     if (!empty.is_valid()) throw nb::python_error();
     PyTypeObject* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
     nb::object init;
-    // With `fast`, the first result is made and initialized as `cls(...)` would, then all the
-    // others are allocated before their __init__ runs: the collection those allocations schedule
-    // then runs once, at the second __init__, rather than between results (which would promote
-    // the results made so far). The first __init__ comes first because each new instance shrinks
+    // Deferred rounds append to private lists, so allocate directly as we fill them instead of
+    // staging a second array of object references. Keep the allocation order for eager results
+    // where the caller's containers can run Python. Initialize the first before allocating
+    // the rest because each new instance shrinks
     // the class's shared attribute keys (CPython 3.12): allocated before any instance stored its
     // fields, they would leave no room for the field names, and every instance from then on would
     // hold a dict of its own.
     std::vector<nb::object> made;
-    if (fast) init = cls.attr("__init__");
+    static PyObject* field_names[4] = {
+        PyUnicode_InternFromString("qudit_index"), PyUnicode_InternFromString("deterministic"),
+        PyUnicode_InternFromString("measurement_value"), PyUnicode_InternFromString("stabilizer_tableau")};
+    if (fast) {
+        init = cls.attr("__init__");
+        for (PyObject* name : field_names)
+            if (name == nullptr) throw nb::python_error();
+    }
     PyObject* tab = table.is_valid() && PyList_CheckExact(table.ptr()) ? table.ptr() : nullptr;
     PyObject* res = results.ptr();
     for (I64 k = 0; k < count; ++k) {
@@ -1158,13 +1168,19 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
         PyObject* d = is_det[k] ? Py_True : Py_False;
         nb::object result;
         if (fast) {
-            if (k == 0) result = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
+            if (k == 0 || defer_rounds) result = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
             else result = std::move(made[static_cast<size_t>(k)]);
             if (!result.is_valid()) throw nb::python_error();
-            PyObject* args[] = {result.ptr(), qudit.ptr(), d, v.ptr(), Py_None};
-            nb::object done = nb::steal(PyObject_Vectorcall(init.ptr(), args, 5, nullptr));
-            if (!done.is_valid()) throw nb::python_error();
-            if (k == 0 && count > 1) {
+            if (k == 0) {
+                PyObject* args[] = {result.ptr(), qudit.ptr(), d, v.ptr(), Py_None};
+                nb::object done = nb::steal(PyObject_Vectorcall(init.ptr(), args, 5, nullptr));
+                if (!done.is_valid()) throw nb::python_error();
+            } else {
+                PyObject* fields[4] = {qudit.ptr(), d, v.ptr(), Py_None};
+                for (int f = 0; f < 4; ++f)
+                    if (PyObject_GenericSetAttr(result.ptr(), field_names[f], fields[f]) < 0) throw nb::python_error();
+            }
+            if (k == 0 && count > 1 && !defer_rounds) {
                 made.resize(static_cast<size_t>(count));
                 for (I64 j = 1; j < count; ++j) {
                     made[static_cast<size_t>(j)] = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
