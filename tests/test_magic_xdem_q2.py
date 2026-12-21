@@ -467,13 +467,14 @@ def _words(row) -> int:
     return sum(int(w) << (64 * i) for i, w in enumerate(row.tolist()))
 
 
-def _kernel_matches_python(model, sets) -> None:
-    from sdim._magic_xdem_kernel import block_laws
+def _kernel_matches_python(model, sets, cache=None, *, masked=False) -> None:
+    from sdim._magic_xdem_kernel import block_laws, line_masks
 
     ptr = np.zeros(len(sets) + 1, dtype=np.int64)
     np.cumsum([len(x) for x in sets], out=ptr[1:])
     lines = np.array([i for x in sets for i in x], dtype=np.int64)
-    offsets, coin_ptr, coins = block_laws(ptr, lines, *model._kernel_tables())
+    tables = model._kernel_tables()
+    offsets, coin_ptr, coins = block_laws(ptr, lines, *tables, cache, line_masks(tables) if masked else None)
     for s, key in enumerate(sets):
         offset, basis = model._law_bits(key)
         assert _words(offsets[s]) == offset, key
@@ -493,6 +494,93 @@ def test_compiled_laws_are_the_python_laws(name):
     rng = random.Random(name)
     _kernel_matches_python(model, [tuple(sorted({rng.randrange(model.num_lines) for _ in range(rng.randint(1, 8))}))
                                    for _ in range(200)])
+
+
+def test_readout_coordinates_keep_hidden_gauge_and_half_weight():
+    from sdim._magic_xdem_kernel import _readout_coordinates, block_laws
+
+    # The first two equal axes give a fixed flip. Replacing the second by
+    # the third gives a coin instead, despite the identical readout column.
+    axes = [mx.XdemAxis(0, frozenset([127]), frozenset(g), frozenset())
+            for g in ([0], [0], [0, 1])]
+    axes.append(mx.XdemAxis(0, frozenset([1, 65]), frozenset([2]), frozenset()))
+    model = mx.XdemModel(127, 1, 3, 0, 0, axes, [], extended=True)
+    tables = model._kernel_tables()
+    keys = np.array([(i, 0) for i in range(16)], dtype=np.uint64)
+    assert _readout_coordinates(keys, tables[7], tables[8])[:2] == (3, 4)
+    empty = np.zeros(1, dtype=np.int64)
+    offsets, ptr, coins = block_laws(empty, empty, *tables, odd_sets=keys)
+    assert _words(offsets[3]) == 1 << 127 and ptr[3] == ptr[4]
+    assert _words(offsets[5]) == 0 and ptr[6] == ptr[5] + 1
+    assert _words(coins[ptr[5]]) == 1 << 127
+    assert [_words(v) for v in coins[ptr[13]:ptr[14]]] == [(1 << 1) | (1 << 65), 1 << 127]
+
+    # Equal gauges with inconsistent readouts do not admit this quotient.
+    img = tables[7].copy()
+    img[1, 0] = 1
+    assert _readout_coordinates(keys, img, tables[8]) is None
+
+
+def test_repeated_laws_include_plain_lines_and_preserve_the_basis():
+    axes = [mx.XdemAxis(0, frozenset([i]), frozenset([i]), frozenset()) for i in (0, 1)]
+    lines = [mx.XdemLine(0.1, frozenset([2])) for _ in range(258)]
+    lines[0] = mx.XdemLine(0.1, frozenset(), frozenset([0]), {0: 1})
+    lines[256] = mx.XdemLine(0.1, frozenset(), frozenset([1]), {1: -1})
+    model = mx.XdemModel(2, 1, 2, 0, len(lines), axes, lines, extended=True)
+    _kernel_matches_python(model, [(0,), (256,), (256,), (0, 257), (0,), (), (0, 256)] * 20)
+
+
+@pytest.mark.parametrize("ids", [(0, 16, 77, 109), (62, 126, 63, 127)])
+def test_odd_axis_cache_distinguishes_collisions_and_recomputes_offsets(ids):
+    from sdim._magic_xdem_kernel import new_odd_cache
+
+    # The singleton masks at 62 and 126 collide, as do 63 and 127.
+    axes = [mx.XdemAxis(0, frozenset(), frozenset(), frozenset()) for _ in range(max(ids) + 1)]
+    for axis, column, gauge in zip((*ids, 1), (0, 1, 64, 65, 0), (0, 1, 2, 3, 0)):
+        axes[axis] = mx.XdemAxis(0, frozenset([column]), frozenset([gauge]), frozenset())
+    lines = [mx.XdemLine(0.1, frozenset(), frozenset([a]), {a: 1}) for a in ids]
+    lines += [mx.XdemLine(0.1, frozenset([66])), mx.XdemLine(0.1, frozenset(), rot={1: 1}),
+              mx.XdemLine(0.1, frozenset(), late={1: -1})]
+    model = mx.XdemModel(66, 1, 4, 0, len(lines), axes, lines, extended=True)
+    cache = new_odd_cache()
+    _kernel_matches_python(model, [(0,), (2,), (0, 5)], cache)
+    _kernel_matches_python(model, [(1,), (3,), (1, 4), (3, 4), (0, 6), (0, 4, 5)], cache)
+
+
+def test_cached_eighth_pivot_can_reduce_the_last_bit_of_the_second_word():
+    from sdim._magic_xdem_kernel import new_odd_cache
+
+    axes = [mx.XdemAxis(0, frozenset([i]), frozenset([j]), frozenset())
+            for j, i in enumerate([0, 1, 2, 31, 63, 64, 65, 127, 126])]
+    lines = [mx.XdemLine(0.1, frozenset(), rot={i: 1 for i in range(8)}),
+             mx.XdemLine(0.1, frozenset([127])), mx.XdemLine(0.1, frozenset(), rot={8: 1})]
+    model = mx.XdemModel(127, 1, 9, 0, len(lines), axes, lines, extended=True)
+    cache = new_odd_cache()
+    _kernel_matches_python(model, [(0,)], cache, masked=True)
+    _kernel_matches_python(model, [(0, 1), (0, 2), (0,), (0, 1, 2)], cache, masked=True)
+
+
+@pytest.mark.parametrize("size", [64, 128])
+def test_line_masks_compose_signed_carries_and_prior_x(size):
+    from sdim._magic_xdem_kernel import new_odd_cache
+
+    axes = [mx.XdemAxis(i & 1, frozenset([i]), frozenset([i % 64]), frozenset()) for i in range(size)]
+    lines = [mx.XdemLine(0.1, frozenset([0]), rot={i: 1}) for i in range(size)]
+    last = size - 1
+    lines += [mx.XdemLine(0.1, frozenset(), frozenset([0, last])),
+              mx.XdemLine(0.1, frozenset(), late={0: 1, last: -1}),
+              mx.XdemLine(0.1, frozenset(), rot={last: -1}, late={last: -1})]
+    model = mx.XdemModel(size, 0, 64, 0, len(lines), axes, lines, extended=True)
+    sets = [(), tuple(range(size)), (0, last), (last, size + 1), (0, size, size + 1),
+            (size, size + 1), (size + 1,), (size + 2,), (0, last, size, size + 1, size + 2)]
+    _kernel_matches_python(model, sets, new_odd_cache(), masked=True)
+
+
+def test_compiled_laws_cross_the_single_word_boundary_in_one_block():
+    axes = [mx.XdemAxis(i % 2, frozenset([i]), frozenset([i % 64]), frozenset()) for i in range(65)]
+    lines = [mx.XdemLine(0.1, frozenset(), frozenset([i]), {i: 1}, {}) for i in range(65)]
+    model = mx.XdemModel(65, 0, 64, 0, 65, axes, lines, extended=True)
+    _kernel_matches_python(model, [tuple(range(64)), tuple(range(65)), (0, 64), (63,), (0, 1, 64)])
 
 
 def test_compiled_laws_with_many_odd_axes():
@@ -556,6 +644,57 @@ def test_repeated_subsets_keep_their_block_coins(monkeypatch, name):
         expected = model.sample(16385, seed=seed)
     for packed, raw in zip(got, expected):
         np.testing.assert_array_equal(packed, np.packbits(raw, axis=1, bitorder="little"))
+
+
+def test_grouped_subsets_keep_unmasked_laws_and_numpy_coin_order(monkeypatch):
+    from sdim import _backend, _magic_xdem_kernel as kernel
+
+    axes = [mx.XdemAxis(0, frozenset({i}), frozenset({i}), frozenset()) for i in range(10)]
+    lines = [mx.XdemLine(0.5, frozenset(), frozenset(), {i: 1}, {}) for i in range(10)]
+    model = mx.XdemModel(9, 1, 10, 0, 10, axes, lines, extended=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(_backend, "_native", lambda: None)
+        patch.setattr(mx, "_index_by_shot", lambda shots, hits: False)
+        expected = model.sample(8193, seed=57)
+
+    counts = []
+    original = kernel.block_laws
+
+    def unmasked(cuts, ids, *tables):
+        assert len(tables) == 10
+        counts.append(len(cuts) - 1)
+        return original(cuts, ids, *tables)
+
+    monkeypatch.setattr(kernel, "block_laws", unmasked)
+    monkeypatch.setattr(kernel, "line_masks", lambda *_: pytest.fail("grouped subset masks"))
+    monkeypatch.setattr(kernel, "new_odd_cache", lambda: pytest.fail("grouped subset cache"))
+    for packed, raw in zip(model.sample(8193, seed=57, bit_packed=True, threads=2), expected):
+        np.testing.assert_array_equal(packed, np.packbits(raw, axis=1, bitorder="little"))
+    assert len(counts) == 1 and counts[0] > 512
+
+
+@pytest.mark.parametrize("name", ["color5_cultivation", "cultivation_d5"])
+def test_shared_odd_sets_keep_shifts_and_block_coins(monkeypatch, name):
+    from sdim import _magic_xdem_kernel as kernel
+
+    model = mx.XdemModel.from_file(TESTDATA / "xdem" / f"{name}.xdem", sampler_only=True)
+    original = kernel.distinct_masks
+    counts = []
+
+    def record(*args):
+        result = original(*args)
+        ids, _, keys = result
+        counts.append((len(ids), len(keys)))
+        return result
+
+    for seed in (43, np.random.SeedSequence(27, spawn_key=(1, 4))):
+        monkeypatch.setattr(kernel, "distinct_masks", record)
+        got = model.sample(32771, seed=seed)
+        monkeypatch.setattr(kernel, "distinct_masks", lambda *args: None)
+        want = model.sample(32771, seed=seed)
+        for actual, expected in zip(got, want):
+            np.testing.assert_array_equal(actual, expected)
+    assert len(counts) == 2 and all(unique < rows for rows, unique in counts)
 
 
 def test_rows_do_not_depend_on_the_threads(tmp_path):
@@ -2180,6 +2319,39 @@ def test_standalone_batches_index_constructed_operators():
     for result in (reader.batch(*args, False, 0, 0), reader.eager_batch(*args),
                    reader.batch(*args, True, 5, 0), reader.compact_batch(*args, 5, 0)):
         assert result[1] == {frozenset({1}): 0}
+
+
+@pytest.mark.parametrize("rows", [4, 15])
+def test_short_compact_batch_numbers_only_special_rows(monkeypatch, tmp_path, rows):
+    native = mx._native()
+    if not hasattr(getattr(native, "XdemErrorReader", None), "model_batch"):
+        pytest.skip("needs the native batch reader")
+    calls = []
+    reader = native.XdemErrorReader()
+
+    class Reader:
+        def model_batch(self, batch, *args):
+            calls.append(len(batch))
+            return reader.model_batch(batch, *args)
+
+        def batch(self, *args):
+            pytest.fail("legacy batch")
+
+    path = tmp_path / "tail.xdem"
+    path.write_text("# header\nxdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\n" + "error(1) D0\n" * (rows - 1) + "error(1) x Q0\n")
+    constructor = mx.XdemLine
+
+    def replace(*args):
+        line = constructor(*args)
+        line.x = frozenset({1})
+        return line
+
+    monkeypatch.setattr(native, "XdemErrorReader", Reader)
+    monkeypatch.setattr(mx, "XdemLine", replace)
+    with pytest.raises(mx.XdemError, match=f"line {rows + 3}: undeclared axis Q1"):
+        mx.XdemModel.from_file(path, sampler_only=True)
+    assert calls == [rows]
 
 
 @pytest.mark.parametrize("compact", [False, True])

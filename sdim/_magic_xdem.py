@@ -690,6 +690,20 @@ class XdemModel:
         return DetectorErrorModel(2, self.num_detectors, self.num_observables, mechanisms)
 
     # -------------------------------------------------------------- sampling
+    @staticmethod
+    def _draw_distinct(cuts, lines, tables, masks, draw_pool, stop):
+        """Share solves by odd axes, but keep the shifts and each block's own coin stream."""
+        from ._magic_xdem_kernel import block_laws, distinct_masks, draw_masks, subset_counts
+
+        indexed = distinct_masks(cuts, lines, masks, tables[7])
+        if indexed is None:
+            return None
+        ids, shifts, keys = indexed
+        offsets, ptr, coins = block_laws(cuts, lines, *tables, odd_sets=keys)
+        pool = draw_pool(0, stop, subset_counts(ids, ptr))
+        draw_masks(ids, shifts, offsets, ptr, coins, pool)
+        return shifts
+
     def sample(self, shots: int, *, seed=None, postselect=None, threads=None, bit_packed: bool = False):
         """
         Exact samples of the detectors and observables of the file, relative to their noiseless values.
@@ -698,7 +712,8 @@ class XdemModel:
         whose fired lines are all plain (no `x`, `rot` or `late`) is the XOR of their targets,
         computed directly from the targets by a native or numba kernel. Any other shot draws from the
         law of all its fired lines in file order (`law`): its offset plus a uniform element of
-        its coin space.
+        its coin space. Large two-word readouts can share the solve for
+        equal odd-axis sets within a call, never the drawn coins.
 
         Seeding and threads: the fired lines of all shots are drawn from the first child of the
         seed's `SeedSequence`, and the coins of shots 256 b to 256 b + 255 from a generator that
@@ -804,6 +819,14 @@ class XdemModel:
                 order = np.argsort(ss, kind="stable")
                 ss, sl = ss[order], sl[order]
                 cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
+            reuse = masks = None
+            if (subsets is None and 8 < len(self.axes) <= 128 and 0 < self.num_gauge <= 64
+                    and n <= 128 and len(rows) >= 4096 * (threads or 1)):
+                from threading import local
+                reuse = local()
+                if len(self.lines) <= min(len(rows), 16384):
+                    from ._magic_xdem_kernel import line_masks
+                    masks = line_masks(tables)
             blocks = rows >> 8
             edges = np.flatnonzero(np.r_[True, blocks[1:] != blocks[:-1], True]).tolist()
             # A single worker can handle more one-word rows together. At
@@ -835,19 +858,25 @@ class XdemModel:
                 else:
                     shot_ptr = cuts[a:b + 1] - cuts[a]
                     shot_lines = sl[cuts[a]:cuts[b]]
-                    offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
+                    cache = None
+                    if reuse is not None:
+                        if not hasattr(reuse, "cache"):
+                            from ._magic_xdem_kernel import new_odd_cache
+                            reuse.cache = new_odd_cache()
+                        cache = reuse.cache
+                    offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables, cache, masks)
                 if subsets is None and not len(coins):
                     return offsets
-                if coin_bits is not None:
-                    pool = coin_bits(prefix, blocks[a:b], coin_ptr)
-                else:
-                    pool = numpy_pool(first, stop, a, coin_ptr)
+                pool = draw_pool(first, stop, coin_ptr)
                 if subsets is not None:
                     draw_subsets(subsets[a:b], *laws, pool, rows[a:b], nd, dets, obs, bit_packed)
                     return None
                 return apply_coins(offsets, coin_ptr, coins, pool)
 
-            def numpy_pool(first, stop, a, coin_ptr):
+            def draw_pool(first, stop, coin_ptr):
+                a = edges[first]
+                if coin_bits is not None:
+                    return coin_bits(prefix, blocks[a:edges[stop]], coin_ptr)
                 pools = []
                 for i in range(first, stop):
                     count = int(coin_ptr[edges[i + 1] - a] - coin_ptr[edges[i] - a])
@@ -860,16 +889,22 @@ class XdemModel:
                     return pools[0] if len(pools) == 1 else np.concatenate(pools)
                 return np.empty(0, dtype=np.uint8)
 
+            shared = None
+            if (masks is not None and n > 64 and self.num_gauge <= 32
+                    and 16384 <= len(rows) <= 131072 and (threads or 1) == 1):
+                shared = self._draw_distinct(cuts, sl, tables, masks, draw_pool, len(edges) - 1)
             keys = range(len(groups) - 1)
-            if threads is None or threads == 1 or len(keys) < 2:
-                done = [draw(k) for k in keys]
-            else:
-                from concurrent.futures import ThreadPoolExecutor
+            if shared is None:
+                if threads is None or threads == 1 or len(keys) < 2:
+                    done = [draw(k) for k in keys]
+                else:
+                    from concurrent.futures import ThreadPoolExecutor
 
-                with ThreadPoolExecutor(max_workers=threads) as pool_ex:
-                    done = list(pool_ex.map(draw, keys))
+                    with ThreadPoolExecutor(max_workers=threads) as pool_ex:
+                        done = list(pool_ex.map(draw, keys))
             if n and subsets is None:
-                data = np.concatenate(done).astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
+                words = shared if shared is not None else np.concatenate(done)
+                data = words.astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
                 if bit_packed:
                     from ._magic_xdem_kernel import split_packed
                     split_packed(data, rows, nd, dets, obs)

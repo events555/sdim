@@ -2341,6 +2341,56 @@ most 128 bits, it extends the four-word pool of child `(1,)` by the block ID. Ea
 its own PCG64 stream and takes the high bit of each byte, low byte first, as NumPy does for
 `integers(0, 2, dtype=uint8)`. Other seeds, larger block IDs and the fallback use NumPy directly.
 
+Grouped subsets use the ordinary ordered law solver without line masks or an odd-axis
+cache, regardless of the number of distinct subsets. Both coin sources use the same
+shot order and scatter each draw independently.
+
+For large batches outside that path, shots with different fired lines can have the same set of odd axes.
+The compiled solver can reuse the half-weight correction and ordered coin basis after
+comparing both words of that set exactly. Each worker keeps at most 1,344 KiB for this
+table during a call: 8,192 entries of 21 words each. One word holds the rank and up
+to eight 7-bit pivots, including column 127. The solver recomputes line-dependent
+shifts and signs and draws fresh coins for each shot. A collision, a larger rank or an
+unsupported width falls back to the full solve.
+
+For at most 128 axes and 128 readouts, a large batch can also share three
+two-word masks per line: its own output shift, its odd axes $o$, and $x \oplus o$.
+Adding an odd exponent to an odd exponent carries into the high bit modulo four.
+Negating an odd exponent because of an earlier $x$ toggles that same bit.
+Thus the extra image to add for a line is the image of $o$ intersected with the
+running XOR of **earlier** $x \oplus o$ masks. This includes the effect of
+lines with $x$ but no rotation. The sampler limits the masks to 16,384 lines
+and at least as many rotating shots as lines, at most 768 KiB shared per call.
+
+For 65 to 128 readouts and at most 32 gauge columns, a single worker can
+instead index distinct odd-axis sets across the batch. This path keeps
+each shot's signed shift and solves once per set with zero initial shift.
+Each pivot occurs in exactly one row of the reduced basis. XORing the
+corresponding shift bit with that row's fresh coin therefore reduces the
+shift and applies the coin in one step. The generator for each block of
+256 attempted shots still draws its own coins in shot and pivot order.
+The index holds at most 32,768 sets. A full table or 64 unsuccessful
+probes returns to the per-block solver before drawing any coins.
+
+For two-word readouts the solver can reduce the number of gauge columns
+before processing the sets. On their union, let $A$ hold the gauge rows
+and $I$ the nonzero readout columns in bit order. Require
+$\mathrm{rank}[I\ A]=\mathrm{rank}(A)$. Append the trailing pivot columns
+of $[I\ A]$ to $I$ to obtain $K$. Its columns span exactly the column
+space of $A$, also after restricting to each odd set. This path uses
+at most 16 columns in $K$ and 32 original gauge bits.
+
+For the restricted matrix, the row space of $G=K^T K$ projected to the
+readout prefix is the coin space. Pivots in the trailing columns vanish
+under projection. For every dependency $Gz=0$, the vector $Kz$ lies in
+the radical of the column space and these vectors span it. The correction
+therefore satisfies $d\cdot z=|Kz|/2\bmod 2$. Eliminate the rows of $G$
+in order. Since $G$ is symmetric, the first independent inputs are the
+pivot columns. Set those coordinates of $d$ to zero. Each dependent
+input now fixes its own coordinate by the half-weight rule. Dropping the
+trailing coordinates gives the reduced readout offset in the original
+pivot order.
+
 **Proposition 23.3.** The lines fire independently, each in each shot with its own probability.
 
 *Proof.* Fix a line with count $k$ and a $k$-subset $A$ of the shots. Given that the draw of step 2 has no repeat, it is uniform over the ordered $k$-tuples of distinct shots, so its set is $A$ with probability $1/\binom{N}{k}$. Given a repeat, step 3 gives $A$ with the same probability. So the set of the line's shots is a uniform $k$-subset, and with $k \sim \mathrm{Binomial}(N, p)$ this is $N$ independent trials of probability $p$. Each line's count, draws and redraw use only its own random values, so the lines are independent. $\square$
