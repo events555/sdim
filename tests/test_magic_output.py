@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit
-from sdim._magic_output import (OutputShots, OutputState, RecordFidelity, compile_fidelity,
+from sdim._magic_output import (OutputShots, OutputState, RecordFidelity, _product_mod, compile_fidelity,
                                 correction_from_observables, extract_frame, output_candidates, output_is_deterministic,
                                 output_state)
 from sdim.magic import Hypothesis, MagicCircuitError
@@ -916,13 +916,17 @@ def test_fidelity_decisions_replay_after_an_empty_sample():
 
 
 @pytest.mark.parametrize("d", [2, 3, 5])
-def test_decisions_are_drawn_with_the_output(d):
+@pytest.mark.parametrize("weighted", [False, True])
+def test_decisions_are_drawn_with_the_output(d, weighted):
     # The decision model of the extended circuit draws the detectors, the V_k and the DECISION records together
     # (section 24 of MAGIC.md). The decision here is the only random record, so the fidelity given every record
     # is a function of the faults and the decision, and for one unit fault it is the statevector's.
     pytest.importorskip("sdim._magic_decisions")
     gates = [("H", 0), ("H", 1), ("CNOT", 0, 1), ("T", 1), ("CNOT_INV", 0, 1), ("N1", 0),
              ("CNOT", 0, 1), ("T_INV", 1), ("CNOT_INV", 0, 1), ("M_X", 1)]
+    if weighted:
+        # The undo of T T is one axis of weight -2 (a Clifford gate at q = 2).
+        gates = [("H", 0), ("T", 0), ("N1", 0), ("T", 0), ("H", 1), ("M", 1)]
     c = _gates(d, 2, gates)
     c.add_gate("DECISION", index=0, rec=-1)
     for op in c.operations:
@@ -958,6 +962,34 @@ def test_decisions_are_drawn_with_the_output(d):
                 assert abs(float(np.real(np.vdot(phi, rho @ phi))) - f) < 1e-9, (rows, coefs, decision)
                 checked += 1
     assert checked >= 2
+
+
+@pytest.mark.parametrize("q", (2, 3) + LARGE)
+def test_products_of_residues_do_not_wrap(q):
+    """Three or more products of residues near 2**31 pass 2**63, so a plain int64 matrix product is wrong."""
+    rng = np.random.default_rng(3)
+    for rows, inner, cols in ((5, 6, 3), (4, 1, 1), (3, 0, 2), (0, 4, 2), (2, 9, 0)):
+        a, b = (q - 1 - rng.integers(min(q, 50), size=shape) for shape in ((rows, inner), (inner, cols)))
+        got = _product_mod(a, b, q)
+        want = [[sum(int(a[i, k]) * int(b[k, j]) for k in range(inner)) % q for j in range(cols)] for i in range(rows)]
+        assert got.shape == (rows, cols) and got.tolist() == want
+
+
+@pytest.mark.parametrize("q", [3, 5, 7, 65537, 1000003, 2147483629])
+def test_a_weighted_undo_with_decisions_is_one_axis(q):
+    # CS leaves the output with rotations of weight +-1/2 mod q. The undo of the model that a circuit with a
+    # DECISION uses is one gate per rotation, so its size does not grow with q, and its axes are those of the
+    # record law.
+    c = _gates(q, 3, [("H", 0), ("H", 1), ("CS", 0, 1), ("N1", 0), ("H", 2), ("M", 2)])
+    plain = compile_fidelity(c, output=[0, 1])
+    c.add_gate("DECISION", index=0, rec=-1)
+    fid = compile_fidelity(c, output=[0, 1])
+    assert len(fid.model.axis_sign) == len(plain.model.axis_sign) <= 6
+    assert sorted(fid.model.axis_weight.tolist()) == sorted(plain.model.axis_weight.tolist())
+    shots = fid.sample(500, seed=1)
+    given_records = RecordFidelity(fid).evaluate(shots)
+    # The only record is a coin that the output does not depend on.
+    np.testing.assert_allclose(given_records, fid.evaluate(shots), atol=1e-12)
 
 
 # ----------------------------------------------------------------------------------- regressions

@@ -3030,7 +3030,16 @@ class MagicModel(_FaultTable):
             axis_parent=an.axis_parent)
 
 
-def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool, *, merge_before: int | None = None) -> MagicModel:
+def _seen_rows(faults: tuple) -> np.ndarray:
+    """Which unit-fault rows of the sweep change a target or an axis, as a bool array over the unit faults."""
+    _, row_ptr, _, _, shift = faults
+    seen = np.diff(row_ptr) > 0
+    seen[shift] = False
+    return seen
+
+
+def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool, *, merge_before: int | None = None,
+                 seen: np.ndarray | None = None) -> MagicModel:
     """
     Builds the mechanisms and the fault table from the unit-fault rows of the sweep.
 
@@ -3045,6 +3054,9 @@ def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool, *, merge_b
         faults (tuple): What `_analyze` returns next to the analysis with `noise=True`.
         merge (bool): Merge mechanisms with one generator on the same line.
         merge_before (int | None): Keep gates from this instruction onward separate, in circuit order.
+        seen (np.ndarray | None): With merge=False, the unit faults to keep in place of `_seen_rows(faults)`,
+            which it must include. Models of one circuit with other targets then number their
+            mechanisms and rows alike, and a fault that one of them does not see has an empty row.
 
     Returns:
         MagicModel: The model.
@@ -3056,7 +3068,7 @@ def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool, *, merge_b
     start = noise.probe_start
     sizes = np.diff(row_ptr)
     sizes[shift] = 0
-    nonempty = sizes > 0
+    nonempty = sizes > 0 if seen is None else seen
     count = np.diff(start)
     has_table = _CODE_TABLE[noise.code_arr]
     prob = np.array(noise.prob, dtype=np.float64)

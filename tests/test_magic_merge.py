@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 import sdim
-from sdim import _magic_merge as mm
+from sdim import Circuit, _magic_merge as mm
 from sdim import magic
 
 from . import _magic_circuits as circuits
@@ -702,3 +702,44 @@ def test_a_two_qudit_table_that_commutes_with_the_axis_keeps_nothing_apart(d):
     an = magic.analyze(c)
     assert an.merged_gates and an.reference.tolist() == [0, 0]
     check_laws(c, np.random.default_rng(d), sets=0)
+
+
+@pytest.mark.parametrize("d", (3, 7) + LARGE)
+def test_a_table_fault_between_merged_gates_is_tested_exactly(d):
+    """
+    A two-qudit Pauli between two gates about one axis splits their merge exactly when it does not commute with the
+    axis. Its four products of residues near q sum past 2**63 at large q, which used to wrap around: a fault that does
+    not commute could pass, and one that commutes could refuse the circuit.
+    """
+    rng = np.random.default_rng(d % 1000)
+    signs = np.array(list(np.ndindex(2, 2, 2, 2))) * (d - 2) + 1                   # each exponent is 1 or q - 1
+    commuting = split = 0
+    for axis in signs.tolist():
+        # The commutator of X^a Z^b X^c Z^e with the axis is a z0 - b x0 + c z1 - e x1.
+        weights = [axis[1], -axis[0], axis[3], -axis[2]]
+        for step in (0, 0, 1, 1444 % d):
+            fault = [int(d - 1 - rng.integers(min(d - 1, 1500))) if w % d == d - 1 else int(rng.integers(1, min(d, 1500)))
+                     for w in weights]
+            rest = sum(w * f for w, f in zip(weights[:3], fault))
+            fault[3] = (step - rest) * pow(weights[3], -1, d) % d
+            product = sum(w * f for w, f in zip(weights, fault)) % d
+            assert product == step
+            c = Circuit(2, d)
+            x0, z0, x1, z1 = axis
+            pauli = f"X0^{x0}*Z0^{z0}*X1^{x1}*Z1^{z1}"
+            c.add_gate("T", 0)
+            c.add_gate("TPP", pauli=pauli)
+            c.add_gate("N2", 0, 1, pauli_probs={tuple(fault): 0.1})
+            c.add_gate("TPP_INV", pauli=pauli)
+            c.add_gate("T_INV", 0)
+            c.add_gate("M", 0)
+            c.add_gate("DETECTOR", expr="rec[0]")
+            if product:
+                with pytest.raises(magic.MagicCircuitError) as info:
+                    magic.analyze(c)
+                assert info.value.code == "FAULT_BETWEEN_MERGED_GATES", (axis, fault)
+                split += 1
+            else:
+                assert magic.analyze(c)._sweep.merge_report.folded, (axis, fault)
+                commuting += 1
+    assert commuting >= 32 and split >= 16

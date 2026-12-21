@@ -189,8 +189,8 @@ def _noise_sites(circuit, noise, d: int, n_qudits: int, fires=frozenset()) -> _S
         alternatives = None
         if code in (4, 5):
             table = parsed.tables[row]
-            fires = np.asarray(table.probabilities, dtype=float) > 0
-            alternatives = np.asarray(table.coefficients, dtype=np.int64)[fires] % d
+            possible = np.asarray(table.probabilities, dtype=float) > 0
+            alternatives = np.asarray(table.coefficients, dtype=np.int64)[possible] % d
             alternatives = alternatives[alternatives.any(axis=1)]
         first = len(gate)
         for k in probes:
@@ -304,7 +304,8 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
             at = t_all[mine] == t
             vector = np.zeros(len(probes), dtype=np.int64)
             vector[local[at]] = v_all[mine][at]
-            if ((alternatives * vector).sum(axis=1) % d).any():
+            # Reduced before the sum: four products of residues near 2**31 do not fit in int64.
+            if ((alternatives * vector % d).sum(axis=1) % d).any():
                 hits_t.append(np.array([t], dtype=np.int64))
                 hits_k.append(probes[:1])
     hit_t, hit_k = np.concatenate(hits_t), np.concatenate(hits_k)

@@ -350,9 +350,12 @@ def _rotation(factors: tuple, negated: bool, weight: int, d: int) -> list:
 
 @decomposition("TPP")
 def tpp(qudits: tuple, params: dict, d: int) -> list:
-    """The T gate about the Pauli product params["pauli"]: G^dag T_r G with G s W(u) G^dag = Z_r."""
+    """
+    The T gate about the Pauli product params["pauli"]: G^dag T_r G with G s W(u) G^dag = Z_r.
+    `sdim._magic_output` writes the rotation T^w of an undo as one TPP with params["_weight"] = w.
+    """
     product = parse_pauli_product(params["pauli"], d)
-    return _rotation(product.factors, product.negated, 1, d)
+    return _rotation(product.factors, product.negated, params.get("_weight", 1), d)
 
 
 @decomposition("TPP_INV")

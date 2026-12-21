@@ -51,11 +51,9 @@ DECLARATIONS = {
 
 
 def _weyl(d, pauli, n):
-    w = cmath.exp(2j * math.pi / d)
     m = np.ones((1, 1))
     for q in range(n):
-        x, z = pauli.get(q, (0, 0))
-        m = np.kron(m, sv.pauli_matrix(d, x, z) * w ** (x * z * ((d + 1) // 2) % d))
+        m = np.kron(m, sv.weyl(d, *pauli.get(q, (0, 0))))
     return m
 
 
@@ -358,3 +356,67 @@ def test_qubit_dem_column_against_xtim():
     flips = sum(float(dem.probability[m]) / 2 for m in range(dem.num_mechanisms)
                 if any(dem.f(r).get(dem.num_detectors + 0) for r in dem.rows(m)))
     assert abs(flips - 0.1) < 1e-12
+
+
+@pytest.mark.parametrize("d", (2, 3, 5) + LARGE)
+def test_declarations_that_do_not_commute_share_one_fault_numbering(d):
+    """
+    X0 and Z0 are read in separate copies of the circuit. Each copy used to number the faults that it sees itself, so
+    mechanism 0 was the fault on qudit 1 for Z1 and the fault on qudit 0 for Z0.
+    """
+    c = Circuit(2, d)
+    c.add_gate("N1", 1, pauli_probs={(1, 0): 0.1})
+    c.add_gate("N1", 0, pauli_probs={(1, 0): 0.1})
+    em = expectation_model(c, ["Z1", "X0", "Z0"])
+    m = em.mechanisms()
+    assert m.num_mechanisms == 2
+    assert m.noise_instruction[m.fault_gate].tolist() == [0, 0, 1, 1]
+    w = cmath.exp(2j * math.pi / d)
+    for faults, on_1, on_0 in (((), 0, 0), (((0, (1, 0)),), 1, 0), (((1, (1, 0)),), 0, 1),
+                               (((0, (1, 0)), (1, (d - 1, 0))), 1, -1)):
+        assert abs(em.value(0, faults).value - w ** on_1) < 1e-9
+        assert em.value(1, faults).zero
+        assert abs(em.value(2, faults).value - w ** on_0) < 1e-9
+
+
+@pytest.mark.parametrize("d", (2,) + SMALL)
+def test_values_of_the_listed_mechanisms_match_the_statevector(d):
+    """
+    `value` on faults named by `mechanisms()` is the statevector's, for circuits whose declarations fall into several
+    commuting groups, and a noise gate that is not listed changes no declaration.
+    """
+    rng = np.random.default_rng(d)
+    checked = several = unlisted = 0
+    for seed in range({2: 40, 3: 24, 5: 12, 7: 4}[d]):
+        c = _weighted_circuit(d, 100 + seed)
+        c.add_gate("N1", 0, prob=0.01, noise_channel="fdp"[seed % 3])
+        try:
+            em = expectation_model(c, ["Z1", "X0", "Z0", "X1", "Y0*Z1"])
+        except MagicCircuitError:
+            continue
+        m = em.mechanisms()
+        several += len(em._groups) > 1
+        listed = {int(m.noise_instruction[g]) for g in m.fault_gate}
+        sets = [()]
+        for _ in range({2: 6, 3: 6, 5: 3, 7: 2}[d] if m.num_mechanisms else 0):
+            chosen = rng.choice(m.num_mechanisms, size=min(m.num_mechanisms, int(rng.integers(1, 4))), replace=False)
+            sets.append(tuple((int(i), tuple(int(v) for v in rng.integers(d, size=len(m.rows(int(i)))))) for i in chosen))
+        for k in range(em.num_expectations):
+            if em.classes[k] == "rotated":
+                continue
+            for fs in sets:
+                faults = [sv.Fault(int(m.noise_instruction[m.fault_gate[r]]), int(m.fault_qudit[r]),
+                                   v * (int(m.fault_kind[r]) == 0), v * (int(m.fault_kind[r]) == 1))
+                          for i, coefs in fs for r, v in zip(m.rows(i), coefs)]
+                truth = _statevector_value(c, d, em.paulis[k], em.frames[k], faults)
+                assert abs(em.value(k, fs).value - truth) < 1e-9, (seed, k, fs)
+                checked += 1
+            quiet = _statevector_value(c, d, em.paulis[k], em.frames[k], [])
+            for i, op in enumerate(c.operations):
+                if op.name == "N1" and i not in listed:
+                    kinds = {"f": [(1, 0)], "p": [(0, 1)]}.get((op.params or {}).get("noise_channel"), [(1, 0), (0, 1)])
+                    for x, z in kinds:
+                        fault = [sv.Fault(i, op.qudit_index, x, z)]
+                        assert abs(_statevector_value(c, d, em.paulis[k], em.frames[k], fault) - quiet) < 1e-9
+                        unlisted += 1
+    assert checked >= 50 and several >= 3

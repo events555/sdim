@@ -47,8 +47,8 @@ import numpy as np
 from .circuit import Circuit
 from .dem import _gc_paused
 from ._magic_decisions import _random_targets
-from .magic import (MagicCircuitError, _analyze, _build_model, _expand, _law_chain,
-                    _target_name, _true_kappa, to_dem)
+from .magic import (MagicCircuitError, _analyze, _build_model, _expand, _law_chain, _seen_rows, _target_name,
+                    _true_kappa, to_dem)
 
 __all__ = ["ExpectationModel", "ExpectationValue", "expectation_model", "parse_pauli"]
 
@@ -338,7 +338,8 @@ class _Group:
         self.circuit = copy
         an, faults = _analyze(copy, True, check=False, noise=True)
         self.analysis = an
-        self.model = _build_model(an, faults, False)
+        self.faults = faults
+        self.model = None                   # set by number_mechanisms
         self.n_real = an.num_targets - len(members)
         random = _random_targets(an)
         reference = an.reference
@@ -352,6 +353,11 @@ class _Group:
                 if it[e] >= self.n_real:
                     self.entries[it[e]].append((g, iv[e]))
         self._kappa: dict = {}
+
+    def number_mechanisms(self, seen: np.ndarray) -> None:
+        """Builds the model on the unit faults `seen`, the same for every group of a circuit."""
+        self.model = _build_model(self.analysis, self.faults, False, seen=seen)
+        self.faults = None
 
     def kappa(self, g: int) -> dict:
         found = self._kappa.get(g)
@@ -393,6 +399,12 @@ class ExpectationModel:
             else:
                 groups.append([k])
         self._groups = [_Group(circuit, g, declarations) for g in groups] if groups else []
+        if self._groups:
+            # A fault that one group does not see can change another one, so the groups share one
+            # numbering: the faults that some group sees.
+            seen = np.logical_or.reduce([_seen_rows(grp.faults) for grp in self._groups])
+            for grp in self._groups:
+                grp.number_mechanisms(seen)
         self._where = {}
         for gi, grp in enumerate(self._groups):
             for i, k in enumerate(grp.members):
@@ -449,9 +461,8 @@ class ExpectationModel:
 
         Args:
             k (int): The declaration.
-            faults: Pairs (mechanism, coefficients) of `mechanisms()`'s model, as
-                `MagicModel.fault` takes them. The mechanisms are those of `sdim.magic.model`
-                of the circuit.
+            faults: Pairs (mechanism, coefficients), as `MagicModel.fault` takes them, with the
+                mechanisms and the rows of `mechanisms()`.
 
         Returns:
             ExpectationValue: The value in exact form; `.value` is the complex number.
@@ -575,7 +586,18 @@ class ExpectationModel:
         return to_dem(copy, merge=merge), columns
 
     def mechanisms(self):
-        """The `MagicModel` whose mechanisms `value` reads (the circuit's mechanisms, without merging)."""
+        """
+        The `MagicModel` whose mechanisms and rows number the faults that `value` takes.
+
+        It has one mechanism, without merging, for each noise gate that can change a detector, an
+        observable or a declaration, in circuit order (`sdim.magic.model` leaves out the gates that
+        change a declaration only). Its rows hold the shifts of the detectors, the observables and
+        the first declarations that commute with each other. A row that changes only another
+        declaration is empty.
+
+        Returns:
+            MagicModel: The model, or None without declarations.
+        """
         return self._groups[0].model if self._groups else None
 
 

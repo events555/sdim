@@ -779,8 +779,8 @@ def _rebuild(circuit: Circuit, extra: int = 0, noise: bool = True, annotations: 
 def _add_undo(circuit: Circuit, texts_and_weights: list) -> None:
     """
     Appends the rotations T**w about the Pauli products as gates: at q = 2 (w odd, mod 8) as TPP
-    and SPP gates, at odd q as |w| TPP or TPP_INV gates (w signed), which the analysis merges into
-    one rotation of weight w about their axis.
+    and SPP gates, at odd q as one TPP that carries the weight w. So a rotation is one axis of the
+    model, as in `_undo_axes`, and the cost does not depend on q.
     """
     d = circuit.dimension
     for text, w in texts_and_weights:
@@ -789,12 +789,9 @@ def _add_undo(circuit: Circuit, texts_and_weights: list) -> None:
             for gate in {1: ["TPP"], 3: ["TPP", "SPP"], 5: ["TPP_INV", "SPP_INV"], 7: ["TPP_INV"]}[w]:
                 circuit.add_gate(gate, text)
             continue
-        modulus = 9 if d == 3 else d
-        w %= modulus
-        if w > modulus // 2:
-            w -= modulus
-        for _ in range(abs(w)):
-            circuit.add_gate("TPP" if w > 0 else "TPP_INV", text)
+        circuit.add_gate("TPP", text)
+        gate = circuit.operations[-1]
+        gate.params = {**gate.params, "_weight": int(w)}
 
 
 def _scaled(circuit: Circuit, gate: str, ancilla: int, target: int, scale: int) -> None:
@@ -854,6 +851,14 @@ def _sqrt_mod(a: int, d: int) -> int:
         b = pow(c, 1 << (m - i - 1), d)
         m, c, t, r = i, b * b % d, t * b * b % d, r * b % d
     return r
+
+
+def _product_mod(a: np.ndarray, b: np.ndarray, d: int) -> np.ndarray:
+    """a @ b mod d for int64 matrices of residues mod d. Each product is reduced, since three of them can pass 2**63."""
+    out = np.zeros((a.shape[0], b.shape[1]), dtype=np.int64)
+    for k in range(b.shape[0]):
+        out = (out + a[:, k:k + 1] * b[k:k + 1] % d) % d
+    return out
 
 
 def _add_pauli_measurement(circuit: Circuit, output: list, label: dict, ancilla: int) -> None:
@@ -2365,7 +2370,7 @@ class RecordFidelity:
             members = order[bounds[u]:bounds[u + 1]]
             rotated = {axes[i]: int(v) for i, v in enumerate(patterns[u].tolist()) if v}
             rows_v, value = law.pattern(rotated)
-            ok = ~((x_sel[members] @ rows_v.T) % d).any(axis=1) if len(rows_v) else np.ones(len(members), dtype=bool)
+            ok = ~_product_mod(x_sel[members], rows_v.T, d).any(axis=1)
             out[members] = np.where(ok, value, 0.0)
         return float(out[0]) if scalar else out
 
@@ -2394,7 +2399,8 @@ class RecordFidelity:
         c = corr[index]                                     # (shots, 2, n_O)
         replay = ((np.transpose(c, (0, 2, 1)) != 0) & rotates[None, :, :]).any(axis=(1, 2))
         plain = ~replay
-        x_sel[plain] = (x_sel[plain] + np.einsum("sci,ick->sk", c[plain], shift)) % d
+        flat = np.transpose(c[plain], (0, 2, 1)).reshape(-1, 2 * n_o)
+        x_sel[plain] = (x_sel[plain] + _product_mod(flat, shift.reshape(2 * n_o, n_o), d)) % d
         if not replay.any():
             return x_sel
         coins = getattr(shots, "coins", None)
