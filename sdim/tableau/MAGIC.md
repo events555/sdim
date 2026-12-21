@@ -2251,8 +2251,8 @@ With axes and no detector shift, both loaders can read up to 4,096 canonical err
 lines together. After all constructors return, the reader checks distinct
 `x` fields in order of first use, including additions and edits to earlier
 rows by later constructors. An invalid operator is reported at its original
-file line, even in a repeat. Even if the axes have no linear relations, each
-constructed `x` must name only declared axes. If a batch includes a shift, a repeat or
+file line, even in a repeat. The final `x`, `rot` and `late` fields may name
+only declared axes, including when the header declares none. If a batch includes a shift, a repeat or
 another unsupported spelling, the reader replays it from its first line. Both
 loaders validate the batch before constructing its lines, so a declined batch
 does not construct the valid prefix twice. They resolve the constructor for

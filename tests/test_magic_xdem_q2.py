@@ -943,6 +943,45 @@ def test_eager_batch_checks_constructed_operator(monkeypatch, tmp_path, compact,
             mx.read_xdem(text)
 
 
+@pytest.mark.parametrize("prefix, body, compact, no", [
+    ("", "error(1) D0\n", False, 2),
+    ("# lead\n", "# gap\nerror(1) D0\n", False, 4),
+    ("", "repeat 2 {\nerror(1) D0\n}\n", True, 3),
+])
+def test_constructed_operator_without_axes(monkeypatch, tmp_path, prefix, body, compact, no):
+    path = tmp_path / "no-axes.xdem"
+    path.write_text(prefix + "xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 1\n" + body)
+    init = mx.XdemLine.__init__
+
+    def insert(self, *args):
+        init(self, *args)
+        self.x = frozenset({0})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", insert)
+    with pytest.raises(mx.XdemError, match=f"line {no}: undeclared axis Q0"):
+        mx.XdemModel.from_file(path, sampler_only=compact)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("field, axis", [("rot", 1), ("late", -1)])
+def test_final_rotation_requires_declared_axis(monkeypatch, tmp_path, compact, field, axis):
+    path = tmp_path / "rotations.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\n# gap\n" + "error(1) D0 x Q0\n" * 16)
+    init = mx.XdemLine.__init__
+    seen = []
+
+    def edit(self, *args):
+        init(self, *args)
+        seen.append(self)
+        if len(seen) == 16:
+            getattr(seen[0], field)[axis] = 1
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    with pytest.raises(mx.XdemError, match=f"line 4: undeclared axis Q{axis}"):
+        mx.XdemModel.from_file(path, sampler_only=compact)
+
+
 @pytest.mark.parametrize("compact", [False, True])
 @pytest.mark.parametrize("rows, repair", [(2, False), (16, True), (4097, False)])
 def test_reader_checks_final_operator_after_later_constructor(monkeypatch, tmp_path, compact, rows, repair):

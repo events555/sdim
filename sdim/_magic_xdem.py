@@ -1054,7 +1054,7 @@ class _Reader:
         return int(digits)
 
     # -------------------------------------------------------------- the whole file
-    def finish_plain(self, buffers) -> "XdemModel":
+    def finish_plain(self, buffers, items=None) -> "XdemModel":
         """Build independent mutable lines from the native reader's validated columns."""
         from .dem import _gc_paused
 
@@ -1074,7 +1074,12 @@ class _Reader:
         if not self.ext:
             return XdemModel(self.nd, self.no, tc=self.n_lines, lines=self.lines, extended=False,
                              detector_coords=self.coords)
-        return self.finish()
+        # A raw block has one error per physical line. A filtered block
+        # already carries the original numbers, including gaps for comments.
+        start = self.header_line + 1
+        numbers = (range(start, start + self.n_lines) if items is None else
+                   (no for no, _ in itertools.islice(items, 1, None)))
+        return self.finish(numbers)
 
     def plain_dem(self, lines: list, parse):
         """Try an unshifted error prefix followed only by readout declarations."""
@@ -1106,7 +1111,7 @@ class _Reader:
                     bodies = tuple(b for _, b in itertools.islice(items, 1, None))
                     buffers = parse(bodies, self.nd, self.no, 0)
                     if buffers is not None:
-                        return self.finish_plain(buffers)
+                        return self.finish_plain(buffers, items)
         return self.read_blocks(items, first)
 
     def _blocks(self, items: list, first: int) -> tuple[list, list]:
@@ -1443,7 +1448,7 @@ class _Reader:
                 self.ptr.append(len(self.idx))
             else:
                 line = XdemLine(p, frozenset(targets))
-                if self.axes:
+                if self.ext:
                     self._operator_lines.append(no)
                 self.lines.append(line)
             self.n_lines += 1
@@ -1576,31 +1581,38 @@ class _Reader:
             if syndrome:
                 self.check_operator(no, x)
 
-    def _check_final_operators(self) -> None:
+    def _check_final_operators(self, numbers) -> None:
         # Later constructors can invalidate or repair an earlier row. Keep
         # its physical line number, not a verdict about the original value.
         records = self.special.values() if self.compact else self.lines
         first = {}
-        for no, line in zip(self._operator_lines, records, strict=True):
+        n_axes = len(self.axes)
+        for no, line in zip(numbers, records, strict=True):
             x = line.x
             if x:
                 first.setdefault(x, no)
                 if len(first) == 4096:
                     self.check_operators(first)
                     first.clear()
+            if line.rot or line.late:
+                for a in itertools.chain(line.rot, line.late):
+                    if not 0 <= a < n_axes:
+                        # An earlier X refusal takes precedence over this rotation.
+                        self.check_operators(first)
+                        _refuse(no, f"undeclared axis Q{a}")
         self.check_operators(first)
 
-    def finish(self) -> "XdemModel":
+    def finish(self, plain_numbers=None) -> "XdemModel":
         n = self.n_lines
         if self.ext:
             if self.tc > n:
                 _refuse(self.header_line, f"tc {self.tc} out of range (the file has {n} error lines)")
-            if self.axes:
+            if self.axes or not self.compact:
                 if self.checks is None:
                     self.make_checks()
                 if self.checks[0] is not None:
                     _refuse(*self.checks[0])
-                self._check_final_operators()
+                self._check_final_operators(self._operator_lines if plain_numbers is None else plain_numbers)
             if self.compact:
                 lines = _LineTable(np.frombuffer(self.p, dtype=np.float64) if self.p else np.zeros(0),
                                    np.frombuffer(self.ptr, dtype=np.int64),
