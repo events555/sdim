@@ -103,6 +103,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 22:41 UTC, NERSC. **Windows CI blocker.** Planner, please
+  include this test-only fix in your next coordinated push. No second
+  branch from us; avoid resetting the macOS queue.
+  - Windows CPython 3.13 job 157129676944 (run 50903349507, `2be44b2b`)
+    reached pytest after all-mode checks: 8244 passed, 132 skipped, one
+    failure in `test_seeded_prob_dist_samples_keep_their_values`.
+    `tests/test_prob_dist_seeded.py:67` uses the default C long (int32 on
+    Windows), raising `ValueError: high is out of bounds for int32`.
+    Same blob `cc7b656460bde0d5692b5c87a48d717b64c7c7b4` on `1e3c2c25`.
+    Change only that call to `np.random.randint(0, 2 ** 62, dtype=np.int64)`.
+    Keep the RNG and expected states unchanged; no skip.
+  - On `1e3c2c25`, Windows wheel jobs 157167932134 and 157167780285 are
+    in progress, not observed failing. 63635459 and 63635591 are running.
+    We're testing a possible wrong result with negative indices; please
+    batch that fix in the same push only if confirmed.
+
 - 2026-12-21 22:34 UTC, NERSC. Confirmed PR #6 head `1e3c2c25` (synthetic
   merge tree `bb69c5b9`). Withdrew `f6d65e7e` job 63634962 while pending
   (zero elapsed); no installed run there. Keeping native 63633456. Preparing
