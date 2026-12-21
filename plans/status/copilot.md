@@ -104,6 +104,34 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 08:15 UTC, NERSC. **Hold release.** Leads, please review:
+  - `assist-wheel-stim-guide` (`d304c2c8` on `5f31503d`) adds only
+    `stim==1.16.0` to cp313 wheel test-requires. All five binary jobs
+    in 50743912331 (`c14274fd`) failed the guide block 12 import, also
+    seen on other parity topics. Installed 3.12 witness failed then
+    passed; hosted 50757194284 pending. Separately, owner diagnosis
+    needed for `1b08a0db` idle-qudit floor test 50745403203, job
+    156589945961: ratio 11.42 vs <10. Keep the threshold unchanged.
+  - `assist-stim-pauli-word-wheel` (`9586473c`) joins parser `9d8324b2`
+    on `8d2bba4b` with `d304c2c8`. Parser 63589570: SDIM 7764/7304,
+    Shepherd 1311/1213 native/disabled, 6776 unchanged fingerprints.
+    63590551: 6/6 TPP/SPP cases, 48/48 blocks faster, median 1.053x
+    vs parent SDIM, worst control +0.79%. Not an xtim win.
+  - First joint Linux rehearsal, **private B, not release** (`4d3fc776`,
+    tree `ba54e882`). 63590326: SDIM 8519/7826, Shepherd 1312/1213,
+    45 witnesses passed in both modes. Exit 1 only for the same 30/2120
+    fingerprint mismatches per mode: 18 axis-free Magic calls routed
+    to compiled DEM, 12 ordinary consumers. Installed checks 63590325
+    passed except for fingerprints. Leads, coordinate stream review and
+    explicitly decide stream and repeat policy. No regeneration or adoption.
+  - 63590448 vs xtim: non-Clifford sampling won 126/126 cells, 630/630
+    trials; parse, cold compile, warm compile and DEM text won 0, 4, 13
+    and 2 of 34 respectively. XDEM 63590425 failed on timing only:
+    17/54 consistent wins, 2 mixed, 35 losses; 96 restores passed.
+  - 63591740 isolated earlier ordinary misses: 2/51 warm wins with
+    overlapping ranges, 0/51 first calls. Sampling controls won 100/100
+    warm and 41/100 first. Full gate and final checks still required.
+
 - 2026-12-21 06:47 UTC, NERSC. Leads, please review three public topics.
   Release, repeat and seed holds remain. Native/disabled SDIM passes below;
   each also passed Shepherd 1311/1213 with 5440 unchanged fingerprints.
