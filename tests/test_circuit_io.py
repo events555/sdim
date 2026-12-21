@@ -641,3 +641,34 @@ def test_a_parameter_given_twice_is_refused(tmp_path, gate):
     with pytest.raises(ValueError, match="given twice"):
         read_circuit(str(path))
 
+
+
+# ------------------------------------------------------------------- expressions of a file run no code
+def _chp(tmp_path, *lines):
+    path = tmp_path / "c.chp"
+    path.write_text("c\n#\nd 3\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.parametrize("expr", [
+    "__import__('os').system('true')", "print(1)", "rec.__class__", "rec[0].__class__", "[x for x in rec]", "rec2",
+    "(lambda: 1)()", "open", "'a'", "f'{rec}'", "(y := rec[0])", "rec[0]) or (print(1)", "{}", "[0]*9", "9**9**9**9",
+    "1 << 10**9", "9**rec[0]", "((9**64)**64)**64", "(1 << 64) << 64", "rec[0] #", "rec[", "foo+1", "[1, 2]", "rec[0] if print(1) else 0"])
+def test_read_circuit_refuses_an_expression_that_is_not_arithmetic(tmp_path, expr):
+    for gate in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+        path = _chp(tmp_path, "M 0", gate + ' expr="' + expr.replace("\\", "\\\\") + '"')
+        with pytest.raises(ValueError, match="expression") as info:
+            read_circuit(path)
+        assert "c.chp" in str(info.value) and gate in str(info.value)
+
+
+@pytest.mark.parametrize("expr", [
+    "rec[0]", "rec[-1] - 2*rec[-2]", "-rec[+0] + rec[ - 1 ] ** 2", "(rec[0] == 1) * rec[1]", "rec[0] % 2", "3",
+    "rec[0] * 1.0 - 0e-3", "[rec[0], rec[1]][1] + [[1, 2]][0][1]", "rec[0] if 1 < 2 else rec[1]", "rec[0] ** 64",
+    "rec[0] // 2 + (rec[1] & 1)", "True and rec[0]", "1_000 * rec[1]"])
+def test_read_circuit_keeps_arithmetic_expressions(tmp_path, expr):
+    circuit = read_circuit(_chp(tmp_path, "M 0", "M 1", f'DETECTOR expr="{expr}"'))
+    assert circuit.operations[-1].params["expr"] == expr
+    again = tmp_path / "again.chp"
+    write_circuit(circuit, str(again))
+    assert read_circuit(str(again)).operations[-1].params["expr"] == expr

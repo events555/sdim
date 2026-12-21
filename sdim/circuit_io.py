@@ -4,6 +4,7 @@ from .pauli_channel import format_pauli_key as _format_pauli_key
 from .gatedata import _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
+import ast
 import os
 import re
 import shlex
@@ -36,6 +37,58 @@ _PAULI_PROBS_PARAMS = {"pauli_probs"}
 # it (float() would also take underscores, "inf" and "nan").
 _PROBABILITY = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII)
 _LITERALS = {"None": None, "True": True, "False": False}
+
+# The expr of a DETECTOR or LOGICAL_OBSERVABLE is a Python expression that sdim evaluates (see
+# sdim.program._compile_detector).  add_gate takes it from the caller's own program, but a file may
+# come from anywhere, so read_circuit takes only expressions that can do nothing but arithmetic on
+# the records: numbers, rec[k], lists that are indexed, arithmetic, comparisons and conditions.  No
+# other name, call or attribute gets in, so reading and running a file never runs code from it.
+# Sums of rec[k], integer * rec[k] and integers, the common case, are not parsed here.
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+_TERM = rf"(?:(?:{_NUMBER}\s*\*\s*)?rec\[\s*[+-]?{_NUMBER}\s*\]|{_NUMBER})"
+_SAFE_EXPRESSION = re.compile(rf"\s*[+-]?\s*{_TERM}(?:\s*[+-]\s*{_TERM})*\s*", re.ASCII)
+_EXPRESSION_NODES = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Constant,
+                     ast.Subscript, ast.Name, ast.List, ast.Load, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
+_MAX_EXPONENT = 64
+
+
+def _check_expression(text: str) -> None:
+    """
+    Raises ValueError unless the expression of a circuit file is arithmetic on the records (see above).
+
+    An exponent or a shift must be a number up to 64, since 9**9**9**9 would never finish.
+    """
+    if _SAFE_EXPRESSION.fullmatch(text):
+        return
+    try:
+        # As the expression is evaluated: inside parentheses.
+        tree = ast.parse("(" + text + ")", mode="eval")
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
+        raise ValueError(f"the expression {text!r} is not valid: {error}") from None
+    indexed = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Subscript)}
+    indexed.update(id(e) for node in ast.walk(tree) if isinstance(node, ast.List) for e in node.elts)
+    for node in ast.walk(tree):
+        refused = not isinstance(node, _EXPRESSION_NODES)
+        if isinstance(node, ast.Name):
+            refused = node.id != "rec"
+        elif isinstance(node, ast.Constant):
+            refused = type(node.value) not in (int, float, bool)
+        elif isinstance(node, ast.List):
+            refused = id(node) not in indexed
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Pow, ast.LShift)):
+            power = node.right
+            nested = any(isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Pow, ast.LShift))
+                         for n in ast.walk(node.left))
+            if nested or not (isinstance(power, ast.Constant) and type(power.value) is int
+                              and power.value <= _MAX_EXPONENT):
+                raise ValueError(f"the expression {text!r} has an exponent or a shift that is not a number up to "
+                                 f"{_MAX_EXPONENT}, or one inside another")
+        if refused:
+            what = getattr(node, "id", None) or type(node).__name__
+            raise ValueError(f"the expression {text!r} of a circuit file may hold numbers, rec[k], arithmetic and "
+                             f"comparisons only, not {what}. Add the gate in Python (Circuit.add_gate) to use any "
+                             "other expression")
+
 
 # One whitespace-separated token of a gate line as write_circuit writes it: a word (gate name or
 # qudit index), key="text" (only \\ and \" escaped, as shlex reads them) or key=text.  The quoted text
@@ -247,6 +300,8 @@ def _line_params(tokens: list, filename, line: str, cache: dict):
             raise ValueError(f"{filename}: gate line {line.strip()!r}: the parameter {key} is given twice")
         try:
             params_dict[key] = _parse_param(key, value, quoted, cache)
+            if key == "expr" and isinstance(params_dict[key], str):
+                _check_expression(params_dict[key])
         except ValueError as error:
             raise ValueError(f"{filename}: gate line {line.strip()!r}: {error}") from error
     return params_dict
@@ -266,6 +321,10 @@ def read_circuit(filename):
     pauli_probs="I,Z3:0.0001 Z,Z:0.002" on N2, and add_gate reads the words as Pauli keys (see
     sdim.pauli_channel.parse_pauli_key).  The file is read as UTF-8.
 
+    The expr of a DETECTOR or LOGICAL_OBSERVABLE in a file may hold numbers, rec[k], arithmetic,
+    comparisons and conditions only, so a file can't run code.  Circuit.add_gate takes any Python
+    expression.
+
     Args:
         filename (str): Path to the file, absolute or relative to the current working directory.
             A relative path that does not exist there is looked up relative to the folder above
@@ -277,8 +336,9 @@ def read_circuit(filename):
     Raises:
         FileNotFoundError: If the file exists in neither place.
         ValueError: If the file has no line with only '#', a gate has more than two qudit indices,
-            a pauli_probs value is not a list of word:probability entries, or a gate line is not
-            a valid gate (Circuit.add_gate rejects it).
+            a pauli_probs value is not a list of word:probability entries, an expr is not
+            arithmetic on the records, or a gate line is not a valid gate (Circuit.add_gate
+            rejects it).
     """
     path = filename
     if not os.path.exists(path):
