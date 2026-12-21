@@ -404,6 +404,84 @@ def test_plain_ranges_keep_firing_order_and_redraw_state(shots):
     assert a.bit_generator.state == b.bit_generator.state
 
 
+@pytest.mark.parametrize("shots,lines,rate,slack", [(1, 32768, 1., 6), (4096, 65536, .05 / 4096, 2)])
+def test_indexed_ranges_bound_temporary_counts(shots, lines, rate, slack):
+    import tracemalloc
+
+    if tracemalloc.is_tracing():
+        pytest.skip("needs an isolated allocation trace")
+    rng = np.random.default_rng(43)
+    p = np.full(lines, rate)
+    mx._fired(rng, shots, p, ranges=True)
+    tracemalloc.start()
+    try:
+        hits, first = mx._fired(rng, shots, p, ranges=True)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(hits) == first[-1] and len(first) == lines + 1
+    # Allow collision scratch and compact counts, not a full extra int64 vector.
+    assert peak < hits.nbytes + first.nbytes + slack * lines
+
+
+@pytest.mark.parametrize("shots", [255, 256])
+def test_many_range_offsets_keep_draw_order_and_reject_invalid_rates_before_drawing(shots):
+    p = np.zeros(65537)
+    p[::13] = .01
+    p[-1] = 1
+    a, b = np.random.default_rng(43), np.random.default_rng(43)
+    fs, fl = mx._fired(a, shots, p)
+    hits, first = mx._fired(b, shots, p, ranges=True)
+    np.testing.assert_array_equal(hits, fs)
+    np.testing.assert_array_equal(np.repeat(np.arange(len(p)), np.diff(first)), fl)
+    p[-1] = np.nan
+    with pytest.raises(ValueError):
+        mx._fired(b, shots, p, ranges=True)
+    assert a.bit_generator.state == b.bit_generator.state
+
+
+def test_sparse_ranges_skip_empty_lines_and_redraw_in_order():
+    import tracemalloc
+
+    if tracemalloc.is_tracing():
+        pytest.skip("needs an isolated allocation trace")
+    shots = 200000
+    p = np.zeros(65537)
+    p[[1, 8192, -1]] = [.005, .0055, .006]
+    a, b = np.random.default_rng(43), np.random.default_rng(43)
+    fs, fl = mx._fired(a, shots, p)
+    mx._fired(np.random.default_rng(0), shots, p, ranges=True)
+    tracemalloc.start()
+    try:
+        hits, first = mx._fired(b, shots, p, ranges=True)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_array_equal(hits, fs)
+    np.testing.assert_array_equal(np.repeat(np.arange(len(p)), np.diff(first)), fl)
+    assert a.bit_generator.state == b.bit_generator.state
+    # Counts and offsets, plus scratch per hit, not a third array per line.
+    assert peak < 2 * first.nbytes + 128 * len(hits)
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_native_range_counts_reject_overlapping_buffers_before_writing(expand):
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None or not hasattr(native, "xdem_pack_counts"):
+        pytest.skip("needs native XDEM count helpers")
+    data = np.arange(1, 18, dtype=np.int64)
+    original = data.copy()
+    packed = data.view(np.uint8)[8:24]
+    with pytest.raises(ValueError, match="overlap"):
+        if expand:
+            native.xdem_offsets(packed, data)
+        else:
+            native.xdem_pack_counts(data[:-1], packed)
+    np.testing.assert_array_equal(data, original)
+
+
 @pytest.mark.parametrize("ranges", [False, True])
 def test_sparse_firings_redraw_repeated_lines_once_in_file_order(ranges):
     import tracemalloc
@@ -541,6 +619,24 @@ def test_native_plain_ranges_reject_invalid_indices():
             native.xor_xdem_ranges(det, obs, 17, hits, ptr, np.array([0, end], dtype=np.int64),
                                    np.array([target], dtype=np.int64))
     assert not det.any()
+
+
+def test_native_sparse_ranges_keep_singleton_errors_in_line_order():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    ends = np.array([0, 1, 1, 3, 4] + [4] * 16, dtype=np.int64)
+    hits = np.array([0, 1, 1, 1], dtype=np.int64)
+    np.testing.assert_array_equal(native.xdem_repeats(hits, ends, 2), [2])
+    hits[0] = 2
+    ends[-1] = 5
+    with pytest.raises(IndexError, match="shot out of bounds"):
+        native.xdem_repeats(hits, ends, 2)
+    ends[1] = 5
+    with pytest.raises(ValueError, match="invalid XDEM range"):
+        native.xdem_repeats(hits, ends, 2)
 
 
 def test_plain_byte_ranges_xor_each_hit_across_empty_lines():

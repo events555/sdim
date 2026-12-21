@@ -389,12 +389,48 @@ nb::object plain_xdem_masks(nb::list targets, int width) {
 
 using PackedRows = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using LineMasks = nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using ByteCounts = nb::ndarray<uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+void check_count_buffers(const int64_t* wide, size_t size, const ByteCounts& packed) {
+    const auto a = reinterpret_cast<uintptr_t>(wide), b = reinterpret_cast<uintptr_t>(packed.data());
+    if (a % alignof(int64_t)) throw nb::value_error("unaligned XDEM counts");
+    if (packed.shape(0) && (a <= b ? b - a < size * sizeof(int64_t) : a - b < packed.shape(0)))
+        throw nb::value_error("XDEM count arrays overlap");
+}
+
+bool xdem_pack_counts(ConstInt64Vector counts, ByteCounts packed) {
+    const size_t n = counts.shape(0);
+    if (packed.shape(0) != n) throw nb::value_error("inconsistent XDEM count arrays");
+    check_count_buffers(counts.data(), n, packed);
+    const auto* src = counts.data();
+    auto* dst = packed.data();
+    uint64_t bits = 0;
+    for (size_t i = 0; i < n; ++i) {
+        bits |= static_cast<uint64_t>(src[i]);
+        dst[i] = static_cast<uint8_t>(src[i]);
+    }
+    return bits <= UINT8_MAX;
+}
+
+void xdem_offsets(ByteCounts packed, Int64Vector offsets) {
+    const size_t n = packed.shape(0);
+    if (offsets.shape(0) != n + 1) throw nb::value_error("inconsistent XDEM offset arrays");
+    check_count_buffers(offsets.data(), n + 1, packed);
+    const auto* src = packed.data();
+    auto* dst = offsets.data();
+    uint64_t end = 0;
+    dst[0] = 0;
+    for (size_t i = 0; i < n; ++i) {
+        end += src[i];
+        dst[i + 1] = static_cast<int64_t>(end);
+    }
+}
 
 struct XdemRanges {
     ConstInt64Vector hits, offsets;
     size_t shots;
 
-    template <typename Visit>
+    template <size_t minimum = 1, typename Visit>
     void each(Visit visit) const {
         if (reinterpret_cast<uintptr_t>(hits.data()) % alignof(int64_t) ||
             reinterpret_cast<uintptr_t>(offsets.data()) % alignof(int64_t))
@@ -405,7 +441,7 @@ struct XdemRanges {
         for (size_t i = 0; i + 1 < offsets.shape(0); ++i) {
             const auto end = static_cast<uint64_t>(offsets.data()[i + 1]);
             if (end < start || end > hits.shape(0)) throw nb::value_error("invalid XDEM range");
-            if (start != end) visit(i, start, end);
+            if (end - start >= minimum) visit(i, start, end);
             start = end;
         }
         if (start != hits.shape(0)) throw nb::value_error("XDEM ranges must cover all firings");
@@ -422,7 +458,7 @@ template <typename Stamp>
 std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
     std::vector<Stamp> last(ranges.shots);
     std::vector<int64_t> bad;
-    ranges.each([&](size_t line, size_t start, size_t end) {
+    auto check = [&](size_t line, size_t start, size_t end) {
         const auto stamp = static_cast<Stamp>(line + 1);
         for (size_t j = start; j < end; ++j) {
             auto& seen = last[ranges.shot(j)];
@@ -432,7 +468,20 @@ std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
             }
             seen = stamp;
         }
-    });
+    };
+    // A single hit cannot collide. Check sparse shot IDs consecutively,
+    // falling back to the original walk for diagnostic ordering.
+    const size_t n = ranges.hits.shape(0);
+    if (n && n <= ranges.offsets.shape(0) / 4 &&
+        !(reinterpret_cast<uintptr_t>(ranges.hits.data()) % alignof(int64_t))) {
+        size_t i = 0;
+        while (i < n && static_cast<uint64_t>(ranges.hits.data()[i]) < ranges.shots) ++i;
+        if (i == n) {
+            ranges.each<2>(check);
+            return bad;
+        }
+    }
+    ranges.each(check);
     return bad;
 }
 
@@ -441,7 +490,12 @@ nb::object xdem_repeats(ConstInt64Vector hits, ConstInt64Vector offsets, size_t 
     std::vector<int64_t> bad;
     {
         nb::gil_scoped_release release;
-        bad = offsets.shape(0) <= 65536 ? repeated_lines<uint16_t>(ranges) : repeated_lines<uint64_t>(ranges);
+        if (offsets.shape(0) <= 65536)
+            bad = repeated_lines<uint16_t>(ranges);
+        else if (offsets.shape(0) - 1 <= UINT32_MAX)
+            bad = repeated_lines<uint32_t>(ranges);
+        else
+            bad = repeated_lines<uint64_t>(ranges);
     }
     return sdim_native::numpy_array(std::move(bad));
 }
@@ -523,6 +577,8 @@ NB_MODULE(_native, m) {
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem_masks", &plain_xdem_masks, "targets"_a.noconvert(), "width"_a);
+    m.def("xdem_pack_counts", &xdem_pack_counts, "counts"_a.noconvert(), "packed"_a.noconvert());
+    m.def("xdem_offsets", &xdem_offsets, "packed"_a.noconvert(), "offsets"_a.noconvert());
     m.def("xdem_repeats", &xdem_repeats, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
     m.def("xor_xdem_masks", &xor_xdem_masks, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "masks"_a.noconvert());

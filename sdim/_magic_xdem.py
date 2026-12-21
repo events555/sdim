@@ -938,17 +938,44 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
         return np.zeros(0, dtype=np.int64), np.zeros(len(p) + 1 if ranges else 0, dtype=np.int64)
     counts = rng.binomial(shots, p)
     if ranges:
-        first = np.empty(len(p) + 1, dtype=np.int64)
-        first[0] = 0
-        np.cumsum(counts, out=first[1:])
+        # Compress only after the single binomial draw. Custom generators may
+        # retain and edit their counts during the subsequent draws.
+        lines = len(p)
+        exact = type(rng) is np.random.Generator and type(shots) is int
+        expand = None
+        if exact and lines >= 65536 and counts.shape == (lines,) and counts.dtype == np.int64:
+            from ._backend import _native
+            native = _native()
+            pack = getattr(native, "xdem_pack_counts", None)
+            expand = getattr(native, "xdem_offsets", None)
+            if pack is not None and expand is not None:
+                packed = np.empty(lines, dtype=np.uint8)
+                if pack(counts, packed):
+                    counts = packed
+                del packed
+            elif counts.max() <= 255:
+                counts = counts.astype(np.uint8)
+        first = np.empty(lines + 1, dtype=np.int64)
+        if exact and counts.dtype == np.uint8:
+            if expand is not None:
+                expand(counts, first)
+            else:
+                # cumsum on bytes alone would allocate a full widened copy.
+                first[0] = 0
+                first[1:] = counts
+                np.cumsum(first, out=first)
+        else:
+            first[0] = 0
+            np.cumsum(counts, out=first[1:])
         n = int(first[-1])
+        if exact and n > 1 and _index_by_shot(shots, n):
+            counts = None
     else:
         fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
         n = len(fl)
     fs = rng.integers(0, shots, size=n, dtype=np.int64)
     if n > 1:
-        # Keep the scratch space proportional to firings, even for very sparse files.
-        indexed = _index_by_shot(shots, n)
+        indexed = counts is None or _index_by_shot(shots, n)
         if ranges and indexed:
             from ._backend import _native
             repeated_ranges = getattr(_native(), "xdem_repeats", None)
@@ -960,7 +987,11 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
             bad = repeated_lines(fs, fl, shots, len(p))
         else:
             if ranges:
-                fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
+                if lines >= 4096 and exact and lines * shots < 2 ** 62 and n * lines.bit_length() <= lines:
+                    # The right side skips repeated ends from empty lines.
+                    fl = first[1:].searchsorted(np.arange(n, dtype=np.int64), side="right").astype(np.int64, copy=False)
+                else:
+                    fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
             bounded = len(p) * shots < 2 ** 62
             if type(rng) is np.random.Generator and type(shots) is int and bounded:
                 # A repeated key identifies both the collision and its line.
@@ -979,10 +1010,10 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
         if len(bad):
             if not ranges:
                 first = np.r_[0, np.cumsum(counts)]
-            if type(rng) is np.random.Generator and len(bad) >= 16:
+            if counts is None or (type(rng) is np.random.Generator and len(bad) >= 16):
                 choice = rng.choice
-                for start, size in zip(first[bad].tolist(), counts[bad].tolist()):
-                    fs[start:start + size] = choice(shots, size=size, replace=False)
+                for start, end in zip(first[bad].tolist(), first[1:][bad].tolist()):
+                    fs[start:end] = choice(shots, size=end - start, replace=False)
             else:
                 for i in bad.tolist():
                     fs[first[i]:first[i + 1]] = rng.choice(shots, size=int(counts[i]), replace=False)
