@@ -483,6 +483,7 @@ struct XdemErrorReader {
     };
     bool read(nb::handle line, int nd, int no, int axes, Row& row, XdemProbabilities* cache = nullptr,
               std::vector<int64_t>* columns = nullptr, size_t min_suffix = 64);
+    template <bool defer_operators = false>
     nb::object batch(nb::tuple rows, int nd, int no, int axes, nb::handle line_type,
                      bool compact, int64_t base, int64_t offset);
 };
@@ -582,6 +583,7 @@ bool XdemErrorReader::read(nb::handle line, int nd, int no, int axes, Row& row, 
 
 // The tuple owns the probability spellings until this batch returns. On a miss
 // discard the whole batch so Python can replay shifts, repeats and diagnostics.
+template <bool defer_operators>
 nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::handle line_type,
                                   bool compact, int64_t base, int64_t offset) {
     if (!PyTuple_CheckExact(rows.ptr()) || base < 0 || offset < 0 ||
@@ -615,9 +617,12 @@ nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::
         PyObject* args[] = {weight.ptr(), row.targets.ptr(), row.x.ptr(), row.rot.ptr(), row.late.ptr()};
         nb::object line = nb::steal(PyObject_Vectorcall(line_type.ptr(), args, 5, nullptr));
         if (!line.is_valid()) throw nb::python_error();
-        // Index the parsed fields only. A later constructor may still repair
-        // an incomplete line; Python checks returned fields after the last row.
-        if (nb::len(row.x) && !first.contains(row.x)) first[row.x] = i;
+        // Standalone callers need constructed fields. Model loads wait for
+        // later constructors to finish repairing earlier lines.
+        if constexpr (!defer_operators) {
+            nb::object x = nb::getattr(line, "x");
+            if (nb::len(x) && !first.contains(x)) first[x] = i;
+        }
         if (compact) special[nb::int_(base + static_cast<int64_t>(i))] = line;
         else lines.append(line);
     }
@@ -781,7 +786,8 @@ NB_MODULE(_native, m) {
             if (!reader.read(line, nd, no, axes, row)) return nb::none();
             return nb::make_tuple(row.p, row.targets, row.x, row.rot, row.late);
         })
-        .def("batch", &XdemErrorReader::batch)
+        .def("batch", &XdemErrorReader::batch<false>)
+        .def("model_batch", &XdemErrorReader::batch<true>)
         .def("compact_batch", [](XdemErrorReader& reader, nb::tuple rows, int nd, int no, int axes,
                                  nb::handle line_type, int64_t base, int64_t offset) {
             return reader.batch(rows, nd, no, axes, line_type, true, base, offset);

@@ -69,11 +69,14 @@ def _stored_rotations(rotations: dict, index) -> dict:
     for axis, sign in rotations.items():
         axis = index(axis)
         if sign == 1:
-            result[axis] = 1
+            value = 1
         elif sign == -1:
-            result[axis] = -1
+            value = -1
         else:
             raise XdemError(f"xdem: constructed rotation on Q{axis} must have sign +1 or -1")
+        if axis in result and result[axis] != value:
+            raise XdemError(f"xdem: conflicting constructed rotation signs on Q{axis}")
+        result[axis] = value
     return result
 
 
@@ -1599,21 +1602,20 @@ class _Reader:
     def _index_set(self, values, no=None) -> frozenset:
         if no is None and type(values) is frozenset and all(type(v) is int for v in values):
             return values
-        # A frozenset subclass can supply a one-shot iterator. Only immutable
-        # fields can be reused when compact probability conversion runs.
+        # Cache only the values, never a bounds verdict: one callback object
+        # can supply both readout and axis indices. Custom iterators can be one-shot.
         key = id(values)
         if key in self._index_sets:
-            return self._index_sets[key][1]
-        indices = set()
-        for value in values:
-            a = self._index(value)
-            if no is not None and not 0 <= a < len(self.axes):
-                _refuse(no, f"undeclared axis Q{a}")
-            indices.add(a)
-        result = frozenset(indices)
-        if isinstance(values, frozenset):
-            self._index_sets[key] = (values, result)
-        return result
+            indices = self._index_sets[key][1]
+        else:
+            indices = tuple(self._index(value) for value in values)
+            if type(values) not in (set, list):
+                self._index_sets[key] = (values, indices)
+        if no is not None:
+            for a in indices:
+                if not 0 <= a < len(self.axes):
+                    _refuse(no, f"undeclared axis Q{a}")
+        return frozenset(indices)
 
     def check_operator(self, no: int, x: frozenset) -> None:
         """Whether an x field solves (kappa | sigma) . chi = tau: tau is even on every relation of the rows."""
@@ -1925,7 +1927,7 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
     lines = iter(lines)
     if not reader.compact:
         # Eager lines are already split on newlines, with repeats ruled out.
-        batch = count >= 16 and hasattr(reader._error, "eager_batch")
+        batch = count >= 16 and hasattr(reader._error, "model_batch")
         for no, raw in enumerate(lines, start=start):
             if (batch and start + count - no >= 16 and reader.axes and not reader.shift
                     and raw.startswith("error(")):
@@ -1944,7 +1946,7 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
         # With axes, the native reader accepts only complete canonical errors.
         # A miss still needs normal comment, whitespace and repeat handling.
         if reader.axes and not reader.shift and reader._error is not None and raw.startswith("error("):
-            if start + count - no >= 16 and hasattr(reader._error, "compact_batch"):
+            if start + count - no >= 16 and hasattr(reader._error, "model_batch"):
                 return _read_error_tail(reader, itertools.chain((raw,), lines), no)
             fields = reader._error(raw.removesuffix("\n"), reader.nd, reader.no, len(reader.axes))
             if fields is not None:
@@ -1974,11 +1976,11 @@ def _read_error_tail(reader: _Reader, lines, start: int) -> None:
 
     while batch := tuple(itertools.islice(lines, 4096)):
         with _gc_paused():
-            if reader.compact:
-                result = reader._error.compact_batch(batch, reader.nd, reader.no, len(reader.axes), reader._compact_line,
-                                                     reader.n_lines, len(reader.idx))
-            else:
-                result = reader._error.eager_batch(batch, reader.nd, reader.no, len(reader.axes), make_line)
+            result = reader._error.model_batch(
+                batch, reader.nd, reader.no, len(reader.axes),
+                reader._compact_line if reader.compact else make_line,
+                reader.compact, reader.n_lines, len(reader.idx) if reader.compact else 0,
+            )
         if result is None:
             return _read_flat(reader, itertools.chain(batch, lines), start)
         records, _, p, ends, idx = result

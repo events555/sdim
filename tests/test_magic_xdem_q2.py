@@ -1502,6 +1502,116 @@ def test_compact_normalizes_constructed_indices_once(monkeypatch, tmp_path):
     assert list(model.lines) == mx.read_xdem(text).lines
 
 
+def test_standalone_batches_index_constructed_operators():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    reader = native.XdemErrorReader()
+    rows = ("error(1) rot +Q0", "error(0.5) x Q0", "error(1) x Q0", "error(0) x Q1")
+
+    def construct(p, targets, x, rot, late):
+        return mx.XdemLine(p, targets, frozenset({1}) if p else frozenset(), rot, late)
+
+    args = (rows, 1, 0, 2, construct)
+    for result in (reader.batch(*args, False, 0, 0), reader.eager_batch(*args),
+                   reader.batch(*args, True, 5, 0), reader.compact_batch(*args, 5, 0)):
+        assert result[1] == {frozenset({1}): 0}
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_reader_declines_legacy_batch_before_construction(monkeypatch, tmp_path, compact):
+    native = mx._native()
+
+    class LegacyReader:
+        def __call__(self, *args):
+            return None
+
+        def eager_batch(self, *args):
+            pytest.fail("legacy batch inspects unfinished operators")
+
+        compact_batch = eager_batch
+
+    class Legacy:
+        XdemErrorReader = LegacyReader
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    path = tmp_path / "legacy.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
+                    + "error(1) D0 x Q0\n" * 16)
+    seen = []
+    init = mx.XdemLine.__init__
+
+    def edit(self, *args):
+        init(self, *args)
+        seen.append(self)
+        if len(seen) == 1:
+            del self.x
+        if len(seen) == 16:
+            seen[0].x = frozenset({0})
+
+    monkeypatch.setattr(mx, "_native", Legacy)
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    model = mx.XdemModel.from_file(path, sampler_only=compact)
+    assert len(seen) == 16 and model.lines[0].x == {0}
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_compact_shared_indices_keep_axis_bounds(monkeypatch, tmp_path, axis):
+    path = tmp_path / "shared.xdem"
+    path.write_text("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\nerror(1) D0 x Q0\n")
+    init = mx.XdemLine.__init__
+
+    class Once(set):
+        def __iter__(self):
+            assert not getattr(self, "visited", False)
+            self.visited = True
+            return super().__iter__()
+
+    class Probability:
+        def __float__(self):
+            self.line.x = self.line.targets
+            return 1.0
+
+    def edit(self, *args):
+        init(self, *args)
+        self.targets = Once({axis})
+        self.p = Probability()
+        self.p.line = self
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    if axis:
+        with pytest.raises(mx.XdemError, match="line 3: undeclared axis Q1"):
+            mx.XdemModel.from_file(path, sampler_only=True)
+    else:
+        model = mx.XdemModel.from_file(path, sampler_only=True)
+        assert model.lines[0].x == model.lines[0].targets == {0}
+
+
+@pytest.mark.parametrize("field", ["rot", "late"])
+def test_compact_rejects_conflicting_rotation_aliases(monkeypatch, tmp_path, field):
+    path = tmp_path / "signs.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\nerror(1) D0 x Q0\n")
+    init = mx.XdemLine.__init__
+
+    class Zero:
+        def __index__(self):
+            return 0
+
+    def edit(self, *args):
+        init(self, *args)
+        setattr(self, field, {0: 1, Zero(): -1})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    with pytest.raises(mx.XdemError, match="conflicting.*Q0"):
+        mx.XdemModel.from_file(path, sampler_only=True)
+
+
 def test_repeated_native_suffix_validates_prefix_and_owns_rotations():
     from sdim import _backend
 
