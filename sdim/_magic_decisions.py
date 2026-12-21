@@ -106,7 +106,7 @@ def _decision_expressions(circuit: Circuit, decisions) -> tuple:
                 seen += 1
             plain.operations.append(op)
         exprs.extend(indexed[k] for k in sorted(indexed))
-    for i, item in enumerate(decisions or ()):
+    for i, item in enumerate(() if decisions is None else decisions):
         if isinstance(item, str):
             exprs.append(_absolute(item, total, f"decision {len(exprs)}"))
             continue
@@ -588,6 +588,8 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
     without ports has no axis. So a refused decision is tried again with the gates merged whose axes
     it reads, and at last with every gate.
     """
+    # Read once: an iterator would be empty at the second try.
+    decisions = None if decisions is None else tuple(decisions)
     refused, across = None, frozenset()
     everything = frozenset(range(len(circuit.operations))) if ports else across
     for attempt in range(5):

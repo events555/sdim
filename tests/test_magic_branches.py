@@ -447,6 +447,29 @@ def test_a_decision_is_not_refused_for_an_axis_that_only_the_port_keeps():
         model.law(frame=[1, 0])
 
 
+@pytest.mark.parametrize("kind", (tuple, iter, np.array))
+def test_decisions_may_be_any_iterable(kind):
+    """
+    The second try of a refused decision, and every pattern after the first, read an iterator that was
+    empty by then, and the samples had no decisions.
+    """
+    state = input_state_of(_seg(2, 1, [("T", 0)]), [0])
+    c = _seg(2, 1, [("T", 0), ("H_INV", 0), ("T", 0), ("T", 0), ("M", 0)])
+    want = carried_model(c, state, [0], decisions=[-1])
+    model = carried_model(c, state, [0], decisions=kind([-1]))
+    assert model.expressions == want.expressions == ["rec[0]"]
+    samples = [m.compile_sampler(seed=3).sample(500)[2] for m in (want, model)]
+    assert samples[0].shape == (500, 1) and np.array_equal(*samples)
+
+    b = BranchedCircuit(1, 3, 1)
+    b.add_if(0, _seg(3, 1, [("X", 0)]))
+    b.add(_seg(3, 1, [("M", 0)]))
+    inputs = np.arange(6)[:, None] % 3
+    rows = [compile_partitioned_sampler(b, decisions=d, seed=1).sample(inputs)[2] for d in ([-1], kind([-1]))]
+    assert rows[0].shape == (6, 1) and np.array_equal(*rows)
+    assert compile_partitioned_sampler(b, decisions=[-1]).model_for_pattern(kind([1])).num_decisions == 1
+
+
 def test_a_refused_decision_merges_only_the_gates_it_reads():
     """The T and T_INV on qudit 1 could merge across port 1, but the decision reads qudit 0 only."""
     state = input_state_of(_seg(2, 2, [("T", 0), ("T", 1)]), [0, 1])

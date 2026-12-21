@@ -189,6 +189,8 @@ class PartitionedSampler:
     """
 
     def __init__(self, branched: BranchedCircuit, decisions=None, seed=None, dtype=np.int64):
+        # Read once: every pattern uses them, and an iterator would be empty after the first.
+        decisions = None if decisions is None else tuple(decisions)
         if any(cond is not None for cond, _ in branched.segments):
             for item in decisions or ():
                 absolute = (not isinstance(item, str) and operator.index(item) >= 0) or (
@@ -216,6 +218,7 @@ class PartitionedSampler:
 
     def model_for_pattern(self, pattern) -> DecisionModel:
         """The exact model of the circuit that the input digits `pattern` select."""
+        pattern = tuple(pattern)
         self.sampler_for_pattern(pattern)
         b = self.branched
         full = [operator.index(v) % b.dimension for v in pattern]
