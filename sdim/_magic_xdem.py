@@ -1415,7 +1415,7 @@ class _Reader:
     # -------------------------------------------------------------- the whole file
     def finish_plain(self, buffers, items=None) -> "XdemModel":
         """Build independent mutable lines from the native reader's validated columns."""
-        from .dem import _gc_paused
+        from ._gc import _gc_paused
 
         expand = getattr(_native(), "plain_xdem_lines", None)
         # These plain lines cannot form cycles. Avoid repeatedly
@@ -2332,7 +2332,7 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
 
 def _read_error_tail(reader: _Reader, lines, start: int) -> None:
     """Batch errors for the current axes. Replay a noncanonical batch in file order."""
-    from .dem import _gc_paused
+    from ._gc import _gc_paused
 
     def make_line(p, targets, x, rot, late):
         # A constructor can replace XdemLine for the next row.

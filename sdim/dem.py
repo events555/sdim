@@ -367,7 +367,7 @@ import array
 import copy
 import dis
 import functools
-import gc
+import gc as gc
 import itertools
 import json
 import math
@@ -390,6 +390,7 @@ from ._dem_primality import (
     _MILLER_RABIN_BASES,
     _MILLER_RABIN_EXACT,
 )
+from ._gc import _gc_paused
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _backend
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
@@ -495,28 +496,6 @@ def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
             raise
     if failures:
         raise failures[0]
-
-
-class _gc_paused:
-    """
-    Pauses Python's cyclic garbage collector (a context manager).
-
-    Building a model creates many small dicts and mechanisms and no reference
-    cycles, and every full collection that this allocation triggers walks the
-    whole heap. Pausing the collector changes nothing but the time taken.
-    A class and not a generator function: entering it costs a model of a small
-    circuit a measurable part of its build.
-    """
-    __slots__ = ("was_enabled",)
-
-    def __enter__(self):
-        self.was_enabled = gc.isenabled()
-        gc.disable()
-
-    def __exit__(self, *exc):
-        if self.was_enabled:
-            gc.enable()
-        return False
 
 
 def _padded_labels(labels, count) -> list:

@@ -117,9 +117,9 @@ test-command = [
 # workflow uploads (on Linux the tests run in a container, so only macOS and Windows upload it).
 # They need shepherd (installed from the checkout, without its dependencies,
 # so the wheel under test stays) and pymatching (built from source where it has no wheel, as on
-# Linux aarch64).
+# Linux aarch64). The examples in docs/t-gates.md also need stim.
 select = "cp313-*"
-test-requires = ["pytest==9.2.0", "pymatching==2.4.0"]
+test-requires = ["pytest==9.2.0", "pymatching==2.4.0", "stim==1.16.0"]
 test-command = [
     'python -P -c "import sdim._backend as b; print(b.report())"',
     "python -m pip install --no-deps {project}/shepherd",
