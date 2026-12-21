@@ -340,6 +340,91 @@ def test_refusals(text, words):
         from_stim(text)
 
 
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_tiny_detector_work(monkeypatch, d):
+    import sdim.stim_io as io
+
+    calls = []
+    record = io._Reader.record
+
+    def traced(self, token, line):
+        calls.append((token, line))
+        return record(self, token, line)
+
+    def reduce_terms(terms, dimension):
+        pytest.fail("tiny detectors need no general expression reduction")
+
+    monkeypatch.setattr(io._Reader, "record", traced)
+    monkeypatch.setattr(io, "_expression", reduce_terms)
+    text = ("MZ 0 1 2\nSHIFT_COORDS(2)\nDETECTOR(5)\nDETECTOR(1) rec[-１]\n"
+            "DETECTOR rec[-1] rec[-3]\nDETECTOR rec[-02] rec[-2]\n")
+    circuit, info = from_stim(text, dimension=d, return_info=True)
+    assert calls == [(t, i) for i, line in enumerate(text.splitlines(), 1)
+                     for t in line.split() if t.startswith("rec[")]
+    assert [op.params["expr"] for op in circuit.operations if op.name == "DETECTOR"] == [
+        "0", "rec[2]", "rec[0] + rec[2]", "0" if d == 2 else "2*rec[1]"]
+    assert info.num_detectors == 4 and info.detector_coords == [(7.0,), (3.0,), (), ()]
+
+
+@pytest.mark.parametrize("targets, message", [
+    ("rec[-２] rec[-２]", "rec[-２] refers to a record that does not exist (1 so far)"),
+    ("rec[-1] rec[-²]", "expected a measurement record rec[-k], got 'rec[-²]'"),
+])
+def test_tiny_detector_validation(targets, message):
+    with pytest.raises(ValueError) as exc:
+        from_stim(f"M 0\n# comment\nDETECTOR {targets}")
+    assert str(exc.value) == f"line 3: {message}"
+
+
+def test_detector_record_callbacks(monkeypatch):
+    import sdim.stim_io as io
+
+    events = []
+
+    class Index(int):
+        def __hash__(self):
+            events.append("hash")
+            return super().__hash__()
+
+        def __del__(self):
+            events.append("released")
+
+    def record(self, token, line):
+        events.append(token)
+        return Index(0) if token == "rec[-1]" else 0
+
+    monkeypatch.setattr(io._Reader, "record", record)
+    circuit = from_stim("M 0 1\nDETECTOR rec[-1] rec[-2]")
+    assert events[:4] == ["rec[-1]", "hash", "hash", "rec[-2]"]
+    assert circuit.operations[-1].params["expr"] == "0"
+    events.clear()
+    circuit = from_stim("M 0 1\nDETECTOR rec[-2] rec[-1]", dimension=3)
+    assert events[:4] == ["rec[-2]", "rec[-1]", "hash", "hash"]
+    assert circuit.operations[-1].params["expr"] == "2*rec[0]"
+
+    reader = io._Reader(2)
+    monkeypatch.setattr(reader, "emit", lambda *a, **kw: events.append("emit"))
+    monkeypatch.setattr(reader, "coords", lambda args: events.append("coords"))
+    for targets in ("rec[-1]", "rec[-2] rec[-1]", "rec[-1] rec[-1]"):
+        events.clear()
+        reader.instruction("DETECTOR", [], targets, 1)
+        assert events.index("emit") < events.index("coords")
+        assert "released" not in events[:events.index("coords")]
+
+
+def test_detector_custom_target_iterator():
+    import sdim.stim_io as io
+
+    class Targets(str):
+        def split(self):
+            return iter(super().split())
+
+    reader = io._Reader(2)
+    reader.records = 2
+    reader.instruction("DETECTOR", [], Targets("rec[-1] rec[-2]"), 1)
+    assert reader.ops == [("DETECTOR", None, None, {"expr": "rec[0] + rec[1]"})]
+
+
 def test_odd_dimension_reads_the_qudit_instructions():
     text = """
     R 0 1

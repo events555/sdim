@@ -479,11 +479,38 @@ class _Reader:
                 self.shift[i] += a
             return
         if name == "DETECTOR":
-            terms = {}
-            for t in targets:
-                k = self.record(t, line_no)
-                terms[k] = terms.get(k, 0) + 1
-            self.emit("DETECTOR", expr=_expression(terms, d))
+            if type(target_text) is str and len(targets) <= 2 and type(d) is int and d >= 2:
+                # Keep both the mapping and the last key live through emit and coords
+                # if a record callback returns anything other than a plain int.
+                terms = None
+                first = None
+                for t in targets:
+                    k = self.record(t, line_no)
+                    if terms is None and type(k) is int:
+                        if first is None:
+                            first = k
+                        continue
+                    if terms is None:
+                        terms = {} if first is None else {first: 1}
+                    terms[k] = terms.get(k, 0) + 1
+                if terms is not None:
+                    self.emit("DETECTOR", expr=_expression(terms, d))
+                elif not targets:
+                    self.emit("DETECTOR", expr="0")
+                elif len(targets) == 1:
+                    self.emit("DETECTOR", expr=f"rec[{k}]")
+                elif first == k:
+                    self.emit("DETECTOR", expr="0" if d == 2 else f"2*rec[{k}]")
+                elif first < k:
+                    self.emit("DETECTOR", expr=f"rec[{first}] + rec[{k}]")
+                else:
+                    self.emit("DETECTOR", expr=f"rec[{k}] + rec[{first}]")
+            else:
+                terms = {}
+                for t in targets:
+                    k = self.record(t, line_no)
+                    terms[k] = terms.get(k, 0) + 1
+                self.emit("DETECTOR", expr=_expression(terms, d))
             self.info.detector_coords.append(self.coords(args))
             self.info.num_detectors += 1
             return
