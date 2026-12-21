@@ -162,6 +162,12 @@ def _bits(indices) -> int:
     return v
 
 
+class _CompactColumns(tuple):
+    """Mark columns from the compact reader without revisiting the model during admission."""
+
+    __slots__ = ()
+
+
 class _LineTable:
     """
     The error lines of a `sampler_only` load, as a read-only sequence of `XdemLine`.
@@ -378,8 +384,15 @@ class XdemModel:
             special = np.zeros(n, dtype=bool)
             for i, _ in fields:
                 special[i] = True
-        if isinstance(self.lines, _LineTable):
-            return self.lines._p, special, self.lines._ptr, self.lines._idx
+        lines = self.lines
+        compact = type(lines) is _LineTable
+        use_table = isinstance(lines, _LineTable)
+        del lines
+        if use_table:
+            columns = self.lines._p, special, self.lines._ptr, self.lines._idx
+            if compact and omit_empty_mask and special is not None and 64 < n <= 1023:
+                return _CompactColumns(columns)
+            return columns
         p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
         if (special is None and packed_shots is not None and n * packed_shots < 2 ** 62
                 and (width := sum(self._readout_sizes())) <= 64 and type(self.lines) is list
@@ -758,7 +771,10 @@ class XdemModel:
         else:
             out = np.zeros((shots, n), dtype=np.uint8)
             dets, obs = out[:, :nd], out[:, nd:]
-        p, extended, ptr, idx = self._arrays(omit_empty_mask=True, packed_shots=shots if bit_packed else None)
+        columns = self._arrays(omit_empty_mask=True, packed_shots=shots if bit_packed else None)
+        compact = type(columns) is _CompactColumns
+        p, extended, ptr, idx = columns
+        del columns
         rows = ()
         subsets = None
         if extended is None and len(p) * shots < 2 ** 62:
@@ -781,7 +797,8 @@ class XdemModel:
                     xor_plain_ranges(out, None, nd, fs, first, ptr, idx)
         else:
             # Large batches of short models can share the laws of repeated line sets, never the draws.
-            if (len(p) <= 1023 and n <= 64 and self.num_gauge <= 16 and shots >= 4096
+            if (len(p) <= 1023 and n <= 64 and (gauge_count := _group_gauge(self.num_gauge)) is not None
+                    and shots >= 4096
                     and extended is not None and extended.any() and shots * (rate := p.sum()) >= 4096
                     and (len(p) <= 64 or rate <= 1)):
                 fs, first = _fired(rng, shots, p, ranges=True)
@@ -815,7 +832,15 @@ class XdemModel:
             # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
             if subsets is not None:
                 from ._magic_xdem_kernel import draw_subsets, subset_counts
-                laws = block_laws(cuts, sl, *tables)
+                # Only the sparse (six IDs per set) index can amortize both
+                # a scan of the compact file and a private odd-axis table here.
+                if (compact and len(cuts) - 1 >= 512
+                        and type(p) is np.ndarray and 64 < len(p) <= len(sl)
+                        and _subset_masks_fit(nd, no, gauge_count, tables)):
+                    from ._magic_xdem_kernel import line_masks, new_odd_cache
+                    laws = block_laws(cuts, sl, *tables, new_odd_cache(), line_masks(tables))
+                else:
+                    laws = block_laws(cuts, sl, *tables)
             elif _index_by_shot(shots, len(fs)):
                 from ._magic_xdem_kernel import group_lines
                 cuts, sl = group_lines(fs, fl, special, rows)
@@ -1016,6 +1041,30 @@ def _check_threads(threads):
     if threads < 1:
         raise ValueError(f"threads must be at least 1, not {threads}")
     return threads
+
+
+def _group_gauge(value):
+    """Keep only an exact integer for masks; preserve the ordinary comparison for custom counts."""
+    count = value if type(value) is int else 0
+    allowed = value <= 16
+    del value
+    return count if allowed else None
+
+
+def _subset_masks_fit(nd, no, gauge, tables) -> bool:
+    """Check the actual solver inputs, not a second observation of mutable axes."""
+    n = nd + no
+    if type(tables) is not tuple or not all(type(column) is np.ndarray for column in tables):
+        return False
+    _, targets, _, rotations, _, _, flips, img, gauges, signs = tables
+    axes = len(img)
+    if not (nd >= 0 and no >= 0 and 0 < n <= 64 and 0 < gauge <= 16
+            and 8 < axes <= 128 and img.shape == gauges.shape == (axes, 1)):
+        return False
+    for indices, limit in ((targets, n), (rotations, axes), (flips, axes), (signs, 2)):
+        if len(indices) and (indices.min() < 0 or indices.max() >= limit):
+            return False
+    return int(img.max()) < 1 << n and int(gauges.max()) < 1 << gauge
 
 
 def _index_by_shot(shots: int, hits: int) -> bool:
