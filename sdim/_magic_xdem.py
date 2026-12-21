@@ -63,10 +63,11 @@ class XdemLine:
         return (self.rot.get(a, 0) + self.late.get(a, 0)) % 4
 
 
-def _stored_rotations(rotations: dict) -> dict:
+def _stored_rotations(rotations: dict, index) -> dict:
     # A shallow copy can still contain a mutable scalar, e.g. a 0-d array.
     result = {}
     for axis, sign in rotations.items():
+        axis = index(axis)
         if sign == 1:
             result[axis] = 1
         elif sign == -1:
@@ -76,14 +77,14 @@ def _stored_rotations(rotations: dict) -> dict:
     return result
 
 
-def _stored_line(line: XdemLine, p: float, line_type=XdemLine) -> XdemLine:
+def _stored_line(line: XdemLine, p: float, reader: "_Reader", line_type=XdemLine) -> XdemLine:
     # A constructor or assignment hook can retain its receiver. Keep the copy private.
     stored = object.__new__(line_type)
     object.__setattr__(stored, "p", p)
-    object.__setattr__(stored, "targets", frozenset(line.targets))
-    object.__setattr__(stored, "x", frozenset(line.x))
-    object.__setattr__(stored, "rot", _stored_rotations(line.rot))
-    object.__setattr__(stored, "late", _stored_rotations(line.late))
+    object.__setattr__(stored, "targets", reader._index_set(line.targets))
+    object.__setattr__(stored, "x", reader._index_set(line.x))
+    object.__setattr__(stored, "rot", _stored_rotations(line.rot, reader._index))
+    object.__setattr__(stored, "late", _stored_rotations(line.late, reader._index))
     return stored
 
 
@@ -1049,7 +1050,7 @@ class _Reader:
         "probabilities", "x_ids", "signed_ids", "coord_shift", "coords", "seen_error",
         "max_det", "max_obs", "max_line", "axes", "axis_line", "absorbed", "lines",
         "p", "ptr", "idx", "special", "n_lines", "checks", "_operator_lines",
-        "_plain", "_axis", "_error", "_special_targets",
+        "_plain", "_axis", "_error", "_special_targets", "_indices", "_index_sets",
     )
 
     def __init__(self, compact: bool = False):
@@ -1073,6 +1074,8 @@ class _Reader:
         self.n_lines = 0
         self.checks = None          # (refusal of the header rank, kernel of (kappa | sigma)), made once
         self._operator_lines = array("q")
+        self._indices = {}
+        self._index_sets = {}
 
     # -------------------------------------------------------------- numbers
     def int_token(self, digits: str, no: int, what: str, whole: str) -> int:
@@ -1583,6 +1586,35 @@ class _Reader:
                 kernel.append(comb)
         self.checks = (rank_refusal, kernel)
 
+    def _index(self, value) -> int:
+        if type(value) is int:
+            return value
+        # A callback's __index__ can change on a second call. Keep the object
+        # alive and use identity, not user-defined equality, across both checks.
+        key = id(value)
+        if key not in self._indices:
+            self._indices[key] = (value, operator.index(value))
+        return self._indices[key][1]
+
+    def _index_set(self, values, no=None) -> frozenset:
+        if no is None and type(values) is frozenset and all(type(v) is int for v in values):
+            return values
+        # A frozenset subclass can supply a one-shot iterator. Only immutable
+        # fields can be reused when compact probability conversion runs.
+        key = id(values)
+        if key in self._index_sets:
+            return self._index_sets[key][1]
+        indices = set()
+        for value in values:
+            a = self._index(value)
+            if no is not None and not 0 <= a < len(self.axes):
+                _refuse(no, f"undeclared axis Q{a}")
+            indices.add(a)
+        result = frozenset(indices)
+        if isinstance(values, frozenset):
+            self._index_sets[key] = (values, result)
+        return result
+
     def check_operator(self, no: int, x: frozenset) -> None:
         """Whether an x field solves (kappa | sigma) . chi = tau: tau is even on every relation of the rows."""
         tau = 0
@@ -1627,6 +1659,11 @@ class _Reader:
         n_axes = len(self.axes)
         for no, line in zip(numbers, records, strict=True):
             x = line.x
+            if type(x) is not frozenset or not all(type(a) is int for a in x):
+                # A later iterator or index callback must not mask an earlier refusal.
+                self.check_operators(first)
+                first.clear()
+                x = self._index_set(x, no)
             if x:
                 first.setdefault(x, no)
                 if len(first) == 4096:
@@ -1634,6 +1671,10 @@ class _Reader:
                     first.clear()
             if line.rot or line.late:
                 for a in itertools.chain(line.rot, line.late):
+                    if type(a) is not int:
+                        self.check_operators(first)
+                        first.clear()
+                        a = self._index(a)
                     if not 0 <= a < n_axes:
                         # An earlier X refusal takes precedence over this rotation.
                         self.check_operators(first)
@@ -1645,7 +1686,7 @@ class _Reader:
         edits = {}
         for (i, constructed), original in zip(self.special.items(), self._special_targets, strict=True):
             self.p[i] = constructed.p
-            line = self.special[i] = _stored_line(constructed, self.p[i])
+            line = self.special[i] = _stored_line(constructed, self.p[i], self)
             if line.targets is original:
                 continue
             targets = sorted(line.targets)
@@ -1682,6 +1723,9 @@ class _Reader:
             if self.compact:
                 if self.special:
                     self._sync_special_columns()
+                    # Probability conversion and mapping.items() can supply
+                    # different axes. Check the actual private copies too.
+                    self._check_final_operators(self._operator_lines)
                 lines = _LineTable(np.frombuffer(self.p, dtype=np.float64) if self.p else np.zeros(0),
                                    np.frombuffer(self.ptr, dtype=np.int64),
                                    np.frombuffer(self.idx, dtype=np.int64) if self.idx

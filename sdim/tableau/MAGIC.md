@@ -2261,8 +2261,13 @@ loaders validate the batch before constructing its lines, so a declined batch
 does not construct the valid prefix twice. They resolve the constructor for
 each stored row and check the constructed operator. Compact sampling uses the
 probabilities and targets of the stored lines after construction, including
-changes made by a later constructor. It snapshots the values when the read
-finishes without calling the constructor or its assignment hooks again.
+changes made by a later constructor. The reader resolves explicit integer
+indices once, so two objects naming one axis count as one member of `x`.
+It does not inspect a partially constructed operator before later rows
+can repair it. Compact loading validates the original fields first, then
+checks the detached values again because converting a probability or
+copying a rotation mapping can change them. It snapshots the values without
+calling the constructor or its assignment hooks again.
 Rotation signs are stored as integers (+1 or -1). Later edits through a
 retained line, probability, rotation dictionary or sign cannot change the
 stored model. A compact read that raises

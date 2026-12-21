@@ -610,16 +610,14 @@ nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::
     }
     // A late miss replays the batch in Python. Only construct admitted rows.
     nb::list lines;
-    nb::str x_name("x");
     for (const auto& [i, row] : pending) {
         nb::float_ weight(row.p);
         PyObject* args[] = {weight.ptr(), row.targets.ptr(), row.x.ptr(), row.rot.ptr(), row.late.ptr()};
         nb::object line = nb::steal(PyObject_Vectorcall(line_type.ptr(), args, 5, nullptr));
         if (!line.is_valid()) throw nb::python_error();
-        // A constructor can add an operator even when the file has no x field.
-        nb::object x = nb::steal(PyObject_GetAttr(line.ptr(), x_name.ptr()));
-        if (!x.is_valid()) throw nb::python_error();
-        if (nb::len(x) && !first.contains(x)) first[x] = i;
+        // Index the parsed fields only. A later constructor may still repair
+        // an incomplete line; Python checks returned fields after the last row.
+        if (nb::len(row.x) && !first.contains(row.x)) first[row.x] = i;
         if (compact) special[nb::int_(base + static_cast<int64_t>(i))] = line;
         else lines.append(line);
     }

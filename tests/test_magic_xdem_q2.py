@@ -1365,6 +1365,143 @@ def test_many_distinct_operators_report_the_first_violated_relation(relations):
         mx.read_xdem(text + "error(2) D0\n")
 
 
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("alias", [False, True])
+def test_many_operators_check_constructed_axis_once(monkeypatch, tmp_path, compact, alias):
+    calls = []
+
+    class Zero:
+        def __index__(self):
+            calls.append(0)
+            return 0
+
+    class Once(frozenset):
+        def __iter__(self):
+            assert not getattr(self, "visited", False)
+            self.visited = True
+            return super().__iter__()
+
+    init = mx.XdemLine.__init__
+
+    def edit(self, *args):
+        init(self, *args)
+        if self.p == 0.5:
+            self.x = frozenset({0, Zero()}) if alias else Once({0})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    path = tmp_path / "operators.xdem"
+    header = "xdem 1 detectors 0 observables 0 gauge 6 hidden 0 tc 0\n"
+    axes = "".join(f"axis Q{i} gauge g{i % 6}\n" for i in range(7))
+    prefix = "".join("error(0.25) x" + "".join(f" Q{i}" for i in range(1, 6) if mask & (1 << (i - 1))) + "\n"
+                     for mask in range(1, 32))
+    path.write_text(header + axes + prefix + "error(0.5) x Q0 Q6\n")
+    with pytest.raises(mx.XdemError, match="line 40: x field is not an operator .*axes Q0 Q6,"):
+        mx.XdemModel.from_file(path, sampler_only=compact)
+    assert calls == ([0] if alias else [])
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("field", ["x", "late"])
+def test_earlier_operator_precedes_later_index_callback(monkeypatch, tmp_path, compact, field):
+    path = tmp_path / "priority.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\naxis Q1 gauge g0\nerror(0.5) x Q0\nerror(1) x Q0 Q1\n")
+    init = mx.XdemLine.__init__
+
+    class Later:
+        def __index__(self):
+            pytest.fail("earlier operator must be checked first")
+
+    def edit(self, *args):
+        init(self, *args)
+        if self.p == 1:
+            setattr(self, field, frozenset({Later()}) if field == "x" else {Later(): 1})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    with pytest.raises(mx.XdemError, match="line 4: x field is not an operator"):
+        mx.XdemModel.from_file(path, sampler_only=compact)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_batch_does_not_read_x_before_repair(monkeypatch, tmp_path, compact):
+    path = tmp_path / "repair.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
+                    + "error(1) D0 x Q0\n" * 4097)
+    init = mx.XdemLine.__init__
+    seen = []
+
+    def edit(self, *args):
+        init(self, *args)
+        seen.append(self)
+        if len(seen) == 1:
+            del self.x
+        if len(seen) == 4097:
+            seen[0].x = frozenset({0})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    model = mx.XdemModel.from_file(path, sampler_only=compact)
+    assert len(seen) == 4097 and model.lines[0].x == {0}
+
+
+@pytest.mark.parametrize("field", ["x", "rot", "late", "relation", "original"])
+def test_compact_checks_axes_before_and_after_conversion(monkeypatch, tmp_path, field):
+    path = tmp_path / "convert.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\naxis Q1 gauge g0\n# gap\nerror(1) D0 x Q0 Q1\n")
+    init = mx.XdemLine.__init__
+
+    class Rotations(dict):
+        def items(self):
+            return [(2, 1)]
+
+    class Probability:
+        def __float__(self):
+            assert field != "original"
+            self.line.x = frozenset({0 if field == "relation" else 2})
+            return 1.0
+
+    def edit(self, *args):
+        init(self, *args)
+        if field in ("rot", "late"):
+            setattr(self, field, Rotations({0: 1}))
+        else:
+            self.p = Probability()
+            self.p.line = self
+            if field == "original":
+                self.x = frozenset({0})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    reason = "x field is not an operator" if field in ("relation", "original") else "undeclared axis Q2"
+    with pytest.raises(mx.XdemError, match=f"line 5: {reason}"):
+        mx.XdemModel.from_file(path, sampler_only=True)
+
+
+def test_compact_normalizes_constructed_indices_once(monkeypatch, tmp_path):
+    path = tmp_path / "indices.xdem"
+    text = "xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\nerror(1) D0 x Q0 rot +Q0\n"
+    path.write_text(text)
+    init = mx.XdemLine.__init__
+    calls = []
+
+    class Index:
+        def __index__(self):
+            calls.append(self)
+            assert calls.count(self) == 1
+            return 0
+
+    def edit(self, *args):
+        init(self, *args)
+        self.x = frozenset({Index()})
+        self.rot = {Index(): 1}
+        self.targets = frozenset({Index()})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mx.XdemLine, "__init__", edit)
+        model = mx.XdemModel.from_file(path, sampler_only=True)
+    assert len(calls) == 3
+    assert list(model.lines) == mx.read_xdem(text).lines
+
+
 def test_repeated_native_suffix_validates_prefix_and_owns_rotations():
     from sdim import _backend
 
