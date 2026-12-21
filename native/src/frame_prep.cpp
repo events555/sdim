@@ -3,6 +3,7 @@
 // sdim.dem._sample_plan.  Integer work and comparisons of doubles only (no arithmetic on them).  An error comes back as a tuple from which Python raises the message it always raised,
 // and a case these passes leave to Python (a MUL factor without an inverse) returns None.
 #include "compile.hpp"
+#include "dem_parts.hpp"
 #include "numpy_out.hpp"
 #include "frame_parts.hpp"
 #include "scratch_lease.hpp"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 namespace nb = nanobind;
@@ -108,7 +110,7 @@ void z_liveness(size_t m, const int64_t* op, const int64_t* qa, const int64_t* q
 nb::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int64_t* target, const int64_t* scalar,
                               size_t count, PartsBool frame_table, PartsBool magic_table,
                               PartsBool two_qudit_table, int64_t max_rounds, int64_t n, int64_t d,
-                              bool* z_used) {
+                              bool* z_used, FrameOperands* owned) {
     if (d < 2 || d >= (int64_t(1) << 31) || n < 0) return nb::none();
     const bool* frame = frame_table.data();
     const size_t frame_size = frame_table.shape(0);
@@ -125,7 +127,14 @@ nb::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int6
         n_noise += o == 17 || o == 18;
     }
     // Every value of these is written below, so they start uninitialised.
-    RawArray<int64_t> op(m), qa(m), qb(m), pa(m), pb(m), zf(m);
+    RawArray<int64_t> op(m), pa(m), pb(m), zf(m);
+    // A full fused plan reads each private operand pair before replacing it.
+    // Keep small copies and spare capacity in scratch, never in returned views.
+    const bool reuse = owned && m == count && m > numpy_out_detail::kCopyBytes / sizeof(int64_t) &&
+                       owned->qudit.capacity() == m && owned->target.capacity() == m;
+    std::optional<RawArray<int64_t>> a_buffer, b_buffer;
+    auto* qa = reuse ? owned->qudit.data() : a_buffer.emplace(m).data.get();
+    auto* qb = reuse ? owned->target.data() : b_buffer.emplace(m).data.get();
     RawArray<int64_t> record_ops(n_records), record_qudit(n_records), record_round(n_records);
     RawArray<int64_t> measurement_rows(n_measured), noise_ops(n_noise);
     ScratchLease<PrepScratch> lease;
@@ -188,7 +197,7 @@ nb::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int6
         return nb::make_tuple("rounds", record_qudit[round_error], rounds[record_qudit[round_error]]);
     if (no_inverse) return nb::none();
     std::vector<uint8_t> live(static_cast<size_t>(n), 0);
-    z_liveness(m, op.data.get(), qa.data.get(), qb.data.get(), zf.data.get(), live);
+    z_liveness(m, op.data.get(), qa, qb, zf.data.get(), live);
     if (z_used) {
         bool used = false;
         for (size_t k = 0; k < m && !used; ++k) used = zf[k] != 0;
@@ -196,7 +205,8 @@ nb::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int6
         *z_used = used;
     }
     auto out = [](RawArray<int64_t>& values, size_t size) { return numpy_array<int64_t>(std::move(values), size); };
-    return nb::make_tuple(out(op, m), out(qa, m), out(qb, m), out(pa, m), out(pb, m), out(zf, m),
+    return nb::make_tuple(out(op, m), reuse ? ints(std::move(owned->qudit)) : out(*a_buffer, m),
+                          reuse ? ints(std::move(owned->target)) : out(*b_buffer, m), out(pa, m), out(pb, m), out(zf, m),
                           bools(std::move(live)), out(record_ops, n_records), out(record_qudit, n_records),
                           out(record_round, n_records), out(measurement_rows, n_measured), out(noise_ops, n_noise));
 }

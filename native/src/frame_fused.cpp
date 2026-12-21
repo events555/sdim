@@ -58,11 +58,11 @@ nb::object frame_reference_prep(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64
     if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), n,
                        dimension, probability_mode, built, false, table_row, reuse_table_rows, &lease->operands))
         return nb::none();
-    const auto& operands = lease->operands;
+    auto& operands = lease->operands;
     bool z_used = false;
     nb::object out = prepare_frame_rows(built.ir.data(), operands.qudit.data(), operands.target.data(),
                                         operands.scalar.data(), built.ir.size(), frame_table, non_clifford,
-                                        two_qudit_frame_table, stats.max_rounds, n, d, &z_used);
+                                        two_qudit_frame_table, stats.max_rounds, n, d, &z_used, &operands);
     if (out.is_none() || PyUnicode_Check(nb::borrow<nb::tuple>(out)[0].ptr())) return nb::none();
     // store_ir's tuple (see first_call.cpp), its IR array left out.
     auto ints = [](std::vector<int64_t>& v) { return numpy_array<int64_t>(std::move(v)); };
