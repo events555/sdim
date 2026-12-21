@@ -100,9 +100,11 @@ struct Dense {
 
     I64* row(I64* a, I64 r) const { return a + r * n; }
 
-    void hadamard_rows(I64* xr, I64* zr, I64* p, bool inverse) const {
+    void hadamard_rows(I64* xr, I64* zr, I64* p, bool inverse, I64* count) const {
         for (I64 i = 0; i < n; ++i) {
             I64 xv = xr[i], zv = zr[i], nx, nz;
+            if (!(xv | zv)) continue;
+            if (count) count[i] += (canon(zv, d) != 0) - (canon(xv, d) != 0);
             if (inverse) {
                 nx = zv;
                 nz = xv != 0 ? d - xv : 0;
@@ -131,9 +133,8 @@ struct Dense {
             hadamard_qubit_rows(row(dx, q), row(dz, q), dph, nullptr, n);
             return;
         }
-        for (I64 i = 0; i < n; ++i) xcount[i] += (canon(zr[i], d) != 0) - (canon(xr[i], d) != 0);
-        hadamard_rows(xr, zr, ph, inverse);
-        hadamard_rows(row(dx, q), row(dz, q), dph, inverse);
+        hadamard_rows(xr, zr, ph, inverse, xcount.data());
+        hadamard_rows(row(dx, q), row(dz, q), dph, inverse, nullptr);
     }
     void phase_rows(I64* xr, I64* zr, I64* p, bool inverse) const {
         for (I64 i = 0; i < n; ++i) {
@@ -157,6 +158,18 @@ struct Dense {
         for (I64 i = 0; i < n; ++i) acc |= r[i];
         return acc != 0;
     }
+    // Scan the current source, not a cached support: measurements and Python
+    // draws can change it. Empty cache lines need no destination or count access.
+    template <class Update>
+    void nonempty_chunks(const I64* src, Update update) const {
+        I64 i = 0;
+        for (; i + 8 <= n; i += 8) {
+            if (!any_nonzero(src + i, 8)) continue;
+            for (I64 j = i; j < i + 8; ++j) update(j);
+        }
+        for (; i < n; ++i)
+            if (src[i]) update(i);
+    }
     void cnot(I64 c, I64 t, bool inverse) {
         I64 *xc = row(x, c), *xt = row(x, t), *zc = row(z, c), *zt = row(z, t);
         I64 *dxc = row(dx, c), *dxt = row(dx, t), *dzc = row(dz, c), *dzt = row(dz, t);
@@ -175,20 +188,23 @@ struct Dense {
                 for (I64 i = 0; i < n; ++i) dzc[i] ^= dzt[i];
             return;
         }
-        if (any_nonzero(xc, n))
-            for (I64 i = 0; i < n; ++i) {
-                I64 old = xt[i], nw = inverse ? submod(old, xc[i], d) : addmod(old, xc[i], d);
-                xt[i] = nw;
-                xcount[i] += (nw != 0) - (old != 0);
-            }
-        if (any_nonzero(zt, n))
-            for (I64 i = 0; i < n; ++i) zc[i] = inverse ? addmod(zc[i], zt[i], d) : submod(zc[i], zt[i], d);
-        if (any_nonzero(dxc, n))
-            for (I64 i = 0; i < n; ++i) dxt[i] = inverse ? submod(dxt[i], dxc[i], d) : addmod(dxt[i], dxc[i], d);
-        if (any_nonzero(dzt, n))
-            for (I64 i = 0; i < n; ++i) dzc[i] = inverse ? addmod(dzc[i], dzt[i], d) : submod(dzc[i], dzt[i], d);
+        nonempty_chunks(xc, [&](I64 i) {
+            I64 old = xt[i], nw = inverse ? submod(old, xc[i], d) : addmod(old, xc[i], d);
+            xt[i] = nw;
+            xcount[i] += (nw != 0) - (old != 0);
+        });
+        nonempty_chunks(zt, [&](I64 i) { zc[i] = inverse ? addmod(zc[i], zt[i], d) : submod(zc[i], zt[i], d); });
+        nonempty_chunks(dxc, [&](I64 i) { dxt[i] = inverse ? submod(dxt[i], dxc[i], d) : addmod(dxt[i], dxc[i], d); });
+        nonempty_chunks(dzt, [&](I64 i) { dzc[i] = inverse ? addmod(dzc[i], dzt[i], d) : submod(dzc[i], dzt[i], d); });
     }
     void pauli_rows(const I64* xr, const I64* zr, I64* p, I64 a, I64 b) const {
+        if (d != 2 && b == 0) {
+            // RESET corrects by X only, so just the Z support contributes.
+            nonempty_chunks(zr, [&](I64 i) {
+                if (zr[i]) p[i] = addmod(p[i], po * submod(0, mulmod(a, zr[i], d), d), order);
+            });
+            return;
+        }
         for (I64 i = 0; i < n; ++i) {
             I64 s = submod(mulmod(b, xr[i], d), mulmod(a, zr[i], d), d);
             I64 v = p[i] + po * s;
