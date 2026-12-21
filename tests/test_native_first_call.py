@@ -412,8 +412,9 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_fused_prep_plan_matches_prepare_frame_on_ir_columns(q, monkeypatch):
-    """frame_reference_prep reads the plan straight from the IR's rows: the same arrays, gate ids and
-    use of Z as prepare_frame on the IR's columns."""
+    """frame_reference_prep makes the plan from the IR's rows as store_ir makes them, without an IR
+    array: the same arrays, gate ids and use of Z as prepare_frame on the IR's columns, and the same
+    runner program, number of measuring operations and store_ir columns as the separate calls."""
     import sdim.program as program_module
     native = _backend._native()
     monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
@@ -438,19 +439,55 @@ def test_fused_prep_plan_matches_prepare_frame_on_ir_columns(q, monkeypatch):
         with monkeypatch.context() as m:
             m.setattr(native, "frame_reference_prep", spy("frame_reference_prep"))
             m.setattr(native, "prepare_frame", spy("prepare_frame"))
+            m.setattr(native, "store_runner_program", spy("store_runner_program"))
+            m.setattr(native, "store_ir", spy("store_ir"))
             Program(circuit).sample_detectors(3)
             with monkeypatch.context() as step:
                 step.setattr(program_module, "_NATIVE_FUSED_PREP", False)
                 Program(circuit).sample_detectors(3)
         if seen.get("frame_reference_prep", (None, None))[1] is None:
             continue
-        _, _, _, gate_ids, plan, z_used = seen["frame_reference_prep"][1]
+        program, measuring, fast, gate_ids, plan, z_used = seen["frame_reference_prep"][1]
         columns, expected = seen["prepare_frame"]
         assert arrays([gate_ids]) == arrays([columns[0]])
         assert arrays(plan) == arrays(expected)
         assert z_used == bool(expected[5].any() or expected[6].any())
+        separate = seen["store_runner_program"][1]
+        assert arrays([program]) == arrays([separate])
+        codes = separate[:, 0]
+        runner = program_module._sdim_module("tableau.tableau_runner")
+        assert measuring == int(np.count_nonzero((codes == runner._MEASURE) | (codes == runner._MEASURE_X)
+                                                 | (codes == runner._RESET)))
+        ir = seen["store_ir"][1]
+        assert fast[0] is None and len(fast) == len(ir)
+        assert arrays(fast[1:]) == arrays(ir[1:])
         checked += 1
     assert checked
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_fused_frame_reads_mul_after_probability_callback(monkeypatch):
+    import sdim.program as program
+
+    c = Circuit(2, 5)
+    c.add_gate("H", [0, 1] * 35)
+    c.add_gate("N1", 1, prob=0.01)
+    c.add_gate("I", 0)
+    c.add_gate("H", 1)
+    c.add_gate("M", [0, 1])
+    _, ids, _, params, *_ = _open_store(c).block_arrays()
+    mode = program._event_probability_mode
+
+    def change_gate(p):
+        ids[3] = 22
+        params[3] = {"a": 2}
+        return mode(p)
+
+    monkeypatch.setattr(program, "_event_probability_mode", change_gate)
+    plan = Program(c)._fused_reference(1)[4]
+    ids[3] = 5
+    assert plan.gate_ids[-5:].tolist() == [5, 17, 22, 14, 14]
+    assert (plan.op[-3], plan.pa[-3], plan.pb[-3]) == (22, 2, 3)
 
 
 def _tableau_state(program):

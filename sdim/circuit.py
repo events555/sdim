@@ -1,7 +1,7 @@
 from .gatedata import (GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
-                       parse_pauli_product, _dataclass_eq, _dataclass_repr)
-from .pauli_channel import _reuse_or_canonical
+                       _dataclass_eq, _dataclass_repr, parse_pauli_product)
+from .pauli_channel import _is_bool, _numpy_type, _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
 from contextlib import contextmanager
@@ -13,7 +13,6 @@ import math
 import os
 import re
 import sys
-import numpy as np
 import operator
 
 # Keyword parameters accepted by gates that take any.  Catches typos such as probability=0.1,
@@ -66,9 +65,6 @@ def _magic_instruction_text(gate_id, qudit, target, params):
         return f"{gate_id} {params['index']} rec[{params['rec']}]"
     return None
 
-# A single qudit index.  NumPy integers come from indexing arrays and from random generators.
-_INTEGER_TYPES = (int, np.integer)
-
 _index = operator.index
 
 
@@ -85,7 +81,9 @@ def _qudit_list(qudits, name: str, _index=operator.index):
         TypeError: If an index is not an integer.
     """
     if type(qudits) is not list:
-        if isinstance(qudits, _INTEGER_TYPES):
+        # A single qudit index.  NumPy integers come from indexing arrays and from random generators.
+        integer = _numpy_type("integer")
+        if isinstance(qudits, int) or integer is not None and isinstance(qudits, integer):
             return [_index(qudits)]
         # An iterator can only be read once, and the check below reads the entries again.
         qudits = list(qudits)
@@ -122,7 +120,8 @@ def _bulk_qudit_list(qudits, name: str):
         except TypeError:
             pass                # _qudit_list raises the error, outside this block
         return _qudit_list(qudits, name)
-    if isinstance(qudits, np.ndarray) and qudits.ndim == 1 and qudits.dtype.kind in "iu":
+    ndarray = _numpy_type("ndarray")
+    if ndarray is not None and isinstance(qudits, ndarray) and qudits.ndim == 1 and qudits.dtype.kind in "iu":
         return qudits.tolist()
     return _qudit_list(qudits, name)
 
@@ -140,7 +139,7 @@ def _exact_array_qudit_list(qudits, name: str):
         ValueError: If a list holds None.
         TypeError: If an index is not an integer.
     """
-    if type(qudits) is np.ndarray and qudits.ndim == 1 and qudits.dtype.kind in "iu":
+    if type(qudits) is _numpy_type("ndarray") and qudits.ndim == 1 and qudits.dtype.kind in "iu":
         return qudits.tolist()
     return _qudit_list(qudits, name)
 
@@ -579,6 +578,7 @@ class _OperationStore:
         except (OverflowError, TypeError):
             result = None
         else:
+            from ._tls import np
             ends = np.cumsum(np.frombuffer(counts, dtype=np.int64)) if count else np.zeros(0, dtype=np.int64)
             result = (ends, np.array(gate_ids, dtype=np.int64), np.array(kinds, dtype=np.int64), params,
                       int(ends[-1]) if count else 0, np.array(qudits, dtype=np.int64),
@@ -643,6 +643,7 @@ class _OperationStore:
             native = _native()
             columns = None if native is None else native.store_fields(ends, gate_ids, kinds, qudits, targets)
             if columns is None:
+                from ._tls import np
                 counts = np.diff(ends, prepend=0)
                 columns = (np.repeat(gate_ids, counts), qudits, targets, np.repeat((kinds & 1) == 0, counts),
                            np.repeat((kinds & 2) == 0, counts))
@@ -661,6 +662,7 @@ class _OperationStore:
         gate id, name, params and gate data of its first, so a pass that reads only those reads it
         in place of the operation's own.
         """
+        from ._tls import np
         arrays = self._arrays()
         ends = arrays[7]
         heads = self._derived.setdefault("heads", {})
@@ -713,6 +715,7 @@ class _OperationStore:
         store = subsets.get(key)
         if store is not None and not store.closed:
             return store
+        from ._tls import np
         blocks = self.blocks
         starts = np.concatenate(([0], ends[:-1])) if len(ends) else ends
         counts = np.add.reduceat(keep.astype(np.int64), starts) if len(ends) else ends
@@ -739,6 +742,7 @@ class _OperationStore:
 
     def params_at(self, positions) -> list:
         """The params object of the operations at positions (an int64 array of valid indices)."""
+        from ._tls import np
         ends, _, _, params, _, _, _, _ = self._arrays()
         blocks = np.searchsorted(ends, positions, side="right").tolist()
         return [params[block] for block in blocks]
@@ -854,7 +858,7 @@ class Circuit:
             # Floats have no __index__; bools have one, but are not sizes either.
             for name in ("num_qudits", "dimension"):
                 value = getattr(self, name)
-                if isinstance(value, (bool, np.bool_)) or not hasattr(value, "__index__"):
+                if _is_bool(value) or not hasattr(value, "__index__"):
                     raise TypeError(f"{name} must be an integer, not {value!r}")
                 setattr(self, name, operator.index(value))
         fields = self.__dict__
@@ -1144,6 +1148,7 @@ class Circuit:
             # Same checks (and messages) as the simulators.  A (q, q, q, q) array is accepted and
             # stored flat, in the (x1, z1, x2, z2) lexicographic order the simulators use.
             from .program import _prob_dist_cdf
+            from ._tls import np
             dist = np.asarray(kwargs["prob_dist"], dtype=float)
             if dist.ndim != 1:
                 # Flat inputs are stored as given, so gates sharing one distribution keep sharing it.
@@ -1206,7 +1211,7 @@ class Circuit:
                                  "add_gate('CNOT', 'rec[-1]', qudit) (or CNOT_INV, CZ, CZ_INV, CY), or give its qudit "
                                  "with rec= and pauli= ('X', 'X_INV', 'Z', 'Z_INV' or 'Y').")
             record = kwargs["rec"]
-            if isinstance(record, (bool, np.bool_)) or not hasattr(record, "__index__"):
+            if _is_bool(record) or not hasattr(record, "__index__"):
                 raise ValueError(f"FEEDBACK rec must be an integer record index, not {record!r}.")
             kwargs["rec"] = _index(record)
             if kwargs["pauli"] not in FEEDBACK_GATE_OF_PAULI:
@@ -1240,8 +1245,10 @@ class Circuit:
             if type(name) is not str or not name or any(c.isspace() for c in name):
                 raise ValueError(f"OUTPUT_QUBITS name must be a word without spaces, not {name!r}.")
             try:
-                qudits = tuple(map(_index, [kwargs["qudits"]] if isinstance(kwargs["qudits"], _INTEGER_TYPES)
-                                   else kwargs["qudits"]))
+                qudits = kwargs["qudits"]
+                integer = _numpy_type("integer")
+                single = isinstance(qudits, int) or (integer is not None and isinstance(qudits, integer))
+                qudits = tuple(map(_index, [qudits] if single else qudits))
             except TypeError:
                 raise ValueError(f"OUTPUT_QUBITS qudits must be qudit indices, not {kwargs['qudits']!r}.") from None
             n = self.num_qudits
@@ -1253,7 +1260,7 @@ class Circuit:
             kwargs["qudits"] = qudits
             return
         index, record = kwargs["index"], kwargs["rec"]
-        if isinstance(index, (bool, np.bool_)) or not hasattr(index, "__index__") or _index(index) < 0:
+        if _is_bool(index) or not hasattr(index, "__index__") or _index(index) < 0:
             raise ValueError(f"DECISION index must be a non-negative integer, not {index!r}.")
         kwargs["index"] = _index(index)
         if type(record) is str:
@@ -1261,7 +1268,7 @@ class Circuit:
             if parsed is None:
                 raise ValueError(f"DECISION rec must be a record index or rec[k], not {record!r}.")
             record = parsed
-        elif isinstance(record, (bool, np.bool_)) or not hasattr(record, "__index__"):
+        elif _is_bool(record) or not hasattr(record, "__index__"):
             raise ValueError(f"DECISION rec must be a record index or rec[k], not {record!r}.")
         kwargs["rec"] = _index(record)
 

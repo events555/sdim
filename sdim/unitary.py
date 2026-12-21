@@ -1,4 +1,5 @@
 import numpy as np
+from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 import cirq
 import operator
 from itertools import product

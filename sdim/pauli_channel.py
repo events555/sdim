@@ -35,12 +35,29 @@ import itertools
 import math
 import numbers
 import re
+import sys
 from collections.abc import Mapping
-
-import numpy as np
 
 __all__ = ["parse_pauli_key", "format_pauli_key", "canonical_pauli_probs", "is_class_table", "PauliTableSampler",
            "pauli_table_sampler", "STAR"]
+
+
+def _numpy_type(name: str):
+    """
+    numpy.<name>, or None while NumPy is not loaded (or still loading in another thread): until then
+    no value is of a NumPy type.  A circuit's build reads its arguments this way, without loading NumPy.
+    """
+    np = sys.modules.get("numpy")
+    return None if np is None else getattr(np, name, None)
+
+
+def _is_bool(value) -> bool:
+    """isinstance(value, (bool, numpy.bool_)), without loading NumPy (see _numpy_type)."""
+    if isinstance(value, bool):
+        return True
+    numpy_bool = _numpy_type("bool_")
+    return numpy_bool is not None and isinstance(value, numpy_bool)
+
 
 _DIGITS = "0123456789"
 # A valid word other than I: X, then Z, each with an optional caret and exponent without a leading
@@ -79,9 +96,9 @@ _CLASS_WORDS = {"X*": (STAR, 0), "X^*": (STAR, 0), "Z*": (0, STAR), "Z^*": (0, S
 
 def _check_dimension_and_arity(d, num_qudits) -> int:
     """Returns d as a Python int after checking that d >= 2 and num_qudits is 1 or 2."""
-    if isinstance(d, (bool, np.bool_)) or not isinstance(d, numbers.Integral) or d < 2:
+    if type(d) is not int and (_is_bool(d) or not isinstance(d, numbers.Integral)) or d < 2:
         raise ValueError(f"The dimension d must be an integer of at least 2, not {d!r}.")
-    if (isinstance(num_qudits, (bool, np.bool_)) or not isinstance(num_qudits, numbers.Integral)
+    if (type(num_qudits) is not int and (_is_bool(num_qudits) or not isinstance(num_qudits, numbers.Integral))
             or num_qudits not in (1, 2)):
         raise ValueError(f"A Pauli key acts on 1 qudit (N1) or 2 qudits (N2), not {num_qudits!r}.")
     return int(d)
@@ -238,7 +255,7 @@ def _parse_tuple_key(key: tuple, d: int, num_qudits: int) -> tuple:
         if type(value) is str and value == STAR:
             exponents.append(STAR)
             continue
-        if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Integral):
+        if type(value) is not int and (_is_bool(value) or not isinstance(value, numbers.Integral)):
             raise ValueError(f"Pauli key {key!r} holds {value!r}. The exponents of a tuple key are integers, "
                              f"or '{STAR}' on every coordinate of a class key that is not 0.")
         value = int(value)
@@ -333,7 +350,7 @@ def format_pauli_key(exponents) -> str:
     # type() first: the isinstance test against the numbers ABCs is slow.
     if len(exponents) not in (2, 4) or any(
             not (type(value) is str and value == STAR)
-            and (type(value) is not int and (isinstance(value, (bool, np.bool_))
+            and (type(value) is not int and (_is_bool(value)
                                              or not isinstance(value, numbers.Integral)) or value < 0)
             for value in exponents):
         raise ValueError(f"Cannot write {exponents!r} as a Pauli key: give (a, b) or (a1, b1, a2, b2), "
@@ -600,7 +617,7 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
                              "class keys "
                              "only, or list every Pauli, which compiles to an exact table mechanism at small d.")
         # type() first: the isinstance test against the numbers ABCs is slow.
-        if type(value) is not float and (isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real)):
+        if type(value) is not float and (_is_bool(value) or not isinstance(value, numbers.Real)):
             raise ValueError(f"{name}[{key!r}] is {value!r}, which is not a real number.")
         try:
             probability = float(value)
@@ -678,6 +695,7 @@ class PauliTableSampler:
         Raises:
             ValueError: If a key does not have 2 * num_qudits exponents (from NumPy's reshape).
         """
+        from ._tls import np
         self.num_qudits = num_qudits
         self.key = tuple(table.items())
         self.paulis = list(table)

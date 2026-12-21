@@ -22,6 +22,7 @@ import threading
 
 import numpy as np
 
+from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from ._lazy_jit import _kernel
 from .circuit import _OperationStore
 

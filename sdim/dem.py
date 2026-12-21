@@ -369,7 +369,6 @@ import dis
 import functools
 import gc as gc
 import itertools
-import json
 import math
 import opcode
 import operator
@@ -524,6 +523,7 @@ def _read_probability(text: str) -> float:
 def _read_label(text: str) -> str:
     """A label in a format v2 file: a JSON string literal, or else the text itself (as format v1 wrote it)."""
     if text.startswith('"'):
+        import json     # here, not at import: only DEM files with labels read it
         try:
             value = json.loads(text)
         except ValueError:
@@ -2073,6 +2073,7 @@ class DetectorErrorModel:
                 table (see `ErrorMechanism`), or a table fails
                 `PauliTable.check`.
         """
+        import json     # here, not at import: labels are written as JSON strings
         lines = [f"DIMENSION {self.dimension}",
                  f"DETECTORS {self.num_detectors}",
                  f"OBSERVABLES {self.num_observables}"]

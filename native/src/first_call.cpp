@@ -28,6 +28,13 @@ nb::object ints(std::vector<int64_t>&& values) { return numpy_array<int64_t>(std
 // meaning "no arrays" (false) and any other error raised.
 bool as_int64(PyObject* item, int64_t& out) {
     if (PyLong_CheckExact(item)) {
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API)
+        // A compact int (one digit) is read in place, as PyLong_AsLongLongAndOverflow reads it.
+        if (PyUnstable_Long_IsCompact(reinterpret_cast<PyLongObject*>(item))) {
+            out = static_cast<int64_t>(PyUnstable_Long_CompactValue(reinterpret_cast<PyLongObject*>(item)));
+            return true;
+        }
+#endif
         int overflow = 0;
         out = PyLong_AsLongLongAndOverflow(item, &overflow);
         if (!overflow) return true;
@@ -91,7 +98,9 @@ nb::object store_columns(nb::list blocks, Py_ssize_t count, std::vector<int64_t>
     ends.reserve(count);
     gate_ids.reserve(count);
     kinds.reserve(count);
-    if (plain_only) {
+    {
+        // Room for the indices of blocks whose lists or tuples tell their length without Python code
+        // (a hint only: the loop below reads every block as before).
         size_t room = 0;
         for (Py_ssize_t b = 0; b < count; ++b) {
             PyObject* block = PyList_GET_ITEM(blocks.ptr(), b);
@@ -99,7 +108,7 @@ nb::object store_columns(nb::list blocks, Py_ssize_t count, std::vector<int64_t>
             PyObject* controls = PyTuple_GET_ITEM(block, 0);
             if (PyList_CheckExact(controls) || PyTuple_CheckExact(controls))
                 room += static_cast<size_t>(PySequence_Fast_GET_SIZE(controls));
-            if (room > 256) return nb::none();
+            if (plain_only && room > 256) return nb::none();
         }
         qudits.reserve(room);
         targets.reserve(room);
@@ -179,6 +188,77 @@ using OutInt64Matrix = nb::ndarray<nb::numpy, int64_t, nb::ndim<2>>;
 
 }  // namespace
 
+namespace {
+
+// store_runner_program's rows into data (count * 5 values), and with stats its scan of them.  False
+// when the arrays do not match.
+bool runner_rows(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds, ConstInt64Vector qudits,
+                 ConstInt64Vector targets, int64_t n, int64_t d, ConstInt64Vector one_table, ConstInt64Vector two_table,
+                 ConstBoolVector annotation_table, ConstBoolVector pauli_table, ConstInt64Vector pauli_a,
+                 ConstInt64Vector pauli_b, int64_t skip_code, int64_t* data, RunnerStats* stats) {
+    const size_t blocks = ends.shape(0);
+    const size_t size = one_table.shape(0);
+    const size_t count = blocks ? static_cast<size_t>(ends.data()[blocks - 1]) : 0;
+    size_t start = 0;
+    for (size_t b = 0; b < blocks; ++b) {
+        const size_t end = static_cast<size_t>(ends.data()[b]);
+        if (end < start || end > count) return false;
+        const int64_t g = gate_ids.data()[b];
+        const bool qn = !(kinds.data()[b] & 1), tn = !(kinds.data()[b] & 2);
+        const bool known = g >= 0 && static_cast<uint64_t>(g) < size;
+        for (size_t i = start; i < end; ++i) {
+            int64_t* row = data + 5 * i;
+            row[0] = -1;
+            row[1] = row[2] = row[3] = row[4] = 0;
+            if (known) {
+                const int64_t qi = qudits.data()[i], ti = targets.data()[i];
+                const bool q_in = !qn && qi >= 0 && qi < n;
+                const bool t_in = !tn && ti >= 0 && ti < n;
+                if (one_table.data()[g] >= 0 && q_in && tn) {
+                    row[0] = one_table.data()[g];
+                    row[1] = qi;
+                    if (pauli_table.data()[g]) {
+                        row[3] = ((pauli_a.data()[g] % d) + d) % d;
+                        row[4] = ((pauli_b.data()[g] % d) + d) % d;
+                    }
+                } else if (two_table.data()[g] >= 0 && q_in && t_in && qi != ti) {
+                    row[0] = two_table.data()[g];
+                    row[1] = qi;
+                    row[2] = ti;
+                } else if (annotation_table.data()[g] && qn && tn) {
+                    row[0] = skip_code;
+                }
+            }
+            if (stats == nullptr) continue;
+            const int64_t code = row[0];
+            if (code < 0) {
+                stats->negative = true;
+            } else if (code == stats->measure || code == stats->measure_x || code == stats->reset) {
+                ++stats->measuring;
+                const size_t slot = static_cast<size_t>(row[1]);    // a qudit in range, or 0
+                if (slot >= stats->per_qudit.size()) stats->per_qudit.resize(slot + 1, 0);
+                stats->max_rounds = std::max(stats->max_rounds, ++stats->per_qudit[slot]);
+            }
+        }
+        start = end;
+    }
+    return true;
+}
+
+bool runner_arrays_match(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds,
+                         ConstInt64Vector qudits, ConstInt64Vector targets, int64_t d, ConstInt64Vector one_table,
+                         ConstInt64Vector two_table, ConstBoolVector annotation_table, ConstBoolVector pauli_table,
+                         ConstInt64Vector pauli_a, ConstInt64Vector pauli_b) {
+    const size_t blocks = ends.shape(0);
+    const size_t size = one_table.shape(0);
+    const size_t count = blocks ? static_cast<size_t>(ends.data()[blocks - 1]) : 0;
+    return !(d < 1 || gate_ids.shape(0) != blocks || kinds.shape(0) != blocks || qudits.shape(0) != count ||
+             targets.shape(0) != count || two_table.shape(0) != size || annotation_table.shape(0) != size ||
+             pauli_table.shape(0) != size || pauli_a.shape(0) != size || pauli_b.shape(0) != size);
+}
+
+}  // namespace
+
 // runner_codes (frame_prep.cpp) on the block arrays of a store, as TableauRunner.compile calls it on
 // the store's fields: the (count, 5) program of (code, qudit, target, a, b) rows, code -1 where the
 // operation goes one at a time.  None when the arrays do not match.
@@ -187,47 +267,27 @@ nb::object store_runner_program(ConstInt64Vector ends, ConstInt64Vector gate_ids
                                 ConstInt64Vector one_table, ConstInt64Vector two_table,
                                 ConstBoolVector annotation_table, ConstBoolVector pauli_table,
                                 ConstInt64Vector pauli_a, ConstInt64Vector pauli_b, int64_t skip_code) {
-    const size_t blocks = ends.shape(0);
-    const size_t size = one_table.shape(0);
-    const size_t count = blocks ? static_cast<size_t>(ends.data()[blocks - 1]) : 0;
-    if (d < 1 || gate_ids.shape(0) != blocks || kinds.shape(0) != blocks || qudits.shape(0) != count ||
-        targets.shape(0) != count || two_table.shape(0) != size || annotation_table.shape(0) != size ||
-        pauli_table.shape(0) != size || pauli_a.shape(0) != size || pauli_b.shape(0) != size)
+    RunnerStats* none = nullptr;
+    return store_runner_program_scan(ends, gate_ids, kinds, qudits, targets, n, d, one_table, two_table,
+                                     annotation_table, pauli_table, pauli_a, pauli_b, skip_code, none);
+}
+
+nb::object store_runner_program_scan(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds,
+                                     ConstInt64Vector qudits, ConstInt64Vector targets, int64_t n, int64_t d,
+                                     ConstInt64Vector one_table, ConstInt64Vector two_table,
+                                     ConstBoolVector annotation_table, ConstBoolVector pauli_table,
+                                     ConstInt64Vector pauli_a, ConstInt64Vector pauli_b, int64_t skip_code,
+                                     RunnerStats* stats) {
+    if (!runner_arrays_match(ends, gate_ids, kinds, qudits, targets, d, one_table, two_table, annotation_table,
+                             pauli_table, pauli_a, pauli_b))
         return nb::none();
+    const size_t blocks = ends.shape(0);
+    const size_t count = blocks ? static_cast<size_t>(ends.data()[blocks - 1]) : 0;
     auto* data = new int64_t[count * 5 + 1];
     nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<int64_t*>(p); });
-    size_t start = 0;
-    for (size_t b = 0; b < blocks; ++b) {
-        const size_t end = static_cast<size_t>(ends.data()[b]);
-        if (end < start || end > count) return nb::none();
-        const int64_t g = gate_ids.data()[b];
-        const bool qn = !(kinds.data()[b] & 1), tn = !(kinds.data()[b] & 2);
-        const bool known = g >= 0 && static_cast<uint64_t>(g) < size;
-        for (size_t i = start; i < end; ++i) {
-            int64_t* row = data + 5 * i;
-            row[0] = -1;
-            row[1] = row[2] = row[3] = row[4] = 0;
-            if (!known) continue;
-            const int64_t qi = qudits.data()[i], ti = targets.data()[i];
-            const bool q_in = !qn && qi >= 0 && qi < n;
-            const bool t_in = !tn && ti >= 0 && ti < n;
-            if (one_table.data()[g] >= 0 && q_in && tn) {
-                row[0] = one_table.data()[g];
-                row[1] = qi;
-                if (pauli_table.data()[g]) {
-                    row[3] = ((pauli_a.data()[g] % d) + d) % d;
-                    row[4] = ((pauli_b.data()[g] % d) + d) % d;
-                }
-            } else if (two_table.data()[g] >= 0 && q_in && t_in && qi != ti) {
-                row[0] = two_table.data()[g];
-                row[1] = qi;
-                row[2] = ti;
-            } else if (annotation_table.data()[g] && qn && tn) {
-                row[0] = skip_code;
-            }
-        }
-        start = end;
-    }
+    if (!runner_rows(ends, gate_ids, kinds, qudits, targets, n, d, one_table, two_table, annotation_table,
+                     pauli_table, pauli_a, pauli_b, skip_code, data, stats))
+        return nb::none();
     return numpy_wrap<int64_t>(data, count, 5, owner);
 }
 
@@ -293,6 +353,49 @@ struct IrKeys {
 // that table_row(table, 1 for N1 or 2 for N2) returns as (kind, mode, log_q, table offset, table
 // size); a result of another form (None where the Python build would raise) gives None.
 
+// Whether two pauli_probs tables are equal in the stored form's terms (see sdim.pauli_channel): exact
+// dicts of the same size whose items, in order, are exact tuples of the same length with entries
+// that are exact ints or exact strs, equal one by one, and exact floats with the same bits.  Then
+// table_row gives both the same row (sdim.program._TableRows keys its samplers by such items), so
+// store_ir reuses the row of the table before instead of calling it again.  The same dict twice is
+// equal at once: table_row gives one dict the same row all through a build (_TableRows keeps its
+// rows by id).  Entries that are the same object (small ints, interned strs) are equal at once too.
+bool same_stored_table(PyObject* a, PyObject* b) {
+    if (a == nullptr || b == nullptr || !PyDict_CheckExact(a) || !PyDict_CheckExact(b)) return false;
+    if (a == b) return true;
+    if (PyDict_GET_SIZE(a) != PyDict_GET_SIZE(b)) return false;
+    Py_ssize_t pa = 0, pb = 0;
+    PyObject *ka, *va, *kb, *vb;
+    while (PyDict_Next(a, &pa, &ka, &va)) {
+        if (!PyDict_Next(b, &pb, &kb, &vb)) return false;
+        if (!PyFloat_CheckExact(va) || !PyFloat_CheckExact(vb)) return false;
+        const double x = PyFloat_AS_DOUBLE(va), y = PyFloat_AS_DOUBLE(vb);
+        if (std::memcmp(&x, &y, sizeof x) != 0) return false;
+        if (!PyTuple_CheckExact(ka) || !PyTuple_CheckExact(kb) || PyTuple_GET_SIZE(ka) != PyTuple_GET_SIZE(kb))
+            return false;
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(ka); ++i) {
+            PyObject* ea = PyTuple_GET_ITEM(ka, i);
+            PyObject* eb = PyTuple_GET_ITEM(kb, i);
+            if (ea == eb && (PyLong_CheckExact(ea) || PyUnicode_CheckExact(ea))) continue;
+            if (PyLong_CheckExact(ea) && PyLong_CheckExact(eb)) {
+                const int c = PyObject_RichCompareBool(ea, eb, Py_EQ);
+                if (c != 1) {
+                    if (c < 0) PyErr_Clear();
+                    return false;
+                }
+            } else if (PyUnicode_CheckExact(ea) && PyUnicode_CheckExact(eb)) {
+                if (PyUnicode_Compare(ea, eb) != 0) {
+                    if (PyErr_Occurred()) PyErr_Clear();
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // One int64 of a table_row result; false for anything but an int in range.
 bool exact_int64(PyObject* value, int64_t& out) {
     if (!PyLong_CheckExact(value)) return false;
@@ -307,7 +410,7 @@ bool exact_int64(PyObject* value, int64_t& out) {
 
 bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* params, I64Span qudits, I64Span targets,
                    int64_t num_qudits, nb::handle dimension, nb::handle probability_mode, StoreIr& out,
-                   bool tables_unread, nb::handle table_row) {
+                   bool tables_unread, nb::handle table_row, bool reuse_table_rows, FrameOperands* frame) {
     static IrKeys* keys = new IrKeys();
     const size_t blocks = ends.n;
     const size_t count = blocks ? static_cast<size_t>(ends.p[blocks - 1]) : 0;
@@ -333,7 +436,19 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
     std::vector<int64_t>& noise_table_size = out.noise_table_size;
     noise_table_offset.clear(); noise_table_size.clear();
     const bool read_tables = table_row.is_valid() && !table_row.is_none() && !tables_unread;
-    ir.reserve(4 * count);
+    // Arbitrary callbacks can return different rows or raise on a later equal table.
+    nb::object last_table;
+    int64_t last_kind = 0, last_mode = 0, last_offset = -1, last_size = 0;
+    double last_log_q = 0.0;
+    bool last_kind_n1 = false;
+    ir.reserve(frame ? count : 4 * count);
+    if (frame) {
+        frame->qudit.clear();
+        frame->target.clear();
+        frame->scalar.clear();
+        frame->qudit.reserve(count);
+        frame->target.reserve(count);
+    }
     // (mode, log_q) per probability, by bits, as the build's probability_modes does by value.
     std::vector<std::pair<uint64_t, std::pair<int64_t, double>>> modes;
     auto mode_of = [&](double probability, int64_t& mode, double& log_q) -> bool {
@@ -383,6 +498,13 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
         if (table != nullptr && table != Py_None) {
             if (tables_unread) {
                 row_kind = -1;
+            } else if (last_table.is_valid() && (g == 17) == (last_kind_n1) &&
+                       same_stored_table(table, last_table.ptr())) {
+                row_kind = last_kind;
+                row_mode = last_mode;
+                row_log_q = last_log_q;
+                row_offset = last_offset;
+                row_size = last_size;
             } else if (read_tables) {
                 // table_row is Python code: hold the table while it runs, then read params again.
                 nb::object hold_table = nb::borrow(table);
@@ -395,6 +517,15 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
                     !exact_int64(PyTuple_GET_ITEM(r, 4), row_size))
                     return false;
                 row_log_q = PyFloat_AS_DOUBLE(log_q);
+                if (reuse_table_rows) {
+                    last_table = hold_table;
+                    last_kind_n1 = g == 17;
+                    last_kind = row_kind;
+                    last_mode = row_mode;
+                    last_log_q = row_log_q;
+                    last_offset = row_offset;
+                    last_size = row_size;
+                }
             } else {
                 return false;
             }
@@ -455,9 +586,19 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
                 if (t < 0 && t >= -num_qudits) t += num_qudits;
             }
             ir.push_back(g);
-            ir.push_back(q);
-            ir.push_back(t);
-            ir.push_back(scalar);
+            if (frame) {
+                frame->qudit.push_back(q);
+                frame->target.push_back(t);
+                if (g == 22) {
+                    // A callback can introduce a MUL after runner validation.
+                    if (frame->scalar.empty()) frame->scalar.resize(count);
+                    frame->scalar[ir.size() - 1] = scalar;
+                }
+            } else {
+                ir.push_back(q);
+                ir.push_back(t);
+                ir.push_back(scalar);
+            }
         }
         start = end;
     }
@@ -467,10 +608,10 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
 
 nb::object store_ir(ConstInt64Vector ends, ConstInt64Vector gate_ids, ConstInt64Vector kinds, nb::list params,
                     ConstInt64Vector qudits, ConstInt64Vector targets, int64_t num_qudits, nb::handle dimension,
-                    nb::handle probability_mode, nb::handle table_row) {
+                    nb::handle probability_mode, nb::handle table_row, bool reuse_table_rows) {
     StoreIr out;
     if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), num_qudits,
-                       dimension, probability_mode, out, false, table_row))
+                       dimension, probability_mode, out, false, table_row, reuse_table_rows))
         return nb::none();
     const size_t rows = out.ir.size() / 4;
     nb::object ir_array = numpy_array<int64_t>(std::move(out.ir), rows, 4);
@@ -738,7 +879,7 @@ void bind_first_call(nb::module_& m) {
           "pauli_table"_a.noconvert(), "pauli_a"_a.noconvert(), "pauli_b"_a.noconvert(), "skip_code"_a);
     m.def("store_ir", &store_ir, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "kinds"_a.noconvert(), "params"_a,
           "qudits"_a.noconvert(), "targets"_a.noconvert(), "num_qudits"_a, "dimension"_a, "probability_mode"_a,
-          "table_row"_a = nb::none());
+          "table_row"_a = nb::none(), "reuse_table_rows"_a = false);
     m.def("packed_layout", &packed_layout, "op"_a, "zf"_a, "z_live0"_a, "pa"_a, "z_a"_a);
     m.def("store_fields", &store_fields, "ends"_a.noconvert(), "gate_ids"_a.noconvert(), "kinds"_a.noconvert(),
           "qudits"_a.noconvert(), "targets"_a.noconvert());

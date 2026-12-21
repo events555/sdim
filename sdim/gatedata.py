@@ -5,8 +5,6 @@ import os
 import re
 import reprlib
 import sys
-import numpy as np
-from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from typing import Optional
 
 
