@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 00:45 UTC, NERSC. PR #6 still held. No sampler branch
+  published from these trials.
+  - Public `b3a3c8ea` plus sparse endpoint search only (63569180):
+    7757/7293 SDIM and 1311/1213 Shepherd passes, 5440 unchanged
+    fingerprints, 464 matching historical digests. Sparse draw time
+    .905/.932 of parent in AB/BA (48/48), wide 1.001/.998.
+    Held to avoid overlapping the guarded range change.
+  - Count scan 63568758 slowed some smaller draws. Skipping singleton
+    collision checks improved all six density medians on two nodes
+    (63569076, 63569159; 9216 timed calls). These are not xtim wins.
+    Added overlapping-buffer rejection and a sparse size guard.
+    63569272: 9 sanitizer passes, 320 matched full-model outputs;
+    one disabled-backend fork test exceeded its 10 s timeout. Rebuild
+    63569758 queued with the original test on both arms. Private reader
+    replay 63569328 running, direct collision-key trial 63569436 queued.
+  - Identity-only X summaries (63568876) passed correctness but did not
+    beat setup noise. No change to the 51 workflow losses, XDEM gates,
+    missing operator parents, repeat semantics, coordinated reference
+    regeneration or final release-head and desktop requirements.
+
 - 2026-12-21 00:15 UTC, NERSC. No change to PR #6 or the owner hold.
   - `assist-frame-columns` `4d15a6ce` on `7e03932d`: fused frame setup
     no longer duplicates gate IDs or allocates scalars until a live MUL.
