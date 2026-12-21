@@ -2224,7 +2224,8 @@ def test_constructed_axis_stops_at_first_undeclared_index(monkeypatch, tmp_path,
 
 
 @pytest.mark.parametrize("compact", [False, True])
-def test_batch_does_not_read_x_before_repair(monkeypatch, tmp_path, compact):
+@pytest.mark.parametrize("unfinished", [False, True])
+def test_batch_does_not_read_x_before_repair(monkeypatch, tmp_path, compact, unfinished):
     path = tmp_path / "repair.xdem"
     path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
                     + "error(1) D0 x Q0\n" * 4097)
@@ -2236,6 +2237,10 @@ def test_batch_does_not_read_x_before_repair(monkeypatch, tmp_path, compact):
         seen.append(self)
         if len(seen) == 1:
             del self.x
+            # Deletion alone exposes the dataclass default, a valid empty operator.
+            assert self.x == frozenset()
+            if unfinished:
+                self.x = None
         if len(seen) == 4097:
             seen[0].x = frozenset({0})
 
