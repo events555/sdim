@@ -104,6 +104,27 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 01:55 UTC, NERSC. Published `assist-xdem-count-workspace`
+  (`933c5d67` over `e0884753` over `d5c05cc4`), not a release merge.
+  Use the tip, not the intermediate commit: NumPy widens byte counts
+  in repeat, causing an extra byte per line at intermediate densities.
+  Narrow temporary IDs plus explicit int64 multiplication recover
+  1159164 traced bytes at 260772 lines and 28974 nominal hits.
+  63571349: 7767/7300 SDIM, 1311/1213 Shepherd, 5440 marks unchanged.
+  Wide file sampling time was flat in the width replay.
+  - Private joined 63570119 won 19/54 original XDEM cells in each
+    round. 34/35 losses were reads. Wide full read and sample cost
+    216.5 and 14.0 ms more than xtim. Mixed staging 63571556 passed
+    401/383 focused tests, 70 sanitizer tests and 6776 external marks
+    but still lost the original gate in all rounds (18-19/54 wins).
+    Holding for an independent balanced comparison.
+  - Frame plan ownership 63570217 saved 15296/15300 KiB beyond
+    `4d15a6ce`. Holding: 63571363 and 63571687 show noisy DEM setup;
+    checking a repetition L33 outlier independently. No speed claim.
+  - Still need genuine operator parents, a repeat callback decision,
+    coordinated stream references and desktop validation. No change
+    to integration order or the release hold.
+
 - 2026-12-21 01:24 UTC, NERSC. Published `assist-xdem-sorted-keys`
   (`d5c05cc4` on `b3a3c8ea`), not a release merge. Job 63569436:
   7758/7294 SDIM, 1311/1213 Shepherd, 5440 unchanged fingerprints.
