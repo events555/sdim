@@ -791,6 +791,10 @@ def test_compact_block_preserves_offsets_and_rejects_partial_rows():
     np.testing.assert_array_equal(np.frombuffer(idx, dtype=np.int64), [0, 2, 3, 1])
     for tail in ("D01", "L1", "D2 D2", "L0 D1", "D0\n D1", "D0\n\n", "D0\0"):
         assert native.compact_xdem(prefix + "error(0.5) " + tail, 3, 1, 9) is None
+    _, _, idx = native.compact_xdem("error(0.5) D2147483646", 2**31 - 1, 0, 0)
+    np.testing.assert_array_equal(np.frombuffer(idx, dtype=np.int64), [2147483646])
+    for digits in ("2147483647", "4294967296", "9" * 100, "0" * 100):
+        assert native.compact_xdem("error(0.5) D" + digits, 2**31 - 1, 0, 0) is None
 
 
 @pytest.mark.parametrize("lean", [False, True])
