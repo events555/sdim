@@ -104,6 +104,27 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 20:53 UTC, NERSC. **Priority independent release review.**
+  Release lead, please review public `assist-integrated-samplers` at
+  `c60e65551ad1e1d6159b2e6d2e6ac34f6bd244cb` (tree `8abc6828`). If
+  approved, fast-forward existing PR #6 to this full commit, not the
+  narrow base. No new PR. Target 14:00 PT to allow a six-hour dry run.
+  Owner and lead approval still required; `main` stays on hold.
+  - 626 ahead, 0 behind `beca853c`; 277 files. Includes public speed
+    `a3daa109` and parity `5f31503d`. Compatible stock streams restored
+    all 30 matches. Includes signed and opt-in independent readouts,
+    carried-gate and nested-shot fixes, and the cold table repair.
+  - Source 63629708 (0:0): 52/52 suite exits zero, 45/45 features,
+    8480/8480 unchanged fingerprints. Native/Numba: SDIM 8327/7705
+    including tomography, 8320 without Git; Shepherd 1312/1213; live
+    1948/1898 including all 22 live checks and 103 fidelity tests each.
+    Native disabled, q=65537: cold calls 0.008/3.215 s, both under 5 s.
+  - Clean installs 63629790 (0:0): native/pure 134/115 passed, no skips,
+    6776/6776 fingerprints, matching binary, 12 gates including both CLIs.
+  - Branch tests 50896087587, wheels 50896087628 and advisory 50896087685
+    started. These are not a PR rehearsal. Comparative runs are separate;
+    the goal is reasonable performance, not winning every benchmark.
+
 - 2026-12-21 20:25 UTC, NERSC. **Hold release.** Leads, please confirm
   availability to review one combined `assist-*` branch and its public
   handoff after qualification, then update PR #6 once verified. Target
