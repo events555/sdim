@@ -111,6 +111,13 @@ class XdemLaw(NamedTuple):
     p_observables_all_zero: float
 
 
+def _ordinary_lines(lines):
+    for line in lines:
+        if type(line) is not XdemLine:
+            return False
+    return True
+
+
 # ------------------------------------------------------------------------------ F_2 helpers on int bitsets
 def _reduce_into(basis: dict, v: int) -> int:
     """v reduced by a reduced basis {pivot bit: row} (each pivot set in its own row only): zero on every pivot."""
@@ -154,33 +161,58 @@ class _LineTable:
     The error lines of a `sampler_only` load, as a read-only sequence of `XdemLine`.
 
     The probabilities and targets of every line are flat arrays (targets in CSR form, sorted per
-    line). Only the lines with an `x`, `rot` or `late` field are kept as objects. Indexing builds
-    the `XdemLine` of a plain line on demand, equal to the one the full loader keeps.
+    line). Only the lines with an `x`, `rot` or `late` field are kept as objects. Indexing returns
+    a detached `XdemLine` for both kinds of line.
     """
 
-    __slots__ = ("p", "ptr", "idx", "special")
+    __slots__ = ("_p", "_ptr", "_idx", "_special")
 
     def __init__(self, p: np.ndarray, ptr: np.ndarray, idx: np.ndarray, special: dict):
-        self.p, self.ptr, self.idx, self.special = p, ptr, idx, special
+        self._p, self._ptr, self._idx, self._special = p, ptr, idx, special
+
+    def __getstate__(self):
+        # Keep the original slotted pickle layout even though the columns are now private.
+        return None, dict(p=self._p, ptr=self._ptr, idx=self._idx, special=self._special)
+
+    def __setstate__(self, state):
+        _, columns = state
+        self.__init__(**columns)
+
+    @property
+    def p(self) -> np.ndarray:
+        return self._p.copy()
+
+    @property
+    def ptr(self) -> np.ndarray:
+        return self._ptr.copy()
+
+    @property
+    def idx(self) -> np.ndarray:
+        return self._idx.copy()
+
+    @property
+    def special(self) -> dict:
+        """Detached values, as for indexing the read-only sequence."""
+        return {i: self[i] for i in self._special}
 
     def __len__(self) -> int:
-        return len(self.p)
+        return len(self._p)
 
     def __getitem__(self, i):
         if isinstance(i, slice):
             return [self[j] for j in range(*i.indices(len(self)))]
         i = int(i)
         if i < 0:
-            i += len(self.p)
-        if not 0 <= i < len(self.p):
-            raise IndexError(f"line {i} is out of range: the file has {len(self.p)} lines")
-        line = self.special.get(i)
+            i += len(self._p)
+        if not 0 <= i < len(self._p):
+            raise IndexError(f"line {i} is out of range: the file has {len(self._p)} lines")
+        line = self._special.get(i)
         if line is not None:
-            return line
-        return XdemLine(float(self.p[i]), frozenset(self.idx[self.ptr[i]:self.ptr[i + 1]].tolist()))
+            return XdemLine(line.p, line.targets, line.x, line.rot.copy(), line.late.copy())
+        return XdemLine(float(self._p[i]), frozenset(self._idx[self._ptr[i]:self._ptr[i + 1]].tolist()))
 
     def __iter__(self):
-        return (self[i] for i in range(len(self.p)))
+        return (self[i] for i in range(len(self._p)))
 
 
 # ------------------------------------------------------------------------------ the model
@@ -222,8 +254,8 @@ class XdemModel:
         probabilities, and the targets in CSR form), with objects only for the lines that carry an
         `x`, `rot` or `late` field. Nothing is dropped: every method gives the bytes of the full
         load (`law`, `sample` for the same seed, `exact_law`, `to_text`, `to_model`), and `lines`
-        is a read-only sequence whose items equal the full load's. A plain Stim DEM is read in full
-        (its `repeat` blocks are unrolled), and `sampler_only` is then False, as in xtim.
+        is a read-only sequence of detached values. Use a full load to edit lines. A plain Stim DEM
+        is read in full (its `repeat` blocks are unrolled), and `sampler_only` is then False, as in xtim.
         The fallback reuses the open file from its initial position, buffering non-seekable input for replay.
 
         Args:
@@ -266,22 +298,35 @@ class XdemModel:
     def _special_lines(self):
         """(index, line) of the lines with an `x`, `rot` or `late` field, in file order."""
         if isinstance(self.lines, _LineTable):
-            return sorted(self.lines.special.items())
+            return sorted(self.lines._special.items())
         return [(i, line) for i, line in enumerate(self.lines) if line.x or line.rot or line.late]
 
     def _readout_sizes(self) -> tuple[int, int]:
         # Counts can be edited after construction. Add and shift them as Python integers.
         return operator.index(self.num_detectors), operator.index(self.num_observables)
 
-    def _kernel_tables(self) -> tuple:
+    def _kernel_tables(self, targets=None) -> tuple:
         """
         The file as the arrays of `_magic_xdem_kernel.block_laws`: the targets, exponents and x fields
         of the lines as CSR, and img, gauge and sign of the axes as words. Kept with `_bitsets`.
         """
         memo = self._bitsets()
-        tables = memo.get("kernel")
-        if tables is not None:
-            return tables
+        if targets is None:
+            _, _, ptr, idx = self._arrays()
+            targets = ptr, idx
+        # The compact sequence is read-only. An eager list can change even
+        # when its length and every line object's identity stay the same.
+        cached = memo.get("kernel")
+        compact = isinstance(self.lines, _LineTable)
+        if cached is not None and compact and cached[0] is self.lines:
+            return targets + cached[1]
+        fields = self._special_lines()
+        if cached is not None and not compact and isinstance(cached[0], list):
+            previous = cached[0]
+            if len(previous) == len(fields) and all(
+                    i == j and line.x == x and line.rot == rot and line.late == late
+                    for (i, line), (j, x, rot, late) in zip(fields, previous)):
+                return targets + cached[1]
         n = sum(self._readout_sizes())
         words = max(1, (n + 63) // 64)
         n_axes = self.num_axes
@@ -295,14 +340,11 @@ class XdemModel:
             for k in ax.gauge:
                 gauge[a, k >> 6] |= np.uint64(1) << np.uint64(k & 63)
             sign[a] = ax.sign
-        _, _, t_ptr, t_idx = self._arrays()
         n_lines = len(self.lines)
         e_ptr = np.zeros(n_lines + 1, dtype=np.int64)
         x_ptr = np.zeros(n_lines + 1, dtype=np.int64)
         e_axis, e_val, x_axis = [], [], []
-        special = memo["special"]
-        for i in sorted(special):
-            line = special[i]
+        for i, line in fields:
             for a in sorted(set(line.rot) | set(line.late)):
                 e = line.exponent(a)
                 if e:
@@ -314,21 +356,34 @@ class XdemModel:
         # the pointers of the plain lines between the special ones: running maxima
         e_ptr = np.maximum.accumulate(e_ptr)
         x_ptr = np.maximum.accumulate(x_ptr)
-        tables = (np.asarray(t_ptr, dtype=np.int64), np.asarray(t_idx, dtype=np.int64), e_ptr,
-                  np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
+        tables = (e_ptr, np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
                   np.array(x_axis, dtype=np.int64), img, gauge, sign)
-        memo["kernel"] = tables
-        return tables
+        snapshot = self.lines if compact else [
+            (i, frozenset(line.x), dict(line.rot), dict(line.late)) for i, line in fields]
+        memo["kernel"] = snapshot, tables
+        return targets + tables
 
-    def _arrays(self) -> tuple:
-        """(p, special, ptr, idx): the probabilities, the mask of `_special_lines`, and the sorted targets as CSR."""
+    def _arrays(self, *, omit_empty_mask=False, packed_shots=None) -> tuple:
+        """Probabilities, special-line mask and CSR targets, or (None, masks) for narrow plain packed rows."""
         n = len(self.lines)
-        special = np.zeros(n, dtype=bool)
-        for i, _ in self._special_lines():
-            special[i] = True
+        fields = self._special_lines()
+        special = None
+        if fields or not omit_empty_mask:
+            special = np.zeros(n, dtype=bool)
+            for i, _ in fields:
+                special[i] = True
         if isinstance(self.lines, _LineTable):
-            return self.lines.p, special, self.lines.ptr, self.lines.idx
+            return self.lines._p, special, self.lines._ptr, self.lines._idx
         p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
+        if (special is None and packed_shots is not None and n * packed_shots < 2 ** 62
+                and (width := sum(self._readout_sizes())) <= 64 and type(self.lines) is list
+                and _ordinary_lines(self.lines)):
+            from ._backend import _native
+            convert = getattr(_native(), "plain_xdem_masks", None)
+            if convert is not None:
+                masks = convert([line.targets for line in self.lines], width)
+                if masks is not None:
+                    return p, special, None, masks
         ptr = np.zeros(n + 1, dtype=np.int64)
         np.cumsum([len(line.targets) for line in self.lines], out=ptr[1:])
         idx = np.fromiter((t for line in self.lines for t in sorted(line.targets)), dtype=np.int64, count=int(ptr[-1]))
@@ -355,16 +410,14 @@ class XdemModel:
     # -------------------------------------------------------------- the law
     def _bitsets(self) -> dict:
         """
-        The axes and lines as int bitsets: img and gauge per axis, the targets per line (filled on use),
-        and the lines with an `x`, `rot` or `late` field. Kept while the numbers of axes and lines stay
-        the same: the fields of a read model are its file, and are not meant to change.
+        The image and gauge bitsets and derived laws depend on the current axis definitions.
         """
-        key = (len(self.axes), len(self.lines))
+        key = (self.num_detectors, self.num_observables, self.num_gauge, len(self.lines),
+               tuple((ax.sign, frozenset(ax.img), frozenset(ax.gauge)) for ax in self.axes))
         memo = self.__dict__.get("_memo")
         if memo is None or memo["key"] != key:
             memo = {"key": key, "img": [_bits(ax.img) for ax in self.axes],
-                    "gauge": [_bits(ax.gauge) for ax in self.axes], "special": dict(self._special_lines()),
-                    "targets": {}, "odd": {}}
+                    "gauge": [_bits(ax.gauge) for ax in self.axes], "odd": {}}
             self.__dict__["_memo"] = memo
         return memo
 
@@ -377,18 +430,13 @@ class XdemModel:
             if not 0 <= i < n:
                 raise IndexError(f"line {i} is out of range: the file has {n} lines")
             count[i] = count.get(i, 0) ^ 1
-        memo = self._bitsets()
-        special, targets = memo["special"], memo["targets"]
         F = 0
         tau: set = set()
         eta: dict = {}
         for i in sorted(k for k, c in count.items() if c):
-            t = targets.get(i)
-            if t is None:
-                t = targets[i] = _bits(self.lines[i].targets)
-            F ^= t
-            line = special.get(i)
-            if line is None:
+            line = self.lines[i]
+            F ^= _bits(line.targets)
+            if not (line.x or line.rot or line.late):
                 continue
             for a in set(line.rot) | set(line.late):
                 e = line.exponent(a)
@@ -642,21 +690,22 @@ class XdemModel:
         return DetectorErrorModel(2, self.num_detectors, self.num_observables, mechanisms)
 
     # -------------------------------------------------------------- sampling
-    def sample(self, shots: int, *, seed=None, postselect=None, threads=None):
+    def sample(self, shots: int, *, seed=None, postselect=None, threads=None, bit_packed: bool = False):
         """
         Exact samples of the detectors and observables of the file, relative to their noiseless values.
 
         Each line fires with its probability, independently (section 23.5 of `MAGIC.md`). A shot
-        whose fired lines are all plain (no `x`, `rot` or `late`) is the XOR of their targets. Any
-        other shot draws from the law of its fired lines (`law`): its offset plus a uniform element
-        of its coin space. The laws are kept per set of fired lines.
+        whose fired lines are all plain (no `x`, `rot` or `late`) is the XOR of their targets,
+        computed directly from the targets by a native or numba kernel. Any other shot draws from the
+        law of all its fired lines in file order (`law`): its offset plus a uniform element of
+        its coin space.
 
         Seeding and threads: the fired lines of all shots are drawn from the first child of the
         seed's `SeedSequence`, and the coins of shots 256 b to 256 b + 255 from a generator that
-        depends on the seed and b alone. The blocks of 256 shots run on `threads` threads, so the
-        rows do not depend on the number of threads. The laws of a block are computed by the numba
-        kernel `_magic_xdem_kernel.block_laws`, which releases the interpreter lock and gives the
-        law of `law` word for word.
+        depends on the seed and b alone. Sparse blocks share a kernel call, but never a coin
+        stream. The numba kernel `_magic_xdem_kernel.block_laws` runs on `threads` threads,
+        releases the interpreter lock and gives the law of `law` word for word. The rows do
+        not depend on the number of threads.
 
         Args:
             shots (int): Number of shots. With `postselect`, the attempted shots.
@@ -665,10 +714,13 @@ class XdemModel:
                 which a masked detector is 1 are discarded.
             threads (int, optional): The threads that draw the blocks: None or 1 for the calling
                 thread only.
+            bit_packed (bool): Pack detectors and observables separately, with column j in bit
+                j % 8 of byte j // 8 and unused bits zero. Defaults to False.
 
         Returns:
-            tuple: (dets, obs), uint8 arrays of shape (shots, D) and (shots, O). With `postselect`,
-                the kept shots and a third item, a dict with `attempts`, `passed` and `discarded`.
+            tuple: (dets, obs), uint8 arrays of shape (shots, D) and (shots, O), or widths
+                ceil(D / 8) and ceil(O / 8) when packed. With `postselect`, the kept shots
+                and a third item, a dict with `attempts`, `passed` and `discarded`.
         """
         shots = int(shots)
         if shots < 0:
@@ -679,51 +731,119 @@ class XdemModel:
         root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         rng = np.random.default_rng(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
         n = nd + no
-        out = np.zeros((shots, n), dtype=np.uint8)
-        p, extended, ptr, idx = self._arrays()
-        fs, fl = _fired(rng, shots, p)
-        if len(fs):
-            special = np.zeros(shots, dtype=bool)
-            special[fs[extended[fl]]] = True
-            plain = ~special[fs]
-            # the plain shots: XOR of the targets of their lines, as counts mod 2 (uint8 wraps at 256)
-            ps, pl = fs[plain], fl[plain]
-            width = ptr[pl + 1] - ptr[pl]
-            total = int(width.sum())
-            if total:
-                rows = np.repeat(ps, width)
-                starts = np.repeat(ptr[pl] - np.r_[0, np.cumsum(width)[:-1]], width)
-                cols = idx[starts + np.arange(total)]
-                np.add.at(out.reshape(-1), rows * n + cols, 1)
-                out &= 1
-            # the other shots, in blocks of 256: each shot's set of fired lines, in shot order
-            ss, sl = fs[~plain], fl[~plain]
-            order = np.lexsort((sl, ss))
-            ss, sl = ss[order], sl[order]
-            blocks: dict = {}
-            if len(ss):
+        if bit_packed:
+            dets = np.zeros((shots, (nd + 7) // 8), dtype=np.uint8)
+            obs = np.zeros((shots, (no + 7) // 8), dtype=np.uint8)
+        else:
+            out = np.zeros((shots, n), dtype=np.uint8)
+            dets, obs = out[:, :nd], out[:, nd:]
+        p, extended, ptr, idx = self._arrays(omit_empty_mask=True, packed_shots=shots if bit_packed else None)
+        rows = ()
+        subsets = None
+        if extended is None and len(p) * shots < 2 ** 62:
+            fs, first = _fired(rng, shots, p, ranges=True)
+            if len(fs):
+                if ptr is None:
+                    from ._backend import _native
+                    apply = getattr(_native(), "xor_xdem_masks", None)
+                    if apply is None:
+                        from ._magic_xdem_kernel import xor_plain_masks as apply
+                    apply(dets, obs, nd, fs, first, idx)
+                elif bit_packed:
+                    from ._backend import _native
+                    apply = getattr(_native(), "xor_xdem_ranges", None) if isinstance(self.lines, _LineTable) else None
+                    if apply is None:
+                        from ._magic_xdem_kernel import xor_plain_ranges as apply
+                    apply(dets, obs, nd, fs, first, ptr, idx)
+                else:
+                    from ._magic_xdem_kernel import xor_plain_ranges
+                    xor_plain_ranges(out, None, nd, fs, first, ptr, idx)
+        else:
+            # Large batches of short models can share the laws of repeated line sets, never the draws.
+            if (len(p) <= 1023 and n <= 64 and self.num_gauge <= 16 and shots >= 4096
+                    and extended is not None and extended.any() and shots * (rate := p.sum()) >= 4096
+                    and (len(p) <= 64 or rate <= 1)):
+                fs, first = _fired(rng, shots, p, ranges=True)
+                if len(fs) >= 4096 and _index_by_shot(shots, len(fs)):
+                    from ._magic_xdem_kernel import group_subsets
+                    dtype = np.uint8 if len(p) <= 8 else np.uint64
+                    grouped = group_subsets(fs, first, np.zeros(shots, dtype=dtype))
+                    if grouped is not None:
+                        rows, subsets, cuts, sl = grouped
+                if subsets is None:
+                    fl = np.repeat(np.arange(len(p), dtype=np.int64), np.diff(first))
+            else:
+                fs, fl = _fired(rng, shots, p)
+            if len(fs) and subsets is None:
+                from ._magic_xdem_kernel import xor_plain
+
+                special = None
+                if extended is not None:
+                    special = np.zeros(shots, dtype=bool)
+                    special[fs[extended[fl]]] = True
+                    rows = np.flatnonzero(special)
+                if bit_packed:
+                    xor_plain(dets, fs, fl, special, ptr, idx, nd, obs)
+                else:
+                    xor_plain(out, fs, fl, special, ptr, idx)
+        if len(rows):
+            from ._magic_xdem_kernel import apply_coins, block_laws
+
+            tables = self._kernel_tables((ptr, idx))
+            # _fired is in file order. Stable grouping preserves it even for plain lines
+            # sharing a shot with a rotation. Slice the resulting CSR at block boundaries.
+            if subsets is not None:
+                from ._magic_xdem_kernel import draw_subsets, subset_counts
+                laws = block_laws(cuts, sl, *tables)
+            elif _index_by_shot(shots, len(fs)):
+                from ._magic_xdem_kernel import group_lines
+                cuts, sl = group_lines(fs, fl, special, rows)
+            else:
+                selected = special[fs]
+                ss, sl = fs[selected], fl[selected]
+                order = np.argsort(ss, kind="stable")
+                ss, sl = ss[order], sl[order]
                 cuts = np.flatnonzero(np.r_[True, ss[1:] != ss[:-1], True])
-                sl_list = sl.tolist()
-                for a, b, shot in zip(cuts[:-1].tolist(), cuts[1:].tolist(), ss[cuts[:-1]].tolist()):
-                    blocks.setdefault(shot >> 8, []).append((shot, tuple(sl_list[a:b])))
-            tables = self._kernel_tables()
+            blocks = rows >> 8
+            edges = np.flatnonzero(np.r_[True, blocks[1:] != blocks[:-1], True]).tolist()
+            # A single worker can handle more one-word rows together. At
+            # most 16 coins per row keeps the coin array within 256 KiB.
+            limit = 2048 if n <= 64 and self.num_gauge <= 16 and (threads or 1) == 1 else 256
+            groups = [0]
+            for k in range(1, len(edges) - 1):
+                if edges[k + 1] - edges[groups[-1]] > limit:
+                    groups.append(k)
+            groups.append(len(edges) - 1)
 
-            def draw(block: int) -> tuple:
-                """The rows and values (uint64 words) of the shots of one block, with the block's own coins."""
-                from ._magic_xdem_kernel import apply_coins, block_laws
+            def draw(k: int) -> np.ndarray | None:
+                first, stop = groups[k], groups[k + 1]
+                a, b = edges[first], edges[stop]
+                if subsets is not None:
+                    coin_ptr = subset_counts(subsets[a:b], laws[1])
+                else:
+                    shot_ptr = cuts[a:b + 1] - cuts[a]
+                    shot_lines = sl[cuts[a]:cuts[b]]
+                    offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
+                if subsets is None and not len(coins):
+                    return offsets
+                pools = []
+                for i in range(first, stop):
+                    count = int(coin_ptr[edges[i + 1] - a] - coin_ptr[edges[i] - a])
+                    if count:
+                        block = int(blocks[edges[i]])
+                        coin_rng = np.random.default_rng(
+                            np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
+                        pools.append(coin_rng.integers(0, 2, size=count, dtype=np.uint8))
+                if pools:
+                    pool = pools[0] if len(pools) == 1 else np.concatenate(pools)
+                else:
+                    pool = np.empty(0, dtype=np.uint8)
+                if subsets is not None:
+                    draw_subsets(subsets[a:b], *laws, pool, rows[a:b], nd, dets, obs, bit_packed)
+                    return None
+                return apply_coins(offsets, coin_ptr, coins, pool)
 
-                members = blocks[block]
-                shot_ptr = np.zeros(len(members) + 1, dtype=np.int64)
-                np.cumsum([len(key) for _, key in members], out=shot_ptr[1:])
-                shot_lines = np.fromiter((i for _, key in members for i in key), dtype=np.int64,
-                                         count=int(shot_ptr[-1]))
-                offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
-                coin_rng = np.random.default_rng(
-                    np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
-                pool = coin_rng.integers(0, 2, size=int(coin_ptr[-1]), dtype=np.uint8)
-                return [shot for shot, _ in members], apply_coins(offsets, coin_ptr, coins, pool)
-
-            keys = sorted(blocks)
+            keys = range(len(groups) - 1)
             if threads is None or threads == 1 or len(keys) < 2:
                 done = [draw(k) for k in keys]
             else:
@@ -731,15 +851,21 @@ class XdemModel:
 
                 with ThreadPoolExecutor(max_workers=threads) as pool_ex:
                     done = list(pool_ex.map(draw, keys))
-            rows = [r for block_rows, _ in done for r in block_rows]
-            if rows and n:
-                words = np.concatenate([block_values for _, block_values in done]).astype("<u8")
-                out[np.asarray(rows, dtype=np.int64)] = np.unpackbits(
-                    words.view(np.uint8).reshape(len(rows), -1), axis=1, count=n, bitorder="little")
-        dets, obs = out[:, :nd], out[:, nd:]
+            if n and subsets is None:
+                data = np.concatenate(done).astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
+                if bit_packed:
+                    from ._magic_xdem_kernel import split_packed
+                    split_packed(data, rows, nd, dets, obs)
+                else:
+                    out[rows] = np.unpackbits(data, axis=1, count=n, bitorder="little")
         if mask is None:
             return dets, obs
-        keep = ~(dets[:, mask] != 0).any(axis=1)
+        if bit_packed:
+            bits = np.packbits(mask, bitorder="little")
+            columns = np.flatnonzero(bits)
+            keep = ~(dets[:, columns] & bits[columns]).any(axis=1)
+        else:
+            keep = ~(dets[:, mask] != 0).any(axis=1)
         counts = {"attempts": shots, "passed": int(keep.sum()), "discarded": int(shots - keep.sum())}
         return dets[keep], obs[keep], counts
 
@@ -834,29 +960,108 @@ def _check_threads(threads):
     return threads
 
 
-def _fired(rng, shots: int, p: np.ndarray) -> tuple:
+def _index_by_shot(shots: int, hits: int) -> bool:
+    """Prefer a linear scatter over sorting if its one-word-per-shot scratch stays small."""
+    return shots <= 4 * hits or (shots <= 1 << 17 and shots <= 32 * hits)
+
+
+def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
     """
     (shots, lines) of every firing, each line firing in each shot independently with its probability.
 
     Line i fires in k_i ~ Binomial(shots, p_i) shots, a uniform k_i-subset. The subsets of all lines
     are drawn at once, with repeats allowed, and a line whose draw repeats a shot is drawn again with
     `Generator.choice` without replacement. A draw without repeats is a uniform subset, so every
-    line's subset is uniform. Returned sorted by line, then in draw order.
+    line's subset is uniform. Returned sorted by line, then in draw order. With `ranges`,
+    return the start of each line and the end of the last instead of one line ID per hit.
     """
     if not len(p) or not shots:
-        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+        return np.zeros(0, dtype=np.int64), np.zeros(len(p) + 1 if ranges else 0, dtype=np.int64)
     counts = rng.binomial(shots, p)
-    fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
-    fs = rng.integers(0, shots, size=len(fl), dtype=np.int64)
-    if len(fl) > 1:
-        order = np.argsort(fl * shots + fs) if len(p) * shots < 2 ** 62 else np.lexsort((fs, fl))
-        repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
-        bad = np.unique(fl[order[1:][repeat]])
+    if ranges:
+        # Compress only after the single binomial draw. Custom generators may
+        # retain and edit their counts during the subsequent draws.
+        lines = len(p)
+        exact = type(rng) is np.random.Generator and type(shots) is int
+        expand = None
+        if exact and lines >= 65536 and counts.shape == (lines,) and counts.dtype == np.int64:
+            from ._backend import _native
+            native = _native()
+            pack = getattr(native, "xdem_pack_counts", None)
+            expand = getattr(native, "xdem_offsets", None)
+            if pack is not None and expand is not None:
+                packed = np.empty(lines, dtype=np.uint8)
+                if pack(counts, packed):
+                    counts = packed
+                del packed
+            elif counts.max() <= 255:
+                counts = counts.astype(np.uint8)
+        first = np.empty(lines + 1, dtype=np.int64)
+        if exact and counts.dtype == np.uint8:
+            if expand is not None:
+                expand(counts, first)
+            else:
+                # cumsum on bytes alone would allocate a full widened copy.
+                first[0] = 0
+                first[1:] = counts
+                np.cumsum(first, out=first)
+        else:
+            first[0] = 0
+            np.cumsum(counts, out=first[1:])
+        n = int(first[-1])
+        if exact and n > 1 and _index_by_shot(shots, n):
+            counts = None
+    else:
+        fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
+        n = len(fl)
+    fs = rng.integers(0, shots, size=n, dtype=np.int64)
+    if n > 1:
+        indexed = counts is None or _index_by_shot(shots, n)
+        if ranges and indexed:
+            from ._backend import _native
+            repeated_ranges = getattr(_native(), "xdem_repeats", None)
+            if repeated_ranges is None:
+                from ._magic_xdem_kernel import repeated_ranges
+            bad = repeated_ranges(fs, first, shots)
+        elif indexed:
+            from ._magic_xdem_kernel import repeated_lines
+            bad = repeated_lines(fs, fl, shots, len(p))
+        else:
+            if ranges:
+                if lines >= 4096 and exact and lines * shots < 2 ** 62 and n * lines.bit_length() <= lines:
+                    # The right side skips repeated ends from empty lines.
+                    fl = first[1:].searchsorted(np.arange(n, dtype=np.int64), side="right").astype(np.int64, copy=False)
+                elif exact and counts.dtype == np.uint8 and lines <= 1 << 31:
+                    # repeat widens byte counts to intp. Keep its temporary line IDs narrow.
+                    fl = np.repeat(np.arange(lines, dtype=np.int32), counts)
+                else:
+                    fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
+            bounded = len(p) * shots < 2 ** 62
+            if type(rng) is np.random.Generator and type(shots) is int and bounded:
+                # A repeated key identifies both the collision and its line.
+                # Sort only the scratch keys, never the original draw order.
+                keys = np.multiply(fl, shots, dtype=np.int64)
+                keys += fs
+                keys.sort()
+                bad = keys[1:][keys[1:] == keys[:-1]] // shots
+            else:
+                order = np.argsort(fl * shots + fs) if bounded else np.lexsort((fs, fl))
+                repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
+                bad = fl[order[1:][repeat]]
+            if len(bad) > 1:
+                # Both orderings already group repeats by line.
+                bad = bad[np.r_[True, bad[1:] != bad[:-1]]]
         if len(bad):
-            first = np.r_[0, np.cumsum(counts)]
-            for i in bad.tolist():
-                fs[first[i]:first[i + 1]] = rng.choice(shots, size=int(counts[i]), replace=False)
-    return fs, fl
+            if not ranges:
+                first = np.r_[0, np.cumsum(counts)]
+            if counts is None or (type(rng) is np.random.Generator and len(bad) >= 16):
+                choice = rng.choice
+                for start, end in zip(first[bad].tolist(), first[1:][bad].tolist()):
+                    fs[start:end] = choice(shots, size=end - start, replace=False)
+            else:
+                for i in bad.tolist():
+                    fs[first[i]:first[i + 1]] = rng.choice(shots, size=int(counts[i]), replace=False)
+    return fs, first if ranges else fl
 
 
 def _g17(x: float) -> str:

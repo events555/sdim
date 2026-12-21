@@ -2287,11 +2287,51 @@ exact law and to axes in the operator check. Readout and gauge sizes are also
 computed at Python integer precision. With no readout columns the law has an
 empty offset, a $0 \times 0$ coin matrix and unit acceptance.
 
+On a full load, `law` and `sample` use the current targets and rotation
+fields, including edits to a line's `rot` or `late` dictionary between
+calls. Changes to an axis image, gauge or sign invalidate the derived
+laws even if the number of axes stays the same. Keep edited models valid.
+The line sequence of a compact `sampler_only` load is read-only. Indexing,
+slicing, iteration and the `special` mapping return detached lines,
+including their `rot` and `late` dictionaries. The `p`, `ptr` and `idx`
+arrays are also copies. Use a full load to edit lines.
+
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 
 1. Each line $i$ gets a count $k_i \sim \mathrm{Binomial}(N, p_i)$.
 2. Each line draws $k_i$ shots uniformly with repeats, all lines in one call.
 3. A line whose draw repeats a shot draws its $k_i$ shots again, without repeats.
+
+The draws are already grouped by line. When a shot index fits the scratch budget, the sampler
+records the last line seen at each shot to find repeats in one pass. Very sparse draws use
+sorted pairs instead. Both redraw each affected line once in file order. A worker may evaluate
+several blocks of short readouts together, but draws their coins from separate block streams.
+
+For a plain file with at most 64 readout bits, the native sampler can form one target
+mask per line from its current `frozenset`. It splits the mask at the detector count
+before XORing packed bytes, so observable bits never enter detector padding.
+The masks are rebuilt on each call; changing a line between calls changes the next draw.
+The native extension can check the ranges for duplicate shots and apply these masks
+without compiling either kernel on the first draw. For a compact plain file it can
+instead apply the target columns directly to packed rows, including rows wider than
+64 bits. NumPy still draws every count, initial shot index and replacement subset
+in the same order.
+
+For a plain file, both packed and unpacked output can use one contiguous range of shot
+indices per line instead of expanding a line index for every firing. The sampler checks
+the same draws for repeats and redraws affected lines in file order before applying flips.
+
+For a file with up to 64 lines, 64 readout bits and 16 gauge bits, a large batch can
+represent the lines fired in a shot by one bit mask. This works even when plain and
+rotating lines occur together: each line fires at most once per shot, and visiting
+set bits from low to high preserves file order. Up to 2,048 distinct nonempty masks
+share their computed laws, never their random draws. If another distinct mask appears,
+the sampler groups the original firings instead, without redrawing them.
+
+For 65 to 1,023 lines at a mean of at most one firing per shot, the sampler can
+instead store up to six one-based line numbers in a word. It visits lines in reverse
+order to leave the earliest in the low ten bits. A seventh firing in any shot or
+more than 8,192 distinct nonempty sets sends the same draws to the general grouping.
 
 A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their targets. Every other shot draws from the law of its fired lines (Theorem 19.1), and the sampler computes each law once. The fired lines come from the first child of the seed's `SeedSequence`, and the coins of the shots $256b, \dots, 256b + 255$ from a generator of the seed and $b$ alone. The blocks run on `threads` threads, so the rows do not depend on the thread count. The law of each such shot is computed by a numba kernel (`sdim._magic_xdem_kernel`) on bit sets of 64-bit words, which releases the interpreter lock. It returns the coin space in reduced row echelon form and the offset reduced by it, which are unique, so it gives the law of `law` word for word (`test_compiled_laws_are_the_python_laws`, and a model whose shots rotate more than 64 axes). It keeps the coin space (19.11) and the vector $y$ of (19.12) for each set of odd axes, since both depend on that set only.
 
