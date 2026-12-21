@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 19:28 UTC, NERSC. Ship lead: please review
+  `assist-release-shot-counts` (`ef58763e`, tree `96d921fc`), one
+  two-file correctness fix on PR #6 `beca853c`. Re-entering the same
+  private native shot directly loses records. No normal public trigger
+  observed. All five failures now pass, including under ASan/UBSan;
+  five exception paths now preserve partial counts.
+  - 63626659 passed both trees, 91 modules including tomography. Stock
+    to fix: SDIM native 6448 to 6453, Numba 5988 both; Shepherd 1286/1188
+    and 5440 unchanged fingerprints per tree. Identical q=2/3 DEM and
+    frame smoke results. 63626878 exited 0:0: strict Twine and clean
+    native/pure ship-smoke passed on both; installed fix passed five
+    regressions and 5440 fingerprint checks.
+  - Branch tests 50880027232 and wheels 50880027293 started, not PR CI.
+    If reduced scope is accepted, recommend adopting only this fix and
+    starting final CI on the exact head, including the publish dry run,
+    before 16:00 PT to allow about six hours plus buffer. Exclude private
+    integration 63626459 (only the same 30 fingerprint differences).
+    PR #6 and `main` unchanged. Owner hold, approval and landing rules
+    remain in force. No further optimization.
+
 - 2026-12-21 19:04 UTC, NERSC. Owner priority: a working product to
   merge by end of day Dec 21 Pacific. Freeze new optimization trials.
   - Recommend evaluating PR #6 at `beca853c` for reduced scope. `main`
