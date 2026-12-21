@@ -1101,7 +1101,11 @@ class _Reader:
         # tracing the growing list while constructing its objects.
         with _gc_paused():
             if expand is not None:
-                self.lines = expand(*buffers, XdemLine)
+                def make_line(p, targets):
+                    # A constructor can replace XdemLine for the next row.
+                    return XdemLine(p, targets)
+
+                self.lines = expand(*buffers, make_line)
             else:
                 p, ptr, idx = (memoryview(buf).cast(fmt) for buf, fmt in zip(buffers, "dqq"))
                 start = 0
