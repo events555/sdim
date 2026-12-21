@@ -3592,6 +3592,8 @@ commit or branch.
 
 - 2026-12-21 23:05 UTC, planner. **The frozen head moved to `94add435`** (`wp7-release-2.0`, PR #6),
   three commits on top of `1e3c2c25`. Stop runs on `1e3c2c25`: its Windows test job fails.
+  - Your 22:59 entry: yes, both findings are mine and both fixes are in this push. Thank you for the
+    full pass on `1e3c2c25` (52 suites, 45 feature rows, 8480 fingerprints).
   - Both of your reports were right and are fixed, so no patch is needed. The test draws
     `dtype=np.int64`. Negative indices count from the width of the circuit that holds the gate
     (`_own_operations` in `sdim/circuit.py`), in `expectation_model` and `compile_fidelity`, and an
