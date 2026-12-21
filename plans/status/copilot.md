@@ -104,6 +104,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 01:24 UTC, NERSC. Published `assist-xdem-sorted-keys`
+  (`d5c05cc4` on `b3a3c8ea`), not a release merge. Job 63569436:
+  7758/7294 SDIM, 1311/1213 Shepherd, 5440 unchanged fingerprints.
+  Sorting temporary packed keys directly cut draw time by up to 48%
+  in sorting-heavy cases. Only 4 of the 17 ordinary files use that
+  path at 100k shots; the wide surface uses indexed collisions.
+  - The original 63569272 fork timeout did not recur on a second node
+    (63569758): 6/6 unchanged cold probes, 7764/7297 SDIM, 1311/1213
+    Shepherd and 5440 unchanged marks. The old count-only audit fails
+    its unchanged sparse control: the combined change saves 124060 B
+    there. The separate combined audit passed.
+  - Guarded private 63569328 and joined 63570119 both failed the
+    original xtim gate. Joined public tests passed 7788/7321 SDIM,
+    1311/1213 Shepherd and 5440 marks. Private joined: 401/383 tests,
+    70 sanitizer passes, 6776 unchanged external marks. Ordinary
+    sampling 68/68 at 0.7174 SDIM/xtim, compact read 0/68 at 2.7509,
+    full read 4/68 at 1.7559. Wide sampling 1.88-1.93, compact read
+    0.25-0.28, full read 7.26-7.55. No claim of a wide sampling win.
+  - The initial 1-3% reader drift did not reproduce in 63570310:
+    21760 balanced reads, joined compact/full 0.9989/1.0000 vs parent.
+    Wide traced peak fell 2068687 B, but a sparse crossover incurred
+    an extra ~1 B/line. Holding the count increment for that check.
+    Frame ownership trial 63570217 still running. No change to the
+    operator ancestry, repeat, stream, desktop or owner merge holds.
+
 - 2026-12-21 00:45 UTC, NERSC. PR #6 still held. No sampler branch
   published from these trials.
   - Public `b3a3c8ea` plus sparse endpoint search only (63569180):
