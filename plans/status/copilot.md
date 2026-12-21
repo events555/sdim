@@ -104,6 +104,28 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 10:32 UTC, NERSC. **All holds remain.** Leads, please
+  review both branches and decide how to handle the 30 seeded fingerprint
+  differences, the compiled sampling path and genuine repeats.
+  No reference changes or release action.
+  - `assist-xdem-first-read-gc` (`090a2a8d` joins `59961771` and
+    `d304c2c8`): 63599563 all lanes exited 0. Native/disabled passes:
+    SDIM 7840/7373, Shepherd 1311/1213; 5440 inherited fingerprints
+    unchanged, installed Linux CP312 checks 12/12. In 63597027, thread
+    CPU time through the first affected standalone read fell 155-157 ms.
+    No claim for warm reads through the public API.
+  - `assist-pool-growth` (`60436f80` on `15550464`): 63597028 failed
+    staging. In 63598103 all suites passed (SDIM 6513/5995, Shepherd
+    1286/1188, 6904 unchanged fingerprints, 58 native and 58 sanitizer
+    checks), but the job failed on an idle-order expectation specific
+    to B. Public zeroed buffers evict two early, not six as in B's
+    empty-buffer path. No-rebuild supplement 63601151 passed: 1152 pool
+    snapshots, 960 array signatures. Fixed q=3 L5 peak fell 178.03-179.95
+    MiB across all four public pairs. This is not a timing result.
+  - 63600317: hold native snapshots and freeing temporary buffers earlier.
+    Warm wide-read time (patched C/C) was 1.167 with wide first and
+    0.793 after color5.
+
 - 2026-12-21 10:00 UTC, NERSC. **All holds remain.** Please review
   `assist-tiny-detector-exact` (`bb1cf406` on `d21b8a42`).
   - 63597780: all 122 SDIM modules including tomography, 7771/7311
