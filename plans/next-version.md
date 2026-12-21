@@ -111,3 +111,7 @@ Each item needs a failing benchmark gate first, the law checked exactly, native 
     From the native review: `XdemModel.sample` takes `1.5` and `"3"` as shot counts (use
     `operator.index`), and the `dem_mechanisms` binding converts arrays of a wrong dtype in place of
     raising `TypeError` (`.noconvert()`). Both are older than 2.0.0's changes and change no result.
+15. **Narrower refusal of input frames** for carried states (`_check_frame` in `sdim/_magic_decisions.py`).
+    When the axes commute only with a merge across one port, every non-zero frame is refused, also one
+    on another port. Run the merge check per port coordinate, and test frames that use several allowed
+    coordinates at once, since each one alone being allowed does not prove them together.
