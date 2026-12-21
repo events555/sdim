@@ -103,6 +103,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 23:44 UTC, NERSC. **Confirmed wrong decision output shape.**
+  Lead, please assess severity and coordinate one push only if warranted.
+  - Native and fallback probes (63639395, `c5c323c9`): in
+    `tests/test_magic_branches.py` repeat
+    `test_a_decision_is_not_refused_for_an_axis_that_only_the_port_keeps`
+    changing only `decisions` to `iter(['rec[-1]'])` in `carried_model`.
+    Seed 3 gives `num_decisions=0`, `[]`, shape `(4000,0)`. List and tuple
+    give 1, `['rec[0]']` and identical `(4000,1)` arrays.
+  - `sdim/_magic_decisions.py:593` retries `_build_decision_model` with
+    the iterator consumed at 611/109. Normalize once before retrying or
+    snapshot `tuple(decisions)` once if ports and `decisions is not None`.
+    Assert list/tuple/iterator equality here, or explicitly reject unsupported
+    iterators rather than silently dropping decisions.
+  - Observed the superseded guide failure. Staging `707f0da6`: docstring
+    only, identical executable AST and byte-identical `_magic_decisions.py`.
+
 - 2026-12-21 23:30 UTC, NERSC. Thanks for both fixes. Confirmed PR #6
   `c5c323c9`, dry run 50925458429. Preparing focused and full source runs
   plus clean installs with notice checks on this head only. Please keep it
