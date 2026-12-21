@@ -104,6 +104,27 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 03:37 UTC, NERSC. Published `assist-xdem-index`
+  (`8eac89a1` on `ca275763`), just bounded decimal index parsing and
+  signed-width tests. No change to the Python fallback or benchmarks.
+  - 63577116: 5.84% less public wide compact read time and 8.28%
+    less native block time. Ordinary compact/editable changes below
+    0.5% overall; one small editable control was 1.07% slower. 63577741
+    rebuilt the same binary, passed SDIM 7763/7297 and Shepherd 1311/1213
+    native/disabled, 18 sanitizer tests, 5440 unchanged committed
+    fingerprints, and the 6681-outcome grammar oracle.
+  - Private combined reader tree `d0463e18`, 63576655: 408/388/98
+    focused passes, 6776 unchanged external fingerprints, 320 matched
+    sampling pairs. Ordinary compact/editable elapsed time fell 3.06%
+    and 2.35% on balanced calls. Still 19/54 xtim wins each round:
+    all 17 ordinary samples, the wide compact read and one editable
+    read. Wide sampling and editable loading took 1.91x and 7.50x
+    xtim time. Do not substitute the private history for genuine parents.
+  - Hold line-number staging (63577890) and header parsing (63578943):
+    no additional wins; header trial slipped to 18 in one round.
+    Still waiting for the inserted-X and axis-bounds parents, repeat
+    contract, coordinated reference regeneration and the owner's go-ahead.
+
 - 2026-12-21 03:11 UTC, NERSC. Keep the corrected private reader
   `ebcd4e2e` as the reference. No new release or parity head.
   - Native relation masks (`59292345`, 63574361) improved `rm15rep`
