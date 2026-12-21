@@ -57,7 +57,7 @@ def _coset_points(law, n: int) -> set:
     return pts
 
 
-@pytest.mark.parametrize("width", [64, 65, 127, 128, 129, 192, 255, 256, 257])
+@pytest.mark.parametrize("width", [64, 65, 127, 128, 129, 192, 255, 256, 257, 1025, 32768, 32769])
 def test_native_sweep_matches_sparse_phases_and_probes(width):
     from sdim import _backend, _magic_qubit
 
@@ -88,17 +88,18 @@ def test_native_sweep_matches_sparse_phases_and_probes(width):
         np.testing.assert_array_equal(got, want)
 
 
-def test_wide_native_sweep_deduplicates_across_all_words(monkeypatch):
+@pytest.mark.parametrize("nq,width", [(2, 256), (513, 256), (2, 2201), (4096, 32768)])
+def test_wide_native_sweep_deduplicates_across_all_words(monkeypatch, nq, width):
     from sdim import _backend, _magic_qubit
 
     if not _backend.native_available():
         pytest.skip("requires the native sweep")
-    # Only the fourth word distinguishes the measurements. Probe 2 is visited first.
+    # Only the last two targets distinguish the measurements. Probe 2 is visited first.
     args = tuple(np.array(a, dtype=np.int64) for a in (
-        [14, 14, 0], [0, 1, -1], [-1] * 3, [1] * 3, [1] * 3, [0, 1, -1],
-        [0, 3, 6], [0, 64, 254, 0, 64, 255], [1] * 6,
-        [2, 0, 1, 3], [-1] * 4, [0, 1, 0, 1], [0] * 4, [1] * 4,
-    )) + (2, 256)
+        [14, 14, 0], [0, nq - 1, -1], [-1] * 3, [1] * 3, [1] * 3, [0, 1, -1],
+        [0, 3, 6], [0, 64, width - 2, 0, 64, width - 1], [1] * 6,
+        [2, 0, 1, 3], [-1] * 4, [0, nq - 1, 0, nq - 1], [0] * 4, [1] * 4,
+    )) + (nq, width)
     with _backend._without_native():
         expected = _magic_qubit._qubit_kernel(*args)
     monkeypatch.setattr(_magic_qubit, "_qubit_kernel_jit", lambda *a: pytest.fail("unexpected sparse sweep"))
