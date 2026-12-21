@@ -74,10 +74,16 @@ def _stored_rotations(rotations: dict, index) -> dict:
             value = -1
         else:
             raise XdemError(f"xdem: constructed rotation on Q{axis} must have sign +1 or -1")
-        if axis in result and result[axis] != value:
+        if result.setdefault(axis, value) != value:
             raise XdemError(f"xdem: conflicting constructed rotation signs on Q{axis}")
-        result[axis] = value
     return result
+
+
+def _all_ints(values: frozenset) -> bool:
+    for value in values:
+        if type(value) is not int:
+            return False
+    return True
 
 
 def _stored_line(line: XdemLine, p: float, reader: "_Reader", line_type=XdemLine) -> XdemLine:
@@ -1600,7 +1606,7 @@ class _Reader:
         return self._indices[key][1]
 
     def _index_set(self, values, no=None) -> frozenset:
-        if no is None and type(values) is frozenset and (not values or all(type(v) is int for v in values)):
+        if no is None and type(values) is frozenset and (not values or _all_ints(values)):
             return values
         # Cache only the values, never a bounds verdict: one callback object
         # can supply both readout and axis indices. Custom iterators can be one-shot.
@@ -1660,7 +1666,7 @@ class _Reader:
         n_axes = len(self.axes)
         for no, line in zip(numbers, records, strict=True):
             x = line.x
-            if type(x) is not frozenset or (x and not all(type(a) is int for a in x)):
+            if type(x) is not frozenset or (x and not _all_ints(x)):
                 # A later iterator or index callback must not mask an earlier refusal.
                 self.check_operators(first)
                 first.clear()
