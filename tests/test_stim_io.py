@@ -262,6 +262,41 @@ def test_repeat_stages_plain_gates_without_empty_parameter_dicts(monkeypatch):
     assert peak < 1 << 20
 
 
+def test_plain_headers_avoid_general_instruction_match(monkeypatch):
+    import sdim.stim_io as io
+
+    pattern = io._INSTRUCTION
+    matched = []
+
+    class Matches:
+        def match(self, line):
+            matched.append(line)
+            return pattern.match(line)
+
+    monkeypatch.setattr(io, "_INSTRUCTION", Matches())
+    text = "h  0 # {\ntick\nREPEAT 2 {\nT_DAG 0\n}\nM(0.1) 0\nDETECTOR rec[-1]"
+    circuit, info = from_stim(text, return_info=True)
+    assert matched == ["M(0.1) 0"]
+    assert [op.name for op in circuit.operations[:4]] == ["H", "TICK", "T_INV", "T_INV"]
+    assert info.num_measurements == info.num_detectors == 1
+
+
+@pytest.mark.parametrize("text, message", [
+    ("h 0\n# comment\nH() 0", "line 3: H takes no arguments"),
+    ("H 0\nT_DAG sweep[1]", "line 2: T_INV: sweep[k] targets are refused (sdim has no sweep bits)"),
+    ("H(- 0", "line 1: expected a qubit index, got '(-'"),
+    ("H\u00e9 1", "line 1: expected a qubit index, got '\u00e9'"),
+    ("X_ERROR(bad) 0", "line 1: bad arguments (bad)"),
+    ("M(nan) 0", "line 1: M: a probability must lie in [0, 1], not [nan]"),
+    ("PAULI_CHANNEL_1(0,0,-1) 0", "line 1: PAULI_CHANNEL_1: a probability must lie in [0, 1], not [0.0, 0.0, -1.0]"),
+    ("? 0\n# }\n}", "line 3: unmatched '}'"),
+])
+def test_plain_header_error_boundaries(text, message):
+    with pytest.raises(ValueError) as exc:
+        from_stim(text)
+    assert str(exc.value) == message
+
+
 def test_coordinates_output_qubits_decisions_and_repeat():
     text = """
     QUBIT_COORDS(1, 2) 0

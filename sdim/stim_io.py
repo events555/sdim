@@ -540,9 +540,10 @@ class _Reader:
             self.fail(line_no, f"{name} takes one probability, not {len(args)}")
         if name in _MEASUREMENTS and len(args) > 1:
             self.fail(line_no, f"{name} takes at most one probability (the flip of its record), not {len(args)}")
-        if (name in _ONE_PROBABILITY or name in _MEASUREMENTS or name.startswith("PAULI_CHANNEL")) and \
-                any(not 0 <= a <= 1 for a in args):
-            self.fail(line_no, f"{name}: a probability must lie in [0, 1], not {args}")
+        if args and (name in _ONE_PROBABILITY or name in _MEASUREMENTS or name.startswith("PAULI_CHANNEL")):
+            for a in args:
+                if not 0 <= a <= 1:
+                    self.fail(line_no, f"{name}: a probability must lie in [0, 1], not {args}")
         p = args[0] if args else 0.0
         if name in ("M", "MX", "MY", "MR", "MRX", "MRY"):
             letter = {"M": "Z", "MX": "X", "MY": "Y", "MR": "Z", "MRX": "X", "MRY": "Y"}[name]
@@ -710,6 +711,8 @@ def _parse_args(text: str | None, line_no: int):
         return []
     try:
         # Stim treats empty fields in parentheses as zero, including the one in ().
+        if "," not in text:
+            return [float(text) if text.strip() else 0.0]
         return [float(x) if x.strip() else 0.0 for x in text.split(",")]
     except ValueError:
         raise ValueError(f"line {line_no}: bad arguments ({text})") from None
@@ -805,6 +808,14 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
                 s = s.split("#", 1)[0]
             s = s.strip()
             if not s:
+                continue
+        # An ASCII identifier followed by a space or end of line is the
+        # complete name. Keep attached arguments and unusual syntax on the
+        # general grammar, which also accepts targets without a separator.
+        if type(s) is str and "(" not in s:
+            name, _, rest = s.partition(" ")
+            if name.isascii() and name.isidentifier():
+                reader.instruction(name.upper(), [], rest, no)
                 continue
         m = _INSTRUCTION.match(s)
         if m is None:
