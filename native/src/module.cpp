@@ -924,11 +924,27 @@ struct XdemRanges {
     }
 };
 
-template <typename Stamp>
+template <typename Stamp, bool short_rows = false>
 std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
     std::vector<Stamp> last(ranges.shots);
     std::vector<int64_t> bad;
     auto check = [&](size_t line, size_t start, size_t end) {
+        if constexpr (short_rows) {
+            const size_t count = end - start;
+            if (count <= 4 && ranges.hits.shape(0) - start >= 4) {
+                // Mask lookahead lanes by row length. On invalid IDs replay the
+                // original loop, which stops at the first duplicate.
+                const auto* p = ranges.hits.data() + start;
+                const uint64_t a = p[0], b = p[1], c = p[2], d = p[3];
+                if ((a < ranges.shots) & (b < ranges.shots) & (c < ranges.shots) & (d < ranges.shots)) {
+                    if (((count >= 2) & (a == b)) |
+                        ((count >= 3) & ((a == c) | (b == c))) |
+                        ((count == 4) & ((a == d) | (b == d) | (c == d))))
+                        bad.push_back(static_cast<int64_t>(line));
+                    return;
+                }
+            }
+        }
         const auto stamp = static_cast<Stamp>(line + 1);
         for (size_t j = start; j < end; ++j) {
             auto& seen = last[ranges.shot(j)];
@@ -955,6 +971,7 @@ std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
     return bad;
 }
 
+template <bool short_rows>
 nb::object xdem_repeats(ConstInt64Vector hits, ConstInt64Vector offsets, size_t shots) {
     const XdemRanges ranges{hits, offsets, shots};
     std::vector<int64_t> bad;
@@ -963,7 +980,7 @@ nb::object xdem_repeats(ConstInt64Vector hits, ConstInt64Vector offsets, size_t 
         if (offsets.shape(0) <= 65536)
             bad = repeated_lines<uint16_t>(ranges);
         else if (offsets.shape(0) - 1 <= UINT32_MAX)
-            bad = repeated_lines<uint32_t>(ranges);
+            bad = repeated_lines<uint32_t, short_rows>(ranges);
         else
             bad = repeated_lines<uint64_t>(ranges);
     }
@@ -1071,7 +1088,8 @@ NB_MODULE(_native, m) {
     m.def("plain_xdem_masks", &plain_xdem_masks, "targets"_a.noconvert(), "width"_a);
     m.def("xdem_pack_counts", &xdem_pack_counts, "counts"_a.noconvert(), "packed"_a.noconvert());
     m.def("xdem_offsets", &xdem_offsets, "packed"_a.noconvert(), "offsets"_a.noconvert());
-    m.def("xdem_repeats", &xdem_repeats, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
+    m.def("xdem_repeats", &xdem_repeats<false>, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
+    m.def("xdem_short_repeats", &xdem_repeats<true>, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
     m.def("xor_xdem_masks", &xor_xdem_masks, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "masks"_a.noconvert());
     m.def("xor_xdem_ranges", &xor_xdem_ranges, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
