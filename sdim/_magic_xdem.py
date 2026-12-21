@@ -809,6 +809,18 @@ class XdemModel:
             # A single worker can handle more one-word rows together. At
             # most 16 coins per row keeps the coin array within 256 KiB.
             limit = 2048 if n <= 64 and self.num_gauge <= 16 and (threads or 1) == 1 else 256
+            from ._backend import _native
+
+            # The native mixer extends the four-word pool of (1,) by one 32-bit block ID.
+            coin_bits = getattr(_native(), "xdem_coin_bits", None)
+            if (coin_bits is not None and type(rng.bit_generator) is np.random.PCG64
+                    and type(root.entropy) is int and root.entropy.bit_length() <= 128 and not root.spawn_key
+                    and blocks.dtype == np.int64 and blocks[-1] < 2 ** 32):
+                prefix = np.random.SeedSequence(root.entropy, spawn_key=(1,)).pool
+            else:
+                coin_bits = None
+
+            # Group sparse blocks for the law kernel, never for the random streams.
             groups = [0]
             for k in range(1, len(edges) - 1):
                 if edges[k + 1] - edges[groups[-1]] > limit:
@@ -826,6 +838,16 @@ class XdemModel:
                     offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables)
                 if subsets is None and not len(coins):
                     return offsets
+                if coin_bits is not None:
+                    pool = coin_bits(prefix, blocks[a:b], coin_ptr)
+                else:
+                    pool = numpy_pool(first, stop, a, coin_ptr)
+                if subsets is not None:
+                    draw_subsets(subsets[a:b], *laws, pool, rows[a:b], nd, dets, obs, bit_packed)
+                    return None
+                return apply_coins(offsets, coin_ptr, coins, pool)
+
+            def numpy_pool(first, stop, a, coin_ptr):
                 pools = []
                 for i in range(first, stop):
                     count = int(coin_ptr[edges[i + 1] - a] - coin_ptr[edges[i] - a])
@@ -835,13 +857,8 @@ class XdemModel:
                             np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 1, block)))
                         pools.append(coin_rng.integers(0, 2, size=count, dtype=np.uint8))
                 if pools:
-                    pool = pools[0] if len(pools) == 1 else np.concatenate(pools)
-                else:
-                    pool = np.empty(0, dtype=np.uint8)
-                if subsets is not None:
-                    draw_subsets(subsets[a:b], *laws, pool, rows[a:b], nd, dets, obs, bit_packed)
-                    return None
-                return apply_coins(offsets, coin_ptr, coins, pool)
+                    return pools[0] if len(pools) == 1 else np.concatenate(pools)
+                return np.empty(0, dtype=np.uint8)
 
             keys = range(len(groups) - 1)
             if threads is None or threads == 1 or len(keys) < 2:

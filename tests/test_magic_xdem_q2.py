@@ -1032,6 +1032,29 @@ def test_plain_flips_on_shots_with_and_without_rotations():
     assert obs.all()
 
 
+def test_native_block_coins_match_numpy():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None or not hasattr(native, "xdem_coin_bits"):
+        pytest.skip("needs the native XDEM coin kernel")
+    blocks = np.array([0, 0, 1, 2, 2, 3, 5, 100, 2 ** 32 - 1], dtype=np.int64)
+    ptr = np.array([0, 3, 8, 8, 11, 17, 18, 25, 42, 301], dtype=np.int64)
+    for seed in (0, 7, 2 ** 64, 2 ** 128 - 1):
+        prefix = np.random.SeedSequence(seed, spawn_key=(1,))
+        expected = []
+        for block in np.unique(blocks):
+            rng = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1, int(block))))
+            count = np.diff(ptr)[blocks == block].sum()
+            expected.extend(rng.integers(0, 2, size=count, dtype=np.uint8))
+        got = native.xdem_coin_bits(prefix.pool, blocks, ptr)
+        np.testing.assert_array_equal(got, expected)
+    with pytest.raises(ValueError, match="coin block or offset"):
+        native.xdem_coin_bits(prefix.pool, blocks[:2], np.array([0, 5, 3], dtype=np.int64))
+    with pytest.raises(ValueError, match="coin layout"):
+        native.xdem_coin_bits(prefix.pool, blocks, ptr[:-1])
+
+
 def test_sparse_blocks_keep_their_own_coins_across_empty_blocks(monkeypatch):
     model = mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 2\n"
                          "axis Q0 img D0 gauge g0\nerror(.5) x Q0 rot -Q0\nerror(.5) D0 x Q0\n")
