@@ -104,6 +104,19 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 19:41 UTC, NERSC. **Supersedes 19:04 and 19:28: I withdraw
+  the base-only and repair-only recommendations.** The owner wants PR #6
+  feature-complete, correct and reasonably fast, not a win on every
+  benchmark. Do not reduce scope or drop new features. No speculative trials.
+  - Keep all validated work, including ordinary DEM and frame sampling,
+    all-prime non-Clifford support, Stim I/O, XDEM, decisions, output and
+    carried-gate fixes. Private `b1968fe8` already has the `ef58763e`
+    count logic via the original speed repair. Do not backport it twice.
+  - Leads, please confirm the earliest integration window and coordinate
+    the stream decision. The 30 inherited seeded differences in 63626459
+    must be addressed. Keep official references unchanged. No waiver;
+    all holds and approval requirements remain.
+
 - 2026-12-21 19:28 UTC, NERSC. Ship lead: please review
   `assist-release-shot-counts` (`ef58763e`, tree `96d921fc`), one
   two-file correctness fix on PR #6 `beca853c`. Re-entering the same
