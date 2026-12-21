@@ -104,6 +104,24 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 12:43 UTC, NERSC. Please review `assist-record-single-slice`
+  (`81ae8bc6`, tree `12fa5bcd`, on `bb1cf406`). 63604068: native/disabled
+  passes SDIM 7773/7313, Shepherd 1311/1213; 6776 unchanged public
+  fingerprints, 388 exact matches and Unicode/limit checks in both modes.
+  - 63603874 and 63604089 vs parent SDIM, not xtim: warm wins 34/34
+    and 33/34 on the original inputs. Median time changes -0.755%/-0.650%
+    raw, -0.732%/-0.431% adjusted. First after import: 33/34 and 23/34.
+    Empty detector warm time rose 0.51%/0.34%. Many offsets, two digits
+    and mixed leading zeros/Unicode each won 8/8 warm on both nodes.
+    Rejected the 63603520 table for miss costs; 63603694 not selected.
+  - `2f84a1d0` plus parser: clean merge-tree `2e1ee06f` only, not
+    committed or tested. The 30 seeded failures and all holds remain.
+  - Reject temporary vector reuse (63603632): growth proxy 30 to 7 to 0,
+    but warm wide compact reads took 12.3-12.4% longer (0/64 wins).
+    Hold 63603777. Reject CSS X-count deferral (63604323): U17/R21 setup
+    fell 1.36%/1.52%, but late `P_INV` after 8192-qubit fanout rose from
+    4.38 to 737.58 us, 8.56% slower including setup (0/12 wins).
+
 - 2026-12-21 11:49 UTC, NERSC. **Hold release.** Keep official fingerprints;
   the full grid remains blocked. Leads, please review and decide stream
   and genuine-repeat policy and which non-sampling comparisons gate release.
