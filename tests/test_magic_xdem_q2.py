@@ -404,6 +404,34 @@ def test_plain_ranges_keep_firing_order_and_redraw_state(shots):
     assert a.bit_generator.state == b.bit_generator.state
 
 
+@pytest.mark.parametrize("ranges", [False, True])
+def test_sparse_firings_redraw_repeated_lines_once_in_file_order(ranges):
+    import tracemalloc
+
+    if tracemalloc.is_tracing():
+        pytest.skip("needs an isolated allocation trace")
+    shots = 131073
+    p = np.tile([0., 1., 500., 0., 2., 950., 0., 1200.], 9) / shots
+    a, b = np.random.default_rng(37), np.random.default_rng(37)
+    counts = a.binomial(shots, p)
+    first = np.r_[0, counts.cumsum()]
+    expected = a.integers(0, shots, size=int(first[-1]), dtype=np.int64)
+    for start, end in zip(first[:-1], first[1:]):
+        if len(set(expected[start:end])) < end - start:
+            expected[start:end] = a.choice(shots, size=int(end - start), replace=False)
+    tracemalloc.start()
+    try:
+        actual, lines = mx._fired(b, shots, p, ranges=ranges)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(lines, first if ranges else np.repeat(np.arange(len(p)), counts))
+    assert a.bit_generator.state == b.bit_generator.state
+    # Shot IDs, line IDs, sorted keys and masks, without a separate permutation.
+    assert peak < 4 * actual.nbytes
+
+
 @pytest.mark.parametrize("lines", [65535, 65536, 65537])
 def test_repeated_ranges_stamp_boundary(lines):
     from sdim import _backend

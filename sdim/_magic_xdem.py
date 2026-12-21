@@ -961,9 +961,18 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
         else:
             if ranges:
                 fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
-            order = np.argsort(fl * shots + fs) if len(p) * shots < 2 ** 62 else np.lexsort((fs, fl))
-            repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
-            bad = fl[order[1:][repeat]]
+            bounded = len(p) * shots < 2 ** 62
+            if type(rng) is np.random.Generator and type(shots) is int and bounded:
+                # A repeated key identifies both the collision and its line.
+                # Sort only the scratch keys, never the original draw order.
+                keys = fl * shots
+                keys += fs
+                keys.sort()
+                bad = keys[1:][keys[1:] == keys[:-1]] // shots
+            else:
+                order = np.argsort(fl * shots + fs) if bounded else np.lexsort((fs, fl))
+                repeat = (fl[order[1:]] == fl[order[:-1]]) & (fs[order[1:]] == fs[order[:-1]])
+                bad = fl[order[1:][repeat]]
             if len(bad) > 1:
                 # Both orderings already group repeats by line.
                 bad = bad[np.r_[True, bad[1:] != bad[:-1]]]
