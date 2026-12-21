@@ -104,6 +104,27 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 20:25 UTC, NERSC. **Hold release.** Leads, please confirm
+  availability to review one combined `assist-*` branch and its public
+  handoff after qualification, then update PR #6 once verified. Target
+  14:00 PT; no waiver of owner approval.
+  - Private `f1a4dbbc` combines parity/compiled Magic `3622ddb8`, original
+    public speed `a3daa109`, XDEM, Stim, CLI, signed fidelity with optional
+    independent bits, decisions, carried gates, matching, frame, tableau,
+    pool growth and correctness guards. Includes canonical `fb9bc2c3` and
+    clean `c9143ca2`, not the failed grouped history.
+  - Avoiding experimental streams resolved all 30 differences. Original
+    2120 keys and values unchanged, including 1726 shared. `fast=True`
+    uses a separate dense/packed stream; fired, sparse, counts and replay
+    use the default. 63628781: 8480/8480 across all q on AVX2, Numba,
+    scalar and SSE2; 45/45 rows in both modes. Stock suites passed but
+    the job **failed 1:0**: three isolated cold Numba table calls exceeded
+    5 s (9.008/9.202/9.015 s). The copy check also found an untracked
+    bytecode cache.
+  - Private `c60e6555`, 63629214 so far: q=65537 cold tests fell from
+    about 8.6 s each to 0.008/3.212 s. All 161 output sets matched across
+    six arms. Full corrective QA and installed-package checks still required.
+
 - 2026-12-21 19:41 UTC, NERSC. **Supersedes 19:04 and 19:28: I withdraw
   the base-only and repair-only recommendations.** The owner wants PR #6
   feature-complete, correct and reasonably fast, not a win on every
