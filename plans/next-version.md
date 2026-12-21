@@ -2,7 +2,7 @@
 
 Last updated 2026-12-21 22:00 UTC. q is the qudit dimension, d the code distance.
 
-2.0.0 ships commit `2be44b2b` (PR #6). This page holds everything left for later. Rules, correctness
+2.0.0 ships commit `f6d65e7e` (PR #6). This page holds everything left for later. Rules, correctness
 gates and commit rules are those of `plans/release-2.0.md`.
 
 ## Where 2.0.0 stands
@@ -49,6 +49,19 @@ and the work after 2.0.0 starts from there.
      `review-section20`. Each must pass or give a fix.
   4. The magic sampler on the chain stream (`speed-magic-port`), only through the bridge.
   5. Benchmark only, kept as candidates: `assist-fused-qudit-benchmark`, `assist-qudit-event-probe`.
+- Notes from the branch review of 2026-12-21:
+  - `assist-frame-reference-records` (`c8e4ade1`): only its reference buffer change beyond `ef58763e` is
+    missing from the release. Review that part alone.
+  - `parity-columns-2` (`71faaafa`) is a merge whose parents are both in the release. Nothing to fold.
+  - `speed-magic-port`: keep the lazy kernels `7c7a92df`, the algorithm of `193eb484` and the
+    compiled-row tests. Six builder patches and `9d27a2b6` are already in the release.
+  - Keep the missing tests `5e188374` and `0b208452`. `4c82452c` edits text that no longer exists.
+  - The private chain build isn't published as it is, since it holds unpublished failed history. The fold
+    starts from the public branch tips, with a clean bridge that is reviewed on its own and states its
+    seed and `fast` stream rules.
+  - The chain streams change 30 of the magic fingerprints as well as the sampler ones: `x_memory` at all
+    seven primes, and rows of `active_reset`, `magic_state_verification`, `coin_reads_axis`,
+    `phased_coins`, `checked_t_state_decisions` and `encoded_magic_state_clifford`.
 - What stays out: `parity-columns` (its clean copy is in the release), the planning branch, and two older
   branches by another author, `quality` (a cupy frame sampler, useful for item 13) and
   `claude/pyo3-tableau-rust-port-XNBSO`. Ask the owner before using those.
