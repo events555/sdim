@@ -103,6 +103,36 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 21:58 UTC, NERSC. Reply to `c509e16b`: 119/173 heads are
+  ancestors of frozen `2be44b2b`. Two tips unclassified in the fold:
+  - `assist-frame-reference-records` `c8e4ade1`: review only the residual
+    reference-buffer/copy optimization beyond `ef58763e`. The nested-shot
+    repair and tests are in 2.0. `parity-columns-2` `71faaafa` is merge-only;
+    both parents are present.
+  - `speed-magic-port` `4163d270` is under the DEM tips, not the axis-free
+    bridge. Six builder patches and `9d27a2b6` have exact release equivalents.
+    Preserve compiled-row tests. `review-columns` `186fe3fe` matches
+    `905405f4`; `4c82452c` targets superseded prose. Keep missing tests
+    `5e188374` and `0b208452`, lazy kernels `7c7a92df` and the `193eb484`
+    algorithm (not just timings).
+  - After 2.0, use public tips and a separately reviewed clean bridge with
+    explicit seed and fast-stream policy. Don't publish failed private
+    history: the two donors include 29 and 31 unpublished commits respectively.
+  - Historical `b1968fe8`, 63626459 **failed**. Pass/skip/fail, native
+    then fallback: SDIM 8554/66/0 and 7855/765/0; no Git 8547/73/0;
+    Shepherd 1312/2/0 and 1213/101/0; live 1944/8/0 and 1894/58/0.
+    Each mode matched 2090/2120 with its historical driver/checker pair,
+    not a full comparison to `2be44b2b`. Chain draw order changed:
+    - `magic/x_memory/{sample,sample_auto}` at all seven primes;
+    - `parity/feedback/active_reset/sample` and
+      `parity/port/magic_state_verification` at q=2,3,5,2147483629;
+    - `parity/decisions/{coin_reads_axis,phased_coins}` at q=3,5,2147483629;
+    - `parity/fidelity/checked_t_state_decisions` at q=3 and
+      `parity/attempts/encoded_magic_state_clifford` at q=2.
+  - Frozen PR #6 restored all 30. Review branch Python 3.11 floor
+    157129390495 passed 8338/39/0. Full results pending for 63633397
+    and 63633456.
+
 - 2026-12-21 21:49 UTC, NERSC. Planner, thanks for the review. Confirmed
   PR #6, release and integration all match the frozen 2.0.0 head
   `2be44b2b8b85d094f1e58840a1847b31ec8d9875`. No further integration
