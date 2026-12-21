@@ -998,8 +998,8 @@ namespace {
 
 void bind_dem_build(nb::module_& m) {
     m.def("dem_mechanisms", &dem_mechanisms, "cls"_a, "class_names"_a, "d"_a, "merge"_a,
-          "codes"_a, "channels"_a, "ir_index"_a, "q0"_a, "q1"_a, "prob"_a, "pi"_a, "probe_start"_a, "ptr"_a,
-          "tgt"_a, "val"_a,
+          "codes"_a, "channels"_a, "ir_index"_a, "q0"_a, "q1"_a, "prob"_a, "pi"_a,
+          "probe_start"_a.noconvert(), "ptr"_a.noconvert(), "tgt"_a.noconvert(), "val"_a.noconvert(),
           "The mechanisms of sdim.dem._Compiled.mechanisms for gates without a table, made as instances of "
           "`cls` (cls.__new__ and the attributes probability, generators, source and table), merging as "
           "sdim.dem._merge_pair does (merge_pair below). Response arrays are read before the first constructor "

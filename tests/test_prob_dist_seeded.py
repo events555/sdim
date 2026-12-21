@@ -64,7 +64,7 @@ else:
     out["frame"] = [det.tolist(), obs.tolist()]
     out["measurements"] = sdim.Program(circuit()).sample_measurements(6).tolist()
     out["tableau"] = sdim.Program(circuit()).sample_measurements(6, method="tableau").tolist()
-    out["after"] = [random.random(), int(np.random.randint(0, 2 ** 62))]
+    out["after"] = [random.random(), int(np.random.randint(0, 2 ** 62, dtype=np.int64))]
 print(json.dumps(out))
 '''
 

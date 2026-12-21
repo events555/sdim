@@ -1271,3 +1271,22 @@ def test_native_flat_generators_frees_its_arrays_when_an_allocation_fails():
     assert out.returncode == 0, out.stderr
     # 30 leaks of the 8 MB array would be 240 MB; without them the heap may keep one array's worth.
     assert int(out.stdout) < 64 * 1024, out.stdout
+
+
+@pytest.mark.parametrize("place", range(4))
+def test_dem_mechanisms_takes_int64_arrays_only(place):
+    # Another dtype was converted, and a float array lost its fractions.
+    _require_native()
+    from sdim import _native
+    from sdim.dem import ErrorMechanism
+
+    arrays = [np.array(v, dtype=np.int64) for v in ([0, 1], [0, 1], [0], [1])]
+
+    def made():
+        return _native.dem_mechanisms(ErrorMechanism, ["X"], 3, False, [0], [""], [0], [0], [0], [0.25], [0.25], *arrays)
+
+    assert [m.generators for m in made()] == [[{0: 1}]]
+    for dtype in (np.float64, np.int32):
+        arrays[place] = arrays[place].astype(dtype)
+        with pytest.raises(TypeError):
+            made()
