@@ -918,10 +918,15 @@ def test_eager_batch_honors_constructor_replacement(monkeypatch, tmp_path, compa
     assert seen == [model.lines[0]]
 
 
-@pytest.mark.parametrize("compact", [False, True])
-def test_eager_batch_checks_constructed_operator(monkeypatch, tmp_path, compact):
+@pytest.mark.parametrize("compact, body, rows", [
+    (False, "D0 x Q0 Q1", 16), (True, "D0 x Q0 Q1", 16),
+    (False, "D0 rot +Q0", 1), (True, "D0 rot +Q0", 1),
+    (False, "D0 late -Q0", 16), (True, "D0 late -Q0", 16),
+    (False, "D0", 1), (False, "D0", 16),
+])
+def test_eager_batch_checks_constructed_operator(monkeypatch, tmp_path, compact, body, rows):
     text = ("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
-            "axis Q0 gauge g0\naxis Q1 gauge g0\n" + "error(0.5) D0 x Q0 Q1\n" * 16)
+            "axis Q0 gauge g0\naxis Q1 gauge g0\n" + f"error(0.5) {body}\n" * rows)
     init = mx.XdemLine.__init__
 
     def change_operator(self, *args):

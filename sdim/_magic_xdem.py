@@ -1443,7 +1443,10 @@ class _Reader:
                 self.idx.extend(sorted(targets))
                 self.ptr.append(len(self.idx))
             else:
-                self.lines.append(XdemLine(p, frozenset(targets)))
+                line = XdemLine(p, frozenset(targets))
+                if self.axes:
+                    self.check_operator(no, line.x)
+                self.lines.append(line)
             self.n_lines += 1
             return
         x: list = []
@@ -1489,8 +1492,7 @@ class _Reader:
         self.seen_error = True
         if not self.compact or x or rot or late:
             line = XdemLine(p, frozenset(targets), frozenset(x), rot, late)
-            if x and line.x not in self.good_x:
-                self.check_operator(no, line.x)
+            self.check_operator(no, line.x)
             if self.compact:
                 self.special[len(self.p)] = line
             else:
@@ -1540,7 +1542,7 @@ class _Reader:
 
     def check_operator(self, no: int, x: frozenset) -> None:
         """Whether an x field solves (kappa | sigma) . chi = tau: tau is even on every relation of the rows."""
-        if self.bad_operator is not None:
+        if not x or self.bad_operator is not None or x in self.good_x:
             return
         tau = _bits(x)
         if self.checks is None:
@@ -1563,8 +1565,7 @@ class _Reader:
             return
         if len(first) < 32 or len(kernel) > 64:
             for x, i in first.items():
-                if x not in self.good_x:
-                    self.check_operator(start + i, x)
+                self.check_operator(start + i, x)
             return
         # Transpose up to 64 relations so one XOR per axis tests all of them.
         columns = [0] * len(self.axes)

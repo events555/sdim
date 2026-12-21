@@ -610,12 +610,10 @@ nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::
         PyObject* args[] = {weight.ptr(), row.targets.ptr(), row.x.ptr(), row.rot.ptr(), row.late.ptr()};
         nb::object line = nb::steal(PyObject_Vectorcall(line_type.ptr(), args, 5, nullptr));
         if (!line.is_valid()) throw nb::python_error();
-        if (PySet_Size(row.x.ptr())) {
-            // As in _add_error, check the operator returned by the constructor.
-            nb::object x = nb::steal(PyObject_GetAttr(line.ptr(), x_name.ptr()));
-            if (!x.is_valid()) throw nb::python_error();
-            if (!first.contains(x)) first[x] = i;
-        }
+        // A constructor can add an operator even when the file has no x field.
+        nb::object x = nb::steal(PyObject_GetAttr(line.ptr(), x_name.ptr()));
+        if (!x.is_valid()) throw nb::python_error();
+        if (nb::len(x) && !first.contains(x)) first[x] = i;
         if (compact) special[nb::int_(base + static_cast<int64_t>(i))] = line;
         else lines.append(line);
     }
