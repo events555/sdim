@@ -464,6 +464,31 @@ def test_sparse_ranges_skip_empty_lines_and_redraw_in_order():
     assert peak < 2 * first.nbytes + 128 * len(hits)
 
 
+def test_sparse_ranges_bound_line_ids_when_repeating_byte_counts():
+    import tracemalloc
+
+    if tracemalloc.is_tracing():
+        pytest.skip("needs an isolated allocation trace")
+    shots = 1_000_000
+    p = np.full(65537, .125 / shots)
+    # The last line needs a redraw and its packed keys exceed 32 bits.
+    p[-1] = 185 / shots
+    a, b = np.random.default_rng(44), np.random.default_rng(44)
+    fs, fl = mx._fired(a, shots, p)
+    mx._fired(np.random.default_rng(0), shots, p, ranges=True)
+    tracemalloc.start()
+    try:
+        hits, first = mx._fired(b, shots, p, ranges=True)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_array_equal(hits, fs)
+    np.testing.assert_array_equal(np.repeat(np.arange(len(p)), np.diff(first)), fl)
+    assert a.bit_generator.state == b.bit_generator.state
+    # Allow widened counts and temporary line IDs, not two int64 arrays alongside the offsets.
+    assert peak < first.nbytes + 14 * len(p) + 2 * hits.nbytes
+
+
 @pytest.mark.parametrize("expand", [False, True])
 def test_native_range_counts_reject_overlapping_buffers_before_writing(expand):
     from sdim import _backend

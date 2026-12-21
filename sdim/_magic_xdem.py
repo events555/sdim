@@ -990,13 +990,16 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
                 if lines >= 4096 and exact and lines * shots < 2 ** 62 and n * lines.bit_length() <= lines:
                     # The right side skips repeated ends from empty lines.
                     fl = first[1:].searchsorted(np.arange(n, dtype=np.int64), side="right").astype(np.int64, copy=False)
+                elif exact and counts.dtype == np.uint8 and lines <= 1 << 31:
+                    # repeat widens byte counts to intp. Keep its temporary line IDs narrow.
+                    fl = np.repeat(np.arange(lines, dtype=np.int32), counts)
                 else:
                     fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
             bounded = len(p) * shots < 2 ** 62
             if type(rng) is np.random.Generator and type(shots) is int and bounded:
                 # A repeated key identifies both the collision and its line.
                 # Sort only the scratch keys, never the original draw order.
-                keys = fl * shots
+                keys = np.multiply(fl, shots, dtype=np.int64)
                 keys += fs
                 keys.sort()
                 bad = keys[1:][keys[1:] == keys[:-1]] // shots
