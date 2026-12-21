@@ -1062,6 +1062,10 @@ class _Reader:
         self.header_line = 0
         self.nd = self.no = self.r = self.m = self.tc = 0
         self.shift = 0
+        self.columns: dict = {}
+        self.probabilities: dict = {}
+        self.x_ids: dict = {}
+        self.signed_ids: dict = {}
         self.coord_shift: list = []
         self.coords: dict = {}
         self.seen_error = False
@@ -1277,6 +1281,23 @@ class _Reader:
             if fields is not None:
                 p, targets, x, rot, late = fields
                 return self._add_error(no, p, targets, x, rot, late)
+        # Only reuse exact tokens validated by error() in this file. A miss (including
+        # a field or separator) leaves the whole line to the usual parser.
+        if self.probabilities and body.startswith("error("):
+            tokens = _split(body)
+            p = self.probabilities.get(tokens[0])
+            if p is not None:
+                targets = set()
+                for token in tokens[1:]:
+                    col = self.columns.get(token)
+                    if col is None:
+                        break
+                    if col in targets:
+                        targets.remove(col)
+                    else:
+                        targets.add(col)
+                else:
+                    return self.plain(no, p, targets)
         head = _HEAD.match(body)
         if head is None:
             _refuse(no, f"unparseable line '{body}'")
@@ -1335,6 +1356,7 @@ class _Reader:
             if k < 0:
                 _refuse(no, f"bad shift_detectors target '{tok[0]}'")
             self.shift = min(self.shift + k, _INT_MAX)
+            self.columns.clear()
             for i, c in enumerate(numbers or []):
                 if i < len(self.coord_shift):
                     self.coord_shift[i] += c
@@ -1422,6 +1444,19 @@ class _Reader:
         self.axes.append(XdemAxis(sign, frozenset(fields[0]), frozenset(fields[1]), frozenset(fields[2])))
         self.axis_line.append(no)
 
+    def plain(self, no: int, p: float, targets: set) -> None:
+        self.seen_error = True
+        if self.compact:
+            self.p.append(p)
+            self.idx.extend(sorted(targets))
+            self.ptr.append(len(self.idx))
+        else:
+            line = XdemLine(p, frozenset(targets))
+            if self.ext:
+                self._operator_lines.append(no)
+            self.lines.append(line)
+        self.n_lines += 1
+
     def error(self, no: int, body: str, name: str, tag, args, rest: str) -> None:
         if tag is not None and self.ext:
             _refuse(no, "tags are not part of xdem 1")
@@ -1478,23 +1513,16 @@ class _Reader:
                 if j > self.max_obs:
                     self.max_obs, self.max_line = j, no
                 col = nd + j if ext else -1 - j     # a plain file's observables wait for the number of detectors
+            if ext and not self.axes and len(self.columns) < 16384:
+                self.columns[k] = col
             if col in targets:
                 targets.remove(col)
             else:
                 targets.add(col)
         if nt == len(tok):   # no field: a plain line
-            self.seen_error = True
-            if self.compact:
-                self.p.append(p)
-                self.idx.extend(sorted(targets))
-                self.ptr.append(len(self.idx))
-            else:
-                line = XdemLine(p, frozenset(targets))
-                if self.ext:
-                    self._operator_lines.append(no)
-                self.lines.append(line)
-            self.n_lines += 1
-            return
+            if ext and not self.axes and len(self.probabilities) < 256 and len(args) <= 64:
+                self.probabilities[f"error({args})"] = p
+            return self.plain(no, p, targets)
         x: list = []
         rot: dict = {}
         late: dict = {}
@@ -1509,17 +1537,19 @@ class _Reader:
                 if kw < nxt:
                     _refuse(no, f"{k} field out of order (the fields are x, rot, late, each at most once)")
                 cur, nxt, cnt, prev = kw, kw + 1, 0, -1
+                ids = self.x_ids if cur == 0 else self.signed_ids
                 continue
-            if cur == 0:
-                a = self.int_token(k[1:], no, "axis id", k) if len(k) > 1 and k[0] == "Q" else -1
-                if a < 0:
-                    _refuse(no, f"x token '{k}'")
-            else:
-                a = self.int_token(k[2:], no, "axis id", k) if len(k) > 2 and k[0] in "+-" and k[1] == "Q" else -1
+            a = ids.get(k)
+            if a is None:
+                if cur == 0:
+                    a = self.int_token(k[1:], no, "axis id", k) if len(k) > 1 and k[0] == "Q" else -1
+                else:
+                    a = self.int_token(k[2:], no, "axis id", k) if len(k) > 2 and k[0] in "+-" and k[1] == "Q" else -1
                 if a < 0:
                     _refuse(no, f"{_LINE_FIELDS[cur]} token '{k}'")
-            if a >= n_axes:
-                _refuse(no, f"undeclared axis Q{a}")
+                if a >= n_axes:
+                    _refuse(no, f"undeclared axis Q{a}")
+                ids[k] = a
             if a == prev:
                 _refuse(no, f"axis Q{a} repeated in {_LINE_FIELDS[cur]}")
             if a < prev:
