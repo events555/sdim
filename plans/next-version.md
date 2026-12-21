@@ -31,6 +31,32 @@ Private builds with the chain streams won 383 to 384 of 384 sampling cells again
 - `Circuit * n` and `REPEAT` are unrolled, so every setup step costs one unit per round. Stim folds
   loops in its error analysis.
 
+## One branch for all of it
+
+Set by the owner on 2026-12-21: once 2.0.0 is merged, the upgrade branches are folded into one branch,
+and the work after 2.0.0 starts from there.
+
+- Name: `upgrades-2.1`, cut from `main` right after the merge. Nothing is pushed to it before that.
+- 119 of the 173 branches on 2026-12-21 are already inside `2be44b2b`. They need no folding.
+- What goes in, in this order. Trial merges onto `2be44b2b` give 0 to 4 conflicted files each.
+  1. Both chain streams with every fix, if possible as the one private build that already resolved the
+     conflicts (`2f84a1d0`). Otherwise the frame line (`assist-frame-layout`, then `-windows`,
+     `-table-workspace`, `-batch`, `-runs`, `-stream-lines`, `assist-raw-q2`, `assist-frame-cdf`,
+     `assist-legacy-prob-dist`) and the DEM line (`assist-dem-bounded-exact`, then `-pair`, `-count`,
+     `-serial`, `-responses`).
+  2. `assist-tableau-runner-kernels`, `parity-accepted-class`, `parity-gates` (timings).
+  3. The review tests that the release lacks: `review-magic-xdem`, `review-columns`, `review-qubit-t`,
+     `review-section20`. Each must pass or give a fix.
+  4. The magic sampler on the chain stream (`speed-magic-port`), only through the bridge.
+  5. Benchmark only, kept as candidates: `assist-fused-qudit-benchmark`, `assist-qudit-event-probe`.
+- What stays out: `parity-columns` (its clean copy is in the release), the planning branch, and two older
+  branches by another author, `quality` (a cupy frame sampler, useful for item 13) and
+  `claude/pyo3-tableau-rust-port-XNBSO`. Ask the owner before using those.
+- Done when both suites pass in three modes, the fingerprints are regenerated once with the seeded output
+  change in the changelog, and the sampling grid is no worse than the best earlier build.
+- After that, new work branches from `upgrades-2.1` and merges back into it. Old branches are deleted
+  only with the owner's OK.
+
 ## Work, in order
 
 Each item needs a failing benchmark gate first, the law checked exactly, native equal to numba, q = 2,
