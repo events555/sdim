@@ -1687,7 +1687,7 @@ def read_xdem(text) -> XdemModel:
     if type(text) is str and lines[0].startswith("xdem 1 ") and "{" not in text and "}" not in text:
         if "xdem absorbed" in text:
             for raw in lines:
-                if "xdem absorbed" in raw and not _body(raw):
+                if "#" in raw and "xdem absorbed" in raw and not _body(raw):
                     reader.read_absorbed(raw)
         if not reader.ext:
             reader.start(1, _body(lines[0]))
