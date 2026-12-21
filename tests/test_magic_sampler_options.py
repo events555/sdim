@@ -30,6 +30,202 @@ def noisy_protocol(d, seed=3):
     return circuit
 
 
+@pytest.mark.parametrize("dtype", ["auto", np.int64])
+def test_native_rotations_keep_the_stream_across_block_boundaries(dtype, monkeypatch):
+    from sdim import _backend, dem
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    circuit = from_stim("RX 0 1\nT 0 1\nX_ERROR(0.4) 1 0\nX_ERROR(0.3) 0\nT_DAG 0 1\nMX 0 1\n"
+                        "DETECTOR rec[-2]\nDETECTOR rec[-1]\n")
+    sampler = magic.compile_sampler(circuit, seed=11, dtype=dtype, merge=False)
+    reference = magic.compile_sampler(circuit, seed=11, dtype=dtype, merge=False)
+    assert sampler.num_rotating
+    expected = reference.sample(4609, threads=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
+        parts = sampler.sample(255), sampler.sample(4354)
+    for rows, want in zip(zip(*parts), expected):
+        np.testing.assert_array_equal(np.concatenate(rows), want)
+    for got, want in zip(sampler.sample(260, return_fired=True, return_coins=True),
+                         reference.sample(260, return_fired=True, return_coins=True, threads=1)):
+        if isinstance(got, tuple):
+            for a, b in zip(got, want):
+                np.testing.assert_array_equal(a, b)
+        else:
+            np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_native_packed_blocks_keep_dense_remainders(rotate, monkeypatch):
+    from sdim import _backend
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    text = "RX 0 1\nT 0 1\nX_ERROR(0.4) 1 0\nT_DAG 0 1\nMX 0 1\n"
+    if not rotate:
+        text = "RX 0 1\nZ_ERROR(0.4) 1 0\nMX 0 1\n"
+    circuit = from_stim(text + "DETECTOR rec[-2]\n" * 9 + "OBSERVABLE_INCLUDE(0) rec[-1]\n")
+    sampler, reference = [magic.compile_sampler(circuit, seed=53, dtype="auto", merge=False) for _ in range(2)]
+    assert bool(sampler.num_rotating) == rotate
+    pack = magic._bit_packed_rows
+
+    def partial_only(rows):
+        assert len(rows) < 256, "packed via dense output"
+        return pack(rows)
+
+    monkeypatch.setattr(magic, "_bit_packed_rows", partial_only)
+    for n, packed in [(4353, True), (511, False), (17, False), (1027, True), (255, False)]:
+        got = sampler.sample(n, bit_packed=packed)
+        want = reference.sample(n, threads=1)
+        for rows, dense in zip(got, want, strict=True):
+            np.testing.assert_array_equal(rows, pack(dense) if packed else dense)
+
+
+@pytest.mark.parametrize("pairs,nd", [(33, 1), (1, 64), (128, 127)])
+def test_native_rotations_cross_word_boundaries(pairs, nd, monkeypatch):
+    from sdim import _backend, dem
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    text = ("RX 0\n" + "T 0\nX_ERROR(0.35) 0\nT_DAG 0\n" * pairs + "MX 0\n"
+            + "DETECTOR rec[-1]\n" * nd + "OBSERVABLE_INCLUDE(0) rec[-1]\n")
+    model = magic.model(from_stim(text), merge=False)
+    sampler, reference = [magic.compile_sampler(model, seed=53, dtype="auto") for _ in range(2)]
+    assert sampler.num_rotating and sampler.num_gauge == 1
+    for n, packed in [(257, True), (512, False), (255, True)]:
+        want = reference.sample(n, threads=1, bit_packed=packed)
+        with monkeypatch.context() as patch:
+            patch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
+            got = sampler.sample(n, bit_packed=packed)
+        for rows, expected in zip(got, want, strict=True):
+            np.testing.assert_array_equal(rows, expected)
+
+
+@pytest.mark.parametrize("gauges,width,packed", [(8, 16, False), (9, 16, True), (4, 128, False), (5, 128, True)])
+def test_native_rotations_preserve_coin_order(gauges, width, packed, monkeypatch):
+    from sdim import _backend, dem
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    sites = " ".join(map(str, range(gauges + 1)))
+    axes = [f"Z0*Z{i}" for i in range(1, gauges + 1)]
+    text = "\n".join([
+        f"RX {sites}", *(f"TPP {p}" for p in axes),
+        "X_ERROR(0.125) 0", "X_ERROR(0.13) 1", "Y_ERROR(0.03125) 0",
+        "X_ERROR(0.015625) 1", "Z_ERROR(0.0625) 2",
+        *(f"TPP_DAG {p}" for p in reversed(axes)), f"MX {sites}",
+        *(["DETECTOR rec[-1]"] * (width - gauges - 2)),
+        *(f"DETECTOR rec[-{i + 1}]" for i in range(gauges + 1)), "OBSERVABLE_INCLUDE(0) rec[-2]",
+    ])
+    model = magic.model(from_stim(text), merge=False)
+    sampler, reference = [magic.compile_sampler(model, seed=5, dtype="auto") for _ in range(2)]
+    # X on 0 draws every gauge coin. Cross the eight- and four-coin map limits.
+    count = 4096 if width == 16 else 65536
+    det, obs, fired, coins = reference.sample(count, return_fired=True, return_coins=True, threads=1)
+    assert np.any((np.diff(fired.offsets) == 1) & (np.diff(coins.offsets) == gauges))
+    assert np.any(np.diff(fired.offsets) > 1)
+    assert obs.any() and det[:, width // 2:].any()
+    monkeypatch.setattr(dem, "_thread_count", lambda: 1)
+    monkeypatch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
+    for got, dense in zip(sampler.sample(count, bit_packed=packed), (det, obs), strict=True):
+        want = np.packbits(dense, axis=1, bitorder="little") if packed else dense
+        np.testing.assert_array_equal(got, want, strict=True)
+    for got, want in zip(sampler.sample(513), reference.sample(513, threads=1), strict=True):
+        np.testing.assert_array_equal(got, want, strict=True)
+
+
+def test_native_rotation_corrects_more_than_64_simultaneous_odd_terms(monkeypatch):
+    from sdim import _backend, dem
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    axes = ["Z0*Z1", "Z0*Z2"] * 34
+    text = "\n".join([
+        "H 0 1 2", *(f"TPP {q}" for q in axes), "X_ERROR(0.03125) 0",
+        *(f"TPP_DAG {q}" for q in reversed(axes)), "H 0 1 2", "M 0 1 2",
+        "DETECTOR rec[-1]", "DETECTOR rec[-2]", "DETECTOR rec[-3]",
+        *(["DETECTOR rec[-1]"] * 62), "OBSERVABLE_INCLUDE(0) rec[-2]",
+    ])
+    model = magic.model(from_stim(text))
+    sampler, reference = [magic.compile_sampler(model, seed=1, dtype="auto") for _ in range(2)]
+    # Each gauge class has 34 terms. Both half-weights are odd, so an
+    # active fault flips both images; truncating at 32 + 32 would flip neither.
+    for n, packed in [(256, False), (4096, True)]:
+        det, obs = reference.sample(n, threads=1)
+        assert obs.any()
+        expected = np.repeat(obs, 65, axis=1)
+        expected[:, 2] = 0
+        np.testing.assert_array_equal(det, expected)
+        with monkeypatch.context() as patch:
+            patch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
+            got = sampler.sample(n, bit_packed=packed)
+        for actual, dense in zip(got, (det, obs), strict=True):
+            want = np.packbits(dense, axis=1, bitorder="little") if packed else dense
+            np.testing.assert_array_equal(actual, want)
+
+
+def test_native_rotations_mix_bins_and_overlapping_touches(monkeypatch):
+    from sdim import _backend, dem
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    sites = " ".join(map(str, range(12)))
+    rates = (0.1, 0.101, 0.0625, 0.025)
+    # Two probabilities share a bin. X and Y can cancel a rotation without
+    # cancelling the direct readout, and positions 7 and 23 collide in the map.
+    text = "\n".join([
+        f"RX {sites}", f"T {sites}", *(f"X_ERROR({rates[i % 4]}) {i}" for i in range(12)),
+        "Y_ERROR(0.125) 3 11", f"T_DAG {sites}", f"MX {sites}",
+        *(f"DETECTOR rec[-{i + 1}]" for i in range(12)), "OBSERVABLE_INCLUDE(0) rec[-1]",
+    ])
+    model = magic.model(from_stim(text), merge=False)
+    sampler, reference = [magic.compile_sampler(model, seed=5, dtype="auto") for _ in range(2)]
+    for n, packed in [(4096, True), (4353, False), (255, True)]:
+        want = reference.sample(n, threads=1, bit_packed=packed)
+        with monkeypatch.context() as patch:
+            patch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
+            got = sampler.sample(n, bit_packed=packed)
+        for actual, expected in zip(got, want, strict=True):
+            np.testing.assert_array_equal(actual, expected)
+
+
+def test_declined_native_rotation_preserves_output_and_stream(monkeypatch):
+    from sdim import _backend
+    from sdim.stim_io import from_stim
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    circuit = from_stim("RX 0\nT 0\nX_ERROR(0.5) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n")
+    sampler, reference = [magic.compile_sampler(circuit, seed=93, dtype="auto") for _ in range(2)]
+    walk = native.magic_walk
+    declined = []
+
+    def truncated_prefix(*args):
+        axes, isa, bits = args[-3:]
+        dets, obs = args[3:5]
+        bad = axes[:7] + (axes[7][:-1],) + axes[8:]
+        before = dets.tobytes(), obs.tobytes()
+        assert not walk(*args[:-3], bad, isa, bits)
+        assert (dets.tobytes(), obs.tobytes()) == before
+        declined.append(True)
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(native, "magic_walk", truncated_prefix)
+        first = sampler.sample(513)
+    assert declined
+    for a, b, want in zip(first, sampler.sample(513), reference.sample(1026, threads=1), strict=True):
+        np.testing.assert_array_equal(np.concatenate((a, b)), want)
+
+
 def in_support(law, x: dict, d: int) -> bool:
     diff = dict(x)
     for j, y in law.offset.items():

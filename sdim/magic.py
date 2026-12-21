@@ -227,7 +227,7 @@ from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES
 from ._magic_feedback import read as _feedback_ops
 from ._magic_feedback import splice as _splice_feedback
 from ._magic_feedback import insert_ops as _insert_ops
-from .dem import _fired_rows, _join_fired, _no_fired
+from .dem import _fired_rows, _join_fired, _native_magic_walk, _no_fired
 from ._sampling import _bit_packed_rows
 from .program import Program
 
@@ -4290,7 +4290,14 @@ class MagicSampler:
     draws exactly what `CompiledDemSampler` draws from the detector error model of the rows f
     with the same seed, row for row, and the default call of `sample` then runs that walk itself
     (natively when sdim's extension is built). A shot with a rotated axis draws its coins from the
-    same stream after its faults.
+    same stream after its faults. The default walk can also run natively for qubit subgroup
+    models with at most 128 outputs, 64 gauge columns and 256 chain positions.
+    Other models and requests for fired faults, coins or an explicit thread count retain the
+    general walk. On long sparse draws the native walk can precompute the readout and
+    rotation effects of a fault. It combines overlapping faults before rotating a chain
+    and still draws the gauge coins in shot order, after the shot's faults.
+    On eligible packed draws, complete blocks go straight into packed output.
+    A partial block stays dense so a later draw can request another layout.
 
     Cost. Compiling is linear in the rows, entries and mechanisms of the model and in the
     entries of img and kappa, plus the entries of the rows kappa' that it writes. A shot costs
@@ -4304,6 +4311,8 @@ class MagicSampler:
     two residues is reduced before the next, and no table is indexed by a residue. Each call
     allocates its output, shots x (detectors + observables) in the sampler's dtype, and per task
     the scratch of the walk plus a few int64 values per axis, per run and per gauge column.
+    The optional short-chain tables are local to a task and bounded by 8192 fault effects
+    and 512 rotation responses.
 
     A sampler cannot be copied or pickled (copy.copy, copy.deepcopy and pickle raise TypeError),
     since a copy would return the same rows as the original. Compile one sampler per consumer,
@@ -4520,7 +4529,12 @@ class MagicSampler:
             raise ValueError(f"bit_packed rows hold one bit per value, so they need q = 2, not q = {self._dimension}")
         mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
         early_needed = counts and mask is not None and len(mask) > 0
-        result = self._draw(shots, return_fired or return_coins or early_needed, threads)
+        fired = return_fired or return_coins or early_needed
+        a = self._arrays
+        packed = (bit_packed and not fired and mask is None and not append_observables
+                  and threads is None and shots >= _SAMPLE_CHUNK
+                  and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None)
+        result = self._draw(shots, fired, threads, packed)
         coins = None
         if len(result) == 4:
             coins = result[3]
@@ -4558,7 +4572,7 @@ class MagicSampler:
             result = (np.concatenate((result[0], result[1]), axis=1),) + tuple(result[2:])
             if bit_packed:
                 result = (_pack_magic_rows(result[0]),) + result[1:]
-        elif bit_packed:
+        elif bit_packed and not packed:
             result = (_pack_magic_rows(result[0]), _pack_magic_rows(result[1])) + tuple(result[2:])
         return result
 
@@ -4662,11 +4676,15 @@ class MagicSampler:
                 early += 1
         return early
 
-    def _draw(self, shots: int, fired: bool, threads):
+    def _draw(self, shots: int, fired: bool, threads, packed=False):
         """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
         from ._magic_sample import coin_rows, coins_of, draw, fired_lists, join_coins, no_coins
-        det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+        if packed:
+            det = np.zeros((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
+            obs = np.zeros((shots, (self._num_observables + 7) // 8), dtype=np.uint8)
+        else:
+            det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
+            obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
         if not self._has_mechanisms or shots == 0:
             if fired:
                 return det, obs, _no_fired(shots), no_coins(shots)
@@ -4678,16 +4696,20 @@ class MagicSampler:
         def rows_of(lists, lo, hi):
             return _fired_rows(lists[0], lo, hi), coin_rows(lists[1], lo, hi)
 
-        def blocks(first, rows_det, rows_obs):
+        def blocks(first, rows_det, rows_obs, bit_packed=False):
             if fired:
                 block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
                 return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
             if threads is None:
+                bits = self._num_detectors if bit_packed else None
                 if self._axis_free:
                     return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs,
-                                        walk=self._walk_plan), None
-                return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes), None
+                                        bits=bits, walk=self._walk_plan), None
+                return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes, bits), None
             return draw(a, self._stream, first, rows_det, rows_obs, threads), None
+
+        def partial(rows, lo, hi):
+            return _bit_packed_rows(rows[lo:hi]) if packed else rows[lo:hi]
 
         parts = []
         with self._lock:
@@ -4696,8 +4718,8 @@ class MagicSampler:
             if rest is not None:
                 rest_det, rest_obs, used = rest
                 done = min(shots, _SAMPLE_CHUNK - used)
-                det[:done] = rest_det[used:used + done]
-                obs[:done] = rest_obs[used:used + done]
+                det[:done] = partial(rest_det, used, used + done)
+                obs[:done] = partial(rest_obs, used, used + done)
                 if fired:
                     if rest_fired is None or rest_fired[0] != block - 1:
                         again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
@@ -4707,7 +4729,7 @@ class MagicSampler:
                 rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
             if whole:
-                block, lists = blocks(block, det[done:done + whole], obs[done:done + whole])
+                block, lists = blocks(block, det[done:done + whole], obs[done:done + whole], packed)
                 if fired:
                     parts.append(lists)
                 done += whole
@@ -4715,8 +4737,8 @@ class MagicSampler:
                 rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
                 block, lists = blocks(block, rest_det, rest_obs)
-                det[done:] = rest_det[:shots - done]
-                obs[done:] = rest_obs[:shots - done]
+                det[done:] = partial(rest_det, 0, shots - done)
+                obs[done:] = partial(rest_obs, 0, shots - done)
                 if fired:
                     rest_fired = (block - 1, lists)
                     parts.append(rows_of(lists, 0, shots - done))
