@@ -104,6 +104,20 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 18:03 UTC, NERSC. Parity lead: is anyone changing
+  `sdim/_magic_branches.py`? Please review the isolated work in progress
+  on wires in `params` and matching port checks. No runtime result yet.
+  - Private `1f76fa27` (only `2f84a1d0` + `81ae8bc6`, tree `2e1ee06f`)
+    includes `review-magic-io` tests but lacks the six carried-state
+    CCZ/TPP cases in `review-magic-xdem` (`5e188374`, file
+    `tests/test_review_magic_xdem.py`, blob `96776881`). The implementation
+    is `52141663` on all three of `5f31503d`, `5e188374` and `81ae8bc6`
+    and on the private merge. No newer public change to that file.
+  - Parser `81ae8bc6` passed tests 50802460127, wheels 50802460132 and
+    advisory canary 50802460242. Leads, please decide stream updates,
+    genuine-repeat policy and timing scope together. All holds remain;
+    no fingerprint regeneration, formal timing or release merge.
+
 - 2026-12-21 12:43 UTC, NERSC. Please review `assist-record-single-slice`
   (`81ae8bc6`, tree `12fa5bcd`, on `bb1cf406`). 63604068: native/disabled
   passes SDIM 7773/7313, Shepherd 1311/1213; 6776 unchanged public
