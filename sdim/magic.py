@@ -271,9 +271,6 @@ class MagicCircuitError(ValueError):
       holds the names (D0, L1, ...) of all of them.
     - `UNSUPPORTED_GATE`: a gate that sdim.magic has no decomposition for yet. `gates` holds its
       instruction index.
-    - `QUBIT_ROTATED_DECISION`: a random decision at q = 2 depends on a T axis (section 24.9).
-      `targets` holds the names (C0, ...) of the decisions and `gates` the instruction indices of
-      the T gates.
 
     `twirl_class` is the class of xtim's `XtimTwirlRefusal` for the same circuit at q = 2:
     `OUTSIDE_T_DEPTH_1` for `NONCOMMUTING_T_GATES`, `NONCOMMUTING_MAGIC` for
@@ -284,7 +281,8 @@ class MagicCircuitError(ValueError):
         code (str): The name of the refusal.
         message (str): The rest of the message.
         gates (tuple): Instruction indices of the two gates, for `NONCOMMUTING_T_GATES` and
-            `FAULT_BETWEEN_MERGED_GATES`, or of the gate, for `UNSUPPORTED_GATE`.
+            `FAULT_BETWEEN_MERGED_GATES`, or of the gate, for `UNSUPPORTED_GATE`, or of the T gates
+            whose axes the refused decisions read, for `QUBIT_ROTATED_DECISION`.
         targets (tuple): Names of the random detectors and observables, for
             `NONDETERMINISTIC_DETECTOR`.
         noise_gates (tuple): Instruction index of the noise gate, for
