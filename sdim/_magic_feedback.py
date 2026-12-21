@@ -80,6 +80,22 @@ def read(instr, records_before: int, n_qudits: int, d: int) -> list:
     return ops
 
 
+def insert_ops(columns, before, values):
+    """Insert ops in circuit order, sharing the same placement across the six IR columns."""
+    size = len(columns[0]) + len(before)
+    # Equal positions are consecutive rotations of the same decomposition.
+    at = np.asarray(before, dtype=np.int64) + np.arange(len(before), dtype=np.int64)
+    kept = np.ones(size, dtype=bool)
+    kept[at] = False
+    result = []
+    for column, value in zip(columns, values, strict=True):
+        out = np.empty(size, dtype=np.int64)
+        out[kept] = column
+        out[at] = value
+        result.append(out)
+    return tuple(result)
+
+
 def splice(gid, qa, qb, mul_a, mul_inv, instruction, feedback, d: int) -> tuple:
     """
     Puts the ops of the record-controlled Paulis into the op list of `_Sweep`.
@@ -104,10 +120,8 @@ def splice(gid, qa, qb, mul_a, mul_inv, instruction, feedback, d: int) -> tuple:
             fields.append((op, q, slot, power, 1, index))
     if not at:
         return gid, qa, qb, mul_a, mul_inv, instruction
-    cols = [np.array(c, dtype=np.int64) for c in zip(*fields)]
-    at = np.array(at, dtype=np.int64)
-    gid, qa, qb, mul_a, mul_inv, instruction = (np.insert(a, at, c) for a, c in
-                                                 zip((gid, qa, qb, mul_a, mul_inv, instruction), cols))
+    gid, qa, qb, mul_a, mul_inv, instruction = insert_ops(
+        (gid, qa, qb, mul_a, mul_inv, instruction), at, zip(*fields))
     meas = np.flatnonzero((gid == _M) | (gid == _M_X))
     for record, slot in slot_of.items():
         qb[meas[record]] = slot
