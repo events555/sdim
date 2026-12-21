@@ -284,7 +284,7 @@ def _to_z(factors: tuple, d: int) -> tuple:
     phase that the product picked up is undone with a power of X on r.  The cost is linear in the
     number of factors and does not depend on q.
     """
-    if d == 2 and type(factors) is tuple and factors:
+    if type(d) is int and d == 2 and type(factors) is tuple and factors:
         # P_INV sends Y = i X Z to X with no phase. H then sends X to Z,
         # so neither scaling nor a tracked phase correction is needed.
         ops = []
@@ -296,7 +296,7 @@ def _to_z(factors: tuple, d: int) -> tuple:
             qudit, x, z = factor
             if type(qudit) is not int or type(x) is not int or type(z) is not int:
                 break
-            if qudit in seen or (x, z) not in ((1, 0), (1, 1), (0, 1)):
+            if qudit < 0 or qudit in seen or (x, z) not in ((1, 0), (1, 1), (0, 1)):
                 break
             seen.add(qudit)
             if x:

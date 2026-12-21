@@ -376,6 +376,32 @@ def test_ch_ops_are_the_short_list_of_the_note(d):
     assert len(want) == {2: 9, 3: 11}.get(d, 15)
 
 
+def test_binary_product_basis_skips_tracking_only_for_canonical_inputs(monkeypatch):
+    from sdim import _magic_gates as gates
+
+    class Dimension(int):
+        pass
+
+    tracked = gates._Tracked
+    calls = []
+
+    def record(d, labels, phase):
+        calls.append(type(d))
+        return tracked(d, labels, phase)
+
+    monkeypatch.setattr(gates, "_Tracked", record)
+    factors = ((2, 1, 1), (0, 1, 1))
+    basis = ([("P_INV", 2, None, None), ("H", 2, None, None),
+              ("P_INV", 0, None, None), ("H", 0, None, None), ("CNOT", 0, 2, None)], 2)
+    assert gates._to_z(factors, 2) == basis
+    assert calls == []
+    assert gates._to_z(factors, Dimension(2)) == basis
+    assert gates._to_z(((-1, 0, 1),), 2) == ([], -1)
+    with pytest.raises(RuntimeError, match="basis change"):
+        gates._to_z(((0, 1, 1), (0, 0, 1)), 2)
+    assert calls == [Dimension, int, int]
+
+
 def test_tpp_at_q2_is_xtims_ladder():
     """At q = 2 `TPP X0*Y1*Z2` is xtim's ladder gate for gate (H_INV is H and CNOT_INV is CNOT at q = 2)."""
     from sdim._magic_gates import decompose
