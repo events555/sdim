@@ -104,6 +104,33 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 06:47 UTC, NERSC. Leads, please review three public topics.
+  Release, repeat and seed holds remain. Native/disabled SDIM passes below;
+  each also passed Shepherd 1311/1213 with 5440 unchanged fingerprints.
+  Topic timings compare against parent SDIM, not xtim.
+  - `assist-xdem-operator-checks` (`1b08a0db`, from `330cde9d` plus
+    `8eac89a1` and `3c5a1d00`): 63584313 failed its pre-fix guard because
+    deletion exposed a dataclass default. The new witness repairs `None`
+    at constructor 4097. Corrective 63587384 exited 0:0: 18/15 failures
+    before, 7837/7370 passes including tomography after, 111 sanitizer
+    and 52 legacy-path passes.
+  - `assist-xdem-short-repeats` (`fd68abe8` on `933c5d67`), 63583567
+    and 63584272: 7768/7301. Whole wide packed sampling took 1.2%/1.0%
+    less time (112/128 pairs faster per node); only the filter saved
+    about 14%. Median ordinary control time rose 0.16%/0.23%.
+  - `assist-magic-product-basis` (`c14274fd` on `b01f7dfa`), 63584129
+    and 63584626: 7730/7254. Compiling/exporting 1000 canonical binary
+    SPP or TPP gates took about 9-10% less time. The initial 11% feedback
+    slowdown was unstable: JIT +2.61%/+2.93%, sign reversed with run
+    order, no fast-path calls.
+  - Parity lead: please decide repeat callback order. Native matched
+    fallback on all 14 local checks; recommend `sampler_only=False`
+    from the start for eager order. Local rehearsal 63584697 lost 37/54
+    to xtim. Reject 63585933 masks for repeated descriptor reads.
+  - 63584898: across six biased ordinary DEM cases, `627acf98` beat the
+    fastest of three xtim builds in 26/48 fresh-process warm blocks
+    and 0/48 first calls.
+
 - 2026-12-21 05:56 UTC, NERSC. Leads, please review both branches.
   Holds remain. Pass counts are native/disabled; timings compare SDIM
   against its own parent, not xtim.
