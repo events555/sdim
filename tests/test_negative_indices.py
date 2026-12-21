@@ -265,3 +265,69 @@ def test_show_measurement_prints_each_tableau_shot_once(capsys):
         for shot in range(3)
     )
     assert capsys.readouterr().out == expected
+
+
+# --------------------------------------------------------- expectations and fidelities of sdim.magic
+def _magic_pair(q, seed):
+    """The same T circuit on 2 or 3 qudits with plain indices and with negative ones."""
+    rng = random.Random(f"{q} {seed}")
+    n = rng.choice([2, 3])
+    plain, negative = Circuit(n, q), Circuit(n, q)
+
+    def add(name, *qudits, **params):
+        plain.add_gate(name, *qudits, **params)
+        negative.add_gate(name, *[i - n for i in qudits], **params)
+
+    for i in range(n):
+        if rng.random() < 0.7:
+            add("H", i)
+    for _ in range(rng.randint(4, 9)):
+        name = rng.choice(["T", "T_INV", "X", "Z", "P", "CNOT", "CZ", "N1", "N2", "X"])
+        if name in ("CNOT", "CZ", "N2"):
+            add(name, *rng.sample(range(n), 2), **({"prob": 0.1} if name == "N2" else {}))
+        else:
+            add(name, rng.randrange(n), **({"prob": 0.2} if name == "N1" else {}))
+    return plain, negative, n
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_expectations_and_fidelities_count_from_the_end_of_their_own_circuit(q):
+    """
+    Both add readout qudits after the circuit's own. A negative index then named a readout qudit, so an X on
+    qudit -1 gave the wrong sign of <Z0>, and N1 on it made a fidelity below 1 on another qudit.
+    """
+    from sdim import magic
+
+    differ = 0
+    for seed in range(25):
+        plain, negative, n = _magic_pair(q, seed)
+        observables = [f"Z{n - 1}", "Z0", f"Z0*Z{n - 1}^-1"]
+        a, b = (magic.expectation_model(c, observables) for c in (plain, negative))
+        assert a.classes == b.classes
+        for k in range(len(observables)):
+            assert np.isclose(a.value(k).value, b.value(k).value, atol=1e-12), (seed, k)
+        assert str(a.to_dem()) == str(b.to_dem())
+        for output in ([0], list(range(n))):
+            laws = []
+            for c in (plain, negative):
+                try:
+                    f = magic.compile_fidelity(c, output)
+                    laws.append(f.evaluate(f.sample(20, seed=seed)).tolist())
+                except magic.MagicCircuitError as error:
+                    laws.append(error.code)
+            assert laws[0] == laws[1], (seed, output)
+            differ += type(laws[0]) is list and min(laws[0]) < 1
+    assert differ > 3
+
+
+def test_an_index_outside_the_circuit_is_refused_by_expectations_and_fidelities():
+    from sdim import magic
+
+    for index in (2, -3):
+        c = Circuit(2, 3)
+        c.add_gate("H", 0)
+        c.add_gate("X", 1)
+        c.operations[-1].qudit_index = index
+        for call in (lambda: magic.expectation_model(c, ["Z0"]).value(0), lambda: magic.compile_fidelity(c, [0])):
+            with pytest.raises(IndexError, match=f"qudit {index}, but the circuit has 2 qudits"):
+                call()

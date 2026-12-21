@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit
+from sdim import magic
 from sdim._magic_branches import BranchedCircuit, _compose, bare_state_of, carried_model, \
     compile_partitioned_sampler, compile_sampler_from_carried_state, input_state_of, without_noise
 from sdim._magic_decisions import decision_model
@@ -311,13 +312,32 @@ def _coset(law, d, n):
     return points
 
 
+def _refused_as_noise(comp, gates, frame):
+    """Whether `sdim.magic` refuses the composite circuit with the frame as a noise gate at the ports."""
+    n = len(gates)
+    pauli = tuple(v for p in range(n) for v in (frame[p], frame[n + p]))
+    c = Circuit(comp.num_qudits, comp.dimension)
+    for op in comp.operations:
+        if op is gates[0]:
+            c.add_gate("N1" if n == 1 else "N2", *(g.qudit_index for g in gates), pauli_probs={pauli: 0.1})
+        elif not any(op is g for g in gates):
+            c.operations.append(op)
+    try:
+        magic._analyze(c, True, check=False, noise=True)
+    except MagicCircuitError as e:
+        assert e.code == "FAULT_BETWEEN_MERGED_GATES"
+        return True
+    return False
+
+
 @pytest.mark.parametrize("d", (2, 3, 5))
 def test_random_carried_states_match_the_statevector(d):
     """
     Every accepted circuit and frame: the law of the frame is that of the Pauli at the port in the composite
-    circuit, and the sampler draws every point of it. A frame between gates that merge across the port is refused.
+    circuit, and the sampler draws every point of it. A frame is refused exactly when it does not commute with
+    gates that must merge across the port: when the same Pauli as a noise gate at the port is refused.
     """
-    accepted = refused = rotated = 0
+    accepted = refused = rotated = served = 0
     for seed in range({2: 900, 3: 900, 5: 700}[d]):
         first, second, ports = _random_carried(d, seed)
         state = input_state_of(first, ports)
@@ -333,7 +353,12 @@ def test_random_carried_states_match_the_statevector(d):
         where = {id(op): i for i, op in enumerate(comp.operations)}
         n, n_t = len(ports), model.num_targets
         rng = np.random.default_rng(seed)
-        for frame in [[0] * (2 * n)] + rng.integers(d, size=(3, 2 * n)).tolist():
+        frames = [[0] * (2 * n)] + rng.integers(d, size=(3, 2 * n)).tolist()
+        if still._frame_checks:
+            every = [list(f) for f in np.ndindex(*(d,) * (2 * n))]
+            frames = every if len(every) <= 81 else frames + [every[i] for i in rng.permutation(len(every))[:40]]
+            frames += [[int(c == k) for c in range(2 * n)] for k in range(2 * n)]
+        for frame in frames:
             faults = [sv.Fault(where[id(op)], op.qudit_index, frame[p], frame[n + p])
                       for p, op in enumerate(gates) if frame[p] or frame[n + p]]
             try:
@@ -342,8 +367,10 @@ def test_random_carried_states_match_the_statevector(d):
                 assert e.code == "FAULT_BETWEEN_MERGED_GATES" and any(frame)
                 with pytest.raises(MagicCircuitError, match="FAULT_BETWEEN_MERGED_GATES"):
                     sampler.sample(2, input_frame=np.array([frame] * 2))
+                assert _refused_as_noise(comp, gates, frame), (seed, frame)
                 refused += 1
                 continue
+            served += bool(still._frame_checks) and any(frame)
             truth = _joint(comp, d, faults, still.num_detectors, still.expressions)
             points = _coset(law, d, n_t)
             assert points == {tuple(int(v) for v in x) for x in np.argwhere(truth > 1e-9)}, (seed, frame)
@@ -363,7 +390,7 @@ def test_random_carried_states_match_the_statevector(d):
             det, _, _, hyp = noisy.sample(40, return_fired=True)
         for shot in range(40):
             assert _shot_in_law(model, hyp, shot, det[shot]), (seed, shot)
-    assert accepted > 150 and rotated > 10 and refused > 0
+    assert accepted > 150 and rotated > 10 and refused > 5 and served > 5
 
 
 def test_two_t_gates_in_a_consumer_at_q2():
@@ -379,6 +406,49 @@ def test_two_t_gates_in_a_consumer_at_q2():
     quiet = compile_sampler_from_carried_state(without_noise(c), state, [0], seed=1)
     frame = np.array([[1, 0]] * 50 + [[0, 0]] * 50)
     assert quiet.sample(100, input_frame=frame)[0][:, 0].tolist() == [1] * 50 + [0] * 50
+
+
+@pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
+def test_only_frames_that_do_not_commute_with_the_merge_are_refused(d):
+    """Only port 0 has a merge across it, about Z: every frame on port 1 and Z on port 0 are served."""
+    state = input_state_of(_seg(d, 2, [("H", 0), ("T", 0), ("H", 1)]), [0, 1])
+    c = _seg(d, 2, [("T_INV", 0), ("H_INV", 0), ("T", 0), ("M", 0), ("H_INV", 1), ("M", 1), ("DETECTOR", "rec[-2]"),
+                    ("DETECTOR", "rec[-1]")])
+    model = carried_model(c, state, [0, 1])
+    sampler = model.compile_sampler(seed=1)
+    # H_INV, with H |j> = sum_k w^(jk) |k>, takes Z^a to X^-a and X^a to Z^a. Both ports are read in the X basis.
+    for frame, shift in (([0, 1, 0, 0], (0, 0)), ([0, 0, 1, 0], (1, 0)), ([0, 0, 0, 1], (0, 1)),
+                         ([0, d - 1, 1, 1], (1, 1)), ([d, 2, 2, 0], (2, 0))):
+        law = model.law(frame=frame)
+        got = [law.offset.get(j, 0) for j in range(2)]
+        assert not law.basis and [v in (s % d, -s % d) for v, s in zip(got, shift)] == [True, True], (frame, got)
+        assert (sampler.sample(4, input_frame=np.array([frame] * 4))[0] == got).all()
+    for frame in ([1, 0, 0, 0], [1, 1, 0, 1], [d - 1, 0, 3, 0]):
+        with pytest.raises(MagicCircuitError, match="input frame") as info:
+            model.law(frame=frame)
+        assert info.value.code == "FAULT_BETWEEN_MERGED_GATES"
+        # One bad row refuses the call, and the rows that commute do not hide it.
+        with pytest.raises(MagicCircuitError, match="input frame"):
+            sampler.sample(3, input_frame=np.array([[0, 1, 0, 0], frame, [0, 0, 0, 0]]))
+
+
+@pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
+def test_gates_merge_across_a_port_only_where_they_must(d):
+    """
+    T and T_INV cancel across both ports, but only the pair on port 0 has an axis that fails to commute with
+    another one. The pair on port 1 stays, so an X on port 1 is served: it gives a random detector.
+    """
+    state = input_state_of(_seg(d, 2, [("H", 0), ("T", 0), ("H", 1), ("T", 1)]), [0, 1])
+    c = _seg(d, 2, [("T_INV", 0), ("H_INV", 0), ("T", 0), ("M", 0), ("T_INV", 1), ("H_INV", 1), ("M", 1),
+                    ("DETECTOR", "rec[-2]"), ("DETECTOR", "rec[-1]")])
+    model = carried_model(c, state, [0, 1])
+    sampler = model.compile_sampler(seed=1)
+    assert len(model.law(frame=[0, 1, 0, 0]).basis) == 1 and not model.law().basis
+    det, _, _ = sampler.sample(200, input_frame=np.array([[0, 1, 0, 0]] * 200))
+    assert not det[:, 0].any() and len(np.unique(det[:, 1])) > 1
+    assert not model.law(frame=[0, 0, 1, 1]).basis
+    with pytest.raises(MagicCircuitError, match="input frame"):
+        model.law(frame=[1, 0, 0, 0])
 
 
 @pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
@@ -398,3 +468,19 @@ def test_a_frame_between_merged_gates_is_refused(d):
     other = model.compile_sampler(seed=1)
     other.sample(55)
     assert np.array_equal(sampler.sample(10)[0], other.sample(10)[0])
+
+
+@pytest.mark.parametrize("d", (3, 131, 65537, 2147483629))
+def test_frames_of_every_integer_dtype(d):
+    """A dimension that does not fit the dtype of the frame (int8 at q = 131) raised OverflowError."""
+    state = input_state_of(_seg(d, 1, [("H", 0)]), [0])
+    c = _seg(d, 1, [("H_INV", 0), ("M", 0), ("DETECTOR", "rec[-1]")])
+    sampler = compile_sampler_from_carried_state(c, state, [0], seed=1)
+    want = {v: int(sampler.sample(1, input_frame=np.array([[0, v % d]], dtype=np.int64))[0][0, 0]) for v in (-1, 5)}
+    assert len(set(want.values())) == 2 or d == 3
+    for dtype in (np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16, np.uint32, np.uint64):
+        v = 5 if np.issubdtype(dtype, np.unsignedinteger) else -1
+        assert sampler.sample(1, input_frame=np.array([[0, v]], dtype=dtype))[0][0, 0] == want[v]
+    top = np.iinfo(np.uint64).max
+    high = sampler.sample(1, input_frame=np.array([[0, top]], dtype=np.uint64))[0]
+    assert high[0, 0] == sampler.sample(1, input_frame=np.array([[0, int(top) % d]]))[0][0, 0]

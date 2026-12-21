@@ -57,12 +57,15 @@ class MergeReport(NamedTuple):
             otherwise.
         blocked_links (tuple): When the axes do not commute, every pair of gates of the last round
             whose merge a fault site blocked, in the form of `blocked`, ordered by the later gate.
+        port_checks (tuple): The conditions on an input frame, one per merge across an input port
+            (see `_merge_once`).
     """
     folded: tuple
     commutes: bool
     blocked: tuple | None
     commutes_without_faults: bool | None
     blocked_links: tuple = ()
+    port_checks: tuple = ()
 
 
 class Merged(NamedTuple):
@@ -146,13 +149,14 @@ class _Sites(NamedTuple):
     and its kind (0: X, 1: Z). A probe with `direct` set belongs to a gate whose faults fail to
     commute with an axis exactly when one of its unit faults does. The other probes belong to the
     entries of `combos`, one per such gate: (its probe indices, the coefficients of its faults over
-    them, one row per fault that fires).
+    them, one row per fault that fires). `port` marks the probes of the input ports.
     """
     gate: np.ndarray
     qudit: np.ndarray
     kind: np.ndarray
     direct: np.ndarray
     combos: list
+    port: np.ndarray
 
 
 def _noise_sites(circuit, noise, d: int, n_qudits: int, fires=frozenset()) -> _Sites:
@@ -162,12 +166,12 @@ def _noise_sites(circuit, noise, d: int, n_qudits: int, fires=frozenset()) -> _S
     A row whose faults are every element of the group its unit faults span (`d`, `f` and `p` of N1,
     the depolarizing N2, and each subgroup mechanism of a channel of class keys) is tested on its
     unit faults. A table of Paulis (`pauli_probs`, `prob_dist`) is tested on each of its Paulis with
-    a non-zero probability. The noise gates at the instructions `fires` count as gates that fire at
-    any probability: a frame puts a Pauli on them (section 24.8).
+    a non-zero probability. The `N1` gates at the instructions `fires` are input ports. They count
+    as gates that fire at any probability, since a frame puts a Pauli on them (section 24.8).
     """
     empty = np.zeros(0, dtype=np.int64)
     if not noise:
-        return _Sites(empty, empty, empty, np.zeros(0, dtype=bool), [])
+        return _Sites(empty, empty, empty, np.zeros(0, dtype=bool), [], np.zeros(0, dtype=bool))
     from .magic import _read_noise
 
     class _View:
@@ -180,9 +184,10 @@ def _noise_sites(circuit, noise, d: int, n_qudits: int, fires=frozenset()) -> _S
     start = np.asarray(parsed.probe_start, dtype=np.int64)
     pi = np.asarray(parsed.pi, dtype=float)
     gate_rows = np.asarray(parsed.gate_rows, dtype=np.int64)
-    gate, qudit, kind, direct, combos = [], [], [], [], []
+    gate, qudit, kind, direct, combos, port = [], [], [], [], [], []
     for row in range(len(codes)):
-        if not (pi[row] > 0 or noise[int(gate_rows[row])][0] in fires):
+        is_port = noise[int(gate_rows[row])][0] in fires
+        if not (pi[row] > 0 or is_port):
             continue
         probes = range(int(start[row]), int(start[row + 1]))
         code = int(codes[row])
@@ -198,10 +203,11 @@ def _noise_sites(circuit, noise, d: int, n_qudits: int, fires=frozenset()) -> _S
             qudit.append(int(parsed.probe_qudit[k]))
             kind.append(int(parsed.probe_kind[k]))
             direct.append(alternatives is None)
+            port.append(is_port)
         if alternatives is not None and len(alternatives):
             combos.append((np.arange(first, len(gate), dtype=np.int64), alternatives))
     return _Sites(np.array(gate, dtype=np.int64), np.array(qudit, dtype=np.int64), np.array(kind, dtype=np.int64),
-                  np.array(direct, dtype=bool), combos)
+                  np.array(direct, dtype=bool), combos, np.array(port, dtype=bool))
 
 
 class _Round(NamedTuple):
@@ -213,10 +219,16 @@ class _Round(NamedTuple):
     last_noise_op: np.ndarray
     last_noise_gate: np.ndarray
     any_anti: bool
+    port_entries: dict
+    anti: tuple
 
 
-def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: _Sites):
-    """One backward sweep with the axes as targets, read as in the module docstring."""
+def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: _Sites, open_ports: bool = False):
+    """
+    One backward sweep with the axes as targets, read as in the module docstring. With `open_ports`
+    the port probes do not count as faults, and their entries are returned as a dict from axis to
+    [(op position, noise gate, kind, value), ...].
+    """
     from .dem import _line_groups, _scale_lines
     from .magic import _magic_kernel
 
@@ -294,7 +306,14 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
     v_all = val[span.start:span.stop]
     # A fault that fails to commute with axis t: a direct unit fault with an entry at t, or a fault
     # of a table whose combination of the entries at t is not zero mod q.
-    hits_t, hits_k = [t_all[sites.direct[k_all]]], [k_all[sites.direct[k_all]]]
+    port_entries: dict = {}
+    counted = sites.direct[k_all]
+    if open_ports:
+        at_port = sites.port[k_all]
+        counted &= ~at_port
+        for k, t, v in zip(k_all[at_port].tolist(), t_all[at_port].tolist(), v_all[at_port].tolist()):
+            port_entries.setdefault(t, []).append((int(site_op[k]), int(sites.gate[k]), int(sites.kind[k]), v))
+    hits_t, hits_k = [t_all[counted]], [k_all[counted]]
     for probes, alternatives in sites.combos:
         mine = np.isin(k_all, probes)
         if not mine.any():
@@ -315,7 +334,7 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
         latest = op_of == last_noise_op[hit_t]
         last_noise_gate[hit_t[latest]] = sites.gate[hit_k[latest]]
     return _Round(axis_op, group, lead, phase, last_anti, last_noise_op, last_noise_gate,
-                  bool(anti.stop > anti.start))
+                  bool(anti.stop > anti.start), port_entries, (probe_of[anti], tgt[anti]))
 
 
 def _run_phases(rnd: _Round, runs: list, d: int) -> list:
@@ -386,16 +405,40 @@ def _t_parents(gid, qa) -> list:
     return parent
 
 
-def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
-    """The rounds of the pass on one op list. Returns the new op list, the axis lists and the report."""
+def _needed(rnd: _Round, runs: list) -> set:
+    """
+    A small choice of the runs that leaves no pair of axes that fail to commute, as far as merging
+    can: every such pair with an axis in one of the runs has an axis in a chosen run.
+    """
+    of = np.full(len(rnd.axis_op), -1, dtype=np.int64)
+    for i, run in enumerate(runs):
+        of[run] = i
+    a, b = of[rnd.anti[0]], of[rnd.anti[1]]
+    chosen = set(np.maximum(a, b)[(a < 0) != (b < 0)].tolist())
+    both = (a >= 0) & (b >= 0)
+    for i, j in sorted(set(zip(a[both].tolist(), b[both].tolist()))):
+        if i not in chosen and j not in chosen:
+            chosen.add(i)
+    return chosen
+
+
+def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False, once=False):
+    """
+    The rounds of the pass on one op list. Returns the new op list, the axis lists and the report.
+
+    With `open_ports` gates merge across the input ports, and the last item holds one condition per
+    such merge, as (instructions of the two gates, their names, {(port instruction, kind): value}):
+    a frame commutes with the merged axis when its coefficients times these values add up to 0 mod q.
+    With `once` there is one round, and it merges only the runs that `_needed` chooses.
+    """
     gid, qa, qb, mul_a, mul_inv, instruction = ops
     t_qudit, t_sign, t_instr, t_source = (list(x) for x in t_lists)
     noise = list(noise)
     modulus = weight_modulus(d)
-    folded, blocked_links = [], []
+    folded, blocked_links, checks = [], [], []
     while True:
         before = np.array([b for _, b, _ in noise], dtype=np.int64)
-        rnd = _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, before, sites)
+        rnd = _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, before, sites, open_ports)
         if not rnd.any_anti:
             commutes = True
             break
@@ -405,14 +448,25 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
                           (t_source[i], t_source[j])) for i, j, k in blocked]
         replace: dict = {}
         remove = set()
+        folds = []
         for run, relative in zip(runs, _run_phases(rnd, runs, d)):
             weights = [int(t_sign[g]) % modulus for g in run]
             clifford = fold(d, weights, [c for _, c in relative], [a for a, _ in relative])
-            if clifford is None:
-                continue
+            if clifford is not None:
+                folds.append((run, clifford))
+        if once:
+            chosen = _needed(rnd, [run for run, _ in folds])
+            folds = [f for i, f in enumerate(folds) if i in chosen]
+        for run, clifford in folds:
             replace[int(rnd.axis_op[run[0]])] = _clifford_ops(d, *clifford)
             remove.update(int(rnd.axis_op[g]) for g in run[1:])
             folded.append(tuple(int(t_instr[g]) for g in run))
+            if rnd.port_entries:
+                for i, j in zip(run, run[1:]):
+                    between = {(int(noise[k][0]), kind): v % d for op, k, kind, v in rnd.port_entries.get(j, ())
+                               if op >= rnd.axis_op[i] and v % d}
+                    if between:
+                        checks.append(((int(t_instr[i]), int(t_instr[j])), (t_source[i], t_source[j]), between))
         if not replace:
             commutes = False
             break
@@ -439,8 +493,29 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
         t_source = [t_source[g] for g in keep]
         cols = list(zip(*new)) if new else [()] * 6
         gid, qa, qb, mul_a, mul_inv, instruction = (np.array(c, dtype=np.int64) for c in cols)
+        if once:
+            commutes = False
+            break
     ops = (gid, qa, qb, mul_a, mul_inv, instruction)
-    return ops, (t_qudit, t_sign, t_instr, t_source), noise, tuple(folded), commutes, tuple(blocked_links)
+    return (ops, (t_qudit, t_sign, t_instr, t_source), noise, tuple(folded), commutes, tuple(blocked_links),
+            tuple(checks))
+
+
+def _merge_across_ports(done, sites, d, n_qudits):
+    """
+    Goes on from the result of `_merge_once`, whose axes do not commute, with merges across the input
+    ports, and as few of them as it can: each one refuses frames. Returns None if the axes still do
+    not commute.
+    """
+    folded, checks = done[3], ()
+    while not done[4]:
+        step = _merge_once(*done[:3], sites, d, n_qudits, block=True, open_ports=True, once=True)
+        if not step[3]:
+            return None
+        checks += step[6]
+        done = _merge_once(*step[:3], sites, d, n_qudits, block=True)
+        folded += step[3] + done[3]
+    return (*done[:3], folded, True, (), checks)
 
 
 def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, noise, d: int,
@@ -457,7 +532,9 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
         noise (list): (instruction index, number of ops before it, IR index) of every noise gate.
         d (int): The prime dimension.
         n_qudits (int): The number of qudits.
-        fires: Instruction indices of noise gates that count as firing at any probability.
+        fires: Instruction indices of the `N1` gates of the input ports (section 24.8). Gates merge
+            across a port only if the axes do not commute otherwise, and the report then holds the
+            condition on a frame of each such merge.
 
     Returns:
         Merged: The new op list and axis lists, the chain parents, the noise list with its new
@@ -466,10 +543,13 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
     ops = tuple(np.ascontiguousarray(a, dtype=np.int64) for a in (gid, qa, qb, mul_a, mul_inv, instruction))
     sites = _noise_sites(circuit, noise, d, n_qudits, fires)
     lists = (t_qudit, t_sign, t_instr, t_source)
-    new_ops, t_lists, new_noise, folded, commutes, links = _merge_once(ops, lists, noise, sites, d, n_qudits,
-                                                                       block=True)
+    done = _merge_once(ops, lists, noise, sites, d, n_qudits, block=True)
+    if fires and not done[4]:
+        done = _merge_across_ports(done, sites, d, n_qudits) or \
+            _merge_once(ops, lists, noise, sites, d, n_qudits, block=True, open_ports=True)
+    new_ops, t_lists, new_noise, folded, commutes, links, checks = done
     without = None
     if not commutes and links:
         without = _merge_once(ops, lists, noise, sites, d, n_qudits, block=False)[4]
-    report = MergeReport(folded, commutes, links[0] if links else None, without, links if not commutes else ())
+    report = MergeReport(folded, commutes, links[0] if links else None, without, links if not commutes else (), checks)
     return Merged(*new_ops, *t_lists, _t_parents(new_ops[0], new_ops[1]), new_noise, report)

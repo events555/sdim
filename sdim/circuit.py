@@ -369,6 +369,32 @@ class CircuitInstruction:
 
 
 
+def _own_index(index, num_qudits: int):
+    """The index of a gate of a circuit of num_qudits qudits, counted from 0 (None stays None)."""
+    if index is None or 0 <= index < num_qudits:
+        return index
+    if not -num_qudits <= index < 0:
+        raise IndexError(f"a gate acts on qudit {index}, but the circuit has {num_qudits} qudits")
+    return index + num_qudits
+
+
+def _own_operations(circuit) -> list:
+    """
+    The instructions of the circuit, to put into one with more qudits. A negative index counts back
+    from the width of the circuit that holds the gate, so it becomes the index of the qudit it means
+    in this circuit.
+    """
+    n = circuit.num_qudits
+    out = []
+    for op in circuit.operations:
+        if op.name not in ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK"):
+            q, t = _own_index(op.qudit_index, n), _own_index(op.target_index, n)
+            if q != op.qudit_index or t != op.target_index:
+                op = CircuitInstruction(op.gate_data, op.gate_name, q, t, params=op.params)
+        out.append(op)
+    return out
+
+
 # sdim._backend.make_instructions, once _make_instructions has imported it.
 _NATIVE_INSTRUCTIONS = [None]
 

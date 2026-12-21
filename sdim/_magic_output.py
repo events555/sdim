@@ -50,7 +50,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .circuit import Circuit
+from .circuit import Circuit, _own_operations
 from .gatedata import parse_pauli_product
 
 _M_GATES = ("M", "M_X")
@@ -754,7 +754,7 @@ def _rebuild(circuit: Circuit, extra: int = 0, noise: bool = True, annotations: 
     new = Circuit(circuit.num_qudits + extra, circuit.dimension)
     sources = []
     n_det = n_obs = 0
-    for op in circuit.operations:
+    for op in _own_operations(circuit):
         name = op.name
         params = dict(op.params or {})
         if name in ("N1", "N2") and not noise:
@@ -1215,6 +1215,20 @@ def _extended_circuit(out: _Output, correction: bool = True, independent: tuple 
         _add_pauli_measurement(ext, rows.output, rows.label(c), circuit.num_qudits + k)
         ext.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
     return ext, sources, first
+
+
+def _corrected_and_undone(out: _Output) -> Circuit:
+    """
+    The circuit, an N1 channel on each output qudit for the correction, and the undo as gates.
+
+    The channels keep the gates of the circuit from merging with the undo, as in `_extended_circuit`,
+    so its axes are those of the model.
+    """
+    circuit = copy.deepcopy(out.circuit)
+    for q in out.rows.output:
+        circuit.add_gate("N1", q, prob=0.5)
+    _add_undo(circuit, [(out.text(out.rows.coefficients(label)), -w) for label, w in out.undo])
+    return circuit
 
 
 def _independent_readouts(out: _Output, observables: tuple) -> bool:
@@ -2007,7 +2021,7 @@ class _RecordLaw:
         out = fidelity._out
         d = out.dimension
         self.d = d
-        rows = _Rows(out.undone if d == 2 else out.circuit, out.rows.output, records=True)
+        rows = _Rows(_corrected_and_undone(out) if d == 2 else out.circuit, out.rows.output, records=True)
         n_r, n_v = rows.n_rec_t, len(out.generators)
         self.n_r, self.n_v = n_r, n_v
         vs = [list(c) for c in out.generators]
@@ -2028,7 +2042,8 @@ class _RecordLaw:
                     if v:
                         img[n_r + k] = v
                 axes.append((int(ax.weight), int(ax.phase) % d, ax.kappa, img))
-        if len(axes) != len(fidelity.model.axis_sign):
+        modulus = 9 if d == 3 else 8 if d == 2 else d
+        if [ax[0] % modulus for ax in axes] != [int(w) % modulus for w in fidelity.model.axis_sign]:
             raise RuntimeError("the record law and the model disagree on the axes")
         self.axes = axes
 
@@ -2405,9 +2420,11 @@ class RecordFidelity:
             return x_sel
         coins = getattr(shots, "coins", None)
         if coins is None:
+            hint = ("shots of a circuit with decisions keep the decisions and not the coins, so use "
+                    "OutputFidelity.evaluate with this correction") if fid.num_decisions else \
+                "draw the shots with OutputFidelity.sample, which keeps them (OutputShots.coins)"
             raise _error("RF_CORRECTION_ROTATES_OUTPUT", "the correction anticommutes with a rotation of the undo, so "
-                         "its effect given the records depends on the gauge coins of the shot: draw the shots with "
-                         "OutputFidelity.sample, which keeps them (OutputShots.coins)")
+                         f"its effect given the records depends on the gauge coins of the shot: {hint}")
         if self._replay is None:
             self._replay = _QubitReplay(self._law, model) if d == 2 else fid._sampler(0)
         sampler = self._replay

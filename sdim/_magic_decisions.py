@@ -258,7 +258,7 @@ class DecisionModel:
         self.expressions = list(expressions)
         self.classes = ["coin" if row else "deterministic" for row in coin_rows]
         self.port_rows = []
-        self._frame_refusal = None
+        self._frame_checks = []
 
     @property
     def num_targets(self) -> int:
@@ -296,21 +296,29 @@ class DecisionModel:
             if len(frame) != len(self.port_rows):
                 raise ValueError(f"the frame has {len(frame)} entries, but the model has {len(self.port_rows)} port "
                                  "coordinates")
-            self._check_frame(any(v % self.dimension for v in frame))
+            self._check_frame(np.array([[v % self.dimension for v in frame]], dtype=np.int64))
             for v, (f, ch) in zip(frame, self.port_rows):
                 _add_row(F, f, v, self.dimension)
                 _add_row(chain, ch, v, self.dimension)
         return self._law(F, chain)
 
-    def _check_frame(self, nonzero: bool) -> None:
-        """Refuses a frame that is not zero when gates merge across the port (section 24.8)."""
-        refusal = self._frame_refusal
-        if nonzero and refusal is not None:
-            raise MagicCircuitError(
-                "FAULT_BETWEEN_MERGED_GATES",
-                "this model takes no input frame: the axes of the circuit commute only after gates on the two sides of "
-                "the input port are merged, and a Pauli on the port sits between them. The model without a frame is "
-                f"exact. With a Pauli on the port: {refusal[0]}", gates=refusal[1], noise_gates=refusal[2])
+    def _check_frame(self, frames: np.ndarray) -> None:
+        """
+        Refuses frames, one per row as residues mod q, that do not commute with the axis of two gates
+        that are merged across the port (section 24.8).
+        """
+        d = self.dimension
+        for row, gates, names, port in self._frame_checks:
+            total = np.zeros(len(frames), dtype=np.int64)
+            for c in np.flatnonzero(row).tolist():
+                total = (total + frames[:, c] * row[c]) % d
+            if total.any():
+                raise MagicCircuitError(
+                    "FAULT_BETWEEN_MERGED_GATES",
+                    f"the axes of the circuit commute only after {names[0]} at instruction {gates[0]} and "
+                    f"{names[1]} at instruction {gates[1]}, on the two sides of the input port, are merged, and this "
+                    "input frame does not commute with their axis. Frames that commute with it are served.", gates=gates,
+                    noise_gates=(port,))
 
     def _law(self, F: dict, chain: dict) -> CosetLaw:
         if self.dimension == 2:
@@ -576,19 +584,12 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
         raise TypeError(f"decision_model takes an sdim Circuit, not {type(circuit).__name__}")
     plain, exprs = _decision_expressions(circuit, decisions)
     copy = _with_targets(plain, exprs)
-    # A frame puts a Pauli on a port, so gates must not merge across one that does not commute with
-    # their axis. If the axes commute only with such a merge, the model holds without a frame only.
-    refusal = None
-    if ports:
-        held = {id(op) for op in ports}
-        fires = frozenset(i for i, op in enumerate(copy.operations) if id(op) in held)
-        try:
-            an, faults = _analyze(copy, compress, check=False, noise=True, fires=fires)
-        except MagicCircuitError as e:
-            an, faults = _analyze(copy, compress, check=False, noise=True)
-            refusal = (str(e), e.gates, e.noise_gates)
-    else:
-        an, faults = _analyze(copy, compress, check=False, noise=True)
+    # A frame puts a Pauli on a port, so gates merge across one only if the axes do not commute
+    # otherwise, and each such merge refuses the frames that do not commute with its axis.
+    held = {id(op): i for i, op in enumerate(ports)}
+    port_at = {i: held[id(op)] for i, op in enumerate(copy.operations) if id(op) in held} if held else {}
+    an, faults = _analyze(copy, compress, check=False, noise=True, fires=frozenset(port_at))
+    frame_checks = _frame_checks(an, port_at)
     port_rows = _port_rows(copy, an, faults, ports)
     n_dec = len(exprs)
     n_all = an.num_targets
@@ -609,7 +610,7 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
             + ". Declare a random record as a decision instead.", targets=tuple(names))
     if d == 2:
         dm = _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows)
-        dm._frame_refusal = refusal
+        dm._frame_checks = frame_checks
         return dm
     coin, born, ref = _decision_rows(an, n_real, n_dec)
     if born:
@@ -628,7 +629,7 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
     model = _build_model(an, faults, merge)
     dm = DecisionModel(model, n_det, n_real - n_det, n_dec, coin, chain_coin, ref, exprs)
     dm.port_rows = port_rows
-    dm._frame_refusal = refusal
+    dm._frame_checks = frame_checks
     return dm
 
 
@@ -706,6 +707,22 @@ def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec,
     dm = DecisionModel(model, n_det, n_real - n_det, n_dec, coin, coin, ref, exprs)
     dm.port_rows = port_rows
     return dm
+
+
+def _frame_checks(an, port_at: dict) -> list:
+    """
+    The conditions of the merges across the ports, as (row, instructions of the two gates, their
+    names, instruction of a port between them). A frame passes when row . frame = 0 mod q, in the
+    layout of `_port_rows`. `port_at` gives the number of the port at each port instruction.
+    """
+    report = getattr(an._sweep, "merge_report", None)
+    out = []
+    for gates, names, entries in report.port_checks if report is not None else ():
+        row = np.zeros(2 * len(port_at), dtype=np.int64)
+        for (instruction, kind), v in entries.items():
+            row[kind * len(port_at) + port_at[instruction]] = v
+        out.append((row, gates, names, min(instruction for instruction, _ in entries)))
+    return out
 
 
 def _port_rows(copy: Circuit, an, faults, ports) -> list:
@@ -1158,11 +1175,13 @@ class DecisionSampler:
             if frame.ndim != 2 or frame.shape != (shots, self._n_ports) or not np.issubdtype(frame.dtype, np.integer):
                 raise ValueError(f"input_frame must be an integer array of shape ({shots}, {self._n_ports}), not "
                                  f"{frame.shape} of {frame.dtype}")
-            frame = np.ascontiguousarray(frame % d, dtype=np.int64)
+            # The dimension may not fit the frame's dtype (int8 at q = 131), so the residues are taken in 64 bits.
+            wide = np.uint64 if frame.dtype.kind == "u" else np.int64
+            frame = np.ascontiguousarray(frame.astype(wide) % wide(d), dtype=np.int64)
             if not frame.any():
                 frame = None
             else:
-                self._model._check_frame(True)
+                self._model._check_frame(frame)
         empty = np.zeros(0, dtype=np.int64)
         term_ptr = np.zeros(shots + 1, dtype=np.int64)
         term_run = term_w = term_a = empty

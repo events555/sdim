@@ -44,7 +44,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .circuit import Circuit
+from .circuit import Circuit, _own_operations
 from .dem import _gc_paused
 from ._magic_decisions import _random_targets
 from .magic import (MagicCircuitError, _analyze, _build_model, _expand, _law_chain, _seen_rows, _target_name,
@@ -327,7 +327,7 @@ class _Group:
         d = circuit.dimension
         n = circuit.num_qudits
         copy = Circuit(n + len(members), d)
-        copy.operations.extend(circuit.operations)
+        copy.operations.extend(_own_operations(circuit))
         n_rec = sum(op.name in ("M", "M_X") for op in circuit.operations)
         for i, k in enumerate(members):
             _gadget(copy, n + i, declarations[k].pauli, d)
@@ -573,7 +573,7 @@ class ExpectationModel:
         base = self._circuit
         n = base.num_qudits
         copy = Circuit(n + len(keep), d)
-        copy.operations.extend(base.operations)
+        copy.operations.extend(_own_operations(base))
         n_rec = sum(op.name in ("M", "M_X") for op in base.operations)
         for i, k in enumerate(keep):
             _gadget(copy, n + i, self._decl[k].pauli, d)

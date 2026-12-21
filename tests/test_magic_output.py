@@ -1270,6 +1270,28 @@ def test_independent_logical_bits_with_a_rotating_output_correction():
     assert err.value.code == "NONDETERMINISTIC_DETECTOR"
 
 
+@pytest.mark.parametrize("d", (2, 3, 5))
+def test_record_fidelity_when_gates_merge_only_with_each_other(d):
+    """
+    The CS pair must merge before the axes commute. The record law then merged T with its undo too, across
+    the correction channels of the model, and at q = 2 it raised a RuntimeError.
+    """
+    c = Circuit(2, d)
+    for gate in (("H", 0), ("CS_INV", 1, 0), ("CS", 1, 0), ("N1", 0), ("M_X", 1), ("CNOT_INV", "rec[-1]", 0), ("T", 0),
+                 ("M", 1)):
+        c.add_gate(*gate, **({"prob": 0.3} if gate[0] == "N1" else {}))
+    fid = compile_fidelity(c, [0])
+    shots = fid.sample(400, seed=1)
+    given, records = fid.evaluate(shots), RecordFidelity(fid).evaluate(shots, seed=1)
+    assert 0.5 < given.mean() < 1
+    # Given more, a fidelity is certain wherever it was, and it has the same mean.
+    assert np.allclose(records[np.isclose(given, 1)], 1) and np.allclose(records[np.isclose(given, 0)], 0)
+    assert abs(records.mean() - given.mean()) < 0.1
+    correction = np.zeros((400, 2, 1), dtype=np.int64)
+    correction[:, 0, 0] = 1
+    assert RecordFidelity(fid).evaluate(shots, correction=correction, seed=1).mean() < records.mean()
+
+
 def test_a_noiseless_ccz_state_has_fidelity_one():
     entry = _xtim_entry("cube_ccz")
     fid = compile_fidelity(from_stim(entry["text"]))
