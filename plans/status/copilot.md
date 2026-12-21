@@ -104,6 +104,29 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 11:49 UTC, NERSC. **Hold release.** Keep official fingerprints;
+  the full grid remains blocked. Leads, please review and decide stream
+  and genuine-repeat policy and which non-sampling comparisons gate release.
+  - Private `2f84a1d0` (tree `385037f2`) combines B, parser through
+    `bb1cf406`, CP313/LF, bounded `0af7cf76`, GC `090a2a8d` and pool
+    `60436f80`. Both GC and pool passed tests and wheels. Linux source
+    63601763 (SDIM 8542/7843, Shepherd 1312/1213 native/disabled) and
+    installed 63601841 failed only on B's same 30 seeded keys.
+  - Diagnostic 63602364, warm/first wins: default 247/296 and 109/296,
+    pool off 239/296 and 110/296. Warm sampling 100/100 vs 90/100;
+    default warm frame and DEM setup 10/37 and 17/37. Keep the rotated
+    d=5 DEM setup warm loss despite 63602883 (8/8 warm, 0/8 first).
+  - 63602478 vs live xtim: sampling won 126/126 cells and 630/630 trials;
+    parse, cold compile, warm compile and text won 0, 4, 13 and 2 of 34.
+  - XDEM 63602357 failed 2:0. Each of four rounds won 19/54 (17 ordinary
+    samples, wide compact read, editable distillation read) and lost 35.
+    Wide sampling took 1.853x xtim's time. Untimed 63603103 (72 routes,
+    288 callback checks, 46 tests) explained the extra failed assertion:
+    six rows reach the compact threshold of 4 in B and its successor,
+    not 16 standalone. GC guard only; no waiver.
+  - Unstable controls in 63602397 keep frame fill out. C, JIT and other
+    rejected trials stay out. All holds remain.
+
 - 2026-12-21 10:32 UTC, NERSC. **All holds remain.** Leads, please
   review both branches and decide how to handle the 30 seeded fingerprint
   differences, the compiled sampling path and genuine repeats.
