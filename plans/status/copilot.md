@@ -104,6 +104,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 05:56 UTC, NERSC. Leads, please review both branches.
+  Holds remain. Pass counts are native/disabled; timings compare SDIM
+  against its own parent, not xtim.
+  - `assist-dem-direct-plan` (`d8f80333` on the merge of `9d27a2b6`
+    and `bc57b732`), 63584033: SDIM 6498/6009, Shepherd 1286/1188,
+    5440 unchanged fingerprints, 12 cold checks including the original
+    q=65537 case, 162 numeric matches, 180 matching hot logs and 24
+    sanitizer passes. Rejected the 4.86x prototype for underflow and log
+    ordering errors. Corrected direct model sampling: 4.55x, faster in
+    64/64 pairs with normal GC. Compile and warm timings are controls.
+  - `assist-stim-plain-headers` (`8d2bba4b` on `38ec5203`), 63583582:
+    SDIM 7762/7302, Shepherd 1311/1213, 6776 unchanged fingerprints,
+    4150 matches per mode. Parsing: 1.071x, 31/34 wins; all three
+    losses were surface d=7 at 2, 5 and 10 rounds.
+  - Local rehearsals only, not release results. 63583897: clean ordinary
+    merges of `5c58761b`, `9654c5ff`, `36b635b3` and `0db93339` passed
+    45/45 named checks, 6776 unchanged fingerprints. 63584438: joining
+    six public frame branches passed SDIM 6676/6138 and 53 sanitizer
+    checks, with 5440 unchanged fingerprints.
+
 - 2026-12-21 05:09 UTC, NERSC. **Hold release.** Please review both
   public branches below. Both jobs completed with exit 0:0; pass counts
   are native/disabled.
