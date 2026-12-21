@@ -380,6 +380,40 @@ def test_tableau_runs_check_each_row_where_draw_can_change_it():
         assert results == [[[(0, False, 0)]], []]
 
 
+@pytest.mark.parametrize("q, mode", [(2, "reference"), (2, "results"), (3, "results"), (2, "run"), (3, "run")])
+def test_nested_empty_shot_keeps_outer_measurements(q, mode):
+    _require_native()
+    from sdim import _native
+    from sdim.tableau.tableau_runner import _BIT_CODES, _H, _MEASURE
+
+    shot = _native.BitsShot(2) if q == 2 else _native.DenseShot(2, q)
+    prog = np.array([[_MEASURE, 0, 0, 0, 0], [_H, 1, 0, 0, 0], [_MEASURE, 1, 0, 0, 0]], dtype=np.int64)
+
+    def draw(d):
+        assert d == q and shot.count == 1
+        empty = np.empty(0, dtype=np.int64)
+        assert shot.run(prog[:0], _BIT_CODES, empty, empty, np.empty(0, dtype=bool), pytest.fail) == 0
+        return 1
+
+    if mode == "results":
+        results = [[], []]
+        shot.run_results(prog, _BIT_CODES, draw, None, lambda *a: a, False, {0: 0, 2: 1}, None, results, 2)
+        assert results == [[[(0, True, 0)]], [[(1, False, 1)]]]
+    else:
+        if mode == "reference":
+            slots = np.array([0, 1], dtype=np.int64)
+            ops, values, det, _, _, ref = shot.run_reference(prog, _BIT_CODES, 2, prog[:, 1].copy(), slots, draw)
+            np.testing.assert_array_equal(ref, [0, 1])
+        else:
+            ops, values = np.full((2, 2), -1, dtype=np.int64)
+            det = np.zeros(2, dtype=bool)
+            assert shot.run(prog, _BIT_CODES, ops, values, det, draw) == 2
+        np.testing.assert_array_equal(ops, [0, 2])
+        np.testing.assert_array_equal(values, [0, 1])
+        np.testing.assert_array_equal(det, [True, False])
+    assert shot.count == 2
+
+
 @pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="only 3.11 runs the GC inside an allocation")
 @pytest.mark.parametrize("offset", range(9))
 def test_fill_results_checks_results_again_after_its_flat_list_allocation(offset):
