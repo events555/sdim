@@ -362,3 +362,6 @@ def test_feedback_that_reaches_t_gates_matches_xtim_at_q2(name):
     ours = {"".join(str(v) for v in outcome): p for outcome, p in law.items() if p > 1e-15}
     assert set(ours) == set(entry["law"])
     assert max(abs(ours[k] - entry["law"][k]) for k in ours) < 1e-12
+    exported = magic.read_xdem(magic.detector_error_model_text(circuit, format="xdem"))
+    expected = {int(bits[::-1], 2): p for bits, p in entry["law"].items()}
+    assert exported.exact_law() == pytest.approx(expected, rel=0, abs=1e-12)
