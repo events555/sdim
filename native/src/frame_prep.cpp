@@ -103,21 +103,19 @@ void z_liveness(size_t m, const int64_t* op, const int64_t* qa, const int64_t* q
 // (op, qa, qb, pa, pb, zf, z_live0, record_ops, record_qudit, record_round, measurement_rows,
 // noise_ops), or the first error in _prepare_frame's order: ("magic", position, gate id),
 // ("qudit" | "target", gate id, index) or ("rounds", qudit, its records).  None when a MUL factor
-// has no inverse mod q, or q < 2.  Row i of the IR is g[i * stride], qudit[i * stride], ...; its gate
-// ids are also copied to gate_copy when that is not null (all of them unless a T or T_INV comes
-// first), and *z_used is set to zf.any() or z_live0.any() for a plan.
+// has no inverse mod q, or q < 2. Only MUL rows need a scalar. For a plan, *z_used
+// is set to zf.any() or z_live0.any() when requested.
 nb::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int64_t* target, const int64_t* scalar,
-                              size_t stride, size_t count, PartsBool frame_table, PartsBool magic_table,
+                              size_t count, PartsBool frame_table, PartsBool magic_table,
                               PartsBool two_qudit_table, int64_t max_rounds, int64_t n, int64_t d,
-                              int64_t* gate_copy, bool* z_used) {
+                              bool* z_used) {
     if (d < 2 || d >= (int64_t(1) << 31) || n < 0) return nb::none();
     const bool* frame = frame_table.data();
     const size_t frame_size = frame_table.shape(0);
     // One pass for the first T / T_INV (checked before anything else) and the sizes of the outputs.
     size_t m = 0, n_records = 0, n_measured = 0, n_noise = 0;
     for (size_t i = 0; i < count; ++i) {
-        const int64_t o = g[i * stride];
-        if (gate_copy) gate_copy[i] = o;
+        const int64_t o = g[i];
         if (in_table(magic_table.data(), magic_table.shape(0), o))
             return nb::make_tuple("magic", static_cast<int64_t>(i), o);
         if (!in_table(frame, frame_size, o)) continue;
@@ -141,9 +139,9 @@ nb::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int6
     bool no_inverse = false;
     size_t k = 0, row = 0, measured = 0, noise = 0;
     for (size_t i = 0; i < count; ++i) {
-        const int64_t o = g[i * stride];
+        const int64_t o = g[i];
         if (!in_table(frame, frame_size, o)) continue;
-        int64_t a = qudit[i * stride], b = target[i * stride];
+        int64_t a = qudit[i], b = target[i];
         if (a < -n || a >= n) return nb::make_tuple("qudit", o, a);
         if (a < 0) a += n;
         if (in_table(two_qudit_table.data(), two_qudit_table.shape(0), o)) {
@@ -166,7 +164,7 @@ nb::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int6
             if (o != 16) measurement_rows[measured++] = x;
             ++row;
         } else if (o == 22) {
-            const int64_t f = ((scalar[i * stride] % d) + d) % d;
+            const int64_t f = ((scalar[i] % d) + d) % d;
             const int64_t inv = inverse_mod(f, d);
             if (inv < 0) {
                 no_inverse = true;
@@ -208,8 +206,8 @@ nb::object prepare_frame(ConstInt64Vector gate_ids, ConstInt64Vector qudit, Cons
                          ConstBoolVector two_qudit_table, int64_t max_rounds, int64_t n, int64_t d) {
     const size_t count = gate_ids.shape(0);
     if (qudit.shape(0) != count || target.shape(0) != count || scalar.shape(0) != count) return nb::none();
-    return prepare_frame_rows(gate_ids.data(), qudit.data(), target.data(), scalar.data(), 1, count, frame_table,
-                              magic_table, two_qudit_table, max_rounds, n, d, nullptr, nullptr);
+    return prepare_frame_rows(gate_ids.data(), qudit.data(), target.data(), scalar.data(), count, frame_table,
+                              magic_table, two_qudit_table, max_rounds, n, d, nullptr);
 }
 
 namespace {

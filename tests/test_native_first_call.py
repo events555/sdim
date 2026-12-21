@@ -465,6 +465,31 @@ def test_fused_prep_plan_matches_prepare_frame_on_ir_columns(q, monkeypatch):
     assert checked
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_fused_frame_reads_mul_after_probability_callback(monkeypatch):
+    import sdim.program as program
+
+    c = Circuit(2, 5)
+    c.add_gate("H", [0, 1] * 35)
+    c.add_gate("N1", 1, prob=0.01)
+    c.add_gate("I", 0)
+    c.add_gate("H", 1)
+    c.add_gate("M", [0, 1])
+    _, ids, _, params, *_ = _open_store(c).block_arrays()
+    mode = program._event_probability_mode
+
+    def change_gate(p):
+        ids[3] = 22
+        params[3] = {"a": 2}
+        return mode(p)
+
+    monkeypatch.setattr(program, "_event_probability_mode", change_gate)
+    plan = Program(c)._fused_reference(1)[4]
+    ids[3] = 5
+    assert plan.gate_ids[-5:].tolist() == [5, 17, 22, 14, 14]
+    assert (plan.op[-3], plan.pa[-3], plan.pb[-3]) == (22, 2, 3)
+
+
 def _tableau_state(program):
     tableau = program.stabilizer_tableau
     return [(key, (value.dtype, value.shape, value.tobytes()) if isinstance(value, np.ndarray) else

@@ -39,8 +39,8 @@ nanobind::object prepare_frame(PartsInt64 gate_ids, PartsInt64 qudit, PartsInt64
                                PartsBool frame_table, PartsBool magic_table, PartsBool two_qudit_table,
                                int64_t max_rounds, int64_t n, int64_t d);
 nanobind::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, const int64_t* target,
-                                    const int64_t* scalar, size_t stride, size_t count, PartsBool frame_table,
+                                    const int64_t* scalar, size_t count, PartsBool frame_table,
                                     PartsBool magic_table, PartsBool two_qudit_table, int64_t max_rounds, int64_t n,
-                                    int64_t d, int64_t* gate_copy, bool* z_used);
+                                    int64_t d, bool* z_used);
 
 }  // namespace sdim_native

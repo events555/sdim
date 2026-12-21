@@ -384,7 +384,7 @@ bool exact_int64(PyObject* value, int64_t& out) {
 
 bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* params, I64Span qudits, I64Span targets,
                    int64_t num_qudits, nb::handle dimension, nb::handle probability_mode, StoreIr& out,
-                   bool tables_unread, nb::handle table_row, bool reuse_table_rows) {
+                   bool tables_unread, nb::handle table_row, bool reuse_table_rows, FrameOperands* frame) {
     static IrKeys* keys = new IrKeys();
     const size_t blocks = ends.n;
     const size_t count = blocks ? static_cast<size_t>(ends.p[blocks - 1]) : 0;
@@ -415,7 +415,14 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
     int64_t last_kind = 0, last_mode = 0, last_offset = -1, last_size = 0;
     double last_log_q = 0.0;
     bool last_kind_n1 = false;
-    ir.reserve(4 * count);
+    ir.reserve(frame ? count : 4 * count);
+    if (frame) {
+        frame->qudit.clear();
+        frame->target.clear();
+        frame->scalar.clear();
+        frame->qudit.reserve(count);
+        frame->target.reserve(count);
+    }
     // (mode, log_q) per probability, by bits, as the build's probability_modes does by value.
     std::vector<std::pair<uint64_t, std::pair<int64_t, double>>> modes;
     auto mode_of = [&](double probability, int64_t& mode, double& log_q) -> bool {
@@ -553,9 +560,19 @@ bool store_ir_core(I64Span ends, I64Span gate_ids, I64Span kinds, PyObject* para
                 if (t < 0 && t >= -num_qudits) t += num_qudits;
             }
             ir.push_back(g);
-            ir.push_back(q);
-            ir.push_back(t);
-            ir.push_back(scalar);
+            if (frame) {
+                frame->qudit.push_back(q);
+                frame->target.push_back(t);
+                if (g == 22) {
+                    // A callback can introduce a MUL after runner validation.
+                    if (frame->scalar.empty()) frame->scalar.resize(count);
+                    frame->scalar[ir.size() - 1] = scalar;
+                }
+            } else {
+                ir.push_back(q);
+                ir.push_back(t);
+                ir.push_back(scalar);
+            }
         }
         start = end;
     }

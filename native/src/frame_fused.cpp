@@ -18,11 +18,11 @@ namespace sdim_native {
 namespace {
 
 
-// store_ir's rows, kept per thread: the plan reads them in place and no caller reads them after it (the
-// fused path makes no IR array), so they need no array of their own and keep their pages.
+// Only the plan reads the operands. The gate ids are returned to Python.
 struct FusedScratch {
     StoreIr ir;
-    void trim() { trim_vectors(kScratchBound, ir.ir); }
+    FrameOperands operands;
+    void trim() { trim_vectors(kScratchBound, ir.ir, operands.qudit, operands.target, operands.scalar); }
 };
 
 // From `_member(arrays[1], _NON_CLIFFORD_TABLE).any()` up to `native.prepare_frame`: None where
@@ -56,15 +56,13 @@ nb::object frame_reference_prep(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64
     ScratchLease<FusedScratch> lease;
     StoreIr& built = lease->ir;
     if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), n,
-                       dimension, probability_mode, built, false, table_row, reuse_table_rows))
+                       dimension, probability_mode, built, false, table_row, reuse_table_rows, &lease->operands))
         return nb::none();
-    const size_t m = built.ir.size() / 4;
-    // The plan straight from the IR's rows, copying out its gate ids (returned).
-    RawArray<int64_t> first(m);
+    const auto& operands = lease->operands;
     bool z_used = false;
-    const int64_t* rows = built.ir.data();
-    nb::object out = prepare_frame_rows(rows, rows + 1, rows + 2, rows + 3, 4, m, frame_table, non_clifford,
-                                        two_qudit_frame_table, stats.max_rounds, n, d, first.data.get(), &z_used);
+    nb::object out = prepare_frame_rows(built.ir.data(), operands.qudit.data(), operands.target.data(),
+                                        operands.scalar.data(), built.ir.size(), frame_table, non_clifford,
+                                        two_qudit_frame_table, stats.max_rounds, n, d, &z_used);
     if (out.is_none() || PyUnicode_Check(nb::borrow<nb::tuple>(out)[0].ptr())) return nb::none();
     // store_ir's tuple (see first_call.cpp), its IR array left out.
     auto ints = [](std::vector<int64_t>& v) { return numpy_array<int64_t>(std::move(v)); };
@@ -78,7 +76,9 @@ nb::object frame_reference_prep(PartsInt64 ends, PartsInt64 gate_ids, PartsInt64
         fast = nb::make_tuple(nb::none(), ints(built.noise_kind), ints(built.noise_mode),
                               numpy_array<double>(std::move(built.noise_log_q)), ints(built.detector_at),
                               ints(built.detector_seen), nb::int_(built.measured));
-    return nb::make_tuple(program, stats.measuring, fast, numpy_array<int64_t>(std::move(first), m), out, z_used);
+    // Don't retain space for skipped identities in the returned plan.
+    if (built.ir.capacity() > built.ir.size()) built.ir.shrink_to_fit();
+    return nb::make_tuple(program, stats.measuring, fast, ints(built.ir), out, z_used);
 }
 
 }  // namespace
