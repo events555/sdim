@@ -284,6 +284,31 @@ def _to_z(factors: tuple, d: int) -> tuple:
     phase that the product picked up is undone with a power of X on r.  The cost is linear in the
     number of factors and does not depend on q.
     """
+    if type(d) is int and d == 2 and type(factors) is tuple and factors:
+        # P_INV sends Y = i X Z to X with no phase. H then sends X to Z,
+        # so neither scaling nor a tracked phase correction is needed.
+        ops = []
+        seen = set()
+        for factor in factors:
+            # A supplied PauliProduct may bypass parsing or come from another dimension.
+            if type(factor) is not tuple or len(factor) != 3:
+                break
+            qudit, x, z = factor
+            if type(qudit) is not int or type(x) is not int or type(z) is not int:
+                break
+            if qudit < 0 or qudit in seen or (x, z) not in ((1, 0), (1, 1), (0, 1)):
+                break
+            seen.add(qudit)
+            if x:
+                if z:
+                    ops.append(("P_INV", qudit, None, None))
+                ops.append(("H", qudit, None, None))
+        else:
+            pivot = factors[0][0]
+            for qudit, _, _ in factors[1:]:
+                ops.append(("CNOT", qudit, pivot, None))
+            return ops, pivot
+
     # The product in the form e^(i pi c / q) X^x Z^z: W(x, z) = w^(x z / 2) X^x Z^z at odd q, i^(x z) X^x Z^z at q = 2.
     phase = sum(x * z if d == 2 else x * z * (d + 1) for _, x, z in factors)
     tracked = _Tracked(d, {qudit: (x, z) for qudit, x, z in factors}, phase)
