@@ -30,32 +30,57 @@ from __future__ import annotations
 
 import operator
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 import numpy as np
 
 from ._magic_decisions import DecisionModel, _decision_model
+from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
 from .circuit import Circuit
 from .dem import _gc_paused
+from .gatedata import PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
 
-_NOISE = ("N1", "N2", "TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "DECISION", "PAULI_EXPECTATION")
+_RECORD_TARGETS = ("DETECTOR", "LOGICAL_OBSERVABLE", "DECISION", "PAULI_EXPECTATION")
+_OUTPUTS = _RECORD_TARGETS + ("OUTPUT_QUBITS",)
 
 __all__ = ["BranchedCircuit", "CarriedState", "PartitionedSampler", "bare_state_of", "carried_model",
            "compile_partitioned_sampler", "compile_sampler_from_carried_state", "input_state_of"]
 
 
+def _source_qudits(op, n: int) -> list:
+    # _qudits_of reduces indices mod n. An invalid source index must not wrap onto a port.
+    for q in (op.qudit_index, op.target_index):
+        if q is not None and not -n <= q < n:
+            raise IndexError(f"a gate acts on qudit {q}, but the circuit has {n} qudits")
+    return _qudits_of(op, n)
+
+
+def _gate_uses(circuit: Circuit) -> Iterator[tuple[int, str]]:
+    """The gates, measurements and resets on each qudit, in circuit order."""
+    for op in circuit.operations:
+        if op.name in _OUTPUTS or op.name in ("N1", "N2", "TICK"):
+            continue
+        for q in _source_qudits(op, circuit.num_qudits):
+            yield q, op.name
+
+
 def _copy_ops(source: Circuit, target: Circuit, qudit_map=None) -> None:
     """Appends the instructions of `source` to `target`, with the qudits renamed by qudit_map."""
     for op in source.operations:
-        if qudit_map is None or op.name in ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "DECISION",
-                                            "PAULI_EXPECTATION"):
+        if qudit_map is None or op.name in _RECORD_TARGETS or op.name == "TICK":
             target.operations.append(op)
             continue
         params = dict(op.params or {})
-        qudits = [qudit_map[op.qudit_index]]
-        if op.target_index is not None:
-            qudits.append(qudit_map[op.target_index])
+        qudits = []
+        if op.name in ("CCZ", "OUTPUT_QUBITS"):
+            params["qudits"] = tuple(qudit_map[q] for q in params["qudits"])
+        elif op.name in PAULI_PRODUCT_GATES:
+            product = parse_pauli_product(params["pauli"], source.dimension, source.num_qudits)
+            factors = tuple((qudit_map[q], x, z) for q, x, z in product.factors)
+            params["pauli"] = _pauli_product(factors, product.negated, source.dimension)
+        else:
+            qudits = [qudit_map[q] for q in _source_qudits(op, source.num_qudits)]
         target.add_gate(op.name, *qudits, **params)
 
 
@@ -265,14 +290,8 @@ class CarriedState:
         out = [operator.index(q) for q in output_qudits]
         if len(set(out)) != len(out) or any(not 0 <= q < producer.num_qudits for q in out) or not out:
             raise ValueError(f"the output qudits {out} must be distinct qudits of the producer")
-        measured_last = {}
-        for i, op in enumerate(producer.operations):
-            if op.name in _NOISE:
-                continue
-            for q in (op.qudit_index, op.target_index):
-                if q is not None:
-                    measured_last[q] = op.name in ("M", "M_X")
-        bad = [q for q in out if measured_last.get(q)]
+        last = dict(_gate_uses(producer))
+        bad = [q for q in out if last.get(q) in ("M", "M_X")]
         if bad:
             raise ValueError(f"output qudits {bad} are measured after their last gate; a carried qudit must not be "
                              "measured last (xtim's RF_OUTPUT_MEASURED)")
@@ -296,14 +315,8 @@ def bare_state_of(producer: Circuit, output_qudits: Sequence[int] | None = None)
     after its last gate, see `CarriedState`.
     """
     if output_qudits is None:
-        last = {}
-        for op in producer.operations:
-            if op.name in _NOISE:
-                continue
-            for q in (op.qudit_index, op.target_index):
-                if q is not None:
-                    last[q] = op.name in ("M", "M_X")
-        output_qudits = [q for q in range(producer.num_qudits) if not last.get(q)]
+        last = dict(_gate_uses(producer))
+        output_qudits = [q for q in range(producer.num_qudits) if last.get(q) not in ("M", "M_X")]
     return CarriedState(producer, output_qudits)
 
 
@@ -311,8 +324,9 @@ def _compose(state: CarriedState, consumer: Circuit, input_qudits: Sequence[int]
     """
     The producer without noise, then a zero-probability N1 on each port qudit, then the consumer.
 
-    The consumer's input qudit i is the producer's output qudit i. Its other qudits, and the
-    producer's other qudits, are fresh. Returns the composite and the port gates in port order.
+    The consumer's input qudit i is the producer's output qudit i. Its other qudits are fresh.
+    Only the consumer's output declarations survive, with its registers in the new numbering.
+    Returns the composite and the port gates in port order.
     """
     inp = [operator.index(q) for q in input_qudits]
     if len(inp) != state.num_ports:
@@ -322,29 +336,28 @@ def _compose(state: CarriedState, consumer: Circuit, input_qudits: Sequence[int]
     if consumer.dimension != state.dimension:
         raise ValueError(f"the consumer is at q = {consumer.dimension} and the state at q = {state.dimension}")
     n_p = state.producer.num_qudits
+    qmap = dict(zip(inp, state.output_qudits))
     first_use = {}
-    for op in consumer.operations:
-        if op.name in _NOISE:
-            continue
-        for q in (op.qudit_index, op.target_index):
-            if q is not None and q in inp and q not in first_use:
-                first_use[q] = op.name
+    for q, name in _gate_uses(consumer):
+        if q in qmap:
+            first_use.setdefault(q, name)
     bad = [q for q, name in first_use.items() if name == "RESET"]
     if bad:
         raise ValueError(f"input qudits {bad} are reset before any other use, which discards the carried state")
-    qmap = {}
     nxt = n_p
     for q in range(consumer.num_qudits):
-        if q in inp:
-            qmap[q] = state.output_qudits[inp.index(q)]
-        else:
+        if q not in qmap:
             qmap[q] = nxt
             nxt += 1
     comp = Circuit(nxt, state.dimension)
     for op in state.producer.operations:
-        if op.name in ("DETECTOR", "LOGICAL_OBSERVABLE", "DECISION", "PAULI_EXPECTATION"):
+        if op.name in _OUTPUTS:
             continue
-        comp.operations.append(op)
+        # A negative index counts back from the producer's width, not the wider composite.
+        if any(q is not None and q < 0 for q in (op.qudit_index, op.target_index)):
+            comp.add_gate(op.name, *_source_qudits(op, n_p), **(op.params or {}))
+        else:
+            comp.operations.append(op)
     ports = []
     for q in state.output_qudits:
         comp.add_gate("N1", q, prob=0.0)

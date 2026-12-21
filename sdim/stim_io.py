@@ -317,6 +317,28 @@ class _Reader:
             self.emit("H", q)
             self.emit("P", q)
 
+    def _rotation_word(self, name, word, line_no):
+        """Keep the original word unless an index needs decimal normalization."""
+        parts = word.split("*")
+        qubits = set()
+        changed = False
+        for i, part in enumerate(parts):
+            match = _PAULI_FACTOR.fullmatch(part)
+            if match is None:
+                self.fail(line_no, f"expected a Pauli target such as X3 or !Z1, got {part!r}")
+            index = match[3]
+            q = int(index)
+            qubits.add(q)
+            if q > self.max_qubit:
+                self.max_qubit = q
+            if len(index) > 1 and index[0] == "0":
+                parts[i] = f"{match[1]}{match[2]}{q}"
+                changed = True
+        # A malformed factor takes precedence over a duplicate.
+        if len(qubits) != len(parts):
+            self.fail(line_no, "a Pauli product names one qubit twice")
+        self.emit(name, pauli="*".join(parts) if changed else word)
+
     def rotation(self, name, factors, line_no):
         """TPP / SPP: sdim's gate of the same name about the product of factors [(negated, letter, qubit)]."""
         qubits = [q for _, _, q in factors]
@@ -457,11 +479,38 @@ class _Reader:
                 self.shift[i] += a
             return
         if name == "DETECTOR":
-            terms = {}
-            for t in targets:
-                k = self.record(t, line_no)
-                terms[k] = terms.get(k, 0) + 1
-            self.emit("DETECTOR", expr=_expression(terms, d))
+            if type(target_text) is str and len(targets) <= 2 and type(d) is int and d >= 2:
+                # Keep both the mapping and the last key live through emit and coords
+                # if a record callback returns anything other than a plain int.
+                terms = None
+                first = None
+                for t in targets:
+                    k = self.record(t, line_no)
+                    if terms is None and type(k) is int:
+                        if first is None:
+                            first = k
+                        continue
+                    if terms is None:
+                        terms = {} if first is None else {first: 1}
+                    terms[k] = terms.get(k, 0) + 1
+                if terms is not None:
+                    self.emit("DETECTOR", expr=_expression(terms, d))
+                elif not targets:
+                    self.emit("DETECTOR", expr="0")
+                elif len(targets) == 1:
+                    self.emit("DETECTOR", expr=f"rec[{k}]")
+                elif first == k:
+                    self.emit("DETECTOR", expr="0" if d == 2 else f"2*rec[{k}]")
+                elif first < k:
+                    self.emit("DETECTOR", expr=f"rec[{first}] + rec[{k}]")
+                else:
+                    self.emit("DETECTOR", expr=f"rec[{k}] + rec[{first}]")
+            else:
+                terms = {}
+                for t in targets:
+                    k = self.record(t, line_no)
+                    terms[k] = terms.get(k, 0) + 1
+                self.emit("DETECTOR", expr=_expression(terms, d))
             self.info.detector_coords.append(self.coords(args))
             self.info.num_detectors += 1
             return
@@ -533,6 +582,9 @@ class _Reader:
                 self.emit("CCZ", qs[i], [qs[i + 1], qs[i + 2]])
             return
         if name in ("TPP", "TPP_INV", "SPP", "SPP_INV"):
+            if len(targets) == 1 and type(targets[0]) is str and targets[0].isascii():
+                self._rotation_word(name, targets[0], line_no)
+                return
             for factors in self.products(targets, line_no):
                 self.rotation(name, factors, line_no)
             return
@@ -667,10 +719,14 @@ class _Reader:
         return out
 
     def record(self, token, line_no):
-        m = _REC.match(token)
-        if m is None:
-            self.fail(line_no, f"expected a measurement record rec[-k], got {token!r}")
-        k = int(m.group(1))
+        if (type(token) is str and token.startswith("rec[-") and token[-1] == "]"
+                and (digits := token[5:-1]).isdecimal()):
+            k = -int(digits)
+        else:
+            m = _REC.match(token)
+            if m is None:
+                self.fail(line_no, f"expected a measurement record rec[-k], got {token!r}")
+            k = int(m.group(1))
         if k >= 0 or -k > self.records:
             self.fail(line_no, f"{token} refers to a record that does not exist ({self.records} so far)")
         return self.records + k

@@ -131,6 +131,65 @@ def test_frames_in_the_sampler_follow_the_law(d):
     assert (det[::2, 1] != 0).all() and (det[1::2, 1] == 0).all()
 
 
+@pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
+def test_carried_ccz_and_tpp_frame(d):
+    """CCZ with controls |1,1> cancels Z_INV, TPP_INV cancels T, leaving just the port's Z frame."""
+    state = input_state_of(_seg(d, 1, [("H", -1), ("T", -1)]), [0])
+    c = _seg(d, 4, [("X", [0, 1]), ("CCZ", [0, 1, -1]), ("Z_INV", 3), ("TPP_INV", "Z3"),
+                    ("M_X", -1), ("DETECTOR", "rec[-1]")])
+    model = carried_model(c, state, [3])
+    frames = np.array([[0, 0], [0, 1], [0, d - 1]])
+    for frame in frames:
+        law = model.law(frame=frame)
+        assert not law.basis and law.offset.get(0, 0) == frame[1]
+    sampler = compile_sampler_from_carried_state(c, state, [3], seed=11)
+    det, _, _ = sampler.sample(len(frames), input_frame=frames)
+    assert np.array_equal(det[:, 0], frames[:, 1])
+
+
+@pytest.mark.parametrize("d,product,renamed", [
+    (2, "Y3*!Z0*X1", "!Y1*Z2*X0"),
+    (5, [(3, -1, 2), (0, 2, 2), (1, 0, -2)], "X1^4*Z1^2*Y2^2*Z0^3"),
+])
+def test_carried_product_operands(d, product, renamed):
+    """Ports 3, 1 go to 1, 0; the fresh qudits 0, 2 go to 2, 3. Keep factor and register order."""
+    p = Circuit(2, d)
+    p.add_gate("OUTPUT_QUBITS", name="old", qudits=[1, 0])
+    c = Circuit(4, d)
+    gates = ("TPP", "TPP_INV", "SPP", "SPP_INV")
+    for gate in gates:
+        c.add_gate(gate, pauli=product)
+    c.add_gate("CCZ", [2, -1, 1])
+    c.add_gate("CNOT", -2, -1)
+    c.add_gate("OUTPUT_QUBITS", name="out", qudits=[-1, 2, 0])
+    before = [dict(op.params) for op in c.operations]
+    comp, ports = _compose(input_state_of(p, [1, 0]), c, [3, 1])
+    assert [op.params for op in c.operations] == before
+    assert [op.qudit_index for op in ports] == [1, 0]
+    ops = comp.operations[len(ports):]
+    assert [(op.name, op.params["pauli"]) for op in ops[:4]] == [(gate, renamed) for gate in gates]
+    assert ops[4].params["qudits"] == (3, 1, 0)
+    assert (ops[5].qudit_index, ops[5].target_index) == (3, 1)
+    assert ops[6].params == {"name": "out", "qudits": (1, 3, 2)}
+
+
+def test_carried_ports_count_parameter_gates_but_not_annotations():
+    p = _seg(5, 4, [("M", 1), ("M_X", 2), ("CCZ", [0, 1, 3]), ("SPP_INV", "X2*Z0"), ("M", -1), ("N1", 3)])
+    p.add_gate("OUTPUT_QUBITS", name="old", qudits=[3])
+    assert bare_state_of(p).output_qudits == [0, 1, 2]
+    with pytest.raises(ValueError, match=r"output qudits \[3\].*RF_OUTPUT_MEASURED"):
+        input_state_of(p, [3])
+    state = input_state_of(p, [1, 2])
+    c = _seg(5, 4, [("CCZ", [0, 1, 3]), ("TPP", "Z0*Z2"), ("RESET", [1, -2])])
+    _compose(state, c, [1, 2])
+    bad = Circuit(4, 5)
+    bad.add_gate("OUTPUT_QUBITS", name="out", qudits=[2])
+    bad.add_gate("N2", 1, 2)
+    bad.add_gate("RESET", -2)
+    with pytest.raises(ValueError, match=r"input qudits \[2\] are reset before any other use"):
+        _compose(state, bad, [1, 2])
+
+
 def test_bare_state_and_refusals():
     d = 5
     st = bare_state_of(producer(d))
