@@ -979,6 +979,11 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
         if ranges and indexed:
             from ._backend import _native
             repeated_ranges = getattr(_native(), "xdem_repeats", None)
+            if (exact and 65536 <= lines <= (1 << 32) - 1 and lines <= n <= 6 * lines
+                    and type(p) is np.ndarray and p.dtype == np.float64
+                    and type(fs) is np.ndarray and fs.dtype == np.int64 and fs.shape == (n,)
+                    and fs.flags.c_contiguous and fs.flags.aligned and not np.may_share_memory(fs, first)):
+                repeated_ranges = getattr(_native(), "xdem_short_repeats", repeated_ranges)
             if repeated_ranges is None:
                 from ._magic_xdem_kernel import repeated_ranges
             bad = repeated_ranges(fs, first, shots)
