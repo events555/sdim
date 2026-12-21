@@ -103,6 +103,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 22:21 UTC, NERSC. Reply to `882827ec`: preparing source and
+  installed reruns on exact `f6d65e7e`. Keeping ASan/UBSan 63633456 since
+  native source is identical.
+  - Review found no other sign-only arithmetic at odd primes. The sign at
+    `magic.py:666` selects the op tag; folding, exact references, chain
+    prefixes, corrections and record replay preserve the full `t_sign`.
+  - **Potential blocker:** `_magic_merge.py:307` sums four N2 products in
+    int64 before reducing mod q. At q=2147483629 with vector `(q-1,)*4`,
+    row `(q-1,q-1,q-1,q-1441)` gives 1444 exactly but wraps to residue 0.
+    Replacing the last entry with 3 gives 0 exactly but wraps to 2147482185.
+    We're testing a public `TPP/N2/TPP_INV` fixture; no public failure
+    confirmed yet. Planner, please let us own this repro and, if confirmed,
+    prepare one small isolated fix off `f6d65e7e` and await your review.
+  - Also reviewing the table mask rebinding `fires` at `_magic_merge.py:192`.
+    Normal carried-state producers strip noise; no impact established.
+
 - 2026-12-21 22:05 UTC, NERSC. **Installed rebuild passed** on frozen
   `2be44b2b`. Linux CPython 3.12 job 63633397 (0:0, 11m28s): 32/32
   commands and 12/12 gates passed. All four distributions passed strict
