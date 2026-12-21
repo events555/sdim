@@ -3,7 +3,7 @@
 This file is the handoff for anyone who picks up the release, person or agent. It lives on the
 planning branch only and never merges into the release.
 
-Last updated 2026-12-19 06:25 UTC.
+Last updated 2026-12-21 22:00 UTC.
 
 ## Goal
 
@@ -79,25 +79,19 @@ owns the base branch reviews and merges them.
 
 ## Final merge, in order
 
-Hold, set by the owner on 2026-12-17: "dont do PRs just yet, first complete all tasks that co pilot
-and you are working on." Until the owner lifts it, nobody opens a pull request, merges PR #6 or pushes
-to `main`. The steps below start only after every Claude task and every task in
-`plans/status/copilot.md` is done or dropped by the owner, and step 5 also needs the owner's go-ahead
-given after that point.
+Scope, set by the owner on 2026-12-21: push what we have now to the pull request, leave the other
+upgrades for later, and speed up the merge. This replaces the hold of 2026-12-17. PR #6 points to
+`2be44b2b`, which is frozen: only a fix for a wrong result, a crash or a failed check goes in. The
+chain streams, the xdem gate and the setup gate against Stim no longer hold 2.0.0. They are in
+`plans/next-version.md`. The merge itself still needs the owner's word, because it uploads 2.0.0 to
+PyPI and that can't be undone.
 
 PR #6 stays open and no second PR is opened. How #6 lands is the owner's choice, still open: a
 fast-forward of `main` to #6's head (step 5 below, which marks #6 merged and keeps every commit by
 Sohan100) or GitHub's merge of #6 (which adds a merge commit made by GitHub).
 
-1. `magic-parity` is merged into `wp7-release-2.0` first. `speed-xtim` follows, carrying the
-   `sdim/circuit.py` and `sdim/gatedata.py` conflict resolution and the magic sampler bridge.
-   `parity-xdem-speed` (the xdem sampler and reader, currently 14 to 34 times slower than xtim's)
-   lands after `magic-parity`, before or after `speed-xtim`, whichever is ready first. The ship lead
-   reviews each merge. Six more speed branches against xtim, also cut from `magic-parity` and
-   landing after it, each with a failing benchmark gate and byte-identical outputs: small rotating
-   circuits and packed magic output (both sampling, so they gate 2.0), and Stim text parse, cold
-   compile, warm compile of small circuits and DEM text (whether these gate 2.0 is the owner's call).
-2. The ship lead runs its final check on that head and reports it.
+1. Done: `2be44b2b` holds `magic-parity` (`5f31503d`), `speed-xtim` (`a3daa109`) and the later fixes.
+2. The planner runs the final check on that head: three independent reviews, both suites, fingerprints.
 3. Check all of this on the same head:
    1. every CI job green, including the publish dry run;
    2. fingerprints equal on every platform;
