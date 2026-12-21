@@ -665,7 +665,20 @@ assert abs(given_records.mean() - F.mean()) < 0.01
 
 The tests check `evaluate` against a statevector at q = 2, 3, 5 and 7, for every single fault and for pairs of faults, with and without a correction, and the closed forms of a T state at q = 65537, 1000003 and 2147483629.
 
-At q = 2 everything above runs as at odd q. On xtim's examples that `sdim.magic` accepts (`cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`), `output_state` gives xtim's Pauli stabilizers with xtim's signs and the same state, and on two of them the same rotations and Clifford Paulis. On `cultivation_d3_faithful` sdim writes the rotation as `T**3` about `Z21*Z22*Z24` where xtim writes `T` about `Z21*Z23*Z26`: the two axes agree on the state, and `T**3 = T S` moves a Clifford into `|S>`. With every noise rate raised to 0.01, a million shots of each give the mean 1 - F 0.94578 (sdim) and 0.94590 (xtim), with standard errors of 0.00023, and the same acceptance (0.02501 and 0.02504). Given every record, 200,000 shots of sdim's `RecordFidelity` have F = 1, 1/2 and 0 on 5.29%, 0.051% and 94.66% of the shots, and a million of xtim's on 5.39%, 0.046% and 94.57%. The examples with `FEEDBACK` are refused until `sdim.magic` reads Pauli feedback.
+At q = 2 everything above runs as at odd q. xtim has ten examples with an output register, and seven of them close a frame with Pauli feedback (`CX rec[-1] q`), which `sdim.magic` reads. On all ten, `output_state` gives xtim's Pauli stabilizers with xtim's signs and the same state, and on four of them (`cultivation_d3_rate`, `ch_cultivation`, `miniature_oracle` and `code_switching_rate`) the same rotations and Clifford Paulis. On `cultivation_d3_faithful` sdim writes the rotation as `T**3` about `Z21*Z22*Z24` where xtim writes `T` about `Z21*Z23*Z26`. The two axes agree on the state, and `T**3 = T S` moves a Clifford into `|S>`. On `cube_ccz` sdim undoes the eight T gates of the transversal CCZ, and xtim undoes the seven rotations of the CCZ phase polynomial on the logical qubits.
+
+With every noise rate raised to 0.01, a million shots of `cultivation_d3_faithful` give the mean 1 - F 0.94578 (sdim) and 0.94590 (xtim), with standard errors of 0.00023, and the same acceptance (0.02501 and 0.02504). Given every record, 200,000 shots of sdim's `RecordFidelity` have F = 1, 1/2 and 0 on 5.29%, 0.051% and 94.66% of the shots, and a million of xtim's on 5.39%, 0.046% and 94.57%. The examples with feedback give the same mean 1 - F as xtim's `RecordFidelity`, each within one standard error. We run the small circuits at the rate 0.01 and the two cultivations at d = 5 at their own rate 0.001, since almost no shot passes them at 0.01.
+
+| Example | Rate | sdim, 1 - F | xtim, 1 - F |
+|---|---|---|---|
+| `miniature_oracle` | 0.01 | 0.12911 ± 0.00073 | 0.12948 ± 0.00033 |
+| `distillation_15_1_3` | 0.01 | 0.14008 ± 0.00078 | 0.14015 ± 0.00035 |
+| `code_switching_faithful`, no observable | 0.01 | 0.55046 ± 0.00111 | 0.55159 ± 0.00050 |
+| `code_switching_rate`, no observable | 0.01 | 0.25644 ± 0.00098 | 0.25539 ± 0.00044 |
+| `cultivation_d5` | 0.001 | 0.79680 ± 0.00127 | 0.79776 ± 0.00090 |
+| `color5_cultivation` | 0.001 | 0.80026 ± 0.00126 | 0.80090 ± 0.00089 |
+
+sdim draws 200,000 shots at 0.01 and 100,000 at 0.001, and xtim draws a million and 200,000. `cube_ccz` has no noise, and F = 1 on every shot in both. `compile_fidelity` refuses the two code switching examples as `NONDETERMINISTIC_DETECTOR`. Their observable is the parity of the records of the old block after the transversal CNOT, which is random without noise. xtim samples it as a fair coin, and its F does not read it. The two rows of the table leave out `OBSERVABLE_INCLUDE`.
 
 ## Clifford corrections
 

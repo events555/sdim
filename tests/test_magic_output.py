@@ -214,6 +214,56 @@ def test_fidelity_matches_the_statevector_for_pairs_of_faults(d, seed, count):
         assert _check_fidelity_against_statevector(c, out, rng, pairs=True) > 0
 
 
+@pytest.mark.parametrize("d,circuit_route", [(2, True), (3, True), (3, False)])
+@pytest.mark.parametrize("merge", [False, True])
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_output_corrections_stay_separate_from_physical_flips(monkeypatch, d, circuit_route, merge, count):
+    from sdim import _magic_output
+
+    monkeypatch.setattr(_magic_output, "_CIRCUIT_ROUTE", circuit_route)
+    c = Circuit(2, d)
+    c.add_gate("I", 0)
+    for _ in range(count):
+        c.add_gate("N1", 1, noise_channel="f", prob=0.25)
+    c.add_gate("M", 0)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    fid = compile_fidelity(c, output=[1], merge=merge)
+    model = fid._magic_model
+    n = min(count, 1) if merge else count
+    assert fid.num_fault_rows == n
+    np.testing.assert_array_equal(fid._correction_rows, [[n, -1 if circuit_route else n + 1]])
+    np.testing.assert_array_equal(model.source_gate, np.arange(count + int(circuit_route)))
+    np.testing.assert_array_equal(model.source_ptr[:n + 1], [0, count] if n == 1 else np.arange(n + 1))
+    if circuit_route:
+        assert model.source_ptr[-1] == count + 1
+        assert model.fault_gate[n] == count
+        assert model.noise_instruction[count] == len(c.operations)
+
+    # A uniform subgroup parameter pi gives mass pi/d to each nonzero X power.
+    pi = 0.25 * d / (d - 1)
+    expected = 1 - (1 - pi) ** count if merge else pi
+    np.testing.assert_allclose(fid.model.probability, [expected] * n + [0.])
+    for powers in itertools.product(range(d), repeat=n):
+        hyp = Hypothesis(np.array([0, n]), np.arange(n), np.array(powers, dtype=np.int64))
+        shots = OutputShots(np.zeros((1, 0), dtype=np.int64), np.zeros((1, 1), dtype=np.int64), hyp)
+        for x in range(d):
+            correction = np.array([[[x], [0]]])
+            assert fid.evaluate(shots, 0, correction=correction) == float((sum(powers) + x) % d == 0)
+
+
+def test_rank_one_correction_follows_physical_bell_pair_noise():
+    c = Circuit(3, 2)
+    c.add_gate("H", 0)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("N1", 0, prob=0.125)
+    fid = compile_fidelity(c, output=[0, 1, 2])
+    # The idle output's X probe must not sort ahead of the two physical generators.
+    assert fid.num_fault_rows == 2
+    np.testing.assert_array_equal(fid._magic_model.fault_gate, [0, 0, 1, 1, 2, 2, 3])
+    np.testing.assert_array_equal(fid._correction_rows, [[2, 3], [4, 5], [6, -1]])
+    np.testing.assert_allclose(fid.model.probability, [1 / 6, 0, 0, 0])
+
+
 def test_a_correction_undoes_a_pauli_on_a_magic_output():
     d = 5
     c = Circuit(1, d)
@@ -724,6 +774,85 @@ def test_a_correction_that_rotates_the_undo_is_replayed_with_the_coins(d):
     assert e.value.code == "RF_CORRECTION_ROTATES_OUTPUT"
 
 
+@pytest.mark.parametrize("merge", [False, True])
+@pytest.mark.parametrize("readout", ["DETECTOR", "OBSERVABLE_INCLUDE(0)"])
+def test_rotating_correction_preserves_the_measured_syndrome(merge, readout):
+    axes = ["Z0", "Z0*Z2", "Z1*Z2*Z3", "Z1*Z3*Z4", "Z1*Z4"]
+    text = ("H 0 1 2 3 4\n" + "".join(f"TPP {a}*Z5\n" for a in axes)
+            + "X_ERROR(0.25) 5\n" + "".join(f"TPP_DAG {a}*Z5\n" for a in reversed(axes))
+            + f"T 1\nMX 0\n{readout} rec[-1]\nOUTPUT_QUBITS out 1\n")
+    fid = compile_fidelity(from_stim(text), merge=merge)
+    shots = fid.sample(512, seed=17)
+    fired = np.flatnonzero(np.diff(shots.faults[0]))
+    measured = np.concatenate((shots.detectors, shots.observables), axis=1)[fired, 0]
+    assert set(measured) == {0, 1}
+    correction = np.zeros((512, 2, 1), dtype=np.int64)
+    correction[:, 0, 0] = 1
+    # The only measured record determines the corrected output. An X on
+    # the output leaves V = 1 XOR MX; an additional Z reverses that shift.
+    for z in (0, 1):
+        correction[:, 1, 0] = z
+        for evaluator in (fid, RecordFidelity(fid)):
+            np.testing.assert_array_equal(evaluator.evaluate(shots, fired, correction=correction), measured ^ z)
+
+
+def test_separate_rotating_corrections_respect_the_same_hidden_records():
+    def block(start):
+        a, b, c, d, e, sensor = range(start, start + 6)
+        axes = ["*".join(f"Z{k}" for k in (*support, sensor))
+                for support in [(a,), (a, c), (b, c, d), (b, d, e), (b, e)]]
+        return (f"H {a} {b} {c} {d} {e}\n" + "".join(f"TPP {s}\n" for s in axes)
+                + f"X_ERROR(0.25) {sensor}\n" + "".join(f"TPP_DAG {s}\n" for s in reversed(axes))
+                + f"T {b}\nMX {a}\n")
+
+    text = "".join(block(start) for start in (0, 6, 12))
+    fid = compile_fidelity(from_stim(text + "DETECTOR rec[-1] rec[-2] rec[-3]\nOUTPUT_QUBITS out 1 7 13\n"),
+                           merge=False)
+    shots = fid.sample(4096, seed=17)
+    fired = np.flatnonzero(np.diff(shots.faults[0]) == 3)
+    assert len(fired) > 0
+    rf = RecordFidelity(fid)
+    hidden = []
+    for i in range(3):
+        corr = np.zeros((4096, 2, 3), dtype=np.int64)
+        corr[:, 0, i] = 1
+        # Each untouched block contributes 1/2. The corrected block contributes
+        # its MX bit, so the three queries must reconstruct the stored parity.
+        hidden.append(4 * rf.evaluate(shots, fired, correction=corr, seed=22))
+    assert set(np.unique(hidden)) == {0, 1}
+    np.testing.assert_array_equal(np.sum(hidden, axis=0) % 2, shots.detectors[fired, 0])
+
+
+@pytest.mark.parametrize("merge", [False, True])
+@pytest.mark.parametrize("random_mx", [False, True])
+def test_rotating_corrections_condition_on_one_unreported_mx(merge, random_mx):
+    axes = ["Z0*Z3", "Z1*Z3", "Z2*Z3", "Z0"]
+    if not random_mx:
+        axes.append("Z3")
+    text = ("H 0 1 2 3\n" + "".join(f"TPP {a}*Z4\n" for a in axes)
+            + "X_ERROR(0.25) 4\n" + "".join(f"TPP_DAG {a}*Z4\n" for a in reversed(axes))
+            + "T 0 1\nTPP Z0*Z1\nTPP Z1*Z2\n" + ("S_DAG 3\n" if random_mx else "")
+            + "MX 3\nOUTPUT_QUBITS out 0 1 2\n")
+    fid = compile_fidelity(from_stim(text), merge=merge)
+    shots = fid.sample(256, seed=17)
+    fired = np.flatnonzero(np.diff(shots.faults[0]))
+    rf = RecordFidelity(fid)
+    correction = np.zeros((256, 2, 3), dtype=np.int64)
+    correction[:, 0, 1] = 1
+    first = rf.evaluate(shots, fired, correction=correction, seed=22)
+    assert set(first) == {0, 0.25}
+    # Conditional on MX3, exactly one of X1 and X0 X1 gives overlap 1/4.
+    # A fresh, independently correct marginal for each query would not suffice.
+    correction[:, 0, 0] = 1
+    second = rf.evaluate(shots, correction=correction, seed=22)
+    np.testing.assert_array_equal(first + second[fired], np.full(len(fired), 0.25))
+    selected = np.r_[fired[::-1], fired[:2], -1, -256]
+    np.testing.assert_array_equal(rf.evaluate(shots, selected, correction=correction, seed=22), second[selected])
+    assert fid.evaluate(shots, -1, correction=correction) == fid.evaluate(shots, 255, correction=correction)
+    with pytest.raises(IndexError):
+        rf.evaluate(shots, -257, correction=correction, seed=22)
+
+
 @pytest.mark.parametrize("d,seed", [(2, 91), (3, 92)])
 def test_the_two_fidelities_have_one_mean_under_a_fixed_correction(d, seed):
     # Proposition 22.5 with records that the detectors do not hold, and a fixed correction that rotates the undo.
@@ -918,7 +1047,16 @@ def test_a_t_state_teleported_with_pauli_feedback(d):
 
 # --------------------------------------------------------------------------------- xtim at q = 2
 XTIM_DATA = Path(__file__).parent / "testdata" / "xtim" / "output_states.json"
-XTIM_EXAMPLES = ["cultivation_d3_faithful", "cultivation_d3_rate", "ch_cultivation"]
+XTIM_EXAMPLES = ["cultivation_d3_faithful", "cultivation_d3_rate", "ch_cultivation", "miniature_oracle",
+                 "distillation_15_1_3", "cube_ccz", "code_switching_faithful", "code_switching_rate",
+                 "cultivation_d5", "color5_cultivation"]
+# The examples where sdim writes xtim's rotations and Clifford Paulis as they are. On the others the
+# undo differs by Cliffords and stabilizers of the state, and the state is the same.
+XTIM_SAME_FORM = {"cultivation_d3_rate", "ch_cultivation", "miniature_oracle", "code_switching_rate"}
+# The examples with xtim's RecordFidelity statistics, and the shots sdim draws for each.
+XTIM_NOISY = {"cultivation_d3_faithful": 100_000, "miniature_oracle": 100_000, "distillation_15_1_3": 100_000,
+              "code_switching_faithful": 50_000, "code_switching_rate": 50_000, "cultivation_d5": 10_000,
+              "color5_cultivation": 10_000}
 
 
 def _xtim_entry(name):
@@ -934,6 +1072,47 @@ def _xtim_state(qudits, st):
                        tuple((t, (1 - int(s)) // 2) for t, s in st["clifford_paulis"]))
 
 
+def _apply_pauli(text, qudits, v):
+    """A qubit Pauli product (X, Y, Z) applied to a state held as an array of shape (2,) * n."""
+    from sdim.gatedata import parse_pauli_product
+    pos = {q: i for i, q in enumerate(qudits)}
+    phase = 0
+    for q, x, z in parse_pauli_product(text, 2).factors:
+        i = pos[q]
+        if z:
+            v = v.copy()
+            v[(slice(None),) * i + (1,)] *= -1
+        if x:
+            v = np.flip(v, axis=i)
+        phase += x * z
+    return 1j ** (phase % 4) * v
+
+
+def _qubit_state(state):
+    """The vector |phi> = R |S> of an OutputState at q = 2, built with Paulis only, so 19 qubits are cheap."""
+    qudits = list(state.qudits)
+    n = len(qudits)
+    rng = np.random.default_rng(1)
+    v = rng.normal(size=(2,) * n) + 1j * rng.normal(size=(2,) * n)
+    for text, value in state.pauli_stabilizers + state.clifford_paulis:
+        v = (v + (-1) ** value * _apply_pauli(text, qudits, v)) / 2
+    v /= np.linalg.norm(v)
+    t = np.diag(sv.t_matrix(2))
+    for text, weight in state.rotations:
+        # T_P**w is t(0)**w on the eigenspace +1 of P and t(1)**w on the eigenspace -1.
+        a, b = t[0] ** weight, t[1] ** weight
+        v = (a + b) / 2 * v + (a - b) / 2 * _apply_pauli(text, qudits, v)
+    return v.ravel()
+
+
+def test_the_qubit_state_builder_matches_the_dense_one():
+    c = Circuit(3, 2)
+    for gate, q in [("H", 0), ("H", 1), ("T", 0), ("CNOT", (0, 2)), ("T_INV", 1), ("H", 2), ("T", 2), ("S", 0)]:
+        c.add_gate(gate, *q) if isinstance(q, tuple) else c.add_gate(gate, q)
+    st = output_state(c, [0, 1, 2])
+    assert st.rotations and abs(abs(np.vdot(_qubit_state(st), _state_from(st, 2))) - 1) < 1e-9
+
+
 def _compare_with_xtim(c, qudits, st):
     mine = output_state(c, qudits)
     theirs = _xtim_state(qudits, st)
@@ -941,7 +1120,7 @@ def _compare_with_xtim(c, qudits, st):
     # the same signs.
     assert mine.pauli_stabilizers == theirs.pauli_stabilizers
     # R |S> is not unique: a rotation can trade a Clifford with |S>. The state is.
-    assert abs(abs(np.vdot(_state_from(mine, 2), _state_from(theirs, 2))) - 1) < 1e-9
+    assert abs(abs(np.vdot(_qubit_state(mine), _qubit_state(theirs))) - 1) < 1e-9
     return mine, theirs
 
 
@@ -956,17 +1135,22 @@ def test_output_state_matches_xtim_on_its_examples(name):
         # the state (their product is the stabilizer Z22*Z23*Z24*Z26), and T**3 = T S, so the Clifford Paulis
         # differ.
         assert [w for _, w in mine.rotations] == [3] and [w for _, w in theirs.rotations] == [1]
-    else:
+    elif name == "cube_ccz":
+        # sdim undoes the eight T gates of the transversal CCZ, written on Z0 to Z3 with the Z stabilizers of
+        # the code. xtim undoes seven rotations, the phase polynomial of CCZ on the logical qubits.
+        assert len(mine.rotations) == 8 and len(theirs.rotations) == 7
+    if name in XTIM_SAME_FORM:
         assert mine == theirs
 
 
-def test_mean_output_infidelity_matches_xtim():
+@pytest.mark.parametrize("name", sorted(XTIM_NOISY))
+def test_mean_output_infidelity_matches_xtim(name):
     # Proposition 22.5: conditioning on the detectors and observables, or on every record as xtim's
-    # RecordFidelity does, gives the same mean. xtim's numbers are from 10**6 shots.
-    entry = _xtim_entry("cultivation_d3_faithful")
+    # RecordFidelity does, gives the same mean. xtim's numbers are from 10**6 shots (2 * 10**5 at d = 5).
+    entry = _xtim_entry(name)
     stats = entry["record_fidelity"]
     fid = compile_fidelity(from_stim(entry["noisy_text"]))
-    shots = fid.sample(100_000, seed=3)
+    shots = fid.sample(XTIM_NOISY[name], seed=3)
     f = fid.evaluate(shots)
     n, nx = len(f), stats["shots"]
     mean, mean_x = float((1 - f).mean()), stats["sum_1mF"] / nx
@@ -981,6 +1165,25 @@ def test_mean_output_infidelity_matches_xtim():
     for value, count in stats["histogram"]:
         p, p_x = float((np.abs(g - value) < 1e-9).mean()), count / nx
         assert abs(p - p_x) < 5 * math.sqrt(max(p_x * (1 - p_x), 1 / nx) * (1 / n + 1 / nx)), (value, p, p_x)
+
+
+def test_a_random_observable_is_refused_by_name():
+    # The code switching examples measure the old block in Z after the transversal CNOT, and their
+    # observable is the parity of those records, which is random without noise (xtim samples it as a fair
+    # coin). compile_fidelity refuses it, and the comparison above runs without it.
+    for name in ("code_switching_faithful", "code_switching_rate"):
+        entry = _xtim_entry(name)
+        assert entry["dropped"] == "OBSERVABLE_INCLUDE"
+        assert output_is_deterministic(from_stim(entry["text"]), entry["output"])
+        with pytest.raises(MagicCircuitError) as err:
+            compile_fidelity(from_stim(entry["text"]))
+        assert err.value.code == "NONDETERMINISTIC_DETECTOR"
+
+
+def test_a_noiseless_ccz_state_has_fidelity_one():
+    entry = _xtim_entry("cube_ccz")
+    fid = compile_fidelity(from_stim(entry["text"]))
+    assert np.all(fid.evaluate(fid.sample(100, seed=1)) == 1.0)
 
 
 def test_output_state_matches_live_xtim():

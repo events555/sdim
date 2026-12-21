@@ -1986,6 +1986,8 @@ The proposition holds for any undo, however it was found. `sdim.magic` builds on
 
 The projection of item 2 is where an undo can differ from the rotations as the circuit writes them. In a cultivation circuit the `T_INV` layer before a check and the `T` layer after it have different gauge rows in the normal form, which differ in the gauge columns of the check. When these columns lie in $N_C$, the two layers project to the same rows with opposite weights, and the undo keeps only the rotation that the injection left on the output. This is the T-count reduction that xtim performs before it localizes its axes. The construction is a search, and only the check of item 4 decides whether an undo is accepted.
 
+When the undo of items 2 and 3 fails the check of item 4, we search again, first with the axes that do not act on the output added to the cubic form of item 2, and then with the rows grouped as they are, without the projection along $N_C$. The first search finds the undo of a code switch, where some axes of a transversal T have no image on the output and still enter the cubic form. The second finds the undo of a transversal CCZ on the $[[8,3,2]]$ cube code. There every gauge column is read by the output, $N_C$ holds a translation that the output tells apart, and the projection sends the row of one of the eight T gates to zero. Each undo is checked by item 4, so the order of the searches changes only which undo is returned, never whether the output is accepted wrongly.
+
 #### 22.4 The strict contract
 
 A circuit and an output register are accepted for fidelity when the following hold:
@@ -2044,9 +2046,46 @@ where $J_V$ is the part of $J$ on the $V_k$ and $\pi_V$ takes it.
 
 *Proof.* Given $\mathcal F$, the pair $(x_R, x_V)$ is uniform on $a + \Lambda_F^{\perp}$ for some point $a$. Given $x_R = m$, the shifts are uniform on $x_V + W$, where $x_V$ is the drawn point and $W = \{w : (0, w) \in \Lambda_F^{\perp}\} = (\pi_V\Lambda_F)^{\perp}$, of dimension $n_O - \mathrm{rank}\,\pi_V\Lambda_F$. By the proof of Theorem 22.3, $F$ is the probability that every $V_k$ reads its noiseless value, the shift 0. It lies in $x_V + W$ exactly when $x_V \in W$, that is when $J_V\cdot x_V = 0$ for every $J \in \Lambda_F$, and then it has probability $q^{-\dim W}$. $\square$
 
-The records themselves are not needed: the drawn shifts $x_V$ carry what they say about the output. `RecordFidelity` evaluates the theorem with $\Lambda_F$ computed once per pattern of rotation totals. A correction that rotates no axis of the undo adds its row $f$ to $x_V$. A correction that rotates one changes $x_V$ by a term in the gauge values of the shot. The sampler keeps the coins that each shot drew (`MagicSampler.sample` with `return_coins`), so `RecordFidelity` replays the shot with its faults, the correction and those coins, and draws fresh coins for the gauge columns that only the correction reads. Those columns enter no value of the shot, so they are uniform and independent of it, and the replay draws the shifts of the corrected shot from their law given the shot. Shots without coins are refused as `RF_CORRECTION_ROTATES_OUTPUT`. The hypothesis needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it and is refused as `RF_BORN_RECORD`. Conditioning on such a record needs sums of cubic phases, which xtim evaluates and sdim does not.
+The drawn shifts $x_V$ suffice for the uncorrected fidelity. `RecordFidelity` computes $\Lambda_F$ once per pattern of rotation totals. A correction that rotates no axis of the undo adds its row $f$ to $x_V$. For a rotating correction at odd $q$, replay uses the shot's coins and draws fresh coins for the missing gauge columns. At $q=2$ it uses the signed record law below. Both require shots with coins (`RF_CORRECTION_ROTATES_OUTPUT` otherwise). The hypothesis needs (D1) for the record combinations in the span of the rows $\kappa_g$. A record whose law is not uniform on a coset, such as an `M_X` of a qudit in the state $T\lvert+\rangle$, fails it and is refused as `RF_BORN_RECORD`. Conditioning on such a record needs sums of cubic phases, which xtim evaluates and sdim does not.
 
 Decisions. A `DECISION` record is a combination of records that may be random without noise. `OutputFidelity.sample` draws the decisions of a circuit with the rest of each shot: the decision model of section 24 runs on the extended circuit without its correction channels, with the circuit's detectors and observables as detectors and the $V_k$ as observables, so one draw gives the detectors, the shifts $x_V$ and the decisions from their joint law, with the fired faults. The faults are mapped onto the rows of the model of section 22.5 by their unit fault (noise gate, qudit, kind), and a fault that changes only decisions has no row there. Both models are built unmerged for this, so that each row is one unit fault. Theorem 22.8 then reads the drawn $x_V$, and on a circuit whose only random record is a decision, the fidelity given every record is a function of the faults and the decision value, which the tests check against the statevector. A decision whose law is not uniform on a coset is refused by the decision model (`BORN_DECISION`, and `QUBIT_ROTATED_DECISION` at $q = 2$ for a random decision that reads a T axis).
+
+The extended circuit keeps the correction probes separate from physical
+noise, even for equal rank-one effects. Only the physical mechanisms may
+merge. The probes follow them in circuit order, so setting their sampling
+probabilities to zero cannot change a physical error rate.
+
+**Qubit replay.** The choice of offset in (19.12) can change when a
+correction rotates the undo. Preserving the syndrome alone fixes the
+distribution for one correction, but need not give compatible answers to
+several queries on the same records. Instead condition on the original
+syndrome $D$ (including deterministic logical shifts) and $x_V$ first.
+
+Use independent rows of $\kappa$ as coordinates for the axis label $t$.
+For a parity in $K'$ of Proposition 22.7, let $a$ be its anticommutations
+with the axes, restricted to those pivots. This determines the action on
+all axes: a dependency of the rows is a stabilizer up to sign and commutes
+with the parity by (19.9). In these coordinates the parity translates $t$
+by $a$ and multiplies by $i^p(-1)^{h\cdot t}$, where $h=\ell_F$ and $p$
+includes twice the observed bit. Following it by $(k,b,r)$ gives
+$(h+k,a+b,p+r+2a\cdot k)$, with phase modulo four. The cross term is
+essential. Squaring gives $p\bmod 2=a\cdot h$. For a target deterministic
+without noise, $h$ starts at zero and $p$ at twice the XOR of its direct
+flip and observed shift. Each hit axis with $T_g=1$ adds
+$w_g(1-2b_g)$ to $p$ and, for odd weight, $\kappa_g$ to $h$, by (19.5).
+
+Eliminate the signed rows of $D,x_V$ by $h$, then insert the record-only
+basis of $K'$. A dependent row must reduce to phase zero. An independent
+row has a fair sign since its character vanishes, even after conditioning
+on the previous rows. The unknown constant phase and direct record flip
+are absorbed into that sign: neither changes under a later output Pauli.
+Keep only the resulting record rows when inserting corrected $V$.
+The old and corrected output measurements need not commute. Any compatible
+representative of the new shifts suffices by Theorem 22.8; it is not a
+sample of the corrected measurements. Reusing an integer evaluation seed
+on the original shot array selects the same conditional record completion
+by shot index regardless of order, duplicates or correction. With no seed
+each call can draw a different completion.
 
 **Proposition 22.5.** Let the correction $P_c$ be a function of $x_D$, and let $A$ be an event that reads only $x_D$. Then the fidelity of Definition 22.2 and the fidelity given every record have the same mean given $A$.
 
@@ -2128,12 +2167,14 @@ The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statev
 | The closed forms of a T state: $F = 1/q$ for $X$ after the gate, 0 for $Z$, 1 for $X$ before it | `test_closed_forms_at_large_q` | 65537, 1000003, 2147483629 |
 | A checked T state: $F = 1$ exactly when the check reads 0 | `test_a_checked_magic_state_at_large_q` | 65537, 1000003, 2147483629 |
 | The correction from observables and xtim's names | `test_correction_from_observables_and_the_xtim_names` | 5 |
-| `output_state` against xtim's on `cultivation_d3_faithful`, `cultivation_d3_rate` and `ch_cultivation`: the same Pauli stabilizers with the same signs, and the same state $R\lvert S\rangle$ | `test_output_state_matches_xtim_on_its_examples` | 2 |
+| `output_state` against xtim's on its ten examples with an output register, seven of them with Pauli feedback: the same Pauli stabilizers with the same signs, and the same state $R\lvert S\rangle$, built from Paulis on up to 19 qubits | `test_output_state_matches_xtim_on_its_examples` | 2 |
 | Theorem 22.8 per record outcome and per drawn shift of the $V_k$, against the statevector, with Born records refused | `test_record_fidelity_matches_the_statevector_given_every_record` | 2, 3, 5 |
 | Theorem 22.8 where a record tells about the output (a rotation about $Z_0Z_1$ left by a fault and a random `M_X 1`): $F$ is $1/q$ given the detectors and 0 or 1 given the record, per record outcome against the statevector | `test_a_record_that_tells_about_the_output` | 2, 3, 5 |
 | Decisions drawn with the output by the decision model: the fidelity given every record is a function of the faults and the decision, and the statevector's for one unit fault | `test_decisions_are_drawn_with_the_output` | 2, 3, 5 |
 | The replay of a correction that rotates the undo with the shot's coins, and Proposition 22.5 under a fixed correction | `test_a_correction_that_rotates_the_undo_is_replayed_with_the_coins`, `test_the_two_fidelities_have_one_mean_under_a_fixed_correction` | 2, 3, 5 |
-| Proposition 22.5 and Theorem 22.8: the mean of $1 - F$, the acceptance and the fraction of shots with each value of $F$ given every record against xtim's `RecordFidelity` on `cultivation_d3_faithful` at noise 0.01, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
+| Proposition 22.5 and Theorem 22.8: the mean of $1 - F$, the acceptance and the fraction of shots with each value of $F$ given every record against xtim's `RecordFidelity` on `cultivation_d3_faithful`, `miniature_oracle`, `distillation_15_1_3` and the two code switching examples at noise 0.01, and on the two cultivations at $d = 5$ at noise 0.001, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
+| An observable that is random without noise is refused by name (`NONDETERMINISTIC_DETECTOR`), and the noiseless CCZ state has $F = 1$ | `test_a_random_observable_is_refused_by_name`, `test_a_noiseless_ccz_state_has_fidelity_one` | 2 |
+| The vector of $R\lvert S\rangle$ built from Paulis is the dense one | `test_the_qubit_state_builder_matches_the_dense_one` | 2 |
 | The same against xtim itself, where `SDIM_XTIM_PYTHON` is set | `test_output_state_matches_live_xtim` | 2 |
 
 ### 23. xtim's xdem files at q = 2

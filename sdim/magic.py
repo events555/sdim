@@ -3017,7 +3017,7 @@ class MagicModel(_FaultTable):
             axis_parent=an.axis_parent)
 
 
-def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool) -> MagicModel:
+def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool, *, merge_before: int | None = None) -> MagicModel:
     """
     Builds the mechanisms and the fault table from the unit-fault rows of the sweep.
 
@@ -3031,6 +3031,7 @@ def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool) -> MagicMo
         analysis (MagicAnalysis): The analysis.
         faults (tuple): What `_analyze` returns next to the analysis with `noise=True`.
         merge (bool): Merge mechanisms with one generator on the same line.
+        merge_before (int | None): Keep gates from this instruction onward separate, in circuit order.
 
     Returns:
         MagicModel: The model.
@@ -3066,8 +3067,11 @@ def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool) -> MagicMo
         keep[i] = seen
 
     if merge:
-        ones = np.flatnonzero(keep & (rank == 1) & ~has_table)
-        higher = np.flatnonzero(keep & ((rank > 1) | has_table))
+        mergeable = (rank == 1) & ~has_table
+        if merge_before is not None:
+            mergeable &= noise.instruction < merge_before
+        ones = np.flatnonzero(keep & mergeable)
+        higher = np.flatnonzero(keep & ~mergeable)
     else:
         ones = np.zeros(0, dtype=np.int64)
         higher = np.flatnonzero(keep)
