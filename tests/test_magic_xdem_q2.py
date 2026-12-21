@@ -943,6 +943,32 @@ def test_eager_batch_checks_constructed_operator(monkeypatch, tmp_path, compact,
             mx.read_xdem(text)
 
 
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("count, axis", [(1, -1), (16, 6), (32, 7)])
+def test_constructed_operator_requires_declared_axes(monkeypatch, tmp_path, compact, count, axis):
+    text = "xdem 1 detectors 1 observables 0 gauge 6 hidden 0 tc 1\n"
+    axes = range(7 if count == 32 else 6)
+    text += "".join(f"axis Q{i} gauge g{i % 6}\n" for i in axes)
+    for mask in range(1, count + 1):
+        text += "error(0.25) x" + "".join(f" Q{i}" for i in axes if mask & (1 << (i % 6))) + "\n"
+    text += "error(0.5) D0 x Q1\n"
+    path = tmp_path / "axis.xdem"
+    init = mx.XdemLine.__init__
+
+    def change_operator(self, *args):
+        init(self, *args)
+        if self.p == 0.5:
+            self.x = frozenset({axis})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", change_operator)
+    path.write_text(text)
+    with pytest.raises(mx.XdemError, match=f"line {len(axes) + count + 2}: undeclared axis Q{axis}"):
+        mx.XdemModel.from_file(path, sampler_only=compact)
+    path.write_text(text + "error(0.5) D01\n")
+    with pytest.raises(mx.XdemError, match="non-canonical integer"):
+        mx.XdemModel.from_file(path, sampler_only=compact)
+
+
 @pytest.mark.parametrize("tail", ["shift_detectors 1\nerror(0.5) D0 x Q0\n", "error(0.25) D01\n"])
 def test_compact_batch_constructs_prefix_once(monkeypatch, tmp_path, tail):
     path = tmp_path / "prefix.xdem"

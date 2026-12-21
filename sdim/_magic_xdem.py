@@ -1544,7 +1544,13 @@ class _Reader:
         """Whether an x field solves (kappa | sigma) . chi = tau: tau is even on every relation of the rows."""
         if not x or self.bad_operator is not None or x in self.good_x:
             return
-        tau = _bits(x)
+        tau = 0
+        n_axes = len(self.axes)
+        for a in x:
+            if not 0 <= a < n_axes:
+                self.bad_operator = (no, f"undeclared axis Q{a}")
+                return
+            tau |= 1 << a
         if self.checks is None:
             self.make_checks()
         for comb in self.checks[1]:
@@ -1561,9 +1567,7 @@ class _Reader:
         if self.checks is None:
             self.make_checks()
         kernel = self.checks[1]
-        if not kernel:
-            return
-        if len(first) < 32 or len(kernel) > 64:
+        if not kernel or len(first) < 32 or len(kernel) > 64:
             for x, i in first.items():
                 self.check_operator(start + i, x)
             return
@@ -1577,6 +1581,9 @@ class _Reader:
         for x, i in first.items():
             syndrome = 0
             for a in x:
+                if not 0 <= a < len(columns):
+                    self.check_operator(start + i, x)
+                    return
                 syndrome ^= columns[a]
             if syndrome:
                 self.check_operator(start + i, x)
