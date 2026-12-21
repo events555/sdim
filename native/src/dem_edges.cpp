@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "compile.hpp"
+#include "numpy_out.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -316,6 +317,60 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
     lines.ptr.reserve(static_cast<std::size_t>(capacity) + 1);
     lines.tgt.reserve(static_cast<std::size_t>(entries));
     lines.val.reserve(static_cast<std::size_t>(entries));
+    auto merge_line = [&](const int64_t* tgt, const int64_t* val, int64_t len, double pl) {
+        if (!len) return kOk;
+        std::size_t s = line_hash(tgt, val, len) & (size - 1);
+        for (;;) {
+            const int64_t g = slot[s];
+            if (g < 0) {
+                slot[s] = lines.count();
+                lines.tgt.insert(lines.tgt.end(), tgt, tgt + len);
+                lines.val.insert(lines.val.end(), val, val + len);
+                lines.ptr.push_back(static_cast<int64_t>(lines.tgt.size()));
+                lines.prob.push_back(pl);
+                return kOk;
+            }
+            const int64_t c = lines.ptr[g];
+            bool same = lines.ptr[g + 1] - c == len;
+            for (int64_t e = 0; same && e < len; ++e)
+                same = lines.tgt[c + e] == tgt[e] && lines.val[c + e] == val[e];
+            if (same) {
+                const double a = lines.prob[g];
+                if (!(0.0 <= a && a <= 1.0) || !(0.0 <= pl && pl <= 1.0)) return kRefuse;
+                const double r = merge_certified(a, pl);
+                if (r != r) return kRefuse;
+                lines.prob[g] = r;
+                return kOk;
+            }
+            s = (s + 1) & (size - 1);
+        }
+    };
+    // In GF(2) the lines of a generator pair are A, A xor B, B, in that order.
+    // Dict keys are distinct within each generator; sorted nonzero supports suffice.
+    if (d == 2 && max_k <= 2) {
+        std::vector<int64_t> targets(max_e), both(max_e), ones(max_e, 1);
+        auto support = [&](int64_t g, auto start) {
+            auto end = start;
+            for (int64_t e = mm.ent_ptr[g]; e < mm.ent_ptr[g + 1]; ++e)
+                if (mm.val[e]) *end++ = mm.tgt[e];
+            std::sort(start, end);
+            return end;
+        };
+        for (int64_t i = 0; i < n_mech; ++i) {
+            const int64_t g = mm.gen_ptr[i];
+            const double pl = mm.line_prob[i];
+            auto start = targets.begin();
+            auto mid = support(g, start);
+            if (merge_line(targets.data(), ones.data(), mid - start, pl) != kOk) return kRefuse;
+            if (mm.gen_ptr[i + 1] - g == 2) {
+                auto end = support(g + 1, mid);
+                auto stop = std::set_symmetric_difference(start, mid, mid, end, both.begin());
+                if (merge_line(both.data(), ones.data(), stop - both.begin(), pl) != kOk) return kRefuse;
+                if (merge_line(targets.data() + (mid - start), ones.data(), end - mid, pl) != kOk) return kRefuse;
+            }
+        }
+        return kOk;
+    }
     std::vector<int64_t> cols(static_cast<std::size_t>(max_e)), mat(static_cast<std::size_t>(max_k * max_e));
     std::vector<int64_t> coeff(static_cast<std::size_t>(max_k)), vals(static_cast<std::size_t>(max_e));
     std::vector<int64_t> ltgt(static_cast<std::size_t>(max_e)), lval(static_cast<std::size_t>(max_e));
@@ -377,31 +432,7 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
                         ++len;
                     }
                 }
-                std::size_t s = line_hash(ltgt.data(), lval.data(), len) & (size - 1);
-                for (;;) {
-                    const int64_t g = slot[s];
-                    if (g < 0) {
-                        slot[s] = lines.count();
-                        lines.tgt.insert(lines.tgt.end(), ltgt.begin(), ltgt.begin() + len);
-                        lines.val.insert(lines.val.end(), lval.begin(), lval.begin() + len);
-                        lines.ptr.push_back(static_cast<int64_t>(lines.tgt.size()));
-                        lines.prob.push_back(pl);
-                        break;
-                    }
-                    const int64_t c = lines.ptr[g];
-                    bool same = lines.ptr[g + 1] - c == len;
-                    for (int64_t e = 0; same && e < len; ++e)
-                        same = lines.tgt[c + e] == ltgt[e] && lines.val[c + e] == lval[e];
-                    if (same) {
-                        const double a = lines.prob[g];
-                        if (!(0.0 <= a && a <= 1.0) || !(0.0 <= pl && pl <= 1.0)) return kRefuse;
-                        const double r = merge_certified(a, pl);
-                        if (r != r) return kRefuse;
-                        lines.prob[g] = r;
-                        break;
-                    }
-                    s = (s + 1) & (size - 1);
-                }
+                if (merge_line(ltgt.data(), lval.data(), len, pl) != kOk) return kRefuse;
             }
         }
     }
@@ -1055,11 +1086,10 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
         }
     }
     if (!ok) return nb::none();
-    const std::size_t m = edges.u.size(), ni = ints.size(), nb_ = bytes.size();
     nb::object info = cols ? nb::object(nb::make_tuple(c.batch, c.nodes, c.rows, c.indices.size(), c.ids.size()))
                            : nb::none();
-    return nb::make_tuple(to_array(std::move(ints), {ni}), to_array(std::move(edges.weight), {m}),
-                          to_array(std::move(bytes), {nb_}), edges.dropped, info, generators);
+    return nb::make_tuple(sdim_native::numpy_array(std::move(ints)), sdim_native::numpy_array(std::move(edges.weight)),
+                          sdim_native::numpy_array(std::move(bytes)), edges.dropped, info, generators);
 }
 
 nb::object graph_columns(I64 u, I64 cu, I64 v, I64 cv, F64 w, I64 obs, int64_t nd, int64_t no, bool binary,
