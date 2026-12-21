@@ -1057,6 +1057,17 @@ struct DenseShot {
     }
 };
 
+// A draw can run another program on the same shot. Publish progress, but
+// never use the nested call's count to index this call's output buffers.
+struct ShotCount {
+    I64& visible;
+    I64 written = 0;
+
+    explicit ShotCount(I64& count) : visible(count) { visible = 0; }
+    void advance() { visible = ++written; }
+    ~ShotCount() { visible = written; }
+};
+
 template <class Shot>
 I64 shot_run(Shot& s, Program program, ConstVector codes, Vector out_ops, Vector out_values, BoolOut out_det,
              nb::handle draw, nb::handle getrandbits) {
@@ -1067,16 +1078,16 @@ I64 shot_run(Shot& s, Program program, ConstVector codes, Vector out_ops, Vector
     const I64 cap = static_cast<I64>(out_ops.shape(0));
     I64 *ops = out_ops.data(), *values = out_values.data();
     bool* det = out_det.data();
-    s.count = 0;
+    ShotCount count(s.count);
     auto record = [&](I64 i, I64 value, bool deterministic) {
-        if (s.count >= cap) throw nb::value_error("more measurements than outputs");
-        ops[s.count] = i;
-        values[s.count] = value;
-        det[s.count] = deterministic;
-        ++s.count;
+        if (count.written >= cap) throw nb::value_error("more measurements than outputs");
+        ops[count.written] = i;
+        values[count.written] = value;
+        det[count.written] = deterministic;
+        count.advance();
     };
     s.execute(program, k, Draw{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr()}, record);
-    return s.count;
+    return count.written;
 }
 
 using ConstBool = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -1262,22 +1273,23 @@ nb::list shot_results(Shot& s, Program program, ConstVector codes, nb::handle dr
         values.reserve(static_cast<size_t>(capacity));
         det.reserve(static_cast<size_t>(capacity));
     }
-    s.count = 0;
+    ShotCount count(s.count);
     auto record = [&](I64 i, I64 value, bool deterministic) {
         ops.push_back(i);
         values.push_back(value);
         det.push_back(deterministic);
-        ++s.count;
+        count.advance();
     };
     const Draw d{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr()};
     try {
         s.execute(program, k, d, record);
     } catch (...) {
-        fill_impl(cls, fast, measured, table, ops.data(), values.data(), det.data(), s.count, results);
+        s.count = count.written;
+        fill_impl(cls, fast, measured, table, ops.data(), values.data(), det.data(), count.written, results);
         throw;
     }
     const bool defer = !groups.is_none();
-    return fill_impl(cls, fast, measured, table, ops.data(), values.data(), det.data(), s.count,
+    return fill_impl(cls, fast, measured, table, ops.data(), values.data(), det.data(), count.written,
                      defer ? groups : results, defer);
 }
 
