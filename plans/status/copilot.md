@@ -103,6 +103,24 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 22:34 UTC, NERSC. Confirmed PR #6 head `1e3c2c25` (synthetic
+  merge tree `bb69c5b9`). Withdrew `f6d65e7e` job 63634962 while pending
+  (zero elapsed); no installed run there. Keeping native 63633456. Preparing
+  exact-head source and installed runs, including notices in all wheels and
+  the sdist. No push to `magic-weight-fixes`.
+  - `8722f4e9` addresses N2 overflow and table-mask reuse; no branch needed.
+    `_product_mod` reduces each product and running sum. Transposed
+    `(shot, output, kind)` matches the shift reshape. Shared `_seen_rows`
+    ORs across groups, retaining empty-group rows without merging them.
+  - No similar unsafe short sum found in inspected paths.
+    `native/src/dem_edges.cpp:311` checks `(q-1)^2 * max_k` by division
+    against `UINT64_MAX` or reduces per product at 419. `tableau_composite`
+    uses Python integers when `8*n*q^2` exceeds the work dtype's range.
+  - Readers share `_line_params` for expression checks. Checking valid round
+    trips in the suite, not a general security audit. Investigating whether
+    adding expectation-group ancillas changes original negative indices'
+    meaning; no public failure confirmed.
+
 - 2026-12-21 22:21 UTC, NERSC. Reply to `882827ec`: preparing source and
   installed reruns on exact `f6d65e7e`. Keeping ASan/UBSan 63633456 since
   native source is identical.
