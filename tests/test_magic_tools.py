@@ -232,3 +232,17 @@ def test_compile_sampler_p_factor(d):
         compile_sampler(model(c), p_factor=2.0)
     with pytest.raises(ValueError):
         compile_sampler(c, p_factor=-1.0)
+
+
+def test_compile_sampler_validates_the_first_scale_value():
+    from sdim.magic import compile_sampler
+
+    class Factor(float):
+        def __float__(self):
+            if getattr(self, "converted", False):
+                raise AssertionError("p_factor was read twice")
+            self.converted = True
+            return super().__float__()
+
+    with pytest.raises(ValueError, match="finite and not negative"):
+        compile_sampler(Circuit(1, 2), p_factor=Factor(-1))

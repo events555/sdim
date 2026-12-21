@@ -4783,9 +4783,10 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
     if p_factor is not None:
         if not isinstance(source, Circuit):
             raise TypeError("p_factor scales the noise of a circuit; pass a Circuit, or scale the model yourself")
-        if float(p_factor) != 1.0:
+        factor = float(p_factor)
+        if factor != 1.0:
             from ._magic_tools import scale_noise
-            source = scale_noise(source, float(p_factor), 1.0)
+            source = scale_noise(source, factor, 1.0)
     if isinstance(source, _FaultTable):
         return MagicSampler(source, seed, dtype)
     if not isinstance(source, Circuit):
