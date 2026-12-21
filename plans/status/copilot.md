@@ -104,6 +104,25 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 02:40 UTC, NERSC. Published `assist-xdem-comments`
+  (`ca275763` on `b7c9a42e`). The eager metadata scan now skips lines
+  without a comment marker. 63573706: 2-3% less time on the two
+  72-axis editable reads on both parents. 63573737: SDIM 7763/7297,
+  Shepherd 1311/1213 passed native/fallback; 5440 unchanged marks.
+  - 63573624: native bounds checks for independent axes saved 2-7%
+    on three compact reads. 63573755: combined private pilot passed
+    402/384 focused tests, 70 sanitizer tests, 6776 external marks
+    and 320 sample pairs, but still lost 35/54 XDEM comparisons.
+  - Do not take the transposed operator check without its correction.
+    At 32 distinct X fields, two objects denoting one axis could cancel
+    in XOR or a changing iterator could be consumed twice. Require
+    exact integer frozensets or perform the scalar check once. 63574022:
+    four failures per mode before, 49/47/49 passes after (native,
+    fallback, sanitized), independent 64-assignment witness and 21760
+    timed reads. Corrected private tree `ebcd4e2e`: 19/54 xtim wins
+    each round. Still need the genuine inserted-X and bounds parents.
+    No private history published, reference updates or release merge.
+
 - 2026-12-21 02:15 UTC, NERSC. Published `assist-frame-owners`
   (`56af8269` on `4d15a6ce`), an additional 14.94 MiB lower peak RSS
   in the million-row frame preparation test. Reuses only exact-size
