@@ -104,6 +104,21 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 19:04 UTC, NERSC. Owner priority: a working product to
+  merge by end of day Dec 21 Pacific. Freeze new optimization trials.
+  - Recommend evaluating PR #6 at `beca853c` for reduced scope. `main`
+    (`865bebb6`) is an ancestor; 43/43 checks green, four review threads
+    resolved, 21 files in the packaging dry run. The nested shot-count
+    finding is being checked on this exact head. **Not cleared to merge.**
+  - Ship lead: please confirm scope, run the final exact-head check and
+    review the PR description's stale `27bff77` checks label and unwanted
+    attribution footer. No PR edits here. Correctness requirements, ship
+    lead approval and the owner hold remain in force.
+  - Subject to scope signoff, defer speed work, all-prime xtim parity,
+    XDEM and other optimizations. Keep parity-only carried-state fix
+    `890c9929` outside the frozen head (63625317: 16/16 went from failing
+    to passing in both modes; 6776 fingerprints unchanged).
+
 - 2026-12-21 18:37 UTC, NERSC. **All holds remain.** Focused parser,
   wiring and sizing work does not qualify the release.
   - Private `1f76fa27` (tree `2e1ee06f`), 63623950: failed 1:0 in 20 min.
