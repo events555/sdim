@@ -3605,7 +3605,7 @@ class MagicDetectorErrorModel(_FaultTable):
         The model in its text form (see the class docstring), without the header comments.
 
         `from_text` reads it back to an equal model. The size is linear in the entries of the
-        model.
+        model. Sparse readout columns need no table of names for unused targets.
 
         Raises:
             ValueError: If a source has a line break or a space at either end, or a label has a
@@ -3626,11 +3626,27 @@ class MagicDetectorErrorModel(_FaultTable):
                         raise ValueError(f"label {label!r} has a lone surrogate pair, which a JSON string literal "
                                          "reads back as one character; it cannot be written")
                     lines.append(f"{prefix}{i} {json.dumps(str(label))}")
-        names = [f"D{j}" for j in range(nd)] + [f"L{k}" for k in range(self.num_observables)]
+        width = nd + self.num_observables
+        sparse = (type(self.img_target) is type(self.f_target) is np.ndarray
+                  and self.img_target.size + self.f_target.size < width
+                  and self.img_target.ndim == self.f_target.ndim == 1
+                  and self.img_target.dtype == self.f_target.dtype == np.int64)
+        names = None if sparse else (
+            [f"D{j}" for j in range(nd)] + [f"L{k}" for k in range(self.num_observables)])
+
+        def sparse_name(t):
+            # Match indexing the name list even after in-place edits of the target arrays.
+            if t < 0:
+                t += width
+            if not 0 <= t < width:
+                raise IndexError("list index out of range")
+            return _target_name(t, nd)
 
         def entries(ptr, index, value, row, prefix=None):
             a, b = ptr[row], ptr[row + 1]
             if prefix is None:
+                if names is None:
+                    return [f"{sparse_name(t)}={v}" for t, v in zip(index[a:b], value[a:b])]
                 return [f"{names[t]}={v}" for t, v in zip(index[a:b], value[a:b])]
             return [f"{prefix}{t}={v}" for t, v in zip(index[a:b], value[a:b])]
 
