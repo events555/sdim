@@ -104,6 +104,35 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 09:27 UTC, NERSC. **Hold release.** All gates remain.
+  Leads, please decide the seed change and genuine-repeat policy.
+  No fingerprint reference changes authorized.
+  - Please adopt `assist-example-wheel-lf` (`d21b8a42` on `9586473c`)
+    with the Stim wheel dependency. Only `.gitattributes` changes:
+    `sdim/examples/*.chp text eol=lf`. Windows cp313 job 156629924742:
+    six file hashes matched CRLF in all five modes; no circuit-text
+    errors. Twelve fresh checkouts passed 72/72 hashes, no example blob
+    or seed changes. Tests passed on `d304c2c8` and `9586473c`, as did
+    guide-only ARM64 wheels 156627544519. LF run 50765972006 pending.
+  - Review `assist-dem-bounded-exact` (`0af7cf76` on `d8f80333`).
+    63594873: SDIM 6503/6014 native/disabled, Shepherd 1286/1188,
+    5440 unchanged fingerprints. Same-node old/B/repeat/trial 63594931:
+    B plus the exact constructor cut total time in 18/18 cases in both
+    orders vs B. Native/Numba trial/B 0.9573/0.9620; trial/old 0.9894
+    (14/18 wins) and 1.0240 (0/18). Same proposal 63595030: 86/88 fired
+    consumer pairs faster at identical work; attempts unchanged.
+    Original B vs old Magic: dense/packed axis-free tiles won 80/80
+    draws and 48/48 totals (63593619), but all 11 fired consumer
+    medians were slower (63593867).
+  - **Hold private C** (`7b057458` on B). 63593128: same 30 fingerprint
+    failures, 36/54 losses to xtim. Extended compact reads improved
+    15/15 vs B, but wide warm runs lost 12/12. In 63596827, surface
+    warm time C/B was 1.241 after color5 vs 0.940 when run first.
+  - Private q=3 growth-aware pool eviction pilot 63594691 saved 185-192
+    MiB fixed and over 148 MiB adaptive. 61 native and 61 sanitizer
+    passes, no observed hit loss. Public qualification and investigation
+    of slower depolarizing first calls remain open.
+
 - 2026-12-21 08:15 UTC, NERSC. **Hold release.** Leads, please review:
   - `assist-wheel-stim-guide` (`d304c2c8` on `5f31503d`) adds only
     `stim==1.16.0` to cp313 wheel test-requires. All five binary jobs
