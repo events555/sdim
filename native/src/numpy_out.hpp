@@ -8,6 +8,8 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
+#include "output_pool.hpp"
+
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -202,6 +204,24 @@ nb::object numpy_fresh(size_t rows, size_t cols, bool zeroed) {
     PyObject* array = np.empty(np.dtype<T>(), cols == 0 ? 1 : 2, rows, cols, out);
     if (array == nullptr) throw nb::python_error();
     if (zeroed && bytes != 0) std::memset(out, 0, bytes);
+    return nb::steal(array);
+}
+
+// A new NumPy array of T of shape (rows,) when cols == 0, else (rows, cols), for a sampler to
+// return: from the output pool when it has at least output_pool::kMinBytes (see output_pool.hpp),
+// else numpy.empty or numpy.zeros.  Zero-filled when zeroed; otherwise its values are unspecified
+// and the caller writes every one.  When warm is not null it is set to whether every page of the
+// buffer was touched before (a buffer from the pool), when streaming stores pay.
+template <typename T>
+nb::object numpy_output(size_t rows, size_t cols, bool zeroed, bool* warm = nullptr) {
+    auto& np = numpy_out_detail::numpy();
+    if (!np.ok()) {   // ok() leaves no error set
+        PyErr_SetString(PyExc_ImportError, "sdim._native cannot make NumPy arrays: numpy did not import");
+        throw nb::python_error();
+    }
+    const Py_ssize_t dims[2] = {static_cast<Py_ssize_t>(rows), static_cast<Py_ssize_t>(cols)};
+    PyObject* array = output_pool::new_array(np.dtype<T>(), cols == 0 ? 1 : 2, dims, zeroed, warm);
+    if (array == nullptr) throw nb::python_error();
     return nb::steal(array);
 }
 

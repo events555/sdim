@@ -244,6 +244,82 @@ def axpy_mod(y: np.ndarray, x: np.ndarray, c: int, q: int, *, backend: str = "au
         raise ValueError("every entry of x must be in [0, q)")
 
 
+# Threads whose output arrays come from NumPy for now (see _without_pool): thread id -> depth.
+_unpooled_threads = {}
+
+
+@contextlib.contextmanager
+def _without_pool():
+    """
+    Runs the block in the calling thread with `output_empty` and `output_zeros` as np.empty and
+    np.zeros, for arrays that the caller shrinks in place (ndarray.resize refuses an array that
+    does not own its data, as a pooled one does not).  Other threads are not affected.  Nestable.
+    """
+    ident = threading.get_ident()
+    _unpooled_threads[ident] = _unpooled_threads.get(ident, 0) + 1
+    try:
+        yield
+    finally:
+        depth = _unpooled_threads[ident] - 1
+        if depth:
+            _unpooled_threads[ident] = depth
+        else:
+            del _unpooled_threads[ident]
+
+
+def _pool_module():
+    """The extension, for the output pool, or None without it and inside _without_pool."""
+    if _unpooled_threads and threading.get_ident() in _unpooled_threads:
+        return None
+    return _native()
+
+
+def output_empty(shape, dtype) -> np.ndarray:
+    """
+    np.empty(shape, dtype) for an array a sampler returns: its values are unspecified, so the
+    caller writes every one.
+
+    With the C++ extension in use, an array of 64 KiB or more takes its buffer from the output
+    pool of sdim._native (native/src/output_pool.hpp), whose pages are usually in place already,
+    so writing it costs a fraction of fresh pages. Its base is the capsule that gives the buffer
+    back when the last array and view on it die, so it does not own its data. Smaller arrays,
+    every array with SDIM_OUTPUT_POOL=0, and every array without the extension or inside
+    `_without_native` or `_without_pool`, come from np.empty. With SDIM_OUTPUT_POOL=fresh an
+    array of 64 KiB or more is mapped fresh and unmapped when it dies, for measuring fresh pages.
+
+    Returns:
+        np.ndarray: A C-contiguous, aligned, writeable array of the shape and dtype.
+    """
+    module = _pool_module()
+    if module is None:
+        return np.empty(shape, dtype)
+    return module.output_array(shape, dtype, False)
+
+
+def output_zeros(shape, dtype) -> np.ndarray:
+    """
+    np.zeros(shape, dtype) for an array a sampler returns, from the output pool as in
+    `output_empty`, cleared with memset. Above 32 MiB it is np.zeros even with the pool on: fresh
+    pages zeroed as they are first touched beat clearing a buffer larger than the caches in a pass
+    of its own. A kernel that zeroes its rows block by block should take `output_empty` instead.
+    """
+    module = _pool_module()
+    if module is None:
+        return np.zeros(shape, dtype)
+    return module.output_array(shape, dtype, True)
+
+
+def output_empty_warm(shape, dtype) -> tuple[np.ndarray, bool]:
+    """
+    `output_empty(shape, dtype)` and whether every page of its buffer was touched before (it came
+    from the pool), which is when streaming stores pay. False for every array not from the pool.
+    """
+    module = _pool_module()
+    if module is None:
+        return np.empty(shape, dtype), False
+    return module.output_array_warm(shape, dtype, False)
+
+
 def make_instructions(cls, gate_data, gate_name, controls, targets, gate_id, name, params):
     """
     sdim._native's make_instructions (see sdim.circuit._make_instructions): the list of new

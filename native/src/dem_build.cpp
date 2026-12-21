@@ -11,6 +11,7 @@
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
+#include <cmath>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -154,9 +155,58 @@ void decode(double x, uint64_t& m, int& e) {
     throw nb::value_error(message.c_str());
 }
 
+// a * b = p + e exactly (Dekker's product), when every partial product below stays a normal number.
+// It needs each operation rounded on its own: this file is compiled without fused multiply-adds.
+inline void two_product(double a, double b, double& p, double& e) {
+    p = a * b;
+    constexpr double split = 134217729.0;  // 2**27 + 1
+    double t = split * a;
+    const double ah = t - (t - a), al = a - ah;
+    t = split * b;
+    const double bh = t - (t - b), bl = b - bh;
+    e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+}
+
+// a + b = s + e exactly (Knuth's two-sum).
+inline void two_sum(double a, double b, double& s, double& e) {
+    s = a + b;
+    const double bb = s - a;
+    e = (a - (s - bb)) + (b - bb);
+}
+
+// merge_pair_exact's result from double-double arithmetic, or false where it cannot be sure of it:
+// an operand below 2**-400 (where the products could leave the normal range) or a sum within the
+// error bound of the midpoint between two doubles.  Then the integer path decides.
+bool merge_pair_fast(double a, double b, double& out) {
+    if (!(a >= 0x1p-400 && b >= 0x1p-400)) return false;
+    double ph, pl, sh, sl, th, tl, x, err;
+    two_product(a, b, ph, pl);  // a b = ph + pl
+    two_sum(a, b, sh, sl);      // a + b = sh + sl
+    two_sum(sh, -ph, th, tl);   // sh - ph = th + tl, so a + b - a b = th + tl + sl - pl exactly
+    // Within 2**-52 (|tl| + |sl| + |pl|) of tl + sl - pl: two roundings, each below 2**-53 of that sum.
+    const double low = (tl + sl) - pl;
+    two_sum(th, low, x, err);   // th + low = x + err exactly
+    const double bound = 0x1p-50 * ((std::fabs(tl) + std::fabs(sl)) + std::fabs(pl));
+    // a + b - a b lies within `bound` of x + err, with x positive and at most 1.  x is its rounding
+    // when that whole interval lies strictly inside the half-gaps to the doubles next to x.
+    uint64_t bits;
+    std::memcpy(&bits, &x, sizeof bits);
+    const uint64_t up_bits = bits + 1, down_bits = bits - 1;
+    double up, down;
+    std::memcpy(&up, &up_bits, sizeof up);
+    std::memcpy(&down, &down_bits, sizeof down);
+    if (err + bound < (up - x) * 0.5 && err - bound > (down - x) * 0.5) {
+        out = x;
+        return true;
+    }
+    return false;
+}
+
 double merge_pair_exact(double a, double b) {
     if (!(0.0 <= a && a <= 1.0)) refuse_merge(a);
     if (!(0.0 <= b && b <= 1.0)) refuse_merge(b);
+    double fast;
+    if (merge_pair_fast(a, b, fast)) return fast;
     uint64_t ma, mb;
     int ea, eb;
     decode(a, ma, ea);
@@ -582,19 +632,42 @@ PyObject* key(int k) {
 // plain one that _noise_rows reads without raising and _plain_noise_gate accepts: params an exact
 // dict of str keys without pauli_probs or prob_dist, an N1 channel d, f or p, prob an exact float or
 // int (present for N1), and a probability at most the fully mixing value.
+//
+// With `class_rows` (not None), a gate whose params are an exact dict holding pauli_probs alone is
+// read as well when class_rows(pauli_probs, num_qudits) returns its split: a tuple of (channel, code,
+// pi) per subgroup, which gives the gate one row per subgroup with prob and pi both pi, as
+// _noise_rows reads a table of class keys (sdim.dem._class_rows).  It returns None for a table of
+// Pauli keys, and raises where _noise_rows raises; either way the result is None, so _noise_rows
+// takes its own path and raises the same error.  An N2 gate of class keys on one qudit twice also
+// gives None.  The last column holds each row's gate, or None when `ints` is given (which holds the
+// gates then).
 template <class Gate>
 nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4,
-                   NoiseRowInts* ints = nullptr) {
+                   NoiseRowInts* ints = nullptr, PyObject* class_rows = nullptr) {
     static PyObject* channel_names[4] = {nullptr};
     if (channel_names[0] == nullptr) {
         const char* raw[4] = {"d", "f", "p", "d2"};
         for (int f = 0; f < 4; ++f) channel_names[f] = interned(raw[f]);
     }
-    nb::object cols[10];
-    for (auto& c : cols) {
-        c = nb::steal(PyList_New(n));
-        if (!c.is_valid()) throw nb::python_error();
-    }
+    // The values of each column, new references, made into lists at the end.
+    struct Column {
+        std::vector<PyObject*> v;
+        ~Column() {
+            for (PyObject* o : v) Py_DECREF(o);
+        }
+    };
+    Column cols[10];
+    for (auto& c : cols) c.v.reserve(static_cast<size_t>(n));
+    if (class_rows == Py_None) class_rows = nullptr;
+    // The rows written so far: one per gate unless a gate of class keys has another number of them.
+    Py_ssize_t n_rows = 0;
+    // The split of the params read last, when they hold class keys: (channel, code, pi) per subgroup.
+    struct SplitRow {
+        nb::object channel, code, pi;
+        int64_t code_int;
+    };
+    std::vector<SplitRow> parsed_split;
+    bool parsed_is_class = false;
     const double limit = 1.0 + 1e-12;
     PyObject* parsed_params = nullptr;
     int64_t parsed_gate = 0;
@@ -605,10 +678,37 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         ints->codes.clear();
         ints->q0.clear();
         ints->q1.clear();
+        ints->gate.clear();
         ints->codes.reserve(static_cast<size_t>(n));
         ints->q0.reserve(static_cast<size_t>(n));
         ints->q1.reserve(static_cast<size_t>(n));
+        ints->gate.reserve(static_cast<size_t>(n));
     }
+    // Sets column c of row n_rows to `value` (a new reference).
+    auto put = [&](int c, PyObject* value) { cols[c].v.push_back(value); };
+    // A new reference to the int v: one object per qudit index of the circuit, shared by the rows.
+    std::vector<nb::object> qudit_ints(static_cast<size_t>(std::min<int64_t>(std::max<int64_t>(n_qudits, 0), 1 << 20)));
+    auto int_of = [&](int64_t v) -> PyObject* {
+        if (v >= 0 && static_cast<uint64_t>(v) < qudit_ints.size()) {
+            nb::object& o = qudit_ints[static_cast<size_t>(v)];
+            if (!o.is_valid()) {
+                o = nb::steal(PyLong_FromLongLong(v));
+                if (!o.is_valid()) throw nb::python_error();
+            }
+            return o.inc_ref().ptr();
+        }
+        PyObject* made = PyLong_FromLongLong(v);
+        if (made == nullptr) throw nb::python_error();
+        return made;
+    };
+    // The gate of each row, as an int: dem_compile_store (ints given) reads ints->gate and returns no
+    // such column, so it gets None there.
+    auto gate_int = [&](Py_ssize_t i) -> PyObject* {
+        if (ints != nullptr) return Py_NewRef(Py_None);
+        PyObject* made = PyLong_FromSsize_t(i);
+        if (made == nullptr) throw nb::python_error();
+        return made;
+    };
     for (Py_ssize_t i = 0; i < n; ++i) {
         PyObject *params = nullptr, *ir_index = nullptr;
         int64_t g = 0, q0 = 0, q1 = -1;
@@ -625,7 +725,67 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             while (PyDict_Next(params, &pos, &k, &value))
                 if (!PyUnicode_CheckExact(k)) return nb::none();
             PyObject* table = PyDict_GetItemWithError(params, key(PAULI_PROBS));
-            if (table != nullptr && table != Py_None) return nb::none();
+            if (PyErr_Occurred()) {
+                PyErr_Clear();
+                return nb::none();
+            }
+            parsed_is_class = false;
+            if (table != nullptr && table != Py_None) {
+                if (class_rows == nullptr || PyDict_GET_SIZE(params) != 1) return nb::none();
+                nb::object num_qudits = nb::steal(PyLong_FromLong(n1 ? 1 : 2));
+                if (!num_qudits.is_valid()) throw nb::python_error();
+                nb::object split =
+                    nb::steal(PyObject_CallFunctionObjArgs(class_rows, table, num_qudits.ptr(), nullptr));
+                if (!split.is_valid()) {
+                    PyErr_Clear();
+                    return nb::none();
+                }
+                if (!PyTuple_CheckExact(split.ptr())) return nb::none();
+                parsed_split.clear();
+                const Py_ssize_t k = PyTuple_GET_SIZE(split.ptr());
+                for (Py_ssize_t r = 0; r < k; ++r) {
+                    PyObject* row = PyTuple_GET_ITEM(split.ptr(), r);
+                    if (!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 3) return nb::none();
+                    PyObject* code_obj = PyTuple_GET_ITEM(row, 1);
+                    PyObject* pi_obj = PyTuple_GET_ITEM(row, 2);
+                    int64_t code_int;
+                    if (!PyUnicode_CheckExact(PyTuple_GET_ITEM(row, 0)) || !exact_int(code_obj, code_int) ||
+                        !PyFloat_CheckExact(pi_obj))
+                        return nb::none();
+                    parsed_split.push_back({nb::borrow(PyTuple_GET_ITEM(row, 0)), nb::borrow(code_obj),
+                                            nb::borrow(pi_obj), code_int});
+                }
+                parsed_gate_obj = nb::steal(PyLong_FromLongLong(g));
+                if (!parsed_gate_obj.is_valid()) throw nb::python_error();
+                parsed_is_class = true;
+                params_ref = nb::borrow(params);
+                parsed_params = params;
+                parsed_gate = g;
+            }
+        }
+        if (parsed_is_class) {
+            if (!n1 && q1 < 0 && q1 >= -n_qudits) q1 += n_qudits;
+            if (q0 < 0 && q0 >= -n_qudits) q0 += n_qudits;
+            if (!n1 && q0 == q1) return nb::none();
+            for (const SplitRow& row : parsed_split) {
+                if (ints != nullptr) {
+                    ints->codes.push_back(row.code_int);
+                    ints->q0.push_back(q0);
+                    ints->q1.push_back(q1);
+                    ints->gate.push_back(static_cast<int64_t>(i));
+                }
+                PyObject* made[3] = {int_of(q0), int_of(q1), gate_int(i)};
+                PyObject* values[10] = {ir_obj.ptr(), parsed_gate_obj.ptr(), made[0], made[1], row.channel.ptr(),
+                                        row.code.ptr(), row.pi.ptr(), row.pi.ptr(), Py_None, made[2]};
+                for (int c = 0; c < 10; ++c) {
+                    if (c != 2 && c != 3 && c != 9) Py_INCREF(values[c]);
+                    put(c, values[c]);
+                }
+                ++n_rows;
+            }
+            continue;
+        }
+        if (params != parsed_params || g != parsed_gate) {
             int code;
             double den;
             if (n1) {
@@ -689,25 +849,32 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             ints->codes.push_back(parsed_code_int);
             ints->q0.push_back(q0);
             ints->q1.push_back(q1);
+            ints->gate.push_back(static_cast<int64_t>(i));
         }
-        PyObject* made[3] = {PyLong_FromLongLong(q0), PyLong_FromLongLong(q1), PyLong_FromSsize_t(i)};
-        if (made[0] == nullptr || made[1] == nullptr || made[2] == nullptr) {
-            for (int m = 0; m < 3; ++m) Py_XDECREF(made[m]);
-            throw nb::python_error();
-        }
+        PyObject* made[3] = {int_of(q0), int_of(q1), gate_int(i)};
         PyObject* values[10] = {ir_obj.release().ptr(), parsed_gate_obj.ptr(), made[0], made[1], parsed_channel.ptr(),
                                 parsed_code.ptr(), parsed_prob.ptr(), parsed_pi.ptr(), Py_None, made[2]};
         for (int c = 0; c < 10; ++c) {
             if (c != 0 && c != 2 && c != 3 && c != 9) Py_INCREF(values[c]);
-            PyList_SET_ITEM(cols[c].ptr(), i, values[c]);
+            put(c, values[c]);
         }
+        ++n_rows;
     }
-    return nb::make_tuple(cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], cols[6], cols[7], cols[8],
-                          cols[9]);
+    nb::object lists[10];
+    for (int c = 0; c < 10; ++c) {
+        lists[c] = nb::steal(PyList_New(n_rows));
+        if (!lists[c].is_valid()) throw nb::python_error();
+        std::vector<PyObject*>& v = cols[c].v;
+        for (Py_ssize_t r = 0; r < n_rows; ++r) PyList_SET_ITEM(lists[c].ptr(), r, v[static_cast<size_t>(r)]);
+        v.clear();  // the list holds the references now
+    }
+    return nb::make_tuple(lists[0], lists[1], lists[2], lists[3], lists[4], lists[5], lists[6], lists[7], lists[8],
+                          lists[9]);
 }
 
 // See noise_rows below.
-nb::object noise_rows(nb::handle noise_obj, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4) {
+nb::object noise_rows(nb::handle noise_obj, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4,
+                      nb::handle class_rows) {
     PyObject* noise = noise_obj.ptr();
     if (!PyList_CheckExact(noise)) return nb::none();
     const Py_ssize_t n = PyList_GET_SIZE(noise);
@@ -734,7 +901,7 @@ nb::object noise_rows(nb::handle noise_obj, int64_t n1_id, int64_t n_qudits, dou
         Py_INCREF(ir_index);
         return true;
     };
-    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4);
+    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4, nullptr, class_rows.ptr());
 }
 
 // See noise_rows_arrays below.
@@ -742,7 +909,7 @@ nb::object noise_rows(nb::handle noise_obj, int64_t n1_id, int64_t n_qudits, dou
 
 nb::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_of, PyObject* params_list,
                            I64Span ir_indices, int64_t n1_id, int64_t n_qudits, double den1, double den2,
-                           double den4, NoiseRowInts* ints) {
+                           double den4, NoiseRowInts* ints, PyObject* class_rows) {
     const auto n = static_cast<Py_ssize_t>(gid.n);
     if (!PyList_CheckExact(params_list) || q0s.n != gid.n || q1s.n != gid.n || block_of.n != gid.n ||
         ir_indices.n != gid.n)
@@ -760,7 +927,7 @@ nb::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_
         if (ir_index == nullptr) throw nb::python_error();
         return true;
     };
-    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4, ints);
+    return rows_of(n, gate, n1_id, n_qudits, den1, den2, den4, ints, class_rows);
 }
 
 nb::object noise_rows_arrays(ConstInt64Vector gid, ConstInt64Vector q0s, ConstInt64Vector q1s,
@@ -784,8 +951,10 @@ void bind_dem_build(nb::module_& m) {
           "sdim.dem._merge_pair: a + b - a * b of two floats in [0, 1] rounded once (ties to even), in integer "
           "arithmetic, with the same ValueError outside [0, 1].");
     m.def("noise_rows", &noise_rows, "noise"_a, "n1_id"_a, "n_qudits"_a, "den1"_a, "den2"_a, "den4"_a,
+          "class_rows"_a = nb::none(),
           "The columns of sdim.dem._noise_rows for plain N1 / N2 gates (a dict of str keys with prob and the "
-          "channel d, f or p), or None for anything else, a gate that would raise included.");
+          "channel d, f or p), and with class_rows (sdim.dem._class_rows(d)) for gates of class keys too, or "
+          "None for anything else, a gate that would raise included.");
     m.def("noise_rows_arrays", &noise_rows_arrays, "gate_ids"_a, "q0"_a, "q1"_a, "block_of"_a, "block_params"_a,
           "ir_index"_a, "n1_id"_a, "n_qudits"_a, "den1"_a, "den2"_a, "den4"_a,
           "noise_rows for gates given as arrays: gate i has gate id gate_ids[i], qudits q0[i] and q1[i] (read "

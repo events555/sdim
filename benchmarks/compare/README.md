@@ -25,6 +25,49 @@ export COMPARE_PYTHON_QUICKQUDITS=/root/venv-qq/bin/python
 A tool with no Python given, or whose Python is missing, gets `unavailable` cells, and the
 reason says how to set it.
 
+### Sampling release check
+
+Run [sampling_gate.py](review/sampling_gate.py) before integrating a sampler change.
+Use clean checkouts on the same idle machine, one thread, and fresh output files.
+Run [speed_grid.py](review/speed_grid.py) at both default noise rates with the
+`--xtim` builds named `clang`, `gcc`, `lto`, in that order. Run once at the
+default sizes and once with `--families rotated repetition --sizes 'rotated=21,23,25;repetition=121,161'`.
+On both the candidate and the previous release head, also run it with
+`--no-packed --steps frame_sample dem_sample measure_sample --q 2 3 5 7 65537 1000003 2147483629`
+and `--sizes 'rotated=5,9;unrotated=5;repetition=9,27'` and `--memory-mb 4096`, without `--xtim`.
+At 2048 MiB the default int64 measurement output of repetition d = 27 at q >= 65537 reaches
+the limit at the largest batch, and the check refuses cells that did not finish.
+This last comparison includes raw measurement sampling, which xtim does not expose.
+Use the candidate's full `run.py --quiet-machine` summaries for all four suites.
+
+```bash
+python benchmarks/compare/review/sampling_gate.py "$(git rev-parse HEAD)" \
+    grid.jsonl large.jsonl qudits.jsonl "$BASELINE_SHA" baseline-qudits.jsonl results-dir
+```
+
+Exit 2 means invalid evidence or a failed correctness check. Exit 1 lists warm
+ties, losses or qudit regressions above 5%. Exit 0 requires faster default
+and packed frame and DEM sampling than the fastest xtim build per cell, and
+faster sampling on the comparable Stim and QuickQudits cells. The default
+xtim comparison is byte output against packed output. QuickQudits pre-checks
+that refuse large dense tables are exclusions, never wins. Repeat close
+results to check timing noise. Check first calls with `speed_grid_report.py --first`,
+and run the full native, Numba and cross-platform fingerprint checks separately.
+
+Add `--all-steps` to the same command to require warm wins beyond sampling:
+
+- xtim: build, DEM extraction, frame and DEM sampler setup against the fastest
+  of the three builds on both grids. Keep all six steps in those grid runs.
+- Stim: the same setup steps plus default decoder setup and decoding. The
+  timing uses each tool's own graph; the shared-graph checks establish correctness.
+- QuickQudits: build, noiseless tableau execution and frame setup where supported.
+  A noisy table memory exclusion does not exempt noiseless tableau execution.
+
+Setup uses fresh inputs, not the cached-object timings. The flag does not
+change the sampling-only high-q baseline check or any timed call. First calls,
+the separate Stim tableau supplement and non-Clifford comparisons are not
+included in this check; report them separately.
+
 ### Fresh-process first calls
 
 `python benchmarks/compare/first_process.py > first.jsonl` replays the comparable
@@ -63,7 +106,8 @@ Useful options:
 - `--filter rotated-L5`: run only circuits whose key contains this text.
 - `--threads N`: threads per tool. The default is 1.
 - `--timeout S`: seconds per cell. The default is 300.
-- `--memory-mb M`: memory limit per adapter process. The default is 2048 MB.
+- `--memory-mb M`: memory limit per adapter process. The default is 2048 MiB. The runner
+  monitors resident memory through Linux `/proc`; it cannot enforce that limit on macOS or Windows.
 - `--report-only`: rebuild the summaries, tables and plots from saved results without running
   anything: from `results/raw/` when it is there, from the summaries otherwise.
 - `--list`: print the jobs and exit.
@@ -82,6 +126,8 @@ A run writes, per suite:
   suite's analysis (every verdict, rate and z value), the circuits by key, and one row per cell:
   status, unit, shots, first call, median, minimum, maximum, resident memory, the job's seed,
   repeats and target, reason and the cell's small extras. Floats keep 10 significant digits.
+  Peak resident memory is in MiB on Linux and macOS. The raw records use `null` for unavailable
+  metrics, including load averages and peak resident memory on Windows.
 - `results/raw/exchange/`: files that one job leaves for a later job of another tool (the stim
   job's decomposed DEM, which the sdim job decodes with). The adapters find it through the
   environment variable `COMPARE_EXCHANGE`.

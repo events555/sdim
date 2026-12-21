@@ -1,6 +1,6 @@
 from .gatedata import (GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
-                       parse_pauli_product)
+                       parse_pauli_product, _dataclass_eq, _dataclass_repr)
 from .pauli_channel import _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -310,7 +310,7 @@ def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name
         _KNOWN_CALLS.clear()
     _KNOWN_CALLS[key] = entry
 
-@dataclass
+@dataclass(init=False, repr=False, eq=False)
 class CircuitInstruction:
     """
     Represents a single instruction in a quantum circuit.
@@ -337,6 +337,23 @@ class CircuitInstruction:
     gate_id: int = None
     name: str = None
     params: Optional[dict] = None
+
+    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    def __init__(self, gate_data: GateData, gate_name: str, qudit_index: int = None, target_index: int = None,
+                 gate_id: int = None, name: str = None, params: Optional[dict] = None) -> None:
+        self.gate_data = gate_data
+        self.gate_name = gate_name
+        self.qudit_index = qudit_index
+        self.target_index = target_index
+        self.gate_id = gate_id
+        self.name = name
+        self.params = params
+        self.__post_init__()
+
+    __repr__ = _dataclass_repr("CircuitInstruction", ("gate_data", "gate_name", "qudit_index", "target_index",
+                                                      "gate_id", "name", "params"))
+    __eq__ = _dataclass_eq("CircuitInstruction", ("gate_data", "gate_name", "qudit_index", "target_index",
+                                                  "gate_id", "name", "params"))
 
     def __post_init__(self):
         self.gate_id = self.gate_data.get_gate_id(self.gate_name)
@@ -784,7 +801,7 @@ def _run_lock_of(circuit):
             return lock
 
 
-@dataclass
+@dataclass(init=False, repr=False, eq=False)
 class Circuit:
     """
     Represents a quantum circuit.
@@ -809,6 +826,17 @@ class Circuit:
     dimension: int = 2
     operations: list = None
     gate_data: GateData = None
+
+    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    def __init__(self, num_qudits: int, dimension: int = 2, operations: list = None, gate_data: GateData = None) -> None:
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+        self.operations = operations
+        self.gate_data = gate_data
+        self.__post_init__()
+
+    __repr__ = _dataclass_repr("Circuit", ("num_qudits", "dimension", "operations", "gate_data"))
+    __eq__ = _dataclass_eq("Circuit", ("num_qudits", "dimension", "operations", "gate_data"))
 
     def __post_init__(self):
         """

@@ -291,7 +291,7 @@ def _stim_graph(ctx):
     (option `export_dem`) left in the exchange directory; a string saying why not otherwise.
     """
     if ctx.ir.d != 2:
-        return "stim's graph is for d = 2 only"
+        return "stim's graph is for q = 2 only"
     path = decomposed_dem_path(to_stim_text(ctx.ir))
     if not path or not os.path.exists(path):
         return f"no decomposed DEM from stim at {path} (run the stim job with export_dem first)"

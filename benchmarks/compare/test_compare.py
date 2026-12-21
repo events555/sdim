@@ -311,6 +311,33 @@ def test_fit_exponent():
     assert fit_exponent([2, 4, 8], [3 * 2 ** 2.5, 3 * 4 ** 2.5, 3 * 8 ** 2.5]) == pytest.approx(2.5)
 
 
+def test_missing_windows_metrics_do_not_stop_a_run(monkeypatch, tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    import run
+
+    monkeypatch.delattr(os, "getloadavg", raising=False)
+    monkeypatch.setattr(harness, "resource", None)
+    suite = SimpleNamespace(__name__="suite_probe", jobs=lambda quick: [])
+    monkeypatch.setattr(run, "load_suites", lambda names: [suite])
+    assert run.main(["--quick", "--out", str(tmp_path)]) == 0
+    raw = json.loads((tmp_path / "raw" / "probe.json").read_text())
+    assert raw["machine"]["load"] is None
+    assert raw["load"] == {"start": None, "end": None}
+    assert harness.peak_rss_mb() is None
+
+
+@pytest.mark.parametrize("platform,peak", [("darwin", 128 * 1024**2), ("linux", 128 * 1024)])
+def test_peak_rss_units(monkeypatch, platform, peak):
+    from types import SimpleNamespace
+
+    usage = SimpleNamespace(ru_maxrss=peak)
+    monkeypatch.setattr(harness, "resource", SimpleNamespace(RUSAGE_SELF=0, getrusage=lambda who: usage))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert harness.peak_rss_mb() == 128
+
+
 def test_report_sections_and_links():
     from pathlib import Path
 
@@ -400,3 +427,120 @@ def test_headline_matches_independent_recount():
 
     text = REPORT.read_text()
     assert text.split("<!-- BEGIN headline -->\n")[1].split("\n<!-- END headline -->")[0] == headline()
+
+
+def _timing_job(spec, tool, seconds, *, packed=False):
+    records = [dict(step=step, status="ok", unit="s/shot", median=seconds, values=[seconds] * 5,
+                    shots=4096, repeats=5, extra={"output": "bit-packed uint8"} if packed else {})
+               for step in ("frame_sample", "dem_sample", "measure_sample")]
+    return dict(spec=spec.to_dict(), tool=tool, records=records)
+
+
+def test_sampling_gate_checks_every_output_against_fastest_build():
+    from review.sampling_gate import qubit_losses
+
+    spec = Spec("surface", 3)
+    key = spec.key()
+    jobs = {(key, "sdim"): _timing_job(spec, "sdim", 1),
+            (key, "xtim-a"): _timing_job(spec, "xtim", 3, packed=True),
+            (key, "xtim-b"): _timing_job(spec, "xtim", 2, packed=True)}
+    for step in ("frame_sample", "dem_sample"):
+        jobs[key, "sdim-packed-" + step] = _timing_job(spec, "sdim", 1, packed=True)
+
+    def losses():
+        return list(qubit_losses(jobs, [spec], ["a", "b"]))
+
+    assert not losses()
+    jobs[key, "sdim"] = _timing_job(spec, "sdim", 2)
+    assert len(losses()) == 2  # A tie with the faster build is not a win.
+    jobs[key, "sdim-packed-dem_sample"]["records"][1]["shots"] = 2048
+    with pytest.raises(ValueError, match="packed batch"):
+        losses()
+    del jobs[key, "sdim-packed-dem_sample"]
+    with pytest.raises(ValueError, match="missing job"):
+        losses()
+
+
+def test_sampling_gate_rejects_failed_or_regressed_qudit_cells():
+    from review.sampling_gate import qudit_regressions
+
+    spec = Spec("surface", 5, d=2147483629)
+    key = spec.key(), "sdim"
+    before = {key: _timing_job(spec, "sdim", 1)}
+    after = {key: _timing_job(spec, "sdim", 1.05)}
+    assert not list(qudit_regressions(before, after, [spec]))
+    after[key]["records"][2] = _timing_job(spec, "sdim", 1.06)["records"][2]
+    problem, = qudit_regressions(before, after, [spec])
+    assert "measure_sample" in problem
+    after[key]["records"][1]["status"] = "timeout"
+    with pytest.raises(ValueError, match="failed"):
+        list(qudit_regressions(before, after, [spec]))
+
+
+def test_all_steps_checks_fresh_setup_not_cached_or_packed_setup():
+    from review.sampling_gate import qubit_losses
+
+    spec = Spec("surface", 3)
+    jobs = {}
+    for name, seconds in (("sdim", 1), ("xtim-a", 3), ("xtim-b", 2)):
+        row = _timing_job(spec, name.split("-")[0], seconds, packed=name != "sdim")
+        jobs[spec.key(), name] = row
+        for step in ("build", "dem", "frame_compile", "dem_compile"):
+            time = 2 if name == "sdim" and step == "dem_compile" else seconds
+            row["records"].append(dict(step=step, status="ok", unit="s", values=[time] * 5,
+                                       repeats=5, median=time, extra={"fresh_object": True}))
+    for step in ("frame_sample", "dem_sample"):
+        jobs[spec.key(), "sdim-packed-" + step] = _timing_job(spec, "sdim", 1, packed=True)
+    assert not list(qubit_losses(jobs, [spec], ["a", "b"]))
+    problem, = qubit_losses(jobs, [spec], ["a", "b"], all_steps=True)
+    assert "dem_compile" in problem
+    jobs[spec.key(), "sdim"]["records"][-1]["extra"]["fresh_object"] = False
+    with pytest.raises(ValueError, match="fresh"):
+        list(qubit_losses(jobs, [spec], ["a", "b"], all_steps=True))
+
+
+def test_all_steps_checks_default_decode_and_qudit_tableau():
+    from pathlib import Path
+    from review.sampling_gate import competitor_losses
+    from run import load_summary
+
+    for suite, step in (("stim", "decode"), ("quickqudits", "tableau_run")):
+        records = load_summary(Path(HERE) / "results" / f"{suite}.json")["records"]
+        row = next(r for r in records if r["step"] == step and r["tool"] == "sdim"
+                   and r["group"] in ("speed", "speed-L"))
+        row["median"] = 1e6
+        assert any(row["key"] in s and step in s for s in list(competitor_losses(suite, records, all_steps=True)))
+        assert not any(step in s for s in competitor_losses(suite, records))
+        row["status"] = "timeout"
+        with pytest.raises(ValueError, match=step):
+            list(competitor_losses(suite, records, all_steps=True))
+
+
+def test_sampling_gate_catches_partial_reruns_and_stale_builds(tmp_path):
+    import json
+    from review.sampling_gate import read_grid
+
+    path = tmp_path / "grid.jsonl"
+    row = dict(key="k", job="sdim", tool="sdim",
+               hello=dict(threads=1, tool="sdim", versions={"sdim_commit": "abc1234"},
+                          machine=dict(cpu="cpu", platform="linux", python="3.12")))
+    path.write_text(json.dumps(row) + "\n")
+    with pytest.raises(ValueError, match="expected"):
+        read_grid(path, "f" * 40)
+    path.write_text(path.read_text() * 2)
+    with pytest.raises(ValueError, match="duplicate job"):
+        read_grid(path, "abc1234" + "0" * 33)
+
+
+def test_sampling_gate_rejects_missing_or_failed_distributions():
+    from pathlib import Path
+    from review.sampling_gate import check_correctness
+    from run import load_summary
+
+    analysis = load_summary(Path(HERE) / "results" / "stim.json")["analysis"]
+    check_correctness("stim", analysis)
+    with pytest.raises(ValueError, match="distinct checks"):
+        check_correctness("stim", {**analysis, "ler": analysis["ler"][:-1]})
+    analysis["stats"][0]["DEM vs DEM"]["verdict"] = "differ"
+    with pytest.raises(ValueError, match="failed check"):
+        check_correctness("stim", analysis)

@@ -1867,17 +1867,20 @@ class DetectorErrorModel:
                 det, obs, discarded = self.sample(shots, seed, dtype, postselect=postselect)
                 return _bit_packed_rows(det), _bit_packed_rows(obs), discarded
             nd = self.num_detectors
-            det = np.zeros((shots, (nd + 7) // 8), dtype=np.uint8)
-            obs = np.zeros((shots, (self.num_observables + 7) // 8), dtype=np.uint8)
+            det = _backend.output_zeros((shots, (nd + 7) // 8), np.uint8)
+            obs = _backend.output_zeros((shots, (self.num_observables + 7) // 8), np.uint8)
             if self.mechanisms and shots:
                 _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs, bits=nd)
             return det, obs
         if postselect is not None:
             mask = _postselect_indices(postselect, self.num_detectors)
-            return _postselected(self.sample(shots, seed, dtype), mask)
+            # Arrays that own their data, so that the kept rows shrink them in place.
+            with _backend._without_pool():
+                result = self.sample(shots, seed, dtype)
+            return _postselected(result, mask)
         nd = self.num_detectors
-        det = np.zeros((shots, nd), dtype=dtype)
-        obs = np.zeros((shots, self.num_observables), dtype=dtype)
+        det = _backend.output_zeros((shots, nd), dtype)
+        obs = _backend.output_zeros((shots, self.num_observables), dtype)
         if not self.mechanisms or shots == 0:
             return det, obs
         _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
@@ -3270,8 +3273,8 @@ class CompiledDemSampler:
                         if rows is not None:
                             self._next_block, self._rest = block + 1, _Undrawn(block, shots, None)
                             return rows
-            det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-            obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+            det = _backend.output_zeros((shots, self._num_detectors), self._dtype)
+            obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
             with self._lock:
                 if self._rest is None:
                     block = self._next_block
@@ -3289,7 +3292,10 @@ class CompiledDemSampler:
             self._refuse_fast("fired lists (return_fired)")
         if postselect is not None:
             mask = _postselect_indices(postselect, self._num_detectors)
-            return _postselected(self.sample(shots, return_fired), mask)
+            # Arrays that own their data, so that the kept rows shrink them in place.
+            with _backend._without_pool():
+                result = self.sample(shots, return_fired)
+            return _postselected(result, mask)
         if return_fired:
             return self._sample_fired(shots)
         # With bit_packed, the rows are bit-packed and `packed` is the number of detectors.
@@ -3297,8 +3303,8 @@ class CompiledDemSampler:
         dtype = np.dtype(np.uint8) if bit_packed else self._dtype
         nd = (self._num_detectors + 7) // 8 if bit_packed else self._num_detectors
         no = (self._num_observables + 7) // 8 if bit_packed else self._num_observables
-        det = np.zeros((shots, nd), dtype=dtype)
-        obs = np.zeros((shots, no), dtype=dtype)
+        det = _backend.output_zeros((shots, nd), dtype)
+        obs = _backend.output_zeros((shots, no), dtype)
         self._sample_rows(det, obs, packed)
         return det, obs
 
@@ -3368,8 +3374,8 @@ class CompiledDemSampler:
         block is still the one in `_rest`. Otherwise the block is drawn
         again from its state, which gives the same rows and their lists.
         """
-        det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+        det = _backend.output_zeros((shots, self._num_detectors), self._dtype)
+        obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
         if self._arrays is None or shots == 0:
             return det, obs, _no_fired(shots)
         arrays, fired_arrays = self._arrays, self._fired_arrays
@@ -3503,7 +3509,7 @@ class CompiledDemSampler:
         by a call that did not record them come from drawing that block
         again.
         """
-        obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+        obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
         if self._arrays is None or shots == 0:
             sparse = _no_sparse(shots, self._dtype)
             return (sparse, obs, _no_fired(shots)) if return_fired else (sparse, obs)
@@ -6027,6 +6033,82 @@ def _noise_source(code: int, channel: str, ir_index: int, q0: int, q1: int) -> s
     return f"N1[{channel}]@{ir_index}:q{q0}"
 
 
+# The split of a table of class keys (see `_table_of_pauli_probs`) by its entries:
+# (q, number of qudits, entries with their types) -> ((code, pi_T), ...).  The split depends on
+# the entries alone, so the gates of a circuit, and of the circuits after it, that are given tables
+# with the same entries share one.  Only tables that passed the checks are kept.
+_CLASS_SPLITS: dict = {}
+_MAX_CLASS_SPLITS = 1024
+
+
+def _cached_class_split(pauli_probs, d: int, num_qudits: int):
+    """
+    The split that `_table_of_pauli_probs` returns for a dict of class keys, from _CLASS_SPLITS,
+    or None when it holds no entry for the table (or the table is not a dict with hashable entries).
+    """
+    if type(pauli_probs) is not dict:
+        return None
+    try:
+        return _CLASS_SPLITS.get((d, num_qudits, tuple((k, type(v), v) for k, v in pauli_probs.items())))
+    except TypeError:
+        return None
+
+
+def _split_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str):
+    """`_table_of_pauli_probs`, with the split of a table of class keys kept in _CLASS_SPLITS."""
+    split = _cached_class_split(pauli_probs, d, num_qudits)
+    if split is not None:
+        return split
+    table = _table_of_pauli_probs(pauli_probs, d, num_qudits, name)
+    if type(table) is tuple and type(pauli_probs) is dict:
+        try:
+            key = (d, num_qudits, tuple((k, type(v), v) for k, v in pauli_probs.items()))
+            hash(key)
+        except TypeError:
+            return table
+        if len(_CLASS_SPLITS) >= _MAX_CLASS_SPLITS:
+            _CLASS_SPLITS.clear()
+        _CLASS_SPLITS[key] = table
+    return table
+
+
+# The rows of `_class_rows` by the entries of the table, as in _CLASS_SPLITS.
+_CLASS_ROWS: dict = {}
+
+
+def _class_rows(d: int):
+    """
+    The `class_rows(pauli_probs, num_qudits)` that sdim._native's noise rows call for a gate whose
+    params hold pauli_probs alone: the rows `_noise_rows` makes of a table of class keys, as
+    (channel, code, pi_T) for each subgroup of its split, or None for a table of Pauli keys (which
+    `_noise_rows` reads itself).  It raises what `_table_of_pauli_probs` raises; the native call then
+    gives None, and `_noise_rows` raises the same error, naming the gate.  The rows of a table are
+    kept by its entries (with their types), as its split is in _CLASS_SPLITS.
+    """
+    known = _CLASS_ROWS
+
+    def class_rows(pauli_probs, num_qudits):
+        key = None
+        if type(pauli_probs) is dict:
+            try:
+                key = (d, num_qudits, tuple([(k, type(v), v) for k, v in pauli_probs.items()]))
+                rows = known.get(key)
+            except TypeError:
+                key = rows = None
+            if rows is not None:
+                return rows
+        split = _split_of_pauli_probs(pauli_probs, d, num_qudits, "pauli_probs")
+        if type(split) is not tuple:
+            return None
+        rows = tuple((_CLASS_CODE_NAMES[code], code, float(pi)) for code, pi in split)
+        if key is not None:
+            if len(known) >= _MAX_CLASS_SPLITS:
+                known.clear()
+            known[key] = rows
+        return rows
+    return class_rows
+
+
 def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
     """
     Reads the noise gates of a circuit: channel, probability and table of each one.
@@ -6067,7 +6149,7 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
     native = _native()
     if native is not None and type(noise) is list:
         # Plain gates only (prob and a channel d, f or p); None for anything else, errors included.
-        rows = native.noise_rows(noise, _N1, n_qudits, den[1], den[2], den[4])
+        rows = native.noise_rows(noise, _N1, n_qudits, den[1], den[2], den[4], _class_rows(d))
         if rows is not None:
             return rows
     rows = []
@@ -6085,7 +6167,7 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
         if seen is not None:
             return seen[1]
         if num_qudits:
-            table = _table_of_pauli_probs(source, d, num_qudits, name)
+            table = _split_of_pauli_probs(source, d, num_qudits, name)
         else:
             table = _table_of_prob_dist(source, d, name)
         table = shared_tables.setdefault(table, table)
@@ -6675,7 +6757,8 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int):
         den = _NOISE_DENOMINATORS[d] = [1.0 - 1 / d ** k for k in (1, 2, 4)]
     out = native.dem_compile_store(arrays[0], arrays[1], arrays[2], arrays[3], arrays[5], arrays[6], n_qudits,
                                    circuit.dimension, d, _store_resolver(d), _N1, *den,
-                                   _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT)
+                                   _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,
+                                   _class_rows(d))
     if out is None:
         return None
     compiled = _Compiled(d, *out)

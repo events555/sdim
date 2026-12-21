@@ -44,7 +44,7 @@ from harness import compare_rates, compare_stats, z_threshold
 from report import (STATS_COLUMNS, STATS_TESTS, cell, detectable_cell, exponent_table, fmt_seconds, loaded,
                     markdown_table, plot, reasons)
 
-TITLE = "stim at d = 2: sdim against stim"
+TITLE = "stim at q = 2: sdim against stim"
 ORDER = 20
 
 TOOLS = ["sdim", "stim"]
@@ -214,7 +214,7 @@ def analyse(records, quick):
 
 def _label(spec: dict) -> str:
     s = Spec.from_dict(spec)
-    text = f"{s.code} L={s.L}"
+    text = f"{s.code} d={s.L}"
     if s.noise != "dep" or s.p != SPEED_P:
         text += f" {s.noise if s.noise != 'biased' else f'biased eta={s.bias:g}'} p={s.p:g}"
     return text
@@ -254,7 +254,7 @@ def _stats_section(rows) -> str:
            [f"{n}: max abs z (mean z^2)" for n, _, _ in STATS_PAIRS] + \
            ["median rate", "resolution", "detectable"]
     agree = verdicts.count("agree")
-    text = (f"Two-proportion z-tests, sdim against stim, of {STATS_TESTS}. At d = 2 only the rates and "
+    text = (f"Two-proportion z-tests, sdim against stim, of {STATS_TESTS}. At q = 2 only the rates and "
             f"joint rates apply: the value 1 is the non-zero rate, and D_i + D_j != 0 follows from the "
             f"rates and the joint rate. {STATS_COLUMNS}. frame is the circuit (Pauli frame) sampler, DEM the "
             "detector-error-model sampler.\n\n")
@@ -432,7 +432,7 @@ def _qudit_section(records) -> str:
     rows = []
     for r in records:
         if r.get("group") == "qudit":
-            rows.append([f"rotated L=3 d={r['spec']['d']}", r["step"], r["status"], (r.get("reason") or "")[:120]])
+            rows.append([f"rotated d=3 q={r['spec']['d']}", r["step"], r["status"], (r.get("reason") or "")[:120]])
     if not rows:
         return ""
     return markdown_table(["circuit", "step", "stim", "reason"], rows)
@@ -501,9 +501,9 @@ def report(data, out_dir) -> str:
             parts.append(f"#### Plots\n\n{note}" + "\n".join(images))
     qudit = _qudit_section(records)
     if qudit:
-        parts.append("### d > 2\n\nstim simulates qubits only. At d > 2 its adapter reports the circuit "
+        parts.append("### q > 2\n\nstim simulates qubits only. At q > 2 its adapter reports the circuit "
                      "itself (`build`) as \"not supported\", and every other step needs it. The sdim suite "
-                     "covers sdim at d > 2.\n\n" + qudit)
+                     "covers sdim at q > 2.\n\n" + qudit)
     why = reasons([r for r in records if r.get("group") != "qudit"])
     if why:
         parts.append("### Cells that are not numbers\n\n" + why)

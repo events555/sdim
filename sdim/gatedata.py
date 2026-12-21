@@ -3,10 +3,52 @@ import functools
 import operator
 import os
 import re
+import reprlib
+import sys
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
-from .tableau.dataclasses import Tableau
 from typing import Optional
+
+
+# The __repr__ and __eq__ that @dataclass would make for these classes and their fields, made here
+# from closures instead: @dataclass compiles the source of the methods it makes, which cost a
+# circuit's first build (that imports this module and sdim.circuit) about a millisecond for the four
+# classes.  The classes are dataclasses as before, with @dataclass(repr=False, eq=False) and, where
+# they had the made one, an __init__ written out the same.
+def _dataclass_repr(qualname: str, names: tuple):
+    """The __repr__ of @dataclass: Class(field=value!r, ...), and '...' for a recursive one."""
+    def __repr__(self):
+        return f"{self.__class__.__qualname__}(" + ", ".join(
+            [f"{name}={getattr(self, name)!r}" for name in names]) + ")"
+    __repr__.__qualname__ = f"{qualname}.__repr__"
+    return reprlib.recursive_repr()(__repr__)
+
+
+if sys.version_info >= (3, 13):
+    def _dataclass_eq(qualname: str, names: tuple):
+        """The __eq__ of @dataclass from Python 3.13: self is other, else self.f == other.f and ... in order."""
+        def __eq__(self, other):
+            if self is other:
+                return True
+            if other.__class__ is self.__class__:
+                result = True
+                for name in names:
+                    result = getattr(self, name) == getattr(other, name)
+                    if not result:
+                        return result
+                return result
+            return NotImplemented
+        __eq__.__qualname__ = f"{qualname}.__eq__"
+        return __eq__
+else:
+    def _dataclass_eq(qualname: str, names: tuple):
+        """The __eq__ of @dataclass before Python 3.13: the tuples of the fields compared."""
+        def __eq__(self, other):
+            if other.__class__ is self.__class__:
+                return tuple([getattr(self, name) for name in names]) == tuple([getattr(other, name) for name in names])
+            return NotImplemented
+        __eq__.__qualname__ = f"{qualname}.__eq__"
+        return __eq__
 
 # The non-Clifford gates, by name and by the id GateData gives them.  The stabilizer tableau, the
 # Pauli frame simulator and sdim.dem cannot simulate them and raise _non_clifford_gate_error.
@@ -439,7 +481,7 @@ def parse_pauli_product(pauli, d: int, num_qudits: Optional[int] = None) -> Paul
     return product
 
 
-@dataclass
+@dataclass(init=False, repr=False, eq=False)
 class Gate:
     """
     Represents a quantum gate.
@@ -453,10 +495,20 @@ class Gate:
     arg_count: int
     gate_id: int
     defaults: Optional[dict] = None
+
+    def __init__(self, name: str, arg_count: int, gate_id: int, defaults: Optional[dict] = None) -> None:
+        self.name = name
+        self.arg_count = arg_count
+        self.gate_id = gate_id
+        self.defaults = defaults
+
+    __repr__ = _dataclass_repr("Gate", ("name", "arg_count", "gate_id", "defaults"))
+    __eq__ = _dataclass_eq("Gate", ("name", "arg_count", "gate_id", "defaults"))
+
     def __str__(self):
         return f"{self.name} {self.gate_id}"
 
-@dataclass
+@dataclass(repr=False, eq=False)
 class GateData:
     """
     Manages a collection of quantum gates and their aliases.
@@ -474,6 +526,9 @@ class GateData:
     aliasMap: dict
     num_gates: int = 0
     dimension: int = 2
+
+    __repr__ = _dataclass_repr("GateData", ("gateMap", "aliasMap", "num_gates", "dimension"))
+    __eq__ = _dataclass_eq("GateData", ("gateMap", "aliasMap", "num_gates", "dimension"))
 
     def __init__(self, dimension=2):
         self.gateMap = {}
@@ -723,3 +778,13 @@ def _record_default_table() -> None:
 
 
 _record_default_table()
+
+
+def __getattr__(name):
+    # sdim.gatedata.Tableau, which this module named without using it: loaded when asked, since
+    # sdim.tableau.dataclasses costs a circuit's first build about a millisecond to import.
+    if name == "Tableau":
+        from .tableau.dataclasses import Tableau
+        globals()["Tableau"] = Tableau
+        return Tableau
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
