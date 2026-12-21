@@ -432,6 +432,67 @@ def test_only_frames_that_do_not_commute_with_the_merge_are_refused(d):
             sampler.sample(3, input_frame=np.array([[0, 1, 0, 0], frame, [0, 0, 0, 0]]))
 
 
+def test_a_decision_is_not_refused_for_an_axis_that_only_the_port_keeps():
+    """
+    The T before the port and the T after it give an S, so the record is a coin that reads no axis. Kept
+    apart by the port, they left an axis under the record, and q = 2 refused the decision.
+    """
+    state = input_state_of(_seg(2, 1, [("T", 0)]), [0])
+    c = _seg(2, 1, [("T", 0), ("H_INV", 0), ("T", 0), ("T", 0), ("M", 0)])
+    model = carried_model(c, state, [0], decisions=["rec[-1]"])
+    values = model.compile_sampler(seed=3).sample(4000)[2]
+    assert 0.45 < values.mean() < 0.55
+    assert model.law(frame=[0, 1]).basis == model.law().basis
+    with pytest.raises(MagicCircuitError, match="input frame"):
+        model.law(frame=[1, 0])
+
+
+def test_a_refused_decision_merges_only_the_gates_it_reads():
+    """The T and T_INV on qudit 1 could merge across port 1, but the decision reads qudit 0 only."""
+    state = input_state_of(_seg(2, 2, [("T", 0), ("T", 1)]), [0, 1])
+    c = _seg(2, 2, [("T", 0), ("H_INV", 0), ("T", 0), ("T", 0), ("M", 0), ("T_INV", 1), ("M", 1),
+                    ("DETECTOR", "rec[-1]")])
+    model = carried_model(c, state, [0, 1], decisions=["rec[-2]"])
+    detectors, _, decisions = model.compile_sampler(seed=5).sample(2000, input_frame=np.array([[0, 1, 0, 0]] * 2000))
+    assert (detectors == 1).all() and 0.4 < decisions.mean() < 0.6
+    with pytest.raises(MagicCircuitError, match="input frame"):
+        model.law(frame=[1, 0, 0, 0])
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_carried_decisions_are_accepted_when_the_composite_is(d):
+    """The composite without ports decides which decisions are accepted, and every law is the statevector's."""
+    served = accepted = 0
+    for seed in range(400):
+        first, second, ports = _random_carried(d, seed)
+        records = sum(op.name in ("M", "M_X") for op in second.operations)
+        second.operations[:] = [op for op in second.operations if op.name != "DETECTOR"]
+        decisions = [f"rec[{-1 - j}]" for j in range(min(records, 2))]
+        state = input_state_of(first, ports)
+        comp, gates = _compose(state, second, ports)
+        try:
+            model = carried_model(second, state, ports, decisions=decisions)
+        except MagicCircuitError:
+            with pytest.raises(MagicCircuitError):
+                decision_model(comp, decisions)
+            continue
+        accepted += 1
+        where = {id(op): i for i, op in enumerate(comp.operations)}
+        n = len(ports)
+        for frame in ([0] * (2 * n), np.random.default_rng(seed).integers(d, size=2 * n).tolist()):
+            try:
+                law = model.law(frame=frame)
+            except MagicCircuitError as error:
+                assert any(frame) and error.code == "FAULT_BETWEEN_MERGED_GATES"
+                continue
+            faults = [sv.Fault(where[id(op)], op.qudit_index, frame[p], frame[n + p]) for p, op in enumerate(gates)
+                      if frame[p] or frame[n + p]]
+            table = _joint(comp, d, faults, model.num_detectors, model.expressions)
+            assert _coset(law, d, model.num_targets) == {tuple(x) for x in np.argwhere(table > 1e-9).tolist()}
+            served += 1
+    assert accepted > 100 and served > accepted
+
+
 @pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
 def test_gates_merge_across_a_port_only_where_they_must(d):
     """

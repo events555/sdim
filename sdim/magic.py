@@ -271,6 +271,9 @@ class MagicCircuitError(ValueError):
       holds the names (D0, L1, ...) of all of them.
     - `UNSUPPORTED_GATE`: a gate that sdim.magic has no decomposition for yet. `gates` holds its
       instruction index.
+    - `QUBIT_ROTATED_DECISION`: a random decision at q = 2 depends on a T axis (section 24.9).
+      `targets` holds the names (C0, ...) of the decisions and `gates` the instruction indices of
+      the T gates.
 
     `twirl_class` is the class of xtim's `XtimTwirlRefusal` for the same circuit at q = 2:
     `OUTSIDE_T_DEPTH_1` for `NONCOMMUTING_T_GATES`, `NONCOMMUTING_MAGIC` for
@@ -546,7 +549,7 @@ class _Sweep:
     target n_real + g is axis g.
     """
 
-    def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset()):
+    def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset(), across=frozenset()):
         if not isinstance(circuit, Circuit):
             raise TypeError(f"sdim.magic.analyze needs a Circuit, not {type(circuit).__name__}")
         d = _plain_int(circuit.dimension)
@@ -675,7 +678,7 @@ class _Sweep:
             # (section 17 of the note). Called only when the gates as written do not commute.
             from ._magic_merge import merge as _merge
             merged = _merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source,
-                            noise, d, n_qudits, fires)
+                            noise, d, n_qudits, fires, across)
             gid, qa, qb, mul_a, mul_inv, instruction = merged[:6]
             t_qudit, t_sign, t_instr, t_source, t_parent, noise = merged[6:12]
             self.merge_report = merged.report
@@ -1799,7 +1802,7 @@ def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int,
 
 
 def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
-             merge: bool | None = False, fires=frozenset()):
+             merge: bool | None = False, fires=frozenset(), across=frozenset()):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -1816,8 +1819,9 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     Clifford gate first (section 17 of the note). With `merge=None` it is refused as written, as
     before merging existed, for tests that compare with reference code that does not merge. `fires`
     holds the instruction indices of noise gates that keep two gates apart whatever their probability.
+    The T gates at the instructions `across` merge across them all the same (section 24.8).
     """
-    sweep = _Sweep(circuit, merge=bool(merge), fires=fires)
+    sweep = _Sweep(circuit, merge=bool(merge), fires=fires, across=across)
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -1858,7 +1862,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     clash = np.flatnonzero(tgt[:end] >= n_real)
     if len(clash):
         if merge is False:
-            return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires)
+            return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires, across=across)
         _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, n_axes, int(clash[0]))
     img_ptr = ptr[:n_axes + 1].copy()
     img_tgt = tgt[:end].copy()

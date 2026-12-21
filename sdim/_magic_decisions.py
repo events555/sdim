@@ -315,9 +315,9 @@ class DecisionModel:
             if total.any():
                 raise MagicCircuitError(
                     "FAULT_BETWEEN_MERGED_GATES",
-                    f"the axes of the circuit commute only after {names[0]} at instruction {gates[0]} and "
-                    f"{names[1]} at instruction {gates[1]}, on the two sides of the input port, are merged, and this "
-                    "input frame does not commute with their axis. Frames that commute with it are served.", gates=gates,
+                    f"this model needs {names[0]} at instruction {gates[0]} and {names[1]} at instruction {gates[1]}, on "
+                    "the two sides of the input port, merged, and this input frame does not commute with their axis. "
+                    "Frames that commute with it are served.", gates=gates,
                     noise_gates=(port,))
 
     def _law(self, F: dict, chain: dict) -> CosetLaw:
@@ -580,15 +580,43 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True, comp
 
 
 def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (), compress: bool = True) -> DecisionModel:
+    """
+    `decision_model`, with the `N1` gates `ports` as input ports for a frame (section 24.8).
+
+    Gates merge across a port only where the axes need it, since each such merge refuses frames.
+    Two gates that stay apart keep an axis, and a random decision can then read it where the circuit
+    without ports has no axis. So a refused decision is tried again with the gates merged whose axes
+    it reads, and at last with every gate.
+    """
+    refused, across = None, frozenset()
+    everything = frozenset(range(len(circuit.operations))) if ports else across
+    for attempt in range(5):
+        try:
+            return _build_decision_model(circuit, decisions, merge, ports, compress, across)
+        except MagicCircuitError as error:
+            if refused is None:
+                if not ports or error.code not in ("QUBIT_ROTATED_DECISION", "BORN_DECISION"):
+                    raise
+                refused = error
+            if across == everything:
+                break
+            more = across.union(error.gates)
+            across = everything if more == across or attempt == 3 else more
+    raise refused
+
+
+def _build_decision_model(circuit, decisions, merge, ports, compress, across) -> DecisionModel:
     if not isinstance(circuit, Circuit):
         raise TypeError(f"decision_model takes an sdim Circuit, not {type(circuit).__name__}")
     plain, exprs = _decision_expressions(circuit, decisions)
     copy = _with_targets(plain, exprs)
     # A frame puts a Pauli on a port, so gates merge across one only if the axes do not commute
-    # otherwise, and each such merge refuses the frames that do not commute with its axis.
+    # otherwise (or for the gates `across`), and each such merge refuses the frames that do not
+    # commute with its axis.
     held = {id(op): i for i, op in enumerate(ports)}
     port_at = {i: held[id(op)] for i, op in enumerate(copy.operations) if id(op) in held} if held else {}
-    an, faults = _analyze(copy, compress, check=False, noise=True, fires=frozenset(port_at))
+    an, faults = _analyze(copy, compress, check=False, noise=True, fires=frozenset(port_at),
+                          across=across)
     frame_checks = _frame_checks(an, port_at)
     port_rows = _port_rows(copy, an, faults, ports)
     n_dec = len(exprs)
@@ -673,17 +701,23 @@ def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec,
             "QUBIT_ROTATED_DECISION",
             f"These decisions are random without noise and read a T axis at q = 2: {', '.join(names[:20])}. sdim "
             "does not sample them at q = 2 (section 24.9 of MAGIC.md); deterministic decisions and random decisions "
-            "that commute with every T axis are supported.", targets=tuple(names))
+            "that commute with every T axis are supported.", targets=tuple(names),
+            gates=_gates_of(an, np.searchsorted(
+                an.img_ptr, np.flatnonzero(np.isin(an.img_target, np.array(rotated) + n_real)), side="right") - 1))
     coin = [{c: 1 for c, v in an.zeta(n_real + k).items() if v % 2} if random[k] else {} for k in range(n_dec)]
     live_cols = set(_chains_of(an).kap_col.tolist())
     shared = [k for k in range(n_dec) if live_cols.intersection(coin[k])]
     if shared:
         names = [f"C{k}" for k in shared]
+        ch = _chains_of(an)
+        entries = np.flatnonzero(np.isin(ch.kap_col, sorted({c for k in shared for c in coin[k]})))
+        runs = np.unique(np.searchsorted(ch.kap_ptr, entries, side="right") - 1).tolist()
+        axes = [g for r in runs for g in ch.order[ch.run_start[r]:ch.run_end[r]].tolist()]
         raise MagicCircuitError(
             "QUBIT_ROTATED_DECISION",
             f"These decisions share a gauge column with a T axis at q = 2: {', '.join(names[:20])}. Their coins "
             "are tied to the axis values, which section 24.9 of MAGIC.md does not treat at q = 2.",
-            targets=tuple(names))
+            targets=tuple(names), gates=_gates_of(an, axes))
     ref = np.zeros(n_dec, dtype=np.int64)
     for k in range(n_dec):
         if not random[k]:
@@ -707,6 +741,11 @@ def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec,
     dm = DecisionModel(model, n_det, n_real - n_det, n_dec, coin, coin, ref, exprs)
     dm.port_rows = port_rows
     return dm
+
+
+def _gates_of(an, axes) -> tuple:
+    """The instruction indices of the gates of some axes."""
+    return tuple(sorted({int(an.axis_instruction[g]) for g in axes}))
 
 
 def _frame_checks(an, port_at: dict) -> list:

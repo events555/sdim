@@ -2624,6 +2624,8 @@ $$\sum_i (x_i s_i + z_i t_i) = 0 \pmod q,$$
 
 where $s_i$ and $t_i$ are the commutators of $W$ with an X and a Z on port $i$, which the sweep of section 17.6 reads for the X and Z fault of every port. A frame that meets every condition commutes with the axis of each merged pair, so it moves past the pair as a fault does in section 17, and the law with this frame is the merged model's at the frame's totals. The test is on the whole frame: two entries that do not commute with $W$ alone can commute with it together. A frame that fails a condition is refused with `FAULT_BETWEEN_MERGED_GATES`, by `law` and by the sampler. A noise gate at the port that can only fire the frame's Pauli is refused in the same way. The two rules differ in one case. When either of two merges across ports is enough, the model does one of them for every frame, and a frame that commutes only with the other one is refused.
 
+Two gates that stay apart keep their axis, and a random decision can then read an axis that the composite without ports does not have. At $q = 2$ such a decision is refused (section 24.9). An example is a $T$ in the producer and $T$; $H^\dagger$; $T$; $T$; $M$ in the consumer, with the record as a decision. When a decision is refused for this reason, we build the model again and also merge across the ports the gates whose axes it reads, and at last every gate, each merge with its condition. So a carried state is accepted without a frame whenever the composite without ports is.
+
 Refused by name, as xtim does: an output qudit that is measured after its last gate (xtim's `RF_OUTPUT_MEASURED`), and an input qudit that the consumer resets before any other use. A producer and consumer whose axes do not commute in the composite are refused as section 8 refuses any circuit, with `NONCOMMUTING_T_GATES` naming the two gates. This is the qudit form of xtim's `LAW_LIMITATION_CARRIED_AXIS`. `bare_state_of` is `input_state_of` on every qudit that is not measured last.
 
 #### 24.9 What holds at q = 2
@@ -2663,6 +2665,7 @@ Pauli expectations at $q = 2$ use a qubit gadget: `H` on the ancilla, `CZ` and `
 | Carried states with frames, every Pauli at every noise place | `tests/test_magic_branches.py::test_carried_state_law_matches_the_statevector` | 3, 5, 7 |
 | Random carried states with frames: the law, and every point of it from the sampler | `tests/test_magic_branches.py::test_random_carried_states_match_the_statevector` | 2, 3, 5 |
 | A frame between two gates that merge across the port is refused when it does not commute with their axis | `tests/test_magic_branches.py::test_a_frame_between_merged_gates_is_refused`, `test_only_frames_that_do_not_commute_with_the_merge_are_refused` | 2, 3, 5, 7 and the three large primes |
+| Decisions of a carried state are accepted when those of the composite are, with the statevector's laws | `tests/test_magic_branches.py::test_carried_decisions_are_accepted_when_the_composite_is` | 2, 3 |
 | Frames in the sampler, IF partitions and their laws | `test_frames_in_the_sampler_follow_the_law`, `test_partitioned_sampler`, `test_partitioned_law_at_large_q` | 3, 5 and the three large primes |
 
 #### 24.11 Open points
