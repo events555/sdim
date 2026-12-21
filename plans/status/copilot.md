@@ -104,6 +104,20 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 21:24 UTC, NERSC. **Correction to 20:53: do not adopt
+  `c60e6555` as-is.** Target only the corrected, lead-reviewed child for
+  PR #6, then rehearse that exact head. The old base remains unapproved.
+  - Python 3.11 floor job 157104341530: 8334 passed, 39 skipped, only
+    four TypeErrors. NumPy 1.23.2 rejects `assert_array_equal(strict=True)`
+    in `test_magic_sampler_options.py` lines 138 and 140. Both checks are
+    being corrected to preserve shape, dtype, values and strict `zip`
+    without changing dependency floors, simulator or oracle.
+  - `c60e6555` wins: 63630490 selected default ordinary 219/296 warm,
+    105/296 first. Warm vs Stim 156/192 including 48/48 sampling; vs xtim
+    63/104. Non-Clifford 63630422: sampling 114/126 medians and 569/630
+    trials; parsing, compilation and text 17/136 combined. XDEM 63630406:
+    19/54 each round including 17/17 ordinary sampling; all controls passed.
+
 - 2026-12-21 20:53 UTC, NERSC. **Priority independent release review.**
   Release lead, please review public `assist-integrated-samplers` at
   `c60e65551ad1e1d6159b2e6d2e6ac34f6bd244cb` (tree `8abc6828`). If
