@@ -340,6 +340,44 @@ def test_refusals(text, words):
         from_stim(text)
 
 
+def test_decimal_record_work(monkeypatch):
+    import sdim.stim_io as io
+
+    class NoMatch:
+        def match(self, token):
+            pytest.fail("decimal records need no regex match")
+
+    monkeypatch.setattr(io, "_REC", NoMatch())
+    reader = io._Reader(2)
+    reader.records = 10000
+    for offset in (10000, 501, 10, 9, 1):
+        assert reader.record(f"rec[-{offset}]", 1) == 10000 - offset
+    assert reader.record("rec[-00١٢]", 2) == 9988
+    reader.records = 1
+    assert reader.record("rec[-1]", 3) == 0
+
+
+def test_decimal_record_fallback():
+    from sdim.stim_io import _Reader
+
+    class Token(str):
+        def startswith(self, prefix):
+            pytest.fail("record subclasses must stay on the regex path")
+
+    reader = _Reader(2)
+    reader.records = 12
+    assert reader.record(Token("rec[-12]"), 1) == 0
+    assert reader.record("rec[-12]\n", 1) == 0
+    for token in ("rec[-]", "rec[-²]", "rec[-1_2]", "rec[- 1]", "rec[-1]\n\n"):
+        with pytest.raises(ValueError) as exc:
+            reader.record(token, 2)
+        assert str(exc.value) == f"line 2: expected a measurement record rec[-k], got {token!r}"
+    for token in ("rec[-0]", "rec[-013]"):
+        with pytest.raises(ValueError) as exc:
+            reader.record(token, 3)
+        assert str(exc.value) == f"line 3: {token} refers to a record that does not exist (12 so far)"
+
+
 @pytest.mark.parametrize("d", [2, 3, 5])
 def test_tiny_detector_work(monkeypatch, d):
     import sdim.stim_io as io

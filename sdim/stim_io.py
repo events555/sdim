@@ -719,10 +719,14 @@ class _Reader:
         return out
 
     def record(self, token, line_no):
-        m = _REC.match(token)
-        if m is None:
-            self.fail(line_no, f"expected a measurement record rec[-k], got {token!r}")
-        k = int(m.group(1))
+        if (type(token) is str and token.startswith("rec[-") and token[-1] == "]"
+                and (digits := token[5:-1]).isdecimal()):
+            k = -int(digits)
+        else:
+            m = _REC.match(token)
+            if m is None:
+                self.fail(line_no, f"expected a measurement record rec[-k], got {token!r}")
+            k = int(m.group(1))
         if k >= 0 or -k > self.records:
             self.fail(line_no, f"{token} refers to a record that does not exist ({self.records} so far)")
         return self.records + k
