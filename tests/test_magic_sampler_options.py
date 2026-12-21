@@ -135,9 +135,13 @@ def test_native_rotations_preserve_coin_order(gauges, width, packed, monkeypatch
     monkeypatch.setattr(dem, "_sample_chunks_magic", lambda *args: pytest.fail("unexpected JIT walk"))
     for got, dense in zip(sampler.sample(count, bit_packed=packed), (det, obs), strict=True):
         want = np.packbits(dense, axis=1, bitorder="little") if packed else dense
-        np.testing.assert_array_equal(got, want, strict=True)
+        assert got.shape == want.shape
+        assert got.dtype == want.dtype
+        np.testing.assert_array_equal(got, want)
     for got, want in zip(sampler.sample(513), reference.sample(513, threads=1), strict=True):
-        np.testing.assert_array_equal(got, want, strict=True)
+        assert got.shape == want.shape
+        assert got.dtype == want.dtype
+        np.testing.assert_array_equal(got, want)
 
 
 def test_native_rotation_corrects_more_than_64_simultaneous_odd_terms(monkeypatch):
