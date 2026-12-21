@@ -103,3 +103,9 @@ Each item needs a failing benchmark gate first, the law checked exactly, native 
 12. **Features Stim has and sdim lacks:** shortest error search, detecting regions, flows, diagrams,
     a tableau from a unitary, and expectation values without measuring.
 13. **GPU sampling**, which xtim has (row 6.11 of `docs/xtim-features.md`). Needs a GPU machine.
+14. **Input frames that suit only one of two merges.** On a carried state, when either of two merges
+    across a port is enough, the model makes one of them for every frame and refuses a frame that only
+    suits the other. The retry for a refused decision also merges every rotation of a `CS`, `CCZ` or
+    `CH` at once, where one can be enough (11 of 1,450 refused frames in the reviewer's fuzz at q = 2).
+    Name the axes and not the instructions in `across` (`sdim/_magic_merge.py`), and choose the merge
+    per frame. These refusals are safe, and no served law is wrong.
