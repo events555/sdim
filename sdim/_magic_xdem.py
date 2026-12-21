@@ -1560,6 +1560,13 @@ class _Reader:
     # -------------------------------------------------------------- the checks of the whole file
     def make_checks(self) -> None:
         """xtim's two checks on the axes (its check_header_rank and the kernel of check_operators)."""
+        if 4 <= len(self.axes) <= 128 and self.nd + self.no <= 128 and max(self.r, self.m) <= 64:
+            solve = getattr(_native(), "xdem_axis_kernel", None)
+            if solve is not None:
+                relations = solve(tuple(self.axes))
+                if relations is not None:
+                    self.checks = (None, relations)
+                    return
         rank_refusal = None
         rows: dict = {}
         hidden_rows: dict = {}
@@ -1904,9 +1911,12 @@ def _read_one_pass(fh, reader: _Reader) -> XdemModel:
     if parse is None:
         _read_flat(reader, fh, first_no + 1)
         return reader.finish()
-    while block := fh.read(1 << 20):
-        # Finish the last line, as readlines(hint) does when it exceeds the hint.
-        block += fh.readline()
+    limit = 1 << 20
+    while block := fh.read(limit):
+        # A short text read already reached EOF, even without a final newline.
+        eof = len(block) < limit
+        if not eof:
+            block += fh.readline()
         buffers = parse(block, reader.nd, reader.no, len(reader.idx)) if block.startswith("error(") else None
         if buffers is None:
             # Only a plain prefix is independent of shifts and axes.
@@ -1914,7 +1924,9 @@ def _read_one_pass(fh, reader: _Reader) -> XdemModel:
             while batch:
                 _read_flat(reader, batch, first_no + 1, len(batch))
                 first_no += len(batch)
-                batch = fh.readlines(1 << 20)
+                if eof:
+                    break
+                batch = fh.readlines(limit)
             break
         reader.p.frombytes(buffers[0])
         reader.ptr.frombytes(buffers[1])
@@ -1922,6 +1934,8 @@ def _read_one_pass(fh, reader: _Reader) -> XdemModel:
         reader.seen_error = True
         first_no += len(reader.p) - reader.n_lines
         reader.n_lines = len(reader.p)
+        if eof:
+            break
     return reader.finish()
 
 
@@ -1949,7 +1963,7 @@ def _read_flat(reader: _Reader, lines, start: int, count: int = 0) -> None:
         # With axes, the native reader accepts only complete canonical errors.
         # A miss still needs normal comment, whitespace and repeat handling.
         if reader.axes and not reader.shift and reader._error is not None and raw.startswith("error("):
-            if start + count - no >= 16 and hasattr(reader._error, "model_batch"):
+            if start + count - no >= 4 and hasattr(reader._error, "model_batch"):
                 return _read_error_tail(reader, itertools.chain((raw,), lines), no)
             fields = reader._error(raw.removesuffix("\n"), reader.nd, reader.no, len(reader.axes))
             if fields is not None:

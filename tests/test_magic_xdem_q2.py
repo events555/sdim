@@ -395,6 +395,25 @@ def test_gauge_and_hidden_pivots_keep_refusal_order(tmp_path, lean):
                               "(axes Q0 Q1: kappa sums to 0, img does not)")
 
 
+def test_native_axis_checks_keep_order_across_word_boundaries():
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    axis = mx.XdemAxis(0, frozenset({127}), frozenset({63}), frozenset())
+    hidden = mx.XdemAxis(0, axis.img, axis.gauge, frozenset({63}))
+    axes = (axis,) * 64 + (hidden,) * 64
+    kernel = native.xdem_axis_kernel(axes)
+    assert kernel == [1 | 1 << j for j in range(1, 64)] + [
+        (1 << 64) | (1 << j) for j in range(65, 128)]
+    assert native.xdem_axis_kernel(axes + (axis,)) is None
+    for image, gauge, hidden_bits in (({126}, {63}, set()), ({128}, {63}, set()),
+                                      ({127}, {64}, set()), ({127}, {63}, {64})):
+        other = mx.XdemAxis(0, frozenset(image), frozenset(gauge), frozenset(hidden_bits))
+        assert native.xdem_axis_kernel((axis, other)) is None
+
+
 def test_loader_conveniences(tmp_path):
     """
     A Stim DEM object reads through its text, sdim's own model text is refused by name, and
@@ -913,6 +932,32 @@ def test_compact_block_preserves_offsets_and_rejects_partial_rows():
     np.testing.assert_array_equal(np.frombuffer(idx, dtype=np.int64), [2147483646])
     for digits in ("2147483647", "4294967296", "9" * 100, "0" * 100):
         assert native.compact_xdem("error(0.5) D" + digits, 2**31 - 1, 0, 0) is None
+
+
+@pytest.mark.parametrize("name", ["ccz_toy", "tdag_cycle"])
+def test_compact_small_file_stops_at_first_eof(monkeypatch, name):
+    from io import BytesIO, TextIOWrapper
+    from sdim import _backend
+
+    if not hasattr(_backend._native(), "compact_xdem"):
+        pytest.skip("needs compact block reader")
+
+    class Source(BytesIO):
+        eof_reads = 0
+
+        def read1(self, size=-1):
+            data = super().read1(size)
+            if not data:
+                self.eof_reads += 1
+            return data
+
+    path = TESTDATA / "xdem" / f"{name}.xdem"
+    data = path.read_bytes()
+    source = Source(data)
+    monkeypatch.setattr(mx, "open", lambda path, encoding: TextIOWrapper(source, encoding=encoding), raising=False)
+    model = mx.XdemModel.from_file(path, sampler_only=True)
+    assert model.sampler_only and list(model.lines) == mx.read_xdem(data.decode()).lines
+    assert source.eof_reads == 1
 
 
 @pytest.mark.parametrize("lean", [False, True])
