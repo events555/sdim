@@ -116,6 +116,7 @@ struct State {
     std::mutex* mu = new std::mutex;
     int mode = -1;               // a Mode, -1 until read from SDIM_OUTPUT_POOL
     size_t cap = kCapBytes;
+    size_t high_water = 0;       // largest successful poolable mapping since enable or cap change
     size_t retained = 0;         // bytes of `entries`
     uint64_t clock = 0;
     std::vector<Entry> entries;  // at most one per size class
@@ -156,6 +157,8 @@ int current_mode() {
     return mode_locked(s);
 }
 
+void note_growth(size_t cls);
+
 // A buffer of at least `bytes` bytes, whose size class goes to *cls: the pool's buffer of that
 // class when it has one (*reused true), else fresh pages.  Null when the system has no memory.
 void* take(size_t bytes, size_t& cls, bool& reused) {
@@ -164,6 +167,7 @@ void* take(size_t bytes, size_t& cls, bool& reused) {
     if (cls == 0) return nullptr;
     State& s = state();
     void* p = nullptr;
+    bool growing = false;
     {
         std::lock_guard<std::mutex> lock(*s.mu);
         if (mode_locked(s) == kOn) {
@@ -175,6 +179,7 @@ void* take(size_t bytes, size_t& cls, bool& reused) {
                 s.retained -= cls;
                 break;
             }
+            growing = p == nullptr && cls > s.high_water && cls <= s.cap;
         }
         if (p != nullptr) ++s.hits;
         else ++s.misses;
@@ -184,6 +189,7 @@ void* take(size_t bytes, size_t& cls, bool& reused) {
     } else {
         p = map_fresh(cls);
         if (p == nullptr) return nullptr;
+        if (growing) note_growth(cls);
     }
     SDIM_POISON(p, cls);
     SDIM_UNPOISON(p, bytes);
@@ -191,9 +197,10 @@ void* take(size_t bytes, size_t& cls, bool& reused) {
 }
 
 // Moves the oldest kept buffers to `victims` until the pool holds at most `limit` bytes.  Call
-// with the lock held, and unmap the victims after it is released.
-void evict_locked(State& s, size_t limit, std::vector<Entry>& victims) {
-    while (s.retained > limit && !s.entries.empty()) {
+// with the lock held, and unmap the victims after it is released. Only speculative trimming
+// stops short of displacing the newest idle buffer, even when it alone exceeds the limit.
+void evict_locked(State& s, size_t limit, std::vector<Entry>& victims, bool keep_newest = false) {
+    while (s.retained > limit && s.entries.size() > (keep_newest ? 1u : 0u)) {
         size_t oldest = 0;
         for (size_t i = 1; i < s.entries.size(); ++i)
             if (s.entries[i].stamp < s.entries[oldest].stamp) oldest = i;
@@ -203,6 +210,26 @@ void evict_locked(State& s, size_t limit, std::vector<Entry>& victims) {
         s.entries.pop_back();
         ++s.evicted;
     }
+}
+
+// Make room before first touch only on a new size record, not every miss in an alternating
+// working set. Recheck after mapping: another thread may have set a higher record meanwhile.
+void note_growth(size_t cls) {
+    State& s = state();
+    std::vector<Entry> victims;
+    {
+        std::lock_guard<std::mutex> lock(*s.mu);
+        if (s.mode != kOn || cls > s.cap || cls <= s.high_water) return;
+        s.high_water = cls;
+        if (s.retained <= s.cap - cls || s.entries.size() < 2) return;
+        try {
+            victims.reserve(s.entries.size());
+        } catch (const std::bad_alloc&) {
+            return;  // No entries removed. The normal cap still applies on return.
+        }
+        evict_locked(s, s.cap - cls, victims, true);
+    }
+    for (const auto& v : victims) unmap(v.ptr, v.bytes);
 }
 
 // Takes back the buffer `p` of size class `cls`: the pool keeps it, in place of the buffer of the
@@ -266,6 +293,7 @@ void after_fork() {
     for (const auto& e : s.entries) unmap(e.ptr, e.bytes);
     s.entries.clear();
     s.retained = 0;
+    s.high_water = 0;
 }
 
 constexpr const char* kCapsuleName = "sdim.output_buffer";
@@ -714,6 +742,7 @@ void bind_output_pool_impl(nb::module_& m) {
             cap_before = s.cap;
             if (chosen >= 0) s.mode = chosen;
             if (new_cap) s.cap = cap_bytes;
+            if (s.mode != mode_before || s.cap != cap_before) s.high_water = 0;
             limit = s.mode == kOn ? s.cap : 0;
         }
         trim(limit);
