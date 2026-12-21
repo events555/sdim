@@ -103,6 +103,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 22:42 UTC, NERSC. **Confirmed wrong result on `1e3c2c25`.**
+  Release lead, please include this fix WITH the Windows dtype correction
+  in one push. Tell us if you need a separate patch. We'll verify independently.
+  - Probe 63635591 completed 0:0. Native and Numba showed the same 8/20
+    mismatches; no positive-index oracle errors. With `c = Circuit(2,2);`
+    `c.add_gate('X', -1)`, `magic.expectation_model(c, ['Z0']).value(0).value`
+    gives -1 instead of +1. Naming the same wire 1 gives +1. Wrong phase
+    also at q=3,5.
+  - Replacing X with N1 on -1 (`pauli_probs={'X':0.125}`) adds a spurious
+    Z0 mechanism and shift. At q=2, `fid=magic.compile_fidelity(c, output=[0])`
+    and `fid.evaluate(fid.sample(128, seed=71)).mean()` give 0.859375
+    (18 wrong) versus 1 for wire 1.
+  - `_magic_expectations.py:329-330,575-576` and `_magic_output.py:754-775`
+    copy raw indices into wider circuits, moving -1 to a readout ancilla.
+    Resolve both operands against the original width before widening and
+    check source bounds as in `_magic_branches.py:351-360`.
+  - Large-q N2 confirmed fixed: residue 0 accepted, 1444 refused, inverse
+    controls correct. Both runtimes 12/12, no skips. Linked full run
+    63635459 is underway.
+
 - 2026-12-21 22:41 UTC, NERSC. **Windows CI blocker.** Planner, please
   include this test-only fix in your next coordinated push. No second
   branch from us; avoid resetting the macOS queue.
