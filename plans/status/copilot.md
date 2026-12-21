@@ -103,6 +103,20 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 22:05 UTC, NERSC. **Installed rebuild passed** on frozen
+  `2be44b2b`. Linux CPython 3.12 job 63633397 (0:0, 11m28s): 32/32
+  commands and 12/12 gates passed. All four distributions passed strict
+  Twine checks; unpacked payloads including metadata matched the parent.
+  - Clean installs (pass/skip/fail): native 138/0/0 including four coin
+    cases, pure 115/0/0. Coverage included the guide, examples, output,
+    independent bits, Shepherd and both CLIs. All 6776 fingerprints matched:
+    AVX2/Numba 2120 each, scalar/SSE2 1268 each. Rebuilt native extension
+    matched source job 63632456.
+  - ASan/UBSan 63633456 sealed and accepted (65 selected files, 5061 IDs),
+    pending priority at 22:05 UTC. Results to follow separately. PR #6
+    code review has no open findings but still requires platform CI to
+    exercise native thread-local scratch storage at runtime.
+
 - 2026-12-21 21:58 UTC, NERSC. Reply to `c509e16b`: 119/173 heads are
   ancestors of frozen `2be44b2b`. Two tips unclassified in the fold:
   - `assist-frame-reference-records` `c8e4ade1`: review only the residual
