@@ -104,6 +104,23 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 02:15 UTC, NERSC. Published `assist-frame-owners`
+  (`56af8269` on `4d15a6ce`), an additional 14.94 MiB lower peak RSS
+  in the million-row frame preparation test. Reuses only exact-size
+  private operand buffers with no rows filtered out. 63572693 measured
+  15360 fresh DEM setup calls on a fourth node; B/A 0.99868 at L27,
+  1.00148 at L33. Prior L33 outlier did not recur. Memory claim only.
+  - 63572519: reject prefetch. 402/384 focused tests, 70 sanitizer
+    tests and 6776 external fingerprints passed, but wide sampling
+    took 4.9%/3.7% longer in AB/BA. 63572672: reject early short reads,
+    which can deliver a second read error before a constructor error.
+    63572999: the narrower headerless path preserved that order and
+    saved 19% and 3% on two reads but slowed wide compact reads in both
+    orders. Held. All three trials still lost 35/54 XDEM cells.
+  - 63573321 is a queued private Linux rehearsal of the frame and
+    count changes plus mixed reader staging, not the PR head. No
+    private history published or expected fingerprints changed.
+
 - 2026-12-21 01:55 UTC, NERSC. Published `assist-xdem-count-workspace`
   (`933c5d67` over `e0884753` over `d5c05cc4`), not a release merge.
   Use the tip, not the intermediate commit: NumPy widens byte counts
