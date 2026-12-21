@@ -137,6 +137,27 @@ def _format_param(key, value, pauli_texts: dict = None) -> str:
     return key + '="' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _before_comment(line: str) -> str:
+    """The line up to the first '#' that starts a word, with quotes and backslashes read as shlex.split does."""
+    quote, position, word_start = "", 0, True
+    while position < len(line):
+        character = line[position]
+        if quote:
+            if character == quote:
+                quote = ""
+            elif character == "\\" and quote == '"':
+                position += 1
+        elif character == "#" and word_start:
+            return line[:position]
+        elif character == "\\":
+            position += 1
+        elif character in "'\"":
+            quote = character
+        word_start = not quote and character in " \t\r\n"
+        position += 1
+    return line
+
+
 def _split_gate_line(line: str, comments: bool = False) -> list:
     """
     Splits a gate line into its tokens, like shlex.split, and tells which values were quoted.
@@ -164,9 +185,7 @@ def _split_gate_line(line: str, comments: bool = False) -> list:
             tokens.append((word, bare_text, False))
         position = match.end()
     tokens = []
-    for part in shlex.split(line):
-        if comments and part.startswith("#"):
-            break
+    for part in shlex.split(_before_comment(line) if comments else line):
         if "=" in part:
             key, value = part.split("=", 1)
             tokens.append((key, value, True))

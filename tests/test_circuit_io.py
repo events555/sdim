@@ -710,6 +710,16 @@ def test_read_circuit_reads_comments(tmp_path):
         [(o.name, o.qudit_index, o.target_index, o.params) for o in plain.operations]
 
 
+@pytest.mark.parametrize("line", ["N1 0 prob='0.2' # don't", "N1 0 prob='0.2' # it's 'ok", "N1 0 prob=0\\.2 # \"x",
+                                  "N1 '0' prob=0.2 #don't", "N1 0 prob=0.2 # don't"])
+def test_a_comment_may_hold_any_quote(tmp_path, line):
+    # A line with single quotes was split with its comment, so a quote in the comment had to be closed.
+    path = tmp_path / "c.chp"
+    path.write_text(f"c\n#\nd 3\n{line}\n")
+    (gate,) = read_circuit(str(path)).operations
+    assert (gate.name, gate.qudit_index, gate.params["prob"]) == ("N1", 0, 0.2)
+
+
 @pytest.mark.parametrize("name", ["out", "a=b", "#a", "a#b", "'q", 'x"y', "\\z", "0", "rec[0]"])
 def test_any_register_name_survives_a_round_trip(tmp_path, name):
     # `a=b` came back as the register "0" on qudit 1 alone, and a quote could not be read back.
