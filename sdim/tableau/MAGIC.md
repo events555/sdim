@@ -2259,12 +2259,24 @@ only declared axes, including when the header declares none. If a batch includes
 another unsupported spelling, the reader replays it from its first line. Both
 loaders validate the batch before constructing its lines, so a declined batch
 does not construct the valid prefix twice. They resolve the constructor for
-each stored row and check the constructed operator. A compact read that raises
+each stored row and check the constructed operator. Compact sampling uses the
+probabilities and targets of the stored lines after construction, including
+changes made by a later constructor. It snapshots the values when the read
+finishes without calling the constructor or its assignment hooks again.
+Rotation signs are stored as integers (+1 or -1). Later edits through a
+retained line, probability, rotation dictionary or sign cannot change the
+stored model. A compact read that raises
 `XdemError` checks metadata and repeat syntax without reconstructing the rows.
 Invalid UTF-8 takes precedence over malformed absorbed metadata, including
 when the invalid byte is in a later block.
 Reusing a validated suffix never shares
 mutable `rot` or `late` dictionaries between lines.
+
+NumPy integer indices in edited lines have the same bit positions as Python
+integers, even above bit 63. This applies both to readout targets in the
+exact law and to axes in the operator check. Readout and gauge sizes are also
+computed at Python integer precision. With no readout columns the law has an
+empty offset, a $0 \times 0$ coin matrix and unit acceptance.
 
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 

@@ -154,6 +154,50 @@ def test_sdims_own_text_and_bad_arguments_are_refused(tmp_path):
         model.law([0], postselect=np.zeros(2, dtype=bool))
 
 
+def test_law_without_readout_columns():
+    model = mx.read_xdem("xdem 1 detectors 0 observables 0 gauge 1 hidden 0 tc 1\n"
+                         "axis Q0 gauge g0\nerror(1) rot +Q0\n")
+    law = model.law([0])
+    assert law.offset.shape == law.observable_marginals.shape == (0,)
+    assert law.coins.shape == (0, 0)
+    assert law.acceptance == law.p_observables_all_zero == 1
+
+
+@pytest.mark.parametrize("nd, no", [(np.int64(65), 1), (65, np.uint64(1)),
+                                    (np.int8(65), np.int8(65)), (np.int64(65), np.uint64(1))])
+def test_rotating_law_with_numpy_readout_sizes(nd, no):
+    model = mx.read_xdem(f"xdem 1 detectors {nd} observables {no} gauge 1 hidden 0 tc 1\n"
+                         "axis Q0 img D64 L0 gauge g0\nerror(1) rot +Q0\n")
+    model.num_detectors, model.num_observables = nd, no
+    law = model.law([0])
+    assert law.coins.shape == (1, 65 + int(no))
+    assert law.observable_marginals[0] == law.p_observables_all_zero == 0.5
+    assert model.law([0], postselect=[64]).p_observables_all_zero == 1
+
+
+def test_numpy_readout_sizes_do_not_wrap_sample_width():
+    model = mx.XdemModel(np.uint8(250), np.uint8(15))
+    det, obs = model.sample(0, seed=17)
+    assert det.shape == (0, 250)
+    assert obs.shape == (0, 15)
+
+
+def test_numpy_gauge_size_preserves_second_word():
+    model = mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 65 hidden 0 tc 1\n"
+                         + "".join(f"axis Q{i} gauge g{i}\n" for i in range(64))
+                         + "axis Q64 img D0 gauge g64\nerror(1) rot +Q64\n")
+    model.num_gauge = np.int8(65)
+    expected = mx.read_xdem(model.to_text()).sample(17, seed=87)
+    np.testing.assert_equal(model.sample(17, seed=87), expected)
+
+
+def test_numpy_readout_sizes_keep_integer_observable_names():
+    model = mx.read_xdem("error(1) D64 L0\n")
+    model.num_detectors = np.int64(65)
+    model.lines[0].targets = frozenset({64, np.uint64(65)})
+    assert model.to_text().splitlines()[0] == "error(1) D64 L0"
+
+
 def test_tagged_dem_texts_read_as_stims_lines():
     """
     xtim's q = 2 DEM texts with Clifford records (tests/testdata/xtim/dem_lines.json, `error[clifford:f<id>]`
@@ -440,6 +484,33 @@ def test_rows_do_not_depend_on_the_threads(tmp_path):
         mx.XdemModel.from_file(TESTDATA / "xdem" / "tdag_cycle.xdem", threads=1.5)
     assert mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 1\nerror(0.1) D0\n").extended
     assert not mx.read_xdem("error(0.1) D0\n").extended
+
+
+@pytest.mark.parametrize("index", [np.uint32(32), np.int64(63), np.int64(65)])
+def test_wide_integer_target_law_matches_samples(index):
+    model = mx.read_xdem("xdem 1 detectors 66 observables 0 gauge 0 hidden 0 tc 1\nerror(1) D0\n")
+    model.lines[0].targets = frozenset({index})
+    expected = np.zeros(66, dtype=np.uint8)
+    expected[index] = 1
+    np.testing.assert_array_equal(model.law([0]).offset, expected)
+    np.testing.assert_array_equal(model.sample(1, seed=0)[0][0], expected)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_constructed_operator_with_wide_integer_axis(monkeypatch, tmp_path, compact):
+    path = tmp_path / "wide.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 64 hidden 0 tc 1\n"
+                    + "".join(f"axis Q{i} gauge g{i % 64}\n" for i in range(65))
+                    + "error(1) D0 x Q0 Q64\n")
+    init = mx.XdemLine.__init__
+
+    def edit(self, *args):
+        init(self, *args)
+        self.x = frozenset({np.int64(64)})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    with pytest.raises(mx.XdemError, match="line 67: x field is not an operator"):
+        mx.XdemModel.from_file(path, sampler_only=compact)
 
 
 def test_plain_lines_sample_the_exact_law():
@@ -1067,6 +1138,116 @@ def test_constructed_operator_requires_declared_axes(monkeypatch, tmp_path, comp
     path.write_text(text + "error(0.5) D01\n")
     with pytest.raises(mx.XdemError, match="non-canonical integer"):
         mx.XdemModel.from_file(path, sampler_only=compact)
+
+
+@pytest.mark.parametrize("padding", [0, 12])
+def test_compact_sampling_uses_constructed_special_lines(monkeypatch, tmp_path, padding):
+    path = tmp_path / "columns.xdem"
+    path.write_text("xdem 1 detectors 4 observables 1 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"
+                    "error(0) D0 x Q0\nerror(1) D2\nerror(1) D1 x Q0\nerror(1) D0 x Q0\n"
+                    + "error(0) D0\n" * padding)
+    init = mx.XdemLine.__init__
+    seen = []
+
+    def edit(self, *args):
+        init(self, *args)
+        if self.x:
+            seen.append(self)
+            if len(seen) == 2:
+                seen[0].p = 1.0
+                seen[0].targets = frozenset({0, 4})
+                self.targets = frozenset()
+            elif len(seen) == 3:
+                self.targets = frozenset({3})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mx.XdemLine, "__init__", edit)
+        compact = mx.XdemModel.from_file(path, sampler_only=True)
+    assert compact.sampler_only and len(seen) == 3
+    det, obs = compact.sample(5, seed=7)
+    np.testing.assert_array_equal(det, [[1, 0, 1, 1]] * 5)
+    np.testing.assert_array_equal(obs, [[1]] * 5)
+
+
+@pytest.mark.parametrize("hook", ["constructor", "assignment", "mapping", "probability"])
+def test_compact_load_detaches_retained_constructor_fields(monkeypatch, tmp_path, hook):
+    path = tmp_path / "retained.xdem"
+    path.write_text("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\nerror(1) D0 x Q0 rot +Q0\n")
+    init = mx.XdemLine.__init__
+    retained = []
+
+    class Shared(dict):
+        def copy(self):
+            return self
+
+    def capture(self, *args):
+        init(self, *args)
+        retained.append(self)
+        if hook == "mapping":
+            self.rot, self.late = Shared(self.rot), Shared(self.late)
+        elif hook == "probability":
+            self.p = np.array(self.p)
+
+    def assign(self, name, value):
+        if name == "p":
+            retained.append(self)
+        object.__setattr__(self, name, value)
+
+    with monkeypatch.context() as patch:
+        if hook == "assignment":
+            patch.setattr(mx.XdemLine, "__setattr__", assign)
+        else:
+            patch.setattr(mx.XdemLine, "__init__", capture)
+        compact = mx.XdemModel.from_file(path, sampler_only=True)
+    line, = retained
+    if hook == "probability":
+        line.p[...] = 0.
+    elif hook != "mapping":
+        line.p = 0.
+        line.targets = frozenset({1})
+    line.rot.clear()
+    line.late[0] = -1
+    full = mx.XdemModel.from_file(path)
+    assert list(compact.lines) == full.lines
+    assert compact.to_text() == full.to_text()
+    for actual, expected in zip(compact.sample(5, seed=7), full.sample(5, seed=7)):
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("field", ["rot", "late"])
+def test_compact_snapshot_detaches_rotation_sign(monkeypatch, tmp_path, field):
+    path = tmp_path / "sign.xdem"
+    path.write_text("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
+                    f"axis Q0 gauge g0\nerror(1) D0 x Q0 {field} +Q0\n")
+    init = mx.XdemLine.__init__
+    sign = np.array(-1)
+
+    def capture(self, *args):
+        init(self, *args)
+        getattr(self, field)[0] = sign
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mx.XdemLine, "__init__", capture)
+        compact = mx.XdemModel.from_file(path, sampler_only=True)
+    sign[...] = 1
+    assert getattr(compact.lines[0], field) == {0: -1}
+    assert f"{field} -Q0" in compact.to_text()
+
+
+def test_compact_rejects_constructed_target_outside_readout(monkeypatch, tmp_path):
+    path = tmp_path / "target.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\nerror(1) D0 x Q0\n")
+    init = mx.XdemLine.__init__
+
+    def edit(self, *args):
+        init(self, *args)
+        self.targets = frozenset({1})
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    with pytest.raises(mx.XdemError, match="target outside the readout"):
+        mx.XdemModel.from_file(path, sampler_only=True)
 
 
 @pytest.mark.parametrize("tail", ["shift_detectors 1\nerror(0.5) D0 x Q0\n", "error(0.25) D01\n"])

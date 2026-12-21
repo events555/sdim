@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import operator
 import os
 import re
 from array import array
@@ -60,6 +61,30 @@ class XdemLine:
     def exponent(self, a: int) -> int:
         """E_a = rot + late, mod 4."""
         return (self.rot.get(a, 0) + self.late.get(a, 0)) % 4
+
+
+def _stored_rotations(rotations: dict) -> dict:
+    # A shallow copy can still contain a mutable scalar, e.g. a 0-d array.
+    result = {}
+    for axis, sign in rotations.items():
+        if sign == 1:
+            result[axis] = 1
+        elif sign == -1:
+            result[axis] = -1
+        else:
+            raise XdemError(f"xdem: constructed rotation on Q{axis} must have sign +1 or -1")
+    return result
+
+
+def _stored_line(line: XdemLine, p: float, line_type=XdemLine) -> XdemLine:
+    # A constructor or assignment hook can retain its receiver. Keep the copy private.
+    stored = object.__new__(line_type)
+    object.__setattr__(stored, "p", p)
+    object.__setattr__(stored, "targets", frozenset(line.targets))
+    object.__setattr__(stored, "x", frozenset(line.x))
+    object.__setattr__(stored, "rot", _stored_rotations(line.rot))
+    object.__setattr__(stored, "late", _stored_rotations(line.late))
+    return stored
 
 
 class XdemLaw(NamedTuple):
@@ -115,7 +140,8 @@ def _rref_bits(rows) -> list:
 def _bits(indices) -> int:
     v = 0
     for i in indices:
-        v |= 1 << i
+        # A NumPy shift count would limit the result to the scalar's width.
+        v |= 1 << operator.index(i)
     return v
 
 
@@ -239,6 +265,10 @@ class XdemModel:
             return sorted(self.lines.special.items())
         return [(i, line) for i, line in enumerate(self.lines) if line.x or line.rot or line.late]
 
+    def _readout_sizes(self) -> tuple[int, int]:
+        # Counts can be edited after construction. Add and shift them as Python integers.
+        return operator.index(self.num_detectors), operator.index(self.num_observables)
+
     def _kernel_tables(self) -> tuple:
         """
         The file as the arrays of `_magic_xdem_kernel.block_laws`: the targets, exponents and x fields
@@ -248,11 +278,11 @@ class XdemModel:
         tables = memo.get("kernel")
         if tables is not None:
             return tables
-        n = self.num_detectors + self.num_observables
+        n = sum(self._readout_sizes())
         words = max(1, (n + 63) // 64)
         n_axes = self.num_axes
         img = np.zeros((n_axes, words), dtype=np.uint64)
-        gw = max(1, (self.num_gauge + 63) // 64)
+        gw = max(1, (operator.index(self.num_gauge) + 63) // 64)
         gauge = np.zeros((n_axes, gw), dtype=np.uint64)
         sign = np.zeros(n_axes, dtype=np.int64)
         for a, ax in enumerate(self.axes):
@@ -415,18 +445,19 @@ class XdemModel:
         detector indices), the acceptance and the observables given acceptance, as xtim's
         `XdemSampler.law` returns them.
         """
-        n = self.num_detectors + self.num_observables
+        nd, no = self._readout_sizes()
+        n = nd + no
         offset, coins = self._law_bits(lines)
         off = np.array([(offset >> j) & 1 for j in range(n)], dtype=np.uint8)
-        cmat = np.array([[(c >> j) & 1 for j in range(n)] for c in coins], dtype=np.uint8).reshape(-1, n)
-        mask = _mask_of(postselect, self.num_detectors)
+        cmat = np.array([[(c >> j) & 1 for j in range(n)] for c in coins], dtype=np.uint8).reshape(len(coins), n)
+        mask = _mask_of(postselect, nd)
         mbits = _bits(np.flatnonzero(mask).tolist()) if mask is not None else 0
         # the accepted affine space: offset + K restricted to x_M = 0
         sub: dict = {}
         for c in coins:
             _insert(sub, c & mbits)
         if _reduce_into(sub, offset & mbits):
-            nan = np.full(self.num_observables, np.nan)
+            nan = np.full(no, np.nan)
             return XdemLaw(off, cmat, 0.0, nan, float("nan"))
         acceptance = 2.0 ** -len(sub)
         # a point x0 of the accepted space and the kernel K = {k in coins: k_M = 0}
@@ -461,13 +492,12 @@ class XdemModel:
                 v ^= pv
                 comb ^= pc
             _insert(kernel, comb)
-        nd = self.num_detectors
-        obs_mask = ((1 << self.num_observables) - 1) << nd
+        obs_mask = ((1 << no) - 1) << nd
         free = 0
         for v in kernel.values():
             free |= v & obs_mask
         marg = np.array([0.5 if (free >> (nd + k)) & 1 else float((x0 >> (nd + k)) & 1)
-                         for k in range(self.num_observables)])
+                         for k in range(no)])
         kl: dict = {}
         for v in kernel.values():
             _insert(kl, v & obs_mask)
@@ -640,10 +670,11 @@ class XdemModel:
         if shots < 0:
             raise ValueError(f"shots must be non-negative, not {shots}")
         threads = _check_threads(threads)
-        mask = _mask_of(postselect, self.num_detectors)
+        nd, no = self._readout_sizes()
+        mask = _mask_of(postselect, nd)
         root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         rng = np.random.default_rng(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
-        nd, n = self.num_detectors, self.num_detectors + self.num_observables
+        n = nd + no
         out = np.zeros((shots, n), dtype=np.uint8)
         p, extended, ptr, idx = self._arrays()
         fs, fl = _fired(rng, shots, p)
@@ -745,8 +776,8 @@ class XdemModel:
         `error(0.29999999999999999)`), a plain DEM with its repeat blocks unrolled, its tags, `^`
         separators and cancelling targets dropped, and its detector coordinates as Stim prints them.
         """
-        nd = self.num_detectors
-        name = lambda t: f"D{t}" if t < nd else f"L{t - nd}"  # noqa: E731
+        nd = operator.index(self.num_detectors)
+        name = lambda t: f"D{t}" if t < nd else f"L{operator.index(t) - nd}"  # noqa: E731
         out = []
         if self.extended:
             out.append(f"xdem 1 detectors {nd} observables {self.num_observables} gauge {self.num_gauge} "
@@ -789,7 +820,6 @@ def _check_threads(threads):
     """A `threads` argument: None or a positive integer."""
     if threads is None:
         return None
-    import operator
 
     try:
         threads = operator.index(threads)
@@ -1019,7 +1049,7 @@ class _Reader:
         "probabilities", "x_ids", "signed_ids", "coord_shift", "coords", "seen_error",
         "max_det", "max_obs", "max_line", "axes", "axis_line", "absorbed", "lines",
         "p", "ptr", "idx", "special", "n_lines", "checks", "_operator_lines",
-        "_plain", "_axis", "_error",
+        "_plain", "_axis", "_error", "_special_targets",
     )
 
     def __init__(self, compact: bool = False):
@@ -1039,6 +1069,7 @@ class _Reader:
         self.lines: list = []
         if compact:
             self.p, self.ptr, self.idx, self.special = array("d"), array("q", [0]), array("q"), {}
+            self._special_targets = []
         self.n_lines = 0
         self.checks = None          # (refusal of the header rank, kernel of (kappa | sigma)), made once
         self._operator_lines = array("q")
@@ -1493,11 +1524,17 @@ class _Reader:
             _refuse(no, f"empty {_LINE_FIELDS[cur]} field")
         self._add_error(no, p, targets, x, rot, late)
 
+    def _compact_line(self, p, targets, x, rot, late):
+        # Scalar and batched constructors receive immutable targets in file order.
+        self._special_targets.append(targets)
+        return XdemLine(p, targets, x, rot, late)
+
     def _add_error(self, no, p, targets, x, rot, late):
         self.seen_error = True
         if not self.compact or x or rot or late:
-            line = XdemLine(p, frozenset(targets), frozenset(x), rot, late)
-            if self.axes:
+            make_line = self._compact_line if self.compact else XdemLine
+            line = make_line(p, frozenset(targets), frozenset(x), rot, late)
+            if self.ext:
                 self._operator_lines.append(no)
             if self.compact:
                 self.special[len(self.p)] = line
@@ -1553,7 +1590,7 @@ class _Reader:
         for a in x:
             if not 0 <= a < n_axes:
                 _refuse(no, f"undeclared axis Q{a}")
-            tau |= 1 << a
+            tau |= 1 << operator.index(a)
         for comb in self.checks[1]:
             if (comb & tau).bit_count() & 1:
                 _refuse(no, "x field is not an operator (it anticommutes with an odd number of the axes "
@@ -1603,6 +1640,34 @@ class _Reader:
                         _refuse(no, f"undeclared axis Q{a}")
         self.check_operators(first)
 
+    def _sync_special_columns(self) -> None:
+        """A constructor can change its line or a previously constructed line."""
+        edits = {}
+        for (i, constructed), original in zip(self.special.items(), self._special_targets, strict=True):
+            self.p[i] = constructed.p
+            line = self.special[i] = _stored_line(constructed, self.p[i])
+            if line.targets is original:
+                continue
+            targets = sorted(line.targets)
+            if targets and (targets[0] < 0 or targets[-1] >= self.nd + self.no):
+                raise XdemError(f"xdem: error {i} has a constructed target outside the readout")
+            edits[i] = targets
+        if not edits:
+            return
+        # Rebuild once, copying runs of unchanged targets without materializing plain lines.
+        ptr = np.frombuffer(self.ptr, dtype=np.int64)
+        counts = np.diff(ptr)
+        idx = array("q")
+        start = 0
+        for i, targets in sorted(edits.items()):
+            idx.extend(self.idx[start:self.ptr[i]])
+            idx.extend(targets)
+            counts[i] = len(targets)
+            start = self.ptr[i + 1]
+        idx.extend(self.idx[start:])
+        self.idx = idx
+        np.cumsum(counts, out=ptr[1:])
+
     def finish(self, plain_numbers=None) -> "XdemModel":
         n = self.n_lines
         if self.ext:
@@ -1615,6 +1680,8 @@ class _Reader:
                     _refuse(*self.checks[0])
                 self._check_final_operators(self._operator_lines if plain_numbers is None else plain_numbers)
             if self.compact:
+                if self.special:
+                    self._sync_special_columns()
                 lines = _LineTable(np.frombuffer(self.p, dtype=np.float64) if self.p else np.zeros(0),
                                    np.frombuffer(self.ptr, dtype=np.int64),
                                    np.frombuffer(self.idx, dtype=np.int64) if self.idx
@@ -1864,7 +1931,7 @@ def _read_error_tail(reader: _Reader, lines, start: int) -> None:
     while batch := tuple(itertools.islice(lines, 4096)):
         with _gc_paused():
             if reader.compact:
-                result = reader._error.compact_batch(batch, reader.nd, reader.no, len(reader.axes), make_line,
+                result = reader._error.compact_batch(batch, reader.nd, reader.no, len(reader.axes), reader._compact_line,
                                                      reader.n_lines, len(reader.idx))
             else:
                 result = reader._error.eager_batch(batch, reader.nd, reader.no, len(reader.axes), make_line)
