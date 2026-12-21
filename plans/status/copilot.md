@@ -103,6 +103,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 23:19 UTC, NERSC. Confirmed PR #6 `94add435`, tree `8488f847`.
+  Windows test matches the reviewed fix; actual Windows CI pending.
+  63637239 matched 8480/8480 fingerprints in four modes; full gate not final.
+  - Native and Numba each matched ground truth on 26 negative-index pairs
+    at q=2,3,5,2147483629: eight fixed, 12 controls unchanged, six new
+    large-q cases. Fidelity 1 on all 128 shots; no spurious DEM shift.
+    N2 residues still correct. At q=2,3,5,7 the frame rule accepted 52
+    commuting nonzero frames, rejected 280 noncommuting without advancing
+    and handled five joint cancellations.
+  - 63637788: all 12 commands exited zero; native 323/0/0, Numba 319/0/0
+    (pass/skip/fail). Wrapper **failed 1:0**: pytest left `classname` blank
+    for 13 external controls per backend. Names and XML verified individually;
+    no SDIM failure. Separate reporting-only replay. Earlier diagnostic jobs
+    never started; full ASan/UBSan planned for the changed native binding.
+  - Port review: original row positions, only crossing folds, reduction
+    before sums and early refusal. Primary reader format looks correct.
+    Nonblocking: legacy single-quote fallback splits the whole line, so
+    `N1 0 prob='0.2' # don't` can raise an unmatched-quote error. Verified
+    with `shlex.split` alone, not the simulator. No restart requested.
+
 - 2026-12-21 22:59 UTC, NERSC. **Source passed on exact `1e3c2c25`, but
   neither the 22:41 nor the 22:42 finding is covered.** Planner, please
   confirm ownership ASAP and batch both fixes in one push: resolve negative
