@@ -908,6 +908,37 @@ def test_sparse_firings_redraw_repeated_lines_once_in_file_order(ranges):
     assert peak < 4 * actual.nbytes
 
 
+def test_short_range_filter_preserves_redraws_and_skips_custom_generators(monkeypatch):
+    from types import SimpleNamespace
+
+    from sdim import _backend
+    from sdim._magic_xdem_kernel import repeated_ranges
+
+    class Custom(np.random.Generator):
+        pass
+
+    native = _backend._native()
+    calls = []
+
+    def short(hits, offsets, shots):
+        calls.append(len(hits))
+        if native is not None:
+            return native.xdem_short_repeats(hits, offsets, shots)
+        return repeated_ranges(hits, offsets, shots)
+
+    backend = SimpleNamespace(xdem_short_repeats=short, xdem_repeats=repeated_ranges)
+    monkeypatch.setattr(_backend, "_native", lambda: backend)
+    p = np.full(65536, 2 / 1024)
+    a = np.random.Generator(np.random.PCG64(43))
+    b = Custom(np.random.PCG64(43))
+    hits, offsets = mx._fired(a, 1024, p, ranges=True)
+    expected, first = mx._fired(b, 1024, p, ranges=True)
+    assert calls == [len(hits)]
+    np.testing.assert_array_equal(hits, expected)
+    np.testing.assert_array_equal(offsets, first)
+    assert a.bit_generator.state == b.bit_generator.state
+
+
 @pytest.mark.parametrize("lines", [65535, 65536, 65537])
 def test_repeated_ranges_stamp_boundary(lines):
     from sdim import _backend
