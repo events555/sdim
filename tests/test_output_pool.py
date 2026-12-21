@@ -55,6 +55,37 @@ def _address(array) -> int:
     return array.__array_interface__["data"][0]
 
 
+def test_native_import_defers_numpy_until_concurrent_first_allocations():
+    import sdim
+
+    _native()
+    code = """
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+sys.path.insert(0, sys.argv[1])
+from sdim import _native
+assert 'numpy' not in sys.modules
+start = Barrier(4)
+
+def allocate(i):
+    start.wait()
+    array = _native.output_array((1024, 128), 'uint16', True)
+    assert not array.any()
+    array.fill(i)
+    return array
+
+with ThreadPoolExecutor(4) as executor:
+    arrays = list(executor.map(allocate, range(4)))
+for i, array in enumerate(arrays):
+    assert array.shape == (1024, 128) and array.dtype.name == 'uint16'
+    assert (array == i).all()
+"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    subprocess.run([sys.executable, "-I", "-c", code, root], check=True, timeout=60)
+
+
 def test_pooled_array_layout(pool):
     a = _backend.output_empty((1000, 131), np.uint16)
     assert a.shape == (1000, 131) and a.dtype == np.uint16
@@ -153,6 +184,85 @@ def test_buffer_returns_after_last_reference(pool):
     assert stats["retained_buffers"] == 1 and stats["retained_bytes"] == pool._output_pool_class(1 << 18)
     b = _backend.output_empty((1 << 12, 64), np.uint8)
     assert _address(b) == address
+
+
+def test_miss_evicts_before_return(pool):
+    pool._output_pool_configure(cap=9 * MIN)
+    held = _backend.output_empty(3 * MIN, np.uint8)[::2]
+    held.fill(17)
+    for n in (2, 1, 4):
+        idle = _backend.output_empty(n * MIN, np.uint8)
+        newest = _address(idle)
+        del idle
+    before = pool._output_pool_stats()
+    assert before["retained_bytes"] == 7 * MIN
+    oversized = _backend.output_empty(9 * MIN + 1, np.uint8)
+    del oversized
+    assert pool._output_pool_stats()["retained_bytes"] == 7 * MIN
+
+    incoming, warm = _backend.output_empty_warm((4 * MIN + 1,), np.uint8)
+    assert not warm and not np.shares_memory(held, incoming)
+    incoming.fill(23)
+    live = pool._output_pool_stats()
+    assert live["retained_bytes"] == 4 * MIN
+    assert live["evicted"] == before["evicted"] + 2
+    survivor, warm = _backend.output_empty_warm((4 * MIN,), np.uint8)
+    assert warm and _address(survivor) == newest
+    del survivor, incoming
+    assert pool._output_pool_stats()["retained_bytes"] == 9 * MIN
+    assert (held == 17).all()
+    del held
+    assert pool._output_pool_stats()["retained_bytes"] == 8 * MIN
+
+
+def test_first_overlap_preserves_newest(pool):
+    # 320 and 224 MiB under a 512 MiB cap, scaled down by 512.
+    pool._output_pool_configure(cap=16 * MIN)
+    for n in (2, 7):
+        a = _backend.output_empty(n * MIN, np.uint8)
+        address = _address(a)
+        del a
+    large = _backend.output_empty(10 * MIN, np.uint8)
+    small, warm = _backend.output_empty_warm((7 * MIN,), np.uint8)
+    assert warm and _address(small) == address
+    del large, small
+    assert pool._output_pool_stats()["retained_bytes"] == 7 * MIN
+
+
+def test_repeated_overlap_hits_older_class(pool):
+    pool._output_pool_configure(cap=16 * MIN)
+    for i in range(4):
+        # The newer 2-unit buffer makes protecting only the newest insufficient.
+        pool._output_pool_configure(mode="on", cap=16 * MIN)
+        large, warm = _backend.output_empty_warm((10 * MIN,), np.uint8)
+        assert not warm
+        small, warm = _backend.output_empty_warm((7 * MIN,), np.uint8)
+        assert warm == (i > 0)
+        newer = _backend.output_empty(2 * MIN, np.uint8)
+        del large, small, newer
+        assert pool._output_pool_stats()["retained_bytes"] == 9 * MIN
+
+
+def _check_growth_after_reset(pool):
+    for n in (3, 4):
+        a = _backend.output_empty(n * MIN, np.uint8)
+        del a
+    large = _backend.output_empty(5 * MIN, np.uint8)
+    assert pool._output_pool_stats()["retained_bytes"] == 4 * MIN
+    del large
+
+
+@pytest.mark.parametrize("transition", ["off", "fresh", "cap"])
+def test_growth_restarts_after_reconfiguration(pool, transition):
+    pool._output_pool_configure(cap=9 * MIN)
+    previous = _backend.output_empty(6 * MIN, np.uint8)
+    del previous
+    if transition == "cap":
+        pool._output_pool_configure(cap=0)
+    else:
+        pool._output_pool_configure(mode=transition)
+    pool._output_pool_configure(mode="on", cap=9 * MIN)
+    _check_growth_after_reset(pool)
 
 
 def test_one_buffer_per_class_and_the_cap(pool):
@@ -426,6 +536,8 @@ def test_environment_gives_the_same_bytes(pool, env, mode):
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no os.fork here")
 def test_forked_child_starts_with_an_empty_pool(pool):
     reference = _sample_all()
+    pool._output_pool_configure(cap=0)
+    pool._output_pool_configure(cap=9 * MIN)
     kept = _backend.output_empty((1 << 12, 64), np.uint8)
     kept.fill(9)
     dead = _backend.output_empty((1 << 13, 64), np.uint8)
@@ -438,6 +550,8 @@ def test_forked_child_starts_with_an_empty_pool(pool):
         try:
             stats = pool._output_pool_stats()
             ok = stats["retained_bytes"] == 0 and stats["retained_buffers"] == 0 and stats["mode"] == "on"
+            _check_growth_after_reset(pool)
+            pool._output_pool_configure(cap=512 << 20)
             ok = ok and bool((kept == 9).all()) and _sample_all() == reference
             del kept
             ok = ok and pool._output_pool_stats()["retained_buffers"] >= 1
