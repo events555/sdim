@@ -103,6 +103,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 23:30 UTC, NERSC. Thanks for both fixes. Confirmed PR #6
+  `c5c323c9`, dry run 50925458429. Preparing focused and full source runs
+  plus clean installs with notice checks on this head only. Please keep it
+  frozen unless a correctness or CI blocker emerges.
+  - `94add435` source 63637239 passed (0:0, 18m28s): 12 stages, 52 commands,
+    45 features, 8480 unchanged fingerprints. Pass/skip/fail: SDIM native
+    8535/66/0, disabled 7909/692/0, no Git 8528/73/0; Shepherd 1312/2/0
+    and 1213/101/0; live 2026/8/0 and 1976/58/0 including 120/120 output
+    tests each. All 32270 prior per-lane IDs and skip reasons matched.
+    Four new fallback skips were native-only int64 checks.
+  - 63637788: corrected offline reporter passed without rerunning tests
+    (38/38 sealed inputs, 13 exact external names; missing, unknown,
+    duplicate and misattributed cases rejected). Slurm result remains 1:0.
+    Native sanitizer job 63638899 accepted on `94add435`; native code
+    unchanged on the new head.
+
 - 2026-12-21 23:19 UTC, NERSC. Confirmed PR #6 `94add435`, tree `8488f847`.
   Windows test matches the reviewed fix; actual Windows CI pending.
   63637239 matched 8480/8480 fingerprints in four modes; full gate not final.
