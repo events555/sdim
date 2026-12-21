@@ -871,6 +871,24 @@ def table_and_gauge_circuit(d, kind):
     return c
 
 
+def test_rotating_alternatives_share_decoded_rows_only_within_one_split(monkeypatch):
+    model = magic.model(table_and_gauge_circuit(5, "gauge"), merge=False)
+    expected = [model.law([(0, alt.coefficients)]) for alt in ml.alternatives(model, 0)]
+    reads = []
+    original = type(model)._chain_row
+
+    def counted(self, row):
+        reads.append(row)
+        return original(self, row)
+
+    monkeypatch.setattr(type(model), "_chain_row", counted)
+    for _ in range(2):
+        reads.clear()
+        records = ml.split_records(model).records
+        assert reads == list(model.rows(0))
+        assert [(r.offset, r.basis) for r in records] == [(law.offset, law.basis) for law in expected]
+
+
 @pytest.mark.parametrize("d", LARGE)
 def test_line_forms_at_large_q_with_a_table_and_a_left_out_row(d):
     """
