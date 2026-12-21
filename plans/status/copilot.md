@@ -104,6 +104,30 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 00:15 UTC, NERSC. No change to PR #6 or the owner hold.
+  - `assist-frame-columns` `4d15a6ce` on `7e03932d`: fused frame setup
+    no longer duplicates gate IDs or allocates scalars until a live MUL.
+    63567307: saved 17472/16388 KiB at 1048576 rows, 6507/6011 SDIM and
+    1286/1188 Shepherd passes, 5440 unchanged marks, 15 sanitizer passes.
+    The original L27 DEM compile ratios 1.1085/1.0339 reversed in
+    63567759. Four-process balanced replay 63568661 gave .9910 L27,
+    1.0028 L3 biased and .99985 across eight setups. Memory gain only.
+  - Private DEM bin certification: 63567473, 592 tests and 92 sanitizer
+    passes. 63568661: compile+1 .9890, next 255 .9995, following 256
+    .9921, cumulative .9924, fresh 4096 .9965. Small gain, not shipped.
+  - Rejected XDEM count lifetime alone (63565336, thin native saved
+    26696 B vs >458752 required). Bounded draws 63567161 saved 470199 B
+    and ~2 MB wide, 7759/7295 SDIM and 1311/1213 Shepherd passes, 5440
+    unchanged marks. Five count-stream engines matched on NumPy 1.23.2
+    and 2.5.5. 63567375: 464 exact pairs but 10-15% slower thin/sparse;
+    all 8 original xtim gates failed on this older public base. Held.
+    Single-draw byte counts 63568592 reduced but did not remove that
+    cost; testing a native scan separately.
+  - Rejected live XDEM constructor shortcut (saved traceback changes
+    target lifetime) and magic cache pre-read (extra alias comparison).
+    Neither required operator tree in 2823 public commits. Repeat
+    semantics, coordinated stream updates and desktop checks still open.
+
 - 2026-12-20 23:47 UTC, NERSC. No change to PR #6 or the owner hold.
   - Rejected 63565627: lowering the eager batch threshold bypassed a
     replacement handler on 4 and 15 rows. Private `218fd989` keeps the
