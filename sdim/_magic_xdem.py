@@ -1017,7 +1017,7 @@ class _Reader:
         "compact", "ext", "header_line", "nd", "no", "r", "m", "tc", "shift", "columns",
         "probabilities", "x_ids", "signed_ids", "coord_shift", "coords", "seen_error",
         "max_det", "max_obs", "max_line", "axes", "axis_line", "absorbed", "lines",
-        "p", "ptr", "idx", "special", "n_lines", "checks", "good_x", "bad_operator",
+        "p", "ptr", "idx", "special", "n_lines", "checks", "_operator_lines",
         "_plain", "_axis", "_error",
     )
 
@@ -1040,8 +1040,7 @@ class _Reader:
             self.p, self.ptr, self.idx, self.special = array("d"), array("q", [0]), array("q"), {}
         self.n_lines = 0
         self.checks = None          # (refusal of the header rank, kernel of (kappa | sigma)), made once
-        self.good_x: set = set()
-        self.bad_operator = None    # the first refusal of an x field, raised by `finish` as xtim's order has it
+        self._operator_lines = array("q")
 
     # -------------------------------------------------------------- numbers
     def int_token(self, digits: str, no: int, what: str, whole: str) -> int:
@@ -1445,7 +1444,7 @@ class _Reader:
             else:
                 line = XdemLine(p, frozenset(targets))
                 if self.axes:
-                    self.check_operator(no, line.x)
+                    self._operator_lines.append(no)
                 self.lines.append(line)
             self.n_lines += 1
             return
@@ -1492,7 +1491,8 @@ class _Reader:
         self.seen_error = True
         if not self.compact or x or rot or late:
             line = XdemLine(p, frozenset(targets), frozenset(x), rot, late)
-            self.check_operator(no, line.x)
+            if self.axes:
+                self._operator_lines.append(no)
             if self.compact:
                 self.special[len(self.p)] = line
             else:
@@ -1542,34 +1542,23 @@ class _Reader:
 
     def check_operator(self, no: int, x: frozenset) -> None:
         """Whether an x field solves (kappa | sigma) . chi = tau: tau is even on every relation of the rows."""
-        if not x or self.bad_operator is not None or x in self.good_x:
-            return
         tau = 0
         n_axes = len(self.axes)
         for a in x:
             if not 0 <= a < n_axes:
-                self.bad_operator = (no, f"undeclared axis Q{a}")
-                return
+                _refuse(no, f"undeclared axis Q{a}")
             tau |= 1 << a
-        if self.checks is None:
-            self.make_checks()
         for comb in self.checks[1]:
             if (comb & tau).bit_count() & 1:
-                self.bad_operator = (no, "x field is not an operator (it anticommutes with an odd number of the axes "
-                                         f"{_axis_list(comb)}, whose gauge and hidden-syndrome parts sum to 0)")
-                return
-        self.good_x.add(x)
+                _refuse(no, "x field is not an operator (it anticommutes with an odd number of the axes "
+                            f"{_axis_list(comb)}, whose gauge and hidden-syndrome parts sum to 0)")
 
-    def check_operators(self, start: int, first: dict) -> None:
-        """Check distinct X fields in order of first use, retaining the first bad line."""
-        if not first or self.bad_operator is not None:
-            return
-        if self.checks is None:
-            self.make_checks()
+    def check_operators(self, first: dict) -> None:
+        """Check distinct final X fields in order of first use."""
         kernel = self.checks[1]
         if not kernel or len(first) < 32 or len(kernel) > 64:
-            for x, i in first.items():
-                self.check_operator(start + i, x)
+            for x, no in first.items():
+                self.check_operator(no, x)
             return
         # Transpose up to 64 relations so one XOR per axis tests all of them.
         columns = [0] * len(self.axes)
@@ -1578,16 +1567,28 @@ class _Reader:
                 bit = row & -row
                 columns[bit.bit_length() - 1] |= 1 << j
                 row ^= bit
-        for x, i in first.items():
+        for x, no in first.items():
             syndrome = 0
             for a in x:
                 if not 0 <= a < len(columns):
-                    self.check_operator(start + i, x)
-                    return
+                    _refuse(no, f"undeclared axis Q{a}")
                 syndrome ^= columns[a]
             if syndrome:
-                self.check_operator(start + i, x)
-                break
+                self.check_operator(no, x)
+
+    def _check_final_operators(self) -> None:
+        # Later constructors can invalidate or repair an earlier row. Keep
+        # its physical line number, not a verdict about the original value.
+        records = self.special.values() if self.compact else self.lines
+        first = {}
+        for no, line in zip(self._operator_lines, records, strict=True):
+            x = line.x
+            if x:
+                first.setdefault(x, no)
+                if len(first) == 4096:
+                    self.check_operators(first)
+                    first.clear()
+        self.check_operators(first)
 
     def finish(self) -> "XdemModel":
         n = self.n_lines
@@ -1599,8 +1600,7 @@ class _Reader:
                     self.make_checks()
                 if self.checks[0] is not None:
                     _refuse(*self.checks[0])
-                if self.bad_operator is not None:
-                    _refuse(*self.bad_operator)
+                self._check_final_operators()
             if self.compact:
                 lines = _LineTable(np.frombuffer(self.p, dtype=np.float64) if self.p else np.zeros(0),
                                    np.frombuffer(self.ptr, dtype=np.int64),
@@ -1855,14 +1855,15 @@ def _read_error_tail(reader: _Reader, lines, start: int) -> None:
                 result = reader._error.eager_batch(batch, reader.nd, reader.no, len(reader.axes), make_line)
         if result is None:
             return _read_flat(reader, itertools.chain(batch, lines), start)
-        records, first, p, ends, idx = result
-        reader.check_operators(start, first)
+        records, _, p, ends, idx = result
         if reader.compact:
+            reader._operator_lines.extend(start + i - reader.n_lines for i in records)
             reader.special.update(records)
             reader.p.frombytes(p)
             reader.ptr.frombytes(ends)
             reader.idx.frombytes(idx)
         else:
+            reader._operator_lines.extend(range(start, start + len(batch)))
             reader.lines.extend(records)
         reader.seen_error = True
         reader.n_lines += len(batch)

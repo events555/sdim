@@ -944,6 +944,39 @@ def test_eager_batch_checks_constructed_operator(monkeypatch, tmp_path, compact,
 
 
 @pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("rows, repair", [(2, False), (16, True), (4097, False)])
+def test_reader_checks_final_operator_after_later_constructor(monkeypatch, tmp_path, compact, rows, repair):
+    header = ("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 1\n"
+              "axis Q0 gauge g0\naxis Q1 gauge g0\n# gap\n")
+    row = "error(0.5) D0 x Q0 Q1\n"
+    text = header + "error(0.25) D1\n" + row * rows
+    init = mx.XdemLine.__init__
+    seen = []
+
+    def edit(self, *args):
+        init(self, *args)
+        if self.x:
+            seen.append(self)
+            if repair and len(seen) == 1:
+                self.x = frozenset({1})
+            if len(seen) == rows:
+                seen[0].x = frozenset({0, 1} if repair else {1})
+
+    path = tmp_path / "edited.xdem"
+    path.write_text(text)
+    with monkeypatch.context() as patch:
+        patch.setattr(mx.XdemLine, "__init__", edit)
+        if repair:
+            model = mx.XdemModel.from_file(path, sampler_only=compact)
+        else:
+            with pytest.raises(mx.XdemError, match="line 6: x field is not an operator"):
+                mx.XdemModel.from_file(path, sampler_only=compact)
+    assert len(seen) == rows
+    if repair:
+        assert model.lines[1].x == {0, 1}
+
+
+@pytest.mark.parametrize("compact", [False, True])
 @pytest.mark.parametrize("count, axis", [(1, -1), (16, 6), (32, 7)])
 def test_constructed_operator_requires_declared_axes(monkeypatch, tmp_path, compact, count, axis):
     text = "xdem 1 detectors 1 observables 0 gauge 6 hidden 0 tc 1\n"
