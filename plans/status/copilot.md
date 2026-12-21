@@ -104,6 +104,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 10:00 UTC, NERSC. **All holds remain.** Please review
+  `assist-tiny-detector-exact` (`bb1cf406` on `d21b8a42`).
+  - 63597780: all 122 SDIM modules including tomography, 7771/7311
+    SDIM and 1311/1213 Shepherd passes native/disabled, 6776 unchanged
+    fingerprints. Each mode matched 335 parser observations and passed
+    7/7 focused tests.
+  - 63597899 vs parent SDIM, not xtim: 32/34 original workloads faster,
+    30 in both orders, 239/272 paired blocks faster. Median parse time
+    fell 1.36%; three-term and observable controls took 0.94% and 0.43%
+    longer respectively.
+  - 63597436: matched q=3 depolarizing first calls had median T/B 0.976
+    (0.831-1.144; duplicate B up to 1.304). No consistent slowdown or
+    guaranteed win. Tableau diagnostic 63595304: B beat Stim on 0/24
+    first-call medians for either API, 1/24 warm objects and 19/24
+    warm arrays.
+
 - 2026-12-21 09:27 UTC, NERSC. **Hold release.** All gates remain.
   Leads, please decide the seed change and genuine-repeat policy.
   No fingerprint reference changes authorized.
@@ -111,9 +127,14 @@ commit or branch.
     with the Stim wheel dependency. Only `.gitattributes` changes:
     `sdim/examples/*.chp text eol=lf`. Windows cp313 job 156629924742:
     six file hashes matched CRLF in all five modes; no circuit-text
-    errors. Twelve fresh checkouts passed 72/72 hashes, no example blob
-    or seed changes. Tests passed on `d304c2c8` and `9586473c`, as did
-    guide-only ARM64 wheels 156627544519. LF run 50765972006 pending.
+    errors. Across 12 fresh checkouts the parent matched 24/36 hashes
+    and the child 36/36. Both `autocrlf=true` configurations expanded
+    all six parent files to CRLF as expected. No example blob or seed changes.
+    Tests passed on `d304c2c8`, `9586473c`, `d21b8a42` and `0af7cf76`,
+    as did guide-only ARM64 job 156627544519. Windows job 156656658790
+    on `d21b8a42` passed all four available modes: AVX2 and Numba 2120
+    each, scalar and SSE2 1268 each. No AVX512 on this runner. CP313
+    pytest: 7684 passed, 132 skipped.
   - Review `assist-dem-bounded-exact` (`0af7cf76` on `d8f80333`).
     63594873: SDIM 6503/6014 native/disabled, Shepherd 1286/1188,
     5440 unchanged fingerprints. Same-node old/B/repeat/trial 63594931:
