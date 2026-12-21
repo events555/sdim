@@ -241,11 +241,13 @@ class _Reader:
         if not token.isdigit():
             self.fail(line_no, f"expected a qubit index, got {token!r}")
         q = int(token)
-        self.max_qubit = max(self.max_qubit, q)
+        if q > self.max_qubit:
+            self.max_qubit = q
         return q
 
     def emit(self, _gate, control=None, target=None, **params):
-        self.ops.append((_gate, control, target, params))
+        # Don't retain an empty dict per gate while unrolling a REPEAT.
+        self.ops.append((_gate, control, target, params or None))
 
     def ancilla(self):
         self.uses_ancilla = True
@@ -333,9 +335,11 @@ class _Reader:
                 m = _PAULI_FACTOR.match(part)
                 if m is None:
                     self.fail(line_no, f"expected a Pauli target such as X3 or !Z1, got {part!r}")
-                q = int(m.group(3))
-                self.max_qubit = max(self.max_qubit, q)
-                factors.append((1 if m.group(1) else 0, m.group(2), q))
+                inverted, letter, index = m.groups()
+                q = int(index)
+                if q > self.max_qubit:
+                    self.max_qubit = q
+                factors.append((1 if inverted else 0, letter, q))
             products.append(factors)
         return products
 
@@ -407,7 +411,8 @@ class _Reader:
             self.flip(q, "f", p)
             self.emit("P", q)
 
-    def instruction(self, name, args, targets, line_no):
+    def instruction(self, name, args, target_text, line_no):
+        targets = target_text.split()
         d = self.d
         name = _ALIASES.get(name, name)
         if self.chain and name != "ELSE_CORRELATED_ERROR":
@@ -430,7 +435,8 @@ class _Reader:
             return
         if name in _REFUSED:
             self.fail(line_no, f"{name} is refused: {_REFUSED[name]}")
-        if any(t.startswith("sweep[") for t in targets):
+        # Skip the token scan when the prefix is absent. Embedded matches are not targets.
+        if "sweep[" in target_text and any(t.startswith("sweep[") for t in targets):
             self.fail(line_no, f"{name}: sweep[k] targets are refused (sdim has no sweep bits)")
         if d != 2 and name not in _QUDIT_OK:
             self.fail(line_no, f"{name} is a qubit instruction: at d = {d} sdim reads only the instructions "
@@ -487,7 +493,7 @@ class _Reader:
         if name in ("I_ERROR", "II_ERROR"):
             return
         if name in ONE_QUBIT or name in TWO_QUBIT:
-            if any(t.startswith("rec[") for t in targets):
+            if "rec[" in target_text and any(t.startswith("rec[") for t in targets):
                 if name in ("CX", "CY", "CZ"):
                     self.feedback(name, targets, line_no)
                     return
@@ -534,9 +540,10 @@ class _Reader:
             self.fail(line_no, f"{name} takes one probability, not {len(args)}")
         if name in _MEASUREMENTS and len(args) > 1:
             self.fail(line_no, f"{name} takes at most one probability (the flip of its record), not {len(args)}")
-        if (name in _ONE_PROBABILITY or name in _MEASUREMENTS or name.startswith("PAULI_CHANNEL")) and \
-                any(not 0 <= a <= 1 for a in args):
-            self.fail(line_no, f"{name}: a probability must lie in [0, 1], not {args}")
+        if args and (name in _ONE_PROBABILITY or name in _MEASUREMENTS or name.startswith("PAULI_CHANNEL")):
+            for a in args:
+                if not 0 <= a <= 1:
+                    self.fail(line_no, f"{name}: a probability must lie in [0, 1], not {args}")
         p = args[0] if args else 0.0
         if name in ("M", "MX", "MY", "MR", "MRX", "MRY"):
             letter = {"M": "Z", "MX": "X", "MY": "Y", "MR": "Z", "MRX": "X", "MRY": "Y"}[name]
@@ -704,6 +711,8 @@ def _parse_args(text: str | None, line_no: int):
         return []
     try:
         # Stim treats empty fields in parentheses as zero, including the one in ().
+        if "," not in text:
+            return [float(text) if text.strip() else 0.0]
         return [float(x) if x.strip() else 0.0 for x in text.split(",")]
     except ValueError:
         raise ValueError(f"line {line_no}: bad arguments ({text})") from None
@@ -716,6 +725,10 @@ def _lines(text: str):
         s = line.split("#", 1)[0].strip()
         if s:
             raw.append((no, s))
+
+    # Without braces there are no blocks to validate or unroll.
+    if type(text) is str and "{" not in text and "}" not in text:
+        return iter(raw)
 
     def block(i, opened):
         # `opened` is the line number of the REPEAT whose body this is, or None at the top level.
@@ -785,12 +798,30 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
         raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
     reader = _Reader(int(dimension))
-    for no, s in _lines(text):
+    # Flat strings need no numbered line buffer. Keep block validation and
+    # custom splitlines callbacks eager on the original route.
+    flat = type(text) is str and "{" not in text and "}" not in text
+    lines = enumerate(text.splitlines(), start=1) if flat else _lines(text)
+    for no, s in lines:
+        if flat:
+            if "#" in s:
+                s = s.split("#", 1)[0]
+            s = s.strip()
+            if not s:
+                continue
+        # An ASCII identifier followed by a space or end of line is the
+        # complete name. Keep attached arguments and unusual syntax on the
+        # general grammar, which also accepts targets without a separator.
+        if type(s) is str and "(" not in s:
+            name, _, rest = s.partition(" ")
+            if name.isascii() and name.isidentifier():
+                reader.instruction(name.upper(), [], rest, no)
+                continue
         m = _INSTRUCTION.match(s)
         if m is None:
             raise ValueError(f"line {no}: cannot read {s!r}")
-        name, args, rest = m.group(1).upper(), _parse_args(m.group(2), no), m.group(3)
-        reader.instruction(name, args, rest.split(), no)
+        name, args, rest = m.groups()
+        reader.instruction(name.upper(), _parse_args(args, no), rest, no)
     if reader.chain:
         reader.flush_chain()
     n_stim = reader.max_qubit + 1
@@ -807,6 +838,13 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
             _add_feedback(circuit, control, params["pauli"], params["record"])
         elif name == "CCZ":
             circuit.add_gate("CCZ", [control] + list(target))
+        elif params is None:
+            if target is not None:
+                circuit.add_gate(name, control, target)
+            elif control is not None:
+                circuit.add_gate(name, control)
+            else:
+                circuit.add_gate(name)
         elif target is None and control is None:
             circuit.add_gate(name, **params)
         elif target is None:
