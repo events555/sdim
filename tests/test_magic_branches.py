@@ -9,10 +9,12 @@ import pytest
 
 from sdim import Circuit
 from sdim._magic_branches import BranchedCircuit, _compose, bare_state_of, carried_model, \
-    compile_partitioned_sampler, compile_sampler_from_carried_state, input_state_of
+    compile_partitioned_sampler, compile_sampler_from_carried_state, input_state_of, without_noise
 from sdim._magic_decisions import decision_model
+from sdim.magic import MagicCircuitError
 
 from . import _statevector as sv
+from .test_magic_decisions import _shot_in_law
 
 SMALL = (3, 5, 7)
 LARGE = (65537, 1000003, 2147483629)
@@ -266,3 +268,133 @@ def test_fired_rows_of_a_carried_state_include_the_frame():
     values = np.concatenate([det, obs, dec], axis=1)
     for shot in range(200):
         assert _shot_in_law(model, hyp, shot, values[shot])
+
+
+# ------------------------------------------------------------- the sampler and the law, random circuits
+def _random_carried(d, seed):
+    """A random producer and consumer on one or two ports, with T gates on both sides and noise in the consumer."""
+    rng = np.random.default_rng(seed)
+    n = int(rng.integers(1, 3))
+
+    def ops(count, noise):
+        out = []
+        for _ in range(count):
+            k = str(rng.choice(["T", "T_INV", "H", "H_INV", "P", "P_INV", "CNOT", "CZ", "CS"],
+                               p=[.24, .16, .16, .08, .08, .08, .08, .08, .04]))
+            if k in ("CNOT", "CZ", "CS"):
+                if n == 2:
+                    out.append((k, *(int(q) for q in rng.permutation(2))))
+            else:
+                out.append((k, int(rng.integers(n))))
+            if noise and rng.random() < 0.35:
+                out.append(("N1", int(rng.integers(n)), 0.3))
+        return out
+
+    made = ops(int(rng.integers(0, 4)), False)
+    first = _seg(d, n, [("H", q) for q in range(n)] + made)
+    second = [("N1", 0, 0.3)] + ops(int(rng.integers(1, 5)), True)
+    if rng.random() < 0.3:
+        # Undo the producer first, so that its T gates may merge with those of the consumer across the port.
+        inverse = {"T": "T_INV", "H": "H_INV", "P": "P_INV", "CNOT": "CNOT_INV", "CZ": "CZ_INV", "CS": "CS_INV"}
+        inverse.update({v: k for k, v in inverse.items()})
+        second = ([(inverse[op[0]], *op[1:]) for op in reversed(made)] + [("H_INV", q) for q in range(n)]
+                  + ops(int(rng.integers(1, 5)), True))
+    for q in range(n):
+        second += [(str(rng.choice(["M", "M_X"])), q), ("DETECTOR", "rec[-1]")]
+    return first, _seg(d, n, second), list(range(n))
+
+
+def _coset(law, d, n):
+    points = {tuple(law.offset.get(j, 0) for j in range(n))}
+    for row in law.basis:
+        points = {tuple((v + a * row.get(j, 0)) % d for j, v in enumerate(p)) for p in points for a in range(d)}
+    return points
+
+
+@pytest.mark.parametrize("d", (2, 3, 5))
+def test_random_carried_states_match_the_statevector(d):
+    """
+    Every accepted circuit and frame: the law of the frame is that of the Pauli at the port in the composite
+    circuit, and the sampler draws every point of it. A frame between gates that merge across the port is refused.
+    """
+    accepted = refused = rotated = 0
+    for seed in range({2: 900, 3: 900, 5: 700}[d]):
+        first, second, ports = _random_carried(d, seed)
+        state = input_state_of(first, ports)
+        try:
+            model = carried_model(second, state, ports)
+        except MagicCircuitError:
+            continue
+        # The same consumer without noise, so that a shot is a draw of the law of its frame.
+        quiet = without_noise(second)
+        still = carried_model(quiet, state, ports)
+        sampler = still.compile_sampler(seed=seed)
+        comp, gates = _compose(state, quiet, ports)
+        where = {id(op): i for i, op in enumerate(comp.operations)}
+        n, n_t = len(ports), model.num_targets
+        rng = np.random.default_rng(seed)
+        for frame in [[0] * (2 * n)] + rng.integers(d, size=(3, 2 * n)).tolist():
+            faults = [sv.Fault(where[id(op)], op.qudit_index, frame[p], frame[n + p])
+                      for p, op in enumerate(gates) if frame[p] or frame[n + p]]
+            try:
+                law = still.law(frame=frame)
+            except MagicCircuitError as e:
+                assert e.code == "FAULT_BETWEEN_MERGED_GATES" and any(frame)
+                with pytest.raises(MagicCircuitError, match="FAULT_BETWEEN_MERGED_GATES"):
+                    sampler.sample(2, input_frame=np.array([frame] * 2))
+                refused += 1
+                continue
+            truth = _joint(comp, d, faults, still.num_detectors, still.expressions)
+            points = _coset(law, d, n_t)
+            assert points == {tuple(int(v) for v in x) for x in np.argwhere(truth > 1e-9)}, (seed, frame)
+            assert np.allclose(truth[truth > 1e-9], 1 / len(points))
+            det, _, _ = sampler.sample(60 * len(points), input_frame=np.array([frame] * (60 * len(points))))
+            values, counts = np.unique(det, axis=0, return_counts=True)
+            assert {tuple(v) for v in values.tolist()} == points, (seed, frame)
+            assert counts.min() > 20
+            accepted += 1
+            rotated += len(points) > 1
+        # With noise: each shot lies in the law of the rows that fired and its frame.
+        frames = rng.integers(d, size=(40, 2 * n))
+        noisy = model.compile_sampler(seed=seed)
+        try:
+            det, _, _, hyp = noisy.sample(40, input_frame=frames, return_fired=True)
+        except MagicCircuitError:
+            det, _, _, hyp = noisy.sample(40, return_fired=True)
+        for shot in range(40):
+            assert _shot_in_law(model, hyp, shot, det[shot]), (seed, shot)
+    assert accepted > 150 and rotated > 10 and refused > 0
+
+
+def test_two_t_gates_in_a_consumer_at_q2():
+    """T T = P on a carried state: an X between the state and the gates flips the detector (Theorem 19.1, W = 2)."""
+    state = input_state_of(_seg(2, 1, [("H", 0), ("P_INV", 0)]), [0])
+    c = Circuit(1, 2)
+    c.add_gate("N1", 0, pauli_probs={"X": 0.3})
+    for name in ("T", "T", "H", "M"):
+        c.add_gate(name, 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    det, _, _ = compile_sampler_from_carried_state(c, state, [0], seed=1).sample(20000)
+    assert abs(det.mean() - 0.3) < 0.02
+    quiet = compile_sampler_from_carried_state(without_noise(c), state, [0], seed=1)
+    frame = np.array([[1, 0]] * 50 + [[0, 0]] * 50)
+    assert quiet.sample(100, input_frame=frame)[0][:, 0].tolist() == [1] * 50 + [0] * 50
+
+
+@pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
+def test_a_frame_between_merged_gates_is_refused(d):
+    """The axes commute only once T and T_INV merge across the port: exact without a frame, refused with one."""
+    state = input_state_of(_seg(d, 1, [("H", 0), ("T", 0)]), [0])
+    c = _seg(d, 1, [("T_INV", 0), ("H_INV", 0), ("T", 0), ("M", 0), ("DETECTOR", "rec[-1]")])
+    model = carried_model(c, state, [0])
+    sampler = model.compile_sampler(seed=1)
+    assert not sampler.sample(50)[0].any() and not sampler.sample(5, input_frame=np.zeros((5, 2), dtype=int))[0].any()
+    assert model.law(frame=[0, d]).offset == {}
+    for call in (lambda: model.law(frame=[1, 0]), lambda: sampler.sample(1, input_frame=np.array([[1, 0]]))):
+        with pytest.raises(MagicCircuitError, match="input port") as info:
+            call()
+        assert info.value.code == "FAULT_BETWEEN_MERGED_GATES" and len(info.value.gates) == 2
+    # The next call of the sampler is the one that would have followed without the refusal.
+    other = model.compile_sampler(seed=1)
+    other.sample(55)
+    assert np.array_equal(sampler.sample(10)[0], other.sample(10)[0])

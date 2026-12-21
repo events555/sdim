@@ -546,7 +546,7 @@ class _Sweep:
     target n_real + g is axis g.
     """
 
-    def __init__(self, circuit: Circuit, merge: bool = False):
+    def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset()):
         if not isinstance(circuit, Circuit):
             raise TypeError(f"sdim.magic.analyze needs a Circuit, not {type(circuit).__name__}")
         d = _plain_int(circuit.dimension)
@@ -675,7 +675,7 @@ class _Sweep:
             # (section 17 of the note). Called only when the gates as written do not commute.
             from ._magic_merge import merge as _merge
             merged = _merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source,
-                            noise, d, n_qudits)
+                            noise, d, n_qudits, fires)
             gid, qa, qb, mul_a, mul_inv, instruction = merged[:6]
             t_qudit, t_sign, t_instr, t_source, t_parent, noise = merged[6:12]
             self.merge_report = merged.report
@@ -1799,7 +1799,7 @@ def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int,
 
 
 def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
-             merge: bool | None = False):
+             merge: bool | None = False, fires=frozenset()):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -1814,9 +1814,10 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     A circuit whose gates as written fail the commutation test is analyzed again with
     `merge=True`: the runs of gates about one axis whose net weight is Clifford become that
     Clifford gate first (section 17 of the note). With `merge=None` it is refused as written, as
-    before merging existed, for tests that compare with reference code that does not merge.
+    before merging existed, for tests that compare with reference code that does not merge. `fires`
+    holds the instruction indices of noise gates that keep two gates apart whatever their probability.
     """
-    sweep = _Sweep(circuit, merge=bool(merge))
+    sweep = _Sweep(circuit, merge=bool(merge), fires=fires)
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -1857,7 +1858,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     clash = np.flatnonzero(tgt[:end] >= n_real)
     if len(clash):
         if merge is False:
-            return _analyze(circuit, compress, check, noise, chains, merge=True)
+            return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires)
         _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, n_axes, int(clash[0]))
     img_ptr = ptr[:n_axes + 1].copy()
     img_tgt = tgt[:end].copy()

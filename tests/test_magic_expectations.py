@@ -108,6 +108,69 @@ def test_values_match_the_statevector(d):
                 assert abs(abs(truth) - 1) < 1e-9
 
 
+def _weighted_circuit(d, seed, n=2):
+    """CS, CS_INV and repeated T gates: axes with weights other than +1 and -1."""
+    rng = np.random.default_rng(seed)
+    ops = [("H", q) for q in range(n)]
+    names = ["CS", "CS_INV", "T", "T_INV", "CNOT", "CZ", "H", "X", "M"]
+    weights = np.array([.25, .15, .2, .1, .1, .08, .05, .05, .02])
+    for _ in range(6):
+        k = str(rng.choice(names, p=weights / weights.sum()))
+        if k in ("CS", "CS_INV", "CNOT", "CZ"):
+            a, b = rng.choice(n, 2, replace=False)
+            ops.append((k, int(a), int(b)))
+        elif k in ("T", "T_INV"):
+            ops += [(k, int(rng.integers(n)))] * int(rng.integers(1, 4))
+        else:
+            ops.append((k, int(rng.integers(n))))
+        if rng.random() < 0.4:
+            ops.append(("N1", int(rng.integers(n))))
+    return _circuit(d, n, ops)
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_weighted_axes_match_the_statevector(d):
+    """The expectation and its class read the weight of every axis, not only its sign."""
+    checked = weighted = 0
+    classes = set()
+    for seed in range({3: 40, 5: 20, 7: 8}[d]):
+        c = _weighted_circuit(d, seed)
+        places = [(i, op.qudit_index) for i, op in enumerate(c.operations) if op.name == "N1"]
+        try:
+            em = expectation_model(c, ["X0", "X1", "X0*Z1", "Y1", "X0^2*X1"])
+        except MagicCircuitError:
+            continue
+        rng = np.random.default_rng(seed)
+        sets = [()] + [((int(rng.integers(len(places))), int(rng.integers(d)), int(rng.integers(d))),)
+                       for _ in range(4 if places else 0)]
+        for k in range(em.num_expectations):
+            gi, j = em._where[k]
+            grp = em._groups[gi]
+            an, (_, rp, rt, rv, _) = _analyze(grp.circuit, True, check=False, noise=True)
+            n_t = an.num_targets
+            for fs in sets:
+                F, chain = {}, {}
+                for pi, x, z in fs:
+                    for kind, coef in ((0, x), (1, z)):
+                        r = 2 * pi + kind
+                        for e in range(rp[r], rp[r + 1]):
+                            t, v = int(rt[e]), int(rv[e])
+                            if t < n_t:
+                                F[t] = (F.get(t, 0) + coef * v) % d
+                            else:
+                                chain[t - n_t] = (chain.get(t - n_t, 0) + coef * v) % d
+                mine = em._value(grp, j, F.get(j, 0), _expand(an, chain), 0)
+                truth = _statevector_value(c, d, em.paulis[k], em.frames[k],
+                                           [sv.Fault(places[pi][0], places[pi][1], x, z) for pi, x, z in fs])
+                assert abs(mine.value - truth) < 1e-9, (seed, k, fs)
+                checked += 1
+                weighted += any(abs(int(an.axis_sign[g])) != 1 for g, _ in grp.entries[j])
+            classes.add(em.classes[k])
+            if em.classes[k] == "deterministic":
+                assert abs(abs(_statevector_value(c, d, em.paulis[k], em.frames[k], [])) - 1) < 1e-9
+    assert checked > 100 and weighted > 50 and "born" in classes
+
+
 @pytest.mark.parametrize("d", SMALL)
 def test_classes_and_the_born_magnitude(d):
     c = _circuit(d, 2, [("H", 0), ("T", 0), ("H", 1), ("M", 1)])

@@ -803,7 +803,7 @@ With `compress=False` and no noise, a decision keeps its values at every shot in
 
 A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of Z_q that the caller gives per shot (xtim's `IF b[i]` is `v = 1` at q = 2). `compile_partitioned_sampler(branched, seed=...)` samples each pattern of digits with the exact sampler of the circuit it selects and returns the detectors over all segments with a live mask, as xtim's `PartitionedTwirlSampler`.
 
-`input_state_of(producer, output_qudits)` is the noiseless state that a producer leaves on its output qudits, and `compile_sampler_from_carried_state(consumer, state, input_qudits)` samples a consumer that starts in it, xtim's `INPUT_QUBITS` with an ideal state. `sample(shots, input_frame=...)` adds a Pauli on the port per shot, the X powers of the port qudits and then their Z powers, the layout of xtim's `input_pauli`.
+`input_state_of(producer, output_qudits)` is the noiseless state that a producer leaves on its output qudits, and `compile_sampler_from_carried_state(consumer, state, input_qudits)` samples a consumer that starts in it, xtim's `INPUT_QUBITS` with an ideal state. `sample(shots, input_frame=...)` adds a Pauli on the port per shot, the X powers of the port qudits and then their Z powers, the layout of xtim's `input_pauli`. A circuit whose axes commute only after gates of the producer and the consumer merge across the port is sampled exactly without a frame, and a non-zero frame on it is refused with `FAULT_BETWEEN_MERGED_GATES`.
 
 | xtim | sdim |
 |---|---|

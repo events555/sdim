@@ -427,13 +427,13 @@ class ExpectationModel:
         return "born" if self._quadratic(grp, j) else "gauge"
 
     def _quadratic(self, grp: _Group, j: int) -> dict:
-        """The form sum_g sigma_g s_g kappa_g kappa_g^T of target j, over the gauge columns: (D1)."""
+        """The form sum_g w_g s_g kappa_g kappa_g^T of target j, over the gauge columns: (D1)."""
         d = self.dimension
         an = grp.analysis
         A: dict = {}
         for g, v in grp.entries[j]:
             s = (d - v) % d
-            w = s if an.axis_sign[g] > 0 else (d - s) % d
+            w = int(an.axis_sign[g]) * s % d
             items = sorted(grp.kappa(g).items())
             for x, (c1, y1) in enumerate(items):
                 for c2, y2 in items[x:]:
@@ -493,7 +493,7 @@ class ExpectationModel:
         an = grp.analysis
         lam = int(an.lam)
         inv2 = (d + 1) // 2
-        # (24.9): w^(f + c_j + shift) * cubic * E_u w^(zeta_j . u - lam/2 sum_g sigma_g s_g (b_g + T_g + kappa_g . u)^2).
+        # (24.9): w^(f + c_j + shift) * cubic * E_u w^(zeta_j . u - lam/2 sum_g w_g s_g (b_g + T_g + kappa_g . u)^2).
         omega = (f + int(an.target_phase[j]) + shift) % d
         lin = {c: v for c, v in an.zeta(j).items()}
         A: dict = {}
@@ -501,8 +501,8 @@ class ExpectationModel:
         inv24 = pow(24, -1, d) if d > 3 else 0
         for g, v in grp.entries[j]:
             s = (d - v) % d
-            sig = 1 if an.axis_sign[g] > 0 else -1
-            alpha = (-lam * sig * s % d) * inv2 % d          # -lam sigma s / 2
+            w = int(an.axis_sign[g])                         # the weight of the axis, mod 9 at q = 3
+            alpha = (-lam * w * s % d) * inv2 % d            # -lam w s / 2
             mu0 = (int(an.axis_phase[g]) + T.get(g, 0)) % d
             kap = grp.kappa(g)
             omega = (omega + alpha * (mu0 * mu0 % d)) % d
@@ -516,10 +516,10 @@ class ExpectationModel:
                         coef = 2 * coef % d
                     A[(c1, c2)] = (A.get((c1, c2), 0) + coef) % d
             if d > 3:
-                omega = (omega - lam * sig * (s * s % d * s % d) % d * inv24) % d
+                omega = (omega - lam * w * (s * s % d * s % d) % d * inv24) % d
             else:
                 h = 2 * s % 3
-                ninth -= 2 * sig * h ** 3
+                ninth -= 2 * w * h ** 3
         zero, om, sign, ip, rank = _gauss_average(A, lin, d)
         return ExpectationValue(zero, (omega + om) % d, ninth % 9, sign, ip, rank, d)
 

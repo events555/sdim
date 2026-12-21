@@ -155,14 +155,15 @@ class _Sites(NamedTuple):
     combos: list
 
 
-def _noise_sites(circuit, noise, d: int, n_qudits: int) -> _Sites:
+def _noise_sites(circuit, noise, d: int, n_qudits: int, fires=frozenset()) -> _Sites:
     """
     The faults of the noise gates, read with the parser of `sdim.dem` (section 17.5 of the note).
 
     A row whose faults are every element of the group its unit faults span (`d`, `f` and `p` of N1,
     the depolarizing N2, and each subgroup mechanism of a channel of class keys) is tested on its
     unit faults. A table of Paulis (`pauli_probs`, `prob_dist`) is tested on each of its Paulis with
-    a non-zero probability.
+    a non-zero probability. The noise gates at the instructions `fires` count as gates that fire at
+    any probability: a frame puts a Pauli on them (section 24.8).
     """
     empty = np.zeros(0, dtype=np.int64)
     if not noise:
@@ -181,7 +182,7 @@ def _noise_sites(circuit, noise, d: int, n_qudits: int) -> _Sites:
     gate_rows = np.asarray(parsed.gate_rows, dtype=np.int64)
     gate, qudit, kind, direct, combos = [], [], [], [], []
     for row in range(len(codes)):
-        if not pi[row] > 0:
+        if not (pi[row] > 0 or noise[int(gate_rows[row])][0] in fires):
             continue
         probes = range(int(start[row]), int(start[row + 1]))
         code = int(codes[row])
@@ -442,7 +443,7 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block):
 
 
 def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, noise, d: int,
-          n_qudits: int) -> Merged:
+          n_qudits: int, fires=frozenset()) -> Merged:
     """
     Merges the runs of T gates about one axis whose net weight is Clifford, until the axes commute.
 
@@ -455,13 +456,14 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
         noise (list): (instruction index, number of ops before it, IR index) of every noise gate.
         d (int): The prime dimension.
         n_qudits (int): The number of qudits.
+        fires: Instruction indices of noise gates that count as firing at any probability.
 
     Returns:
         Merged: The new op list and axis lists, the chain parents, the noise list with its new
             positions, and the `MergeReport`.
     """
     ops = tuple(np.ascontiguousarray(a, dtype=np.int64) for a in (gid, qa, qb, mul_a, mul_inv, instruction))
-    sites = _noise_sites(circuit, noise, d, n_qudits)
+    sites = _noise_sites(circuit, noise, d, n_qudits, fires)
     lists = (t_qudit, t_sign, t_instr, t_source)
     new_ops, t_lists, new_noise, folded, commutes, links = _merge_once(ops, lists, noise, sites, d, n_qudits,
                                                                        block=True)

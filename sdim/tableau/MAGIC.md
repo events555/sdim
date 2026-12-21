@@ -2470,11 +2470,11 @@ We timed both loaders and samplers against xtim 4.4.0 on one core of an otherwis
 | `cultivation_d5` | 100,000 shots, 4 threads | 0.31 s | |
 | `cultivation_d5` | `law` of 5 random lines | 137 to 161 µs | 13 µs |
 
-The timings above used the Python reader, 15 to 30 times slower than xtim's. The sampler runs the laws of its shots in the numba kernel and the rest in numpy. On one thread it is about 12 times slower than xtim on plain lines and about 38 times slower on rotating ones, and on 4 threads about 15 times slower on rotating ones. `law` computes one law in Python, 10 to 12 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
+`benchmarks/xdem_speed.py` times the reader and the sampler against xtim's file by file. xtim is still faster on most files. `law` computes one law in Python, 10 to 12 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
 
 ### 24. Decisions, expectation columns and partitioned circuits
 
-This section treats the records that a circuit reports without asking them to be deterministic. xtim has four such features: `DECISION` records, `PAULI_EXPECTATION` columns, `IF` blocks driven by input bits, and `INPUT_QUBITS` ports that carry a state from another circuit. We give the qudit definition of each one, the exact law it needs, and what sdim offers. `sdim/_magic_decisions.py` implements 24.1 to 24.4. Here q is an odd prime unless we say otherwise, and section 24.9 lists what holds at $q = 2$.
+This section treats the records that a circuit reports without asking them to be deterministic. xtim has four such features: `DECISION` records, `PAULI_EXPECTATION` columns, `IF` blocks driven by input bits, and `INPUT_QUBITS` ports that carry a state from another circuit. We give the qudit definition of each one, the exact law it needs, and what sdim offers. `sdim/_magic_decisions.py` implements 24.1 to 24.4. Here q is an odd prime unless we say otherwise, and section 24.9 lists what holds at $q = 2$. The formulas are written with the sign $\sigma_g$ of a `T` or `T_INV`. An axis of another weight, such as those of `CS` and `CCZ`, enters with its weight $w_g$ in place of $\sigma_g$, read mod q, and mod 9 in the ninth-root sums at $q = 3$. This is Proposition 16.1, since every formula below is linear in $\sigma_g$.
 
 #### 24.1 Decision records
 
@@ -2618,6 +2618,8 @@ The qudit definition is a composition. `input_state_of(producer, output_qudits)`
 
 A frame is a Pauli at the port. The zero-probability gates give the unit rows $(f, \tau)$ of an X and a Z fault on each port qudit, read once by the sweep. A shot with frame coefficients $e$ adds $\sum e\,(f, \tau)$ to its totals. By section 4 the law depends on the totals only, so the law of a shot with a frame is (24.4) at the summed totals, and the sampler adds the frame's rows to the rows that fired. `DecisionModel.law(faults, frame=...)` gives it. A frame row of zeros is the shot without a frame. Its layout is xtim's `input_pauli`: the X powers of the port qudits in port order, then their Z powers.
 
+A frame sits between the gates of the producer and those of the consumer, so section 17 must not merge two gates across a port that a frame can use. We count the port gates as noise gates that can fire when we look for merges. If the axes of the composite commute without a merge across a port, the model serves every frame. If they commute only with such a merge, the model without a frame is still exact, and a frame that is not zero is refused with `FAULT_BETWEEN_MERGED_GATES`, by `law` and by the sampler.
+
 Refused by name, as xtim does: an output qudit that is measured after its last gate (xtim's `RF_OUTPUT_MEASURED`), and an input qudit that the consumer resets before any other use. A producer and consumer whose axes do not commute in the composite are refused as section 8 refuses any circuit, with `NONCOMMUTING_T_GATES` naming the two gates. This is the qudit form of xtim's `LAW_LIMITATION_CARRIED_AXIS`. `bare_state_of` is `input_state_of` on every qudit that is not measured last.
 
 #### 24.9 What holds at q = 2
@@ -2629,7 +2631,7 @@ The definitions of 24.1, 24.6, 24.7 and 24.8 are stated for every prime and redu
 3. IF-partitioned circuits and carried states whose decisions are of these kinds, since they go through the same model.
 4. Pauli expectations that are deterministic, or random and read no T axis (below).
 
-The sampler is `MagicSampler` at $q = 2$ with the decisions' coins added. `tests/test_magic_decisions.py::test_qubit_decisions_against_the_statevector` and `test_qubit_deterministic_decision_on_t_axes` check the law against the statevector, and `tests/test_magic_columns_xtim.py` checks the samples of three circuits against xtim's (two-sample chi-square, false alarm $10^{-6}$).
+The sampler is `MagicSampler` at $q = 2$ with the decisions' coins added. A sampler with input ports reads the terms of its faults and its frame by Theorem 19.1 itself: a term with $W = 2$ flips $\mathrm{img}$ and draws no coin, and the solve of the odd terms adds its flips. `tests/test_magic_decisions.py::test_qubit_decisions_against_the_statevector` and `test_qubit_deterministic_decision_on_t_axes` check the law against the statevector, and `tests/test_magic_columns_xtim.py` checks the samples of three circuits against xtim's (two-sample chi-square, false alarm $10^{-6}$).
 
 A random decision that reads a T axis, or shares a gauge column with one, is refused at $q = 2$ with `QUBIT_ROTATED_DECISION`. This is a choice of scope and of cost, not a limit of the theory. At $q = 2$ the ratio of the T phases is $t(j)/t(j \oplus 1) = e^{-i\pi/4}\,i^{j}$ (up to the sign of the weight), so each value of the characteristic function is a quadratic Gauss sum with values in $\mathbb{Z}_4$, which is 0 or $2^{-r/2}e^{i\pi m/4}$ and has a closed form. A coin decision needs the signs and the odd-rotation solve of section 19.5 applied to its coin rows. A Born decision, whose characteristic function has modulus strictly between 0 and 1 somewhere, has a law that is the Fourier transform of these values over its Born directions, which costs $2^k$ for $k$ Born decisions, as in xtim, and its columns would be drawn from floating-point probabilities. sdim does neither yet.
 
@@ -2648,11 +2650,15 @@ Pauli expectations at $q = 2$ use a qubit gadget: `H` on the ancilla, `CZ` and `
 | Proposition 24.4 | `test_noiseless_prefix_contract` | 3, 5, 2147483629 |
 | The $b_g$ terms of (24.2), faults that make a coin deterministic, and the solved offset at $q = 3$ | `test_joint_law_matches_the_statevector[phased_coins-*]`, `tests/test_review_columns.py` | 3, 5, 7 |
 | A noiseless reference with a ninth-root part ($T^3 = Z$ at $q = 3$) | `test_ninth_root_reference_at_q3` | 3 |
+| The law and the samples of raw decisions with axes of weight other than $\pm 1$ (`CS`, `CCZ`, repeated `T`) | `tests/test_magic_decisions.py::test_weighted_axes_match_the_statevector`, `test_decision_samples_equal_the_detector_on_the_same_record` | 3, 5, 7 |
 | (24.9) for deterministic, gauge and Born declarations with frames and Y parts | `tests/test_magic_expectations.py::test_values_match_the_statevector` | 3, 5, 7 |
+| (24.9) and the classes with axes of weight other than $\pm 1$ | `tests/test_magic_expectations.py::test_weighted_axes_match_the_statevector` | 3, 5, 7 |
 | The Gauss sum: brute force, and invariance under a change of variables | `test_gauss_average_against_brute_force`, `test_gauss_average_is_invariant_under_a_change_of_variables` | 3, 5, 7 and the three large primes |
 | The gadget's phase and its size | `test_square_phase_gadget`, `test_gadget_size_does_not_grow_with_q` | 3, 5, 7 and the three large primes |
 | Columns of the detector error model and the refusals | `test_dem_columns` | 3, 5 and the three large primes |
 | Carried states with frames, every Pauli at every noise place | `tests/test_magic_branches.py::test_carried_state_law_matches_the_statevector` | 3, 5, 7 |
+| Random carried states with frames: the law, and every point of it from the sampler | `tests/test_magic_branches.py::test_random_carried_states_match_the_statevector` | 2, 3, 5 |
+| A frame between two gates that merge across the port is refused | `tests/test_magic_branches.py::test_a_frame_between_merged_gates_is_refused` | 2, 3, 5, 7 and the three large primes |
 | Frames in the sampler, IF partitions and their laws | `test_frames_in_the_sampler_follow_the_law`, `test_partitioned_sampler`, `test_partitioned_law_at_large_q` | 3, 5 and the three large primes |
 
 #### 24.11 Open points

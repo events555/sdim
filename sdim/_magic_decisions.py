@@ -41,6 +41,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import _magic_qubit
 from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .dem import (DetectorErrorModel, ErrorMechanism, _gc_paused, _hypothesis_terms, _sample_dtype)
@@ -257,6 +258,7 @@ class DecisionModel:
         self.expressions = list(expressions)
         self.classes = ["coin" if row else "deterministic" for row in coin_rows]
         self.port_rows = []
+        self._frame_refusal = None
 
     @property
     def num_targets(self) -> int:
@@ -294,10 +296,21 @@ class DecisionModel:
             if len(frame) != len(self.port_rows):
                 raise ValueError(f"the frame has {len(frame)} entries, but the model has {len(self.port_rows)} port "
                                  "coordinates")
+            self._check_frame(any(v % self.dimension for v in frame))
             for v, (f, ch) in zip(frame, self.port_rows):
                 _add_row(F, f, v, self.dimension)
                 _add_row(chain, ch, v, self.dimension)
         return self._law(F, chain)
+
+    def _check_frame(self, nonzero: bool) -> None:
+        """Refuses a frame that is not zero when gates merge across the port (section 24.8)."""
+        refusal = self._frame_refusal
+        if nonzero and refusal is not None:
+            raise MagicCircuitError(
+                "FAULT_BETWEEN_MERGED_GATES",
+                "this model takes no input frame: the axes of the circuit commute only after gates on the two sides of "
+                "the input port are merged, and a Pauli on the port sits between them. The model without a frame is "
+                f"exact. With a Pauli on the port: {refusal[0]}", gates=refusal[1], noise_gates=refusal[2])
 
     def _law(self, F: dict, chain: dict) -> CosetLaw:
         if self.dimension == 2:
@@ -330,9 +343,10 @@ class DecisionModel:
         annihilator of the coin space. In reduced form that basis is J = e_j - sum_p v_p[j] e_p over
         the coordinates j that are not pivots. For a detector or observable j every pivot p with
         v_p[j] != 0 is a detector or observable too, and section 8 already gives its offset. For a
-        decision j we compute phi(J) = J . F + c_J - (lam/2) sum_g sigma_g s_g (b_g + T_g)^2 plus the
-        ninth-root part -2 sum_g sigma_g h_g^3 / 3 (h_g = 2 s_g mod 3), which is a multiple of 3 on
-        the support, and move the offset on j by the difference.
+        decision j we compute phi(J) = J . F + c_J - (lam/2) sum_g w_g s_g (b_g + T_g)^2 plus the
+        ninth-root part -2 sum_g w_g h_g^3 / 3 (h_g = 2 s_g mod 3), whose sum is a multiple of 3 on
+        the support, and move the offset on j by the difference. w_g is the weight of the axis
+        (Proposition 16.1): +-1 for `T`, +-2 in `CS` and `CCZ`.
         """
         an = self.model.analysis
         d = 3
@@ -342,7 +356,7 @@ class DecisionModel:
         T = _expand(an, chain)
         pivots = {min(row): row for row in law.basis}
         offset = dict(law.offset)
-        sig = an.axis_sign
+        weight = an.axis_sign
         b = an.axis_phase
         c = an.target_phase
         for j in range(n_real, n_real + self.num_decisions):
@@ -364,11 +378,11 @@ class DecisionModel:
             for g, sg in s.items():
                 if not sg:
                     continue
-                sigma = 1 if sig[g] > 0 else -1
+                w = int(weight[g])
                 mu = (int(b[g]) + T.get(g, 0)) % d
-                phase -= sigma * sg * mu * mu * lam * 2          # (lam / 2) = lam * 2 mod 3
+                phase -= w * sg * mu * mu * lam * 2          # (lam / 2) = lam * 2 mod 3
                 h = 2 * sg % 3
-                ninth -= 2 * sigma * h ** 3
+                ninth -= 2 * w * h ** 3
             ninth %= 9
             if ninth % 3:
                 raise RuntimeError("a deterministic combination has a ninth-root phase that is not a cube root of unity")
@@ -562,7 +576,19 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
         raise TypeError(f"decision_model takes an sdim Circuit, not {type(circuit).__name__}")
     plain, exprs = _decision_expressions(circuit, decisions)
     copy = _with_targets(plain, exprs)
-    an, faults = _analyze(copy, compress, check=False, noise=True)
+    # A frame puts a Pauli on a port, so gates must not merge across one that does not commute with
+    # their axis. If the axes commute only with such a merge, the model holds without a frame only.
+    refusal = None
+    if ports:
+        held = {id(op) for op in ports}
+        fires = frozenset(i for i, op in enumerate(copy.operations) if id(op) in held)
+        try:
+            an, faults = _analyze(copy, compress, check=False, noise=True, fires=fires)
+        except MagicCircuitError as e:
+            an, faults = _analyze(copy, compress, check=False, noise=True)
+            refusal = (str(e), e.gates, e.noise_gates)
+    else:
+        an, faults = _analyze(copy, compress, check=False, noise=True)
     port_rows = _port_rows(copy, an, faults, ports)
     n_dec = len(exprs)
     n_all = an.num_targets
@@ -582,7 +608,9 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
             f"error model: {', '.join(names[:20])}" + (" ..." if len(names) > 20 else "")
             + ". Declare a random record as a decision instead.", targets=tuple(names))
     if d == 2:
-        return _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows)
+        dm = _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows)
+        dm._frame_refusal = refusal
+        return dm
     coin, born, ref = _decision_rows(an, n_real, n_dec)
     if born:
         names = [f"C{k}" for k in born]
@@ -600,6 +628,7 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
     model = _build_model(an, faults, merge)
     dm = DecisionModel(model, n_det, n_real - n_det, n_dec, coin, chain_coin, ref, exprs)
     dm.port_rows = port_rows
+    dm._frame_refusal = refusal
     return dm
 
 
@@ -610,7 +639,6 @@ def _random_targets(an) -> np.ndarray:
     n_cols = max(an.num_gauge_columns, 1)
     net = _net_run_kappas(d, ch, an.kappa_ptr, an.kappa_column, an.kappa_value, n_cols)
     if d == 2:
-        from . import _magic_qubit
         random, _ = _magic_qubit.determinism(an.num_targets, an.axis_sign, an.axis_phase, an.target_phase, an.img_ptr,
                                              an.img_target, an.zeta_ptr, an.zeta_column, ch, net, n_cols)
         return random
@@ -836,6 +864,11 @@ def _add_rotations(det, obs, first_shot, key, d, lam, inv2, n_obs, term_ptr, ter
     in the shot, and a column has the same coin in two circuits that share the event. Decision i
     adds sum over dec_cols k of u_k times its entry in the row dec_ptr[k]:dec_ptr[k + 1], and its
     reference.
+
+    At q = 2 a term rotates by S_Q(eta) with eta = -W mod 4 (Theorem 19.1, as in
+    `sdim._magic_qubit._offset_and_coins`): eta = 2 flips img and reads no coin, and an odd
+    eta = 1 + 2 h adds h + b + kappa' . u times img. The terms then include those of
+    `sdim._magic_qubit.flip_terms`.
     """
     shots = det.shape[0]
     nd = det.shape[1]
@@ -847,14 +880,18 @@ def _add_rotations(det, obs, first_shot, key, d, lam, inv2, n_obs, term_ptr, ter
         for i in range(term_ptr[s], term_ptr[s + 1]):
             r = term_run[i]
             tg = term_a[i]
-            acc = (tg * inv2) % d + run_phase[r]
-            for e in range(kap_ptr[r], kap_ptr[r + 1]):
-                k = kap_col[e]
-                if ustamp[k] != shot:
-                    ustamp[k] = shot
-                    uval[k] = _coin(key, shot, col_key[k], d)
-                acc = (acc + (kap_val[e] * uval[k]) % d) % d
-            c = (((((lam * term_w[i]) % d) * tg) % d) * acc) % d
+            eta = (-term_w[i]) & 3
+            if d == 2 and eta & 1 == 0:
+                c = eta >> 1
+            else:
+                acc = (eta >> 1 if d == 2 else (tg * inv2) % d) + run_phase[r]
+                for e in range(kap_ptr[r], kap_ptr[r + 1]):
+                    k = kap_col[e]
+                    if ustamp[k] != shot:
+                        ustamp[k] = shot
+                        uval[k] = _coin(key, shot, col_key[k], d)
+                    acc = (acc + (kap_val[e] * uval[k]) % d) % d
+                c = acc % d if d == 2 else (((((lam * term_w[i]) % d) * tg) % d) * acc) % d
             if c == 0:
                 continue
             for e in range(img_ptr[r], img_ptr[r + 1]):
@@ -1124,6 +1161,8 @@ class DecisionSampler:
             frame = np.ascontiguousarray(frame % d, dtype=np.int64)
             if not frame.any():
                 frame = None
+            else:
+                self._model._check_frame(True)
         empty = np.zeros(0, dtype=np.int64)
         term_ptr = np.zeros(shots + 1, dtype=np.int64)
         term_run = term_w = term_a = empty
@@ -1166,6 +1205,10 @@ class DecisionSampler:
             term_ptr, term_run, term_w, term_a = _hypothesis_terms(
                 hyp_ptr, hyp_row, hyp_coef, row_ptr, row_tgt, row_val, n_all, d, ch.ch_end, ch.run_of, ch.run_start,
                 ch.run_end, ch.sign_prefix, ch.net_runs, ch.run_live)
+            if d == 2:
+                # The solve of Theorem 19.1, as extra terms that flip img.
+                term_ptr, term_run, term_w, term_a = _magic_qubit.flip_terms(term_ptr, term_run, term_w, term_a,
+                                                                             self._model.model.analysis)
         else:
             det = np.zeros((shots, n_det), dtype=self._dtype)
             obs = np.zeros((shots, n_all - n_det), dtype=self._dtype)
@@ -1188,6 +1231,11 @@ class DecisionSampler:
                 term_run = empty
                 if not len(pre[0]):
                     pre = (np.zeros(shots + 1, dtype=np.int64), empty, empty)
+            elif d == 2:
+                # A term with an even W flips img and reads no coin.
+                odd = term_w % 2 == 1
+                term_ptr = np.concatenate(([0], np.cumsum(odd)))[term_ptr].astype(np.int64)
+                term_run = term_run[odd]
             offsets, column, value = _shot_coins(self._shot, self._key, d, term_ptr, term_run, ch.kap_ptr, ch.kap_col,
                                                  pre[0], pre[1], pre[2], cols, self._col_key, self._n_cols)
             result.append(MagicCoins(offsets, column, value))

@@ -8,6 +8,8 @@ large primes against closed forms and against `sdim.magic`'s own law of the dete
 """
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 import pytest
 
@@ -228,6 +230,86 @@ def test_random_circuits_match_the_statevector(d):
     assert checked > 20 and refused > 0
 
 
+# The gates whose rotations have weights other than +1 and -1: CS and CCZ (+-2 at q = 3, +-1/2 in CS
+# at q >= 5) and equal T gates that merge into one axis (section 17).
+def _weighted_circuit(d, seed, n=3):
+    rng = np.random.default_rng(seed)
+    ops = [("H", q) for q in range(n) if rng.random() < 0.8]
+    names = ["CS", "CS_INV", "CCZ", "T", "T_INV", "CNOT", "CZ", "H", "H_INV", "M", "M_X", "RESET", "X"]
+    weights = np.array([.2, .16, .08, .1, .06, .07, .05, .06, .05, .05, .05, .03, .04])
+    for _ in range(9):
+        k = str(rng.choice(names, p=weights / weights.sum()))
+        if k in ("CS", "CS_INV", "CNOT", "CZ"):
+            a, b = rng.choice(n, 2, replace=False)
+            ops.append((k, int(a), int(b)))
+        elif k == "CCZ":
+            ops.append((k, [int(q) for q in rng.permutation(n)[:3]]))
+        elif k in ("T", "T_INV"):
+            ops += [(k, int(rng.integers(n)))] * int(rng.integers(1, 3))
+        else:
+            ops.append((k, int(rng.integers(n))))
+        if rng.random() < 0.3:
+            ops.append(("N1", int(rng.integers(n))))
+    # A gate and its inverse at the end now and then, so that some decisions are deterministic.
+    if rng.random() < 0.5:
+        ops += [("CS", 0, 1), ("N1", 0), ("N1", 1), ("CS_INV", 0, 1), ("H_INV", 0)]
+    ops += [(str(rng.choice(["M", "M_X"])), q) for q in range(n) if rng.random() < 0.7]
+    return _circuit(d, n, ops)
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_weighted_axes_match_the_statevector(d):
+    """CS, CCZ and repeated T gates: the law of the raw decisions reads the weight of an axis, not only its sign."""
+    checked = weighted = 0
+    for seed in range({3: 150, 5: 40, 7: 16}[d]):
+        c = _weighted_circuit(d, seed)
+        records = _all_records(c)
+        places = _places(c)
+        if not records or len(records) > 4 or not places:
+            continue
+        try:
+            dm = decision_model(c, records)
+        except MagicCircuitError:
+            continue
+        rows = _unit_rows(c, records)
+        n = dm.num_targets
+        heavy = bool((np.abs(dm.model.analysis.axis_sign) != 1).any())
+        for fs in _fault_sets(c, d, len(places), seed, pairs=4)[:14]:
+            F, chain = _totals(rows, fs, d, n)
+            law = _statevector_law(c, d, dm.expressions, [sv.Fault(places[pi][0], places[pi][1], x, z)
+                                                         for pi, x, z in fs])
+            _same_law(law, dm._law(F, chain), d, n)
+            checked += 1
+            weighted += heavy and bool(chain)
+    assert checked > {3: 300, 5: 100, 7: 40}[d] and weighted > 20
+
+
+@pytest.mark.parametrize("d", SMALL)
+@pytest.mark.parametrize("gate", ["CS", "CCZ", "TT"])
+def test_decision_samples_equal_the_detector_on_the_same_record(d, gate):
+    """A fault between a weighted gate and its inverse: the raw decision equals the detector, whose reference is 0."""
+    there = {"CS": [("CS", 0, 1)], "CCZ": [("CCZ", [0, 1, 2])], "TT": [("T", 0), ("T", 0)]}[gate]
+    back = {"CS": [("CS_INV", 0, 1)], "CCZ": [("CCZ", [0, 1, 2])] * (d - 1), "TT": [("T_INV", 0), ("T_INV", 0)]}[gate]
+    seen = set()
+    for fault in itertools.product(range(d), repeat=4):
+        if not any(fault) or (d > 3 and sum(fault) % 4):
+            continue
+        c = Circuit(3, d)
+        c.add_gate("H", 0)
+        for op in there:
+            c.add_gate(*op)
+        c.add_gate("N2", 1, 0, pauli_probs={fault: 1.0})
+        for op in back:
+            c.add_gate(*op)
+        c.add_gate("H_INV", 0)
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", expr="rec[0]")
+        detectors, _, decisions = compile_decision_sampler(c, ["rec[0]"], seed=3).sample(40)
+        assert np.array_equal(detectors[:, 0], decisions[:, 0]), fault
+        seen.update(detectors[:, 0].tolist())
+    assert len(seen) == d
+
+
 @pytest.mark.parametrize("d", (5, 7))
 def test_born_decision_is_refused_and_not_uniform(d):
     c = _circuit(d, 1, [("H", 0), ("T", 0), ("H_INV", 0), ("M", 0)])
@@ -253,8 +335,7 @@ def _per_axis_law(dm, F, chain, d):
         _add_row(offset, {n_real + k: r}, 1, d)
     coins = {}
     for g, t in T.items():
-        sig = 1 if an.axis_sign[g] > 0 else d - 1
-        sc = lam * sig * t % d
+        sc = lam * int(an.axis_sign[g]) * t % d
         _add_row(offset, an.img(g), sc * ((t * inv2 + int(an.axis_phase[g])) % d), d)
         for k, y in an.kappa(g).items():
             _add_row(coins.setdefault(k, {}), an.img(g), sc * y, d)
