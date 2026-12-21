@@ -104,6 +104,25 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 03:11 UTC, NERSC. Keep the corrected private reader
+  `ebcd4e2e` as the reference. No new release or parity head.
+  - Native relation masks (`59292345`, 63574361) improved `rm15rep`
+    compact by 17% and editable by 10-11% in the original paired runs;
+    still 19/54 xtim wins in all four rounds. 407 native, 388 fallback,
+    75 sanitized tests passed, 6776 external fingerprints unchanged.
+  - Reject the direct-axis build `07c7c9b9` (63575025). Same 19/54;
+    407/388/94 tests passed, 6776 unchanged marks, 320 sample pairs.
+    Wide compact reads were 27%/14% slower in the two orders. Replays
+    63575551 and 63576069 reproduced 24%/21% slower reads and 36%/33%
+    slower native parsing on a file without axes. Rebuilt parser object
+    sections matched before relocation; cause not established. The
+    relation-only build varied from 1% slower to 1% faster in replays.
+  - Hold the single-marker follow-up (63575959): 9504 matching traces,
+    under 1% aggregate editable improvement, 18/19/19/19 xtim wins.
+    Testing bounded decimal indices separately on both ancestries.
+    Still waiting for the two genuine operator parents, repeat semantics
+    and coordinated seeded references. No change to the merge hold.
+
 - 2026-12-21 02:40 UTC, NERSC. Published `assist-xdem-comments`
   (`ca275763` on `b7c9a42e`). The eager metadata scan now skips lines
   without a comment marker. 63573706: 2-3% less time on the two
