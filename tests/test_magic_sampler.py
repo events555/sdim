@@ -30,6 +30,7 @@ import sdim.dem as dem_module
 from sdim import magic
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 
+from . import _law
 from . import _statevector as sv
 from .test_magic_analysis import memory_circuit, random_circuit
 from .test_magic_model import add_noise, gate_paulis, noisy, noisy_memory, oracle_circuits, points
@@ -243,6 +244,54 @@ def test_without_rotating_faults_the_rows_are_those_of_sdim_dem(d, where):
     assert expect[0].any()
     narrow = magic.compile_sampler(model, seed=11, dtype="auto").sample(3000)
     assert np.array_equal(narrow[0].astype(np.int64), expect[0])
+
+
+@pytest.mark.parametrize("d", SMALL)
+def test_without_rotating_faults_the_law_is_that_of_compile_sampler(d):
+    """
+    On a model whose faults rotate no live axis, both samplers draw from the exact law of the detector
+    error model of the rows f, which is the exact law of the circuit's own model. Exactly: every
+    fault of every mechanism reads no coin and gives the sum of its rows f, and the two models'
+    laws, enumerated, are equal. Then the samples of both samplers pass a chi-square test against
+    that law.
+    """
+    tested = 0
+    for seed in range(120):
+        rng = np.random.default_rng(9000 + seed)
+        circ = random_circuit(d, 3000 + seed, magic_gates=False)
+        if not circ.detectors:
+            continue
+        circuit, _ = noisy(circ, rng)
+        try:
+            circuit_dem = DetectorErrorModel.from_circuit(circuit)
+        except ValueError:
+            continue
+        model = magic.model(circuit)
+        an = model.analysis
+        n = an.num_detectors + an.num_observables
+        if model.num_mechanisms < 2 or d ** n > 4096:
+            continue
+        sampler = magic.compile_sampler(model, seed=seed)
+        assert live_tau_entries(sampler) == 0
+        for m in range(model.num_mechanisms):
+            rows = model.rows(m)
+            f = [dense(model.f(r), n, d) for r in rows]
+            coefs = list(itertools.product(range(d), repeat=len(rows)))
+            if len(coefs) > 400:
+                coefs = [tuple(c) for c in rng.integers(d, size=(400, len(rows))).tolist()]
+            for c in coefs:
+                x, columns = sampler._shot([(m, list(c))])
+                assert not columns, (m, c)
+                assert x.tolist() == [sum(a * row[j] for a, row in zip(c, f)) % d for j in range(n)], (m, c)
+        law = _law.dem_law(rows_dem(model))
+        assert np.allclose(law, _law.dem_law(circuit_dem), rtol=0.0, atol=1e-12)
+        for name, rows_of in (("MagicSampler", sampler), ("compile_sampler", circuit_dem.compile_sampler(seed=seed))):
+            det, obs = rows_of.sample(60_000)
+            assert _law.chi_square_test(det, obs, law).passed, (name, seed)
+        tested += 1
+        if tested == 4:
+            break
+    assert tested == 4
 
 
 # ------------------------------------------------------------------------------ the statevector oracle

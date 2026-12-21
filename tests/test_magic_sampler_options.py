@@ -20,6 +20,7 @@ from sdim._magic_sample import fired_hypothesis, fired_rows
 from . import _magic_circuits as circuits
 from .test_magic_model import LARGE, SMALL, noisy
 from .test_magic_operator import with_observable
+from .test_magic_sampler import rows_dem
 
 
 def noisy_protocol(d, seed=3):
@@ -548,3 +549,27 @@ def test_a_model_without_live_axes_is_drawn_by_the_walk_of_sdim_dem(d):
     # A model with a live axis, or the loop's sampler with its extra chain position, keeps the magic walk.
     assert not magic.compile_sampler(magic.model(with_observable(dataclasses.replace(
         circuits.magic_protocol(5), d=d))), seed=1)._axis_free
+
+
+@pytest.mark.parametrize("threads", (None, 1, 2))
+def test_axis_free_partial_blocks_keep_compiled_rows_and_fired_layout(threads):
+    model = magic.model(spp_circuit(2, n=10))
+    sampler = magic.compile_sampler(model, seed=53, dtype="auto")
+    expected = rows_dem(model).compile_sampler(seed=53, dtype="auto").sample(800)
+    # Request fired replay inside both a short initial block and a packed draw's dense tail.
+    first = sampler.sample(5)
+    short = sampler.sample(24, return_fired=True, return_coins=True, threads=threads)
+    packed = sampler.sample(500, bit_packed=True, threads=threads)
+    tail = sampler.sample(271, return_fired=True, return_coins=True, threads=threads)
+    for i, rows in enumerate(expected):
+        np.testing.assert_array_equal(first[i], rows[:5])
+        np.testing.assert_array_equal(short[i], rows[5:29])
+        np.testing.assert_array_equal(packed[i], np.packbits(rows[29:529], axis=1, bitorder="little"))
+        np.testing.assert_array_equal(tail[i], rows[529:])
+    for det, obs, fired, coins in (short, tail):
+        assert fired.num_shots == coins.num_shots == len(det)
+        assert not coins.offsets.any()
+        for shot in range(len(det)):
+            values, columns = sampler._shot(fired_rows(model, fired, shot))
+            assert not columns
+            np.testing.assert_array_equal(values, np.concatenate((det[shot], obs[shot])))
