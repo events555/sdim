@@ -640,3 +640,39 @@ def test_firing_cost_does_not_grow_with_the_rows_of_the_table():
             best = min(best, time.perf_counter() - start)
         times.append(best)
     assert times[1] < 4 * times[0] + 0.05
+
+
+@pytest.mark.parametrize("d, probabilities, dtype", [
+    (4, [1.0], "auto"),
+    (257, [0.12948431274539846], np.int64),
+    (1000003, [0.125, 0.25, 0.5], "auto"),
+    (2 ** 31 - 2, [0.25, 0.75], np.int64),
+])
+def test_small_table_matches_legacy_blocks_without_general_walk(d, probabilities, dtype, monkeypatch):
+    from sdim import _backend
+
+    # Include cancellation and a one-row bin that hits a skip boundary at this seed.
+    table = PauliTable(2, [[1, 1], [d - 1, 2], [0, 1]][:len(probabilities)], probabilities)
+    second = {0: 1} if len(probabilities) == 1 else {0: 1, 1: d - 1}
+    mechs = [ErrorMechanism(table.probability, [{0: d - 1, 1: 1}, second], table=table)]
+    if probabilities == [1.0]:
+        mechs.append(ErrorMechanism(1.0, [{0: d - 1}, {1: 2}], table=table))
+    model = DetectorErrorModel(d, 1, 1, mechs)
+
+    def unexpected(*args):
+        pytest.fail("small table entered the general dense walk")
+
+    monkeypatch.setattr(dem_module, "_native_walk", lambda: None)
+    with _backend._without_native():
+        sampler = model.compile_sampler(seed=19100, dtype=dtype)
+        with monkeypatch.context() as patch:
+            patch.setattr(dem_module, "_sample_chunks", unexpected)
+            parts = [sampler.sample(n) for n in (1, 0, 254, 2, 256, 17)]
+            direct = model.sample(530, seed=19100, dtype=dtype)
+        det, obs = (np.zeros((530, 1), dtype=sampler.dtype) for _ in range(2))
+        states = dem_module._BlockStream(19100).states(0, 3)
+        dem_module._sample_chunks(0, 3, det, obs, 256, states, *dem_module._sampler_arrays(model)[1])
+        for pieces, rows, expected in zip(zip(*parts), direct, (det, obs)):
+            assert rows.dtype == expected.dtype
+            np.testing.assert_array_equal(rows, expected)
+            np.testing.assert_array_equal(np.concatenate(pieces), expected)

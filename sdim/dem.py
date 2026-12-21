@@ -391,6 +391,7 @@ from ._dem_primality import (
 )
 from ._gc import _gc_paused
 from ._geometric import _skip_unit, log_keep as _log_keep
+from .dem_fast import _table_row
 from . import _backend
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
@@ -876,7 +877,8 @@ class PauliTable:
                                  "negative and not all zero to have an alias table")
             accept = np.ones(len(probabilities), dtype=np.float64)
             alias = np.arange(len(probabilities), dtype=np.int64)
-            _vose_alias(probabilities / total, accept, alias)
+            if len(probabilities) > 1:
+                _vose_alias(probabilities / total, accept, alias)
             keep = np.full(len(accept), np.iinfo(np.uint64).max, dtype=np.uint64)
             partial = alias != np.arange(len(alias))
             # A slot with an alias has accept < 1, so accept * 2**64 is below 2**64 and converts exactly.
@@ -4285,6 +4287,68 @@ def _native_magic_walk(axes, pack, d, tab_info):
     return None
 
 
+def _small_table_shifts(info, always_off, pack, d, tab_info, tab_coef, width, dtype):
+    """Precompute a single table's effects or the sum of fixed effects, bounding both work and storage."""
+    if not 0 < len(pack) <= 4096 or width > 4096:
+        return None
+    if len(info) and (len(info) != 1 or len(always_off)):
+        return None
+    starts = info[:, 0] if len(info) else always_off
+    tables = -1 - pack[starts].astype(np.int64)
+    if (tables < 0).any():
+        return None
+    tb = int(tables[0])
+    rows = int(tab_info[tb, 1])
+    if len(starts) > 1 and (tab_info[tables, 1] != 1).any():
+        return None
+    if rows * max(width, len(pack)) > 4096:
+        return None
+    # Odd dimensions store v * 2**32 mod d. Use Python integers for the products and sums.
+    scale = pow(1 << 32, -1, d) if d % 2 else 1
+    shifts = np.zeros((rows, width), dtype=dtype)
+    words = pack.tolist()
+    for start, table in zip(starts.tolist(), tables.tolist()):
+        base, rank = map(int, tab_info[table, 2:4])
+        for r in range(rows):
+            pos = start + 1
+            for g in range(rank):
+                a = int(tab_coef[base + r * rank + g]) * scale % d
+                size = words[pos]
+                pos += 1
+                for _ in range(size):
+                    t = words[pos]
+                    shifts[r, t] = (int(shifts[r, t]) + a * words[pos + 1]) % d
+                    pos += 2
+    return tb, shifts
+
+
+@_kernel(nogil=True)
+def _sample_table_chunks(c_lo, c_hi, states, lk, tb, tab_info, tab_keep, tab_alias, shifts, det, obs):
+    """The dense legacy walk with one mechanism, no thinning and precomputed shifts."""
+    nd = det.shape[1]
+    for c in range(c_lo, c_hi):
+        s0, s1, s2, s3 = states[c, 0], states[c, 1], states[c, 2], states[c, 3]
+        lo = c * _SAMPLE_CHUNK
+        end = min(lo + _SAMPLE_CHUNK, len(det))
+        # A bin draws an initial skip, then the *next* skip before each alias draw.
+        # Always-on mechanisms (lk == 0) draw no skips.
+        shot = lo - 1
+        while shot < end:
+            following = shot + 1
+            if lk != 0.0:
+                r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                remaining = end - following
+                skip = _skip_unit(_open_unit(r), lk, remaining)
+                following = following + np.int64(skip) if skip < remaining else end
+            if shot >= lo:
+                row, s0, s1, s2, s3 = _table_row(tab_info, tab_keep, tab_alias, tb, s0, s1, s2, s3)
+                for j in range(nd):
+                    det[shot, j] = shifts[row, j]
+                for j in range(obs.shape[1]):
+                    obs[shot, j] = shifts[row, nd + j]
+            shot = following
+
+
 def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None,
                  bits: int | None = None, walk: list | None = None, core=None) -> int:
     """
@@ -4342,6 +4406,23 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
                 isa):
             return first + n_chunks
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
+    if native is None and axes is None and bits is None and len(tab_info):
+        nd = det.shape[1]
+        table = _small_table_shifts(info, always_off, pack, d, tab_info, tab_coef, nd + obs.shape[1], det.dtype)
+        if table is not None:
+            tb, shifts = table
+            if len(always_off) and len(shifts) == 1:
+                det[:] = shifts[0, :nd]
+                obs[:] = shifts[0, nd:]
+            else:
+                lk = bin_log_keep[0] if len(info) else 0.0
+
+                def draw_table(i):
+                    _sample_table_chunks(bounds[i], bounds[i + 1], states, lk, tb, tab_info, tab_keep, tab_alias,
+                                         shifts, det, obs)
+
+                _run_tasks(draw_table, n_tasks, n_threads)
+            return first + n_chunks
     if bits is not None and axes is None:
         kernel, extra = _sample_chunks_bits, (np.int64(bits),)
     else:

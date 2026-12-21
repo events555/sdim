@@ -1,9 +1,15 @@
 """Numba overloads of the word operations in dem_fast and _geometric."""
 
 from numba import types
-from numba.extending import intrinsic, overload
+from numba.extending import intrinsic, overload, register_jitable
 
 from .dem_fast import _clz64, _load8, _store8
+from ._geometric import _add_dd, _ln1p_dd, _mul_dd
+
+# Type the rare exact-log arithmetic once instead of expanding it at every geometric skip.
+register_jitable(_mul_dd)
+register_jitable(_add_dd)
+register_jitable(_ln1p_dd)
 
 
 @intrinsic
