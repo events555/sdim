@@ -2382,9 +2382,13 @@ most 128 bits, it extends the four-word pool of child `(1,)` by the block ID. Ea
 its own PCG64 stream and takes the high bit of each byte, low byte first, as NumPy does for
 `integers(0, 2, dtype=uint8)`. Other seeds, larger block IDs and the fallback use NumPy directly.
 
-Grouped subsets use the ordinary ordered law solver without line masks or an odd-axis
-cache, regardless of the number of distinct subsets. Both coin sources use the same
-shot order and scatter each draw independently.
+Grouped subsets normally use the ordinary ordered law solver. For sparse compact
+files of 65 to 1,023 lines, at most six hits per shot, 9 to 128 axes, 1 to 64
+readouts and 1 to 16 gauge bits, the sampler can instead use the line masks and
+odd-axis cache below. It does so for 512 to 8,192 distinct nonempty subsets
+whose combined line count covers at least the cost of one file scan. It composes
+each subset in file order before sharing the solve. Both coin sources use the
+same shot order and scatter each draw independently.
 
 For large batches outside that path, shots with different fired lines can have the same set of odd axes.
 The compiled solver can reuse the half-weight correction and ordered coin basis after

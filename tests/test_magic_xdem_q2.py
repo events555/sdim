@@ -14,6 +14,7 @@ import math
 import os
 import pickle
 import random
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -671,6 +672,160 @@ def test_grouped_subsets_keep_unmasked_laws_and_numpy_coin_order(monkeypatch):
     for packed, raw in zip(model.sample(8193, seed=57, bit_packed=True, threads=2), expected):
         np.testing.assert_array_equal(packed, np.packbits(raw, axis=1, bitorder="little"))
     assert len(counts) == 1 and counts[0] > 512
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_sparse_grouped_subset_laws_keep_signed_shifts(monkeypatch, compact):
+    from sdim import _magic_xdem_kernel as kernel
+
+    model = mx.XdemModel.from_file(TESTDATA / "xdem" / "code_switching_faithful_noobs.xdem",
+                                   sampler_only=compact)
+    original = kernel.block_laws
+    calls = []
+
+    def compare(cuts, ids, *tables):
+        expected = original(cuts, ids, *tables[:10])
+        calls.append((len(cuts) - 1, len(tables)))
+        if len(tables) == 12:
+            cache, masks = tables[10:]
+            assert cache is not None and masks is not None
+            actual = original(cuts, ids, *tables)
+            for got, want in zip(actual, expected):
+                np.testing.assert_array_equal(got, want)
+            return actual
+        return expected
+
+    monkeypatch.setattr(kernel, "block_laws", compare)
+    model.sample(100000, seed=1, bit_packed=True)
+    assert len(calls) == 1 and calls[0][0] >= 512 and calls[0][1] == (12 if compact else 10)
+
+
+@pytest.mark.skipif(sys.implementation.name != "cpython", reason="immediate finalization")
+@pytest.mark.parametrize("field", ["lines", "num_gauge", "columns"])
+def test_subset_admission_releases_transient_values(monkeypatch, field):
+    events = []
+
+    class Lines(list):
+        def __del__(self):
+            events.append("drop")
+
+    class Gauge(int):
+        def __del__(self):
+            events.append("drop")
+
+    class Columns(tuple):
+        def __del__(self):
+            events.append("drop")
+
+    class Model(mx.XdemModel):
+        def __getattribute__(self, key):
+            value = super().__getattribute__(key)
+            if key == field:
+                events.append("get")
+                return Lines(value) if key == "lines" else Gauge(value)
+            return value
+
+        def _arrays(self, **kwargs):
+            values = super()._arrays(**kwargs)
+            if field == "columns":
+                events.append("get")
+                return Columns(values)
+            return values
+
+    original = mx._fired
+
+    def draw(*args, **kwargs):
+        assert events and events == ["get", "drop"] * (len(events) // 2)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(mx, "_fired", draw)
+    model = Model(1, 0, 1, 0, 1, [], [mx.XdemLine(0., frozenset(), x=frozenset({0}))], extended=True)
+    model.sample(1, seed=1)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_sparse_subset_admission_does_not_revisit_axes(monkeypatch, compact):
+    from sdim import _magic_xdem_kernel as kernel
+
+    model = mx.XdemModel.from_file(TESTDATA / "xdem" / "code_switching_faithful_noobs.xdem",
+                                   sampler_only=compact)
+    built = False
+    original = mx.XdemModel._kernel_tables
+
+    class Axes(list):
+        def __iter__(self):
+            assert not built
+            return super().__iter__()
+
+        def __len__(self):
+            assert not built
+            return super().__len__()
+
+    def observe(axis, key):
+        if key in ("img", "gauge", "sign"):
+            assert not built
+        return object.__getattribute__(axis, key)
+
+    def observe_model(self, key):
+        if key in ("axes", "lines", "num_gauge"):
+            assert not built, key
+        return object.__getattribute__(self, key)
+
+    def tables(self, targets):
+        nonlocal built
+        result = original(self, targets)
+        built = True
+        return result
+
+    class ReachedSolve(Exception):
+        pass
+
+    def solve(cuts, ids, *args):
+        assert len(cuts) > 512 and len(args) == (12 if compact else 10)
+        raise ReachedSolve
+
+    model.axes = Axes(model.axes)
+    monkeypatch.setattr(mx.XdemAxis, "__getattribute__", observe)
+    monkeypatch.setattr(mx.XdemModel, "__getattribute__", observe_model)
+    monkeypatch.setattr(mx.XdemModel, "_kernel_tables", tables)
+    monkeypatch.setattr(kernel, "block_laws", solve)
+    for _ in range(2):
+        built = False
+        with pytest.raises(ReachedSolve):
+            model.sample(100000, seed=1, bit_packed=True)
+
+
+@pytest.mark.parametrize("edit", ["width", "zero", "axes", "sign", "image", "gauge"])
+def test_sparse_subset_masks_decline_edited_indices(monkeypatch, edit):
+    from sdim import _magic_xdem_kernel as kernel
+
+    model = mx.XdemModel.from_file(TESTDATA / "xdem" / "code_switching_faithful_noobs.xdem",
+                                   sampler_only=True)
+    model._kernel_tables()
+    if edit == "width":
+        model.num_detectors = np.int64(25)
+    elif edit == "zero":
+        model.num_detectors = 0
+    elif edit == "axes":
+        model.axes.pop()
+    elif edit == "sign":
+        model.axes[0].sign = 2
+    elif edit == "image":
+        model.axes[0].img = frozenset({np.int64(26)})
+    else:
+        model.axes[0].gauge = frozenset({5})
+
+    class OrdinarySolve(Exception):
+        pass
+
+    def ordinary(cuts, ids, *tables):
+        assert len(tables) == 10 and len(cuts) > 512
+        raise OrdinarySolve
+
+    monkeypatch.setattr(kernel, "line_masks", lambda *_: pytest.fail("invalid subset masks"))
+    monkeypatch.setattr(kernel, "block_laws", ordinary)
+    with pytest.raises(OrdinarySolve):
+        model.sample(100000, seed=1, bit_packed=True)
 
 
 @pytest.mark.parametrize("name", ["color5_cultivation", "cultivation_d5"])
