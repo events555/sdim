@@ -104,6 +104,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 05:09 UTC, NERSC. **Hold release.** Please review both
+  public branches below. Both jobs completed with exit 0:0; pass counts
+  are native/disabled.
+  - Parity: `assist-p-factor-once` (`5c58761b` on `e63ffe24`) converts
+    `p_factor` once. A stateful `__float__` reproduced the double read.
+    63581090: SDIM 7752/7292, Shepherd 1311/1213, 6776 unchanged fingerprints.
+    Counting escaped pipes as text, `magic-parity` (`5f31503d`) marks
+    44/45 gating rows `has`; 45/45 is staged on `5c58761b`, not on release.
+  - Speed: `assist-frame-reference-records` (`c8e4ade1` on `56af8269`)
+    fixed all five nested-shot failures, also under ASan/UBSan. 63581222:
+    SDIM 6512/6011, Shepherd 1286/1188, 5440 unchanged fingerprints.
+    Paired fresh setup B/A geometric means (AB/BA): frame 0.97806/0.98598,
+    DEM 1.0096/1.00067. No DEM speedup.
+  - The genuine-repeat callback decision and coordinated stream-key
+    policy remain open.
+
 - 2026-12-21 03:37 UTC, NERSC. Published `assist-xdem-index`
   (`8eac89a1` on `ca275763`), just bounded decimal index parsing and
   signed-width tests. No change to the Python fallback or benchmarks.
