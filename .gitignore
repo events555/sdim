@@ -22,6 +22,7 @@
 !/pyproject.toml
 !/poetry.lock
 !/LICENSE
+!/THIRD_PARTY_NOTICES.txt
 !/CITATION.cff
 
 # Generated files inside whitelisted directories

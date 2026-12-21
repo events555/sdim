@@ -45,6 +45,19 @@ def test_declared_dependencies_are_the_ones_sdim_imports():
     assert declared == imported
 
 
+def test_the_licenses_of_the_linked_libraries_are_shipped():
+    """The wheels link nanobind and robin-map, whose licenses ask for their notices in binary copies."""
+    with open(os.path.join(REPO, "pyproject.toml"), "rb") as f:
+        config = tomllib.load(f)
+    assert config["project"]["license-files"] == ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
+    assert not {"/LICENSE", "/THIRD_PARTY_NOTICES.txt"} & set(config["tool"]["scikit-build"]["sdist"]["exclude"])
+    with open(os.path.join(REPO, "THIRD_PARTY_NOTICES.txt"), encoding="utf-8") as f:
+        text = f.read()
+    for notice in ("Copyright (c) 2022 Wenzel Jakob", "Redistributions in binary form must reproduce",
+                   "Copyright (c) 2017 Thibaut Goetghebuer-Planchon", "MIT License"):
+        assert notice in text
+
+
 @pytest.mark.parametrize("module", ["sdim", "sdim.dem", "sdim.tableau.tableau_prime"])
 def test_warnings_from_sdim_modules_are_errors(module):
     """A dependency's DeprecationWarning about a call that sdim makes is attributed to the sdim

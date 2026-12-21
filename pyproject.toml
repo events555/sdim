@@ -7,7 +7,7 @@ authors = [
     { name = "Adeeb Kabir", email = "ask171@rutgers.edu" },
 ]
 license = "GPL-3.0-or-later"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
 readme = "README.md"
 requires-python = ">=3.11"
 keywords = ["quantum computing", "Clifford simulator", "qudits", "stabilizer", "quantum error correction", "detector error model"]
@@ -55,7 +55,7 @@ cmake.source-dir = "native"
 cmake.version = ">=3.18"
 wheel.packages = ["sdim"]
 # The sdist holds what flit_core's held (the package, README.md, LICENSE, pyproject.toml) plus
-# the C++ sources in native/.
+# the C++ sources in native/ and THIRD_PARTY_NOTICES.txt.
 # An unpacked sdist has PKG-INFO but no .gitignore to hide an editable build's extension.
 # Exclude both from the sources, not the fresh extension that CMake installs into a wheel.
 sdist.exclude = ["/.github", "/benchmarks", "/circuits", "/docs", "/examples", "/shepherd", "/tests",
