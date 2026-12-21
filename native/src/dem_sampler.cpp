@@ -10,6 +10,7 @@
 #include <nanobind/stl/string.h>
 
 #include <algorithm>
+#include <bit>
 #include <memory>
 #include <utility>
 #include <climits>
@@ -470,6 +471,22 @@ nb::object dem_sampler_setup(nb::handle mechanisms, nb::handle mechanism_type, i
     return nb::make_tuple(cost, args);
 }
 
+struct SeedMixer {
+    uint32_t hash_const = 0x43b0d7e5u;
+
+    uint32_t hashmix(uint32_t v) {
+        v ^= hash_const;
+        hash_const *= 0x931e8875u;
+        v *= hash_const;
+        return v ^ (v >> 16);
+    }
+
+    static uint32_t mix(uint32_t a, uint32_t b) {
+        const uint32_t r = 0xca01f9ddu * a - 0x4973f715u * b;
+        return r ^ (r >> 16);
+    }
+};
+
 // The (seed, gamma) of sdim.dem._stream_key for np.random.SeedSequence(seed) with an int seed in
 // [0, 2**64): its pool as numpy's SeedSequence mixes it (mix_entropy with the default pool of four
 // words and no spawn key), the entropy being the seed's 32-bit words, low first ([0] for 0).
@@ -482,24 +499,12 @@ bool stream_key(PyObject* value, uint64_t& start_out, uint64_t& gamma_out) {
     }
     uint32_t entropy[2] = {static_cast<uint32_t>(x), static_cast<uint32_t>(x >> 32)};
     const size_t n = entropy[1] != 0 ? 2 : 1;
-    uint32_t hash_const = 0x43b0d7e5u;
-    auto hashmix = [&](uint32_t v) {
-        v ^= hash_const;
-        hash_const *= 0x931e8875u;
-        v *= hash_const;
-        v ^= v >> 16;
-        return v;
-    };
-    auto mix = [](uint32_t a, uint32_t b) {
-        uint32_t r = 0xca01f9ddu * a - 0x4973f715u * b;
-        r ^= r >> 16;
-        return r;
-    };
+    SeedMixer mixer;
     uint32_t pool[4];
-    for (size_t i = 0; i < 4; ++i) pool[i] = hashmix(i < n ? entropy[i] : 0u);
+    for (size_t i = 0; i < 4; ++i) pool[i] = mixer.hashmix(i < n ? entropy[i] : 0u);
     for (size_t src = 0; src < 4; ++src)
         for (size_t dst = 0; dst < 4; ++dst)
-            if (src != dst) pool[dst] = mix(pool[dst], hashmix(pool[src]));
+            if (src != dst) pool[dst] = mixer.mix(pool[dst], mixer.hashmix(pool[src]));
     const uint64_t start = static_cast<uint64_t>(pool[0]) | static_cast<uint64_t>(pool[1]) << 32;
     uint64_t gamma = static_cast<uint64_t>(pool[2]) | static_cast<uint64_t>(pool[3]) << 32 | 1u;
     int changes = 0;
@@ -515,6 +520,62 @@ nb::object seed_stream_key(nb::handle seed) {
     if (!stream_key(seed.ptr(), start, gamma)) return nb::none();
     return nb::make_tuple(nb::int_(start), nb::int_(gamma));
 }
+
+#if defined(__SIZEOF_INT128__) && SIZE_MAX == UINT64_MAX
+// PCG64 seeded by the child (1, block). NumPy's uint8 draw in [0, 2) consumes
+// the high bit of each byte, low byte first, and starts a fresh stream per block.
+void fill_coin_bits(const uint32_t* prefix, uint32_t block, uint8_t* out, size_t count) {
+    SeedMixer mixer;
+    // Four entropy words, twelve cross-mixes and four mixes for the first spawn key.
+    for (int i = 0; i < 20; ++i) mixer.hash_const *= 0x931e8875u;
+    uint32_t pool[4];
+    for (int i = 0; i < 4; ++i) pool[i] = mixer.mix(prefix[i], mixer.hashmix(block));
+
+    // SeedSequence.generate_state(4, uint64) pairs successive 32-bit outputs low first.
+    uint32_t h = 0x8b51f9ddu;
+    uint64_t seed[4] = {};
+    for (int i = 0; i < 8; ++i) {
+        uint32_t v = pool[i % 4] ^ h;
+        h *= 0x58f38dedu;
+        v *= h;
+        seed[i / 2] |= static_cast<uint64_t>(v ^ (v >> 16)) << (32 * (i % 2));
+    }
+    using U128 = unsigned __int128;
+    constexpr U128 multiplier = (U128{0x2360ed051fc65da4ULL} << 64) | 0x4385df649fccf645ULL;
+    const U128 inc = ((U128{seed[2]} << 64 | seed[3]) << 1) | 1;
+    U128 state = ((U128{seed[0]} << 64 | seed[1]) + inc) * multiplier + inc;
+    for (size_t i = 0; i < count;) {
+        state = state * multiplier + inc;
+        const auto bits = std::rotr(static_cast<uint64_t>(state ^ (state >> 64)), static_cast<int>(state >> 122));
+        for (int j = 7; j < 64 && i < count; j += 8) out[i++] = (bits >> j) & 1;
+    }
+}
+
+nb::object xdem_coin_bits(nb::ndarray<const uint32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> prefix,
+                          sdim_walk::ConstI64_1 blocks, sdim_walk::ConstI64_1 ptr) {
+    const size_t n = blocks.shape(0);
+    if (prefix.shape(0) != 4 || ptr.shape(0) != n + 1 ||
+        reinterpret_cast<uintptr_t>(prefix.data()) % alignof(uint32_t) ||
+        reinterpret_cast<uintptr_t>(blocks.data()) % alignof(int64_t) ||
+        reinterpret_cast<uintptr_t>(ptr.data()) % alignof(int64_t) || ptr.data()[0] != 0)
+        throw nb::value_error("invalid XDEM coin layout");
+    const int64_t* ids = blocks.data();
+    const int64_t* offsets = ptr.data();
+    for (size_t i = 0; i < n; ++i) {
+        if (ids[i] < 0 || ids[i] > UINT32_MAX || (i && ids[i] < ids[i - 1]) || offsets[i + 1] < offsets[i])
+            throw nb::value_error("invalid XDEM coin block or offset");
+    }
+    std::vector<uint8_t> bits(static_cast<size_t>(offsets[n]));
+    for (size_t i = 0; i < n;) {
+        const size_t first = i++;
+        while (i < n && ids[i] == ids[first]) ++i;
+        if (offsets[i] != offsets[first])
+            fill_coin_bits(prefix.data(), static_cast<uint32_t>(ids[first]), bits.data() + offsets[first],
+                           offsets[i] - offsets[first]);
+    }
+    return numpy_array(std::move(bits));
+}
+#endif
 
 
 // The state of a sdim.dem.CompiledDemSampler made by dem_sampler_core: the arrays of
@@ -816,6 +877,9 @@ void bind_dem_sampler(nb::module_& m) {
           "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a, "constants"_a, "no_tables"_a, "no_loose"_a,
           "flat"_a.none());
     m.def("seed_stream_key", &seed_stream_key, "seed"_a);
+#if defined(__SIZEOF_INT128__) && SIZE_MAX == UINT64_MAX
+    m.def("xdem_coin_bits", &xdem_coin_bits, "prefix"_a.noconvert(), "blocks"_a.noconvert(), "ptr"_a.noconvert());
+#endif
     nb::class_<DemSamplerCore>(m, "DemSamplerCore", "The state of a CompiledDemSampler packed by dem_sampler_core.")
         .def_ro("cost", &DemSamplerCore::cost)
         .def_prop_ro("key", &DemSamplerCore::key)

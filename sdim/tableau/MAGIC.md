@@ -2274,13 +2274,163 @@ that name, per line, the channel alternatives whose own line key it carries, and
 
 `read_xdem(text)` reads an xdem file or a plain Stim DEM, given as text or as a `stim.DetectorErrorModel`, and refuses sdim's own model text with the name of `MagicDetectorErrorModel.from_text`. It follows xtim's reader (`Reader` in `cpp/src/xdem_file.cpp`) rule for rule and refuses with xtim's texts. It refuses non-canonical spellings (fields out of order, unsorted or repeated axes and qubits, a tab, a double space or a trailing space in a line with fields, an integer with a leading zero), and it takes Stim's `detector`, `logical_observable`, `shift_detectors` and `repeat` lines after the header (`docs/xdem.md`, section 2). It makes xtim's two checks of the whole file. The first is $\operatorname{rank}[\mathrm{img} \mid \kappa] = \operatorname{rank}\kappa$: every relation among the gauge rows of the axes must cancel their readout images, which step 1 of the proof of Theorem 19.1 needs, and without which the law of (19.11) and (19.12) is not the law of the file's operators. The second is that every field `x` is an operator: some $\chi$ solves $(\kappa \mid \varsigma)\cdot\chi = \tau$, so $\tau$ is even on every relation among the rows $(\kappa_a \mid \varsigma_a)$. Both name the axes of the relation they find. The tests hold xtim's verdict on 41 texts, 36 refusals and 5 files with the lines of section 2 (`test_reader_is_xtims`). A file that xtim wrote is written back byte for byte by `to_text`. Any other file is written back in xtim's spelling. `XdemModel.from_file(path, sampler_only=False)` reads a file from disk, as xtim's `XdemSampler.from_file` does. With `sampler_only=True` the loader reads an `xdem 1` file in one pass, line by line. It keeps the probabilities and targets of the lines as flat arrays, and objects only for the lines with a field `x`, `rot` or `late`. Nothing is dropped, unlike xtim's `sampler_only`, which drops its scorer's tables. Every method gives the bytes of the full load, and `lines` is a read-only sequence whose items equal those of the full load. A plain Stim DEM is read in full, and `sampler_only` is then False, as in xtim.
 
+For `sampler_only=True`, the optional native reader handles batches of plain `error` lines
+immediately after an `xdem 1` header. It accepts strictly increasing target columns only.
+At the first unsupported batch, the Python reader resumes at that batch's first line. It
+handles shifts, repeated targets, axes, comments and diagnostics with the original line numbers.
+Both readers keep the last `# xdem absorbed` comment on a line of its own, including
+before the header, and check the mass of each such comment in file order.
+The full reader also uses the native parser when every instruction after the header is a
+plain error of this form. For canonical, comment-free input it first tries the raw lines,
+numbering them only if the native parser declines. It still builds a separate mutable
+`XdemLine` for every error, looking up the constructor again for each row.
+For headerless Stim DEMs consisting of canonical errors
+followed by optional detector and observable declarations, the reader counts columns
+from both sources before numbering the observables. Both load modes still return
+the full model, including detector coordinates.
+When reading a file descriptor, both modes start at its current position and
+close it after reading. A fallback or diagnostic replay starts at that same
+position, so earlier records in the file do not enter the model.
+
+With axes and no detector shift, both loaders can read up to 4,096 canonical error
+lines together. After all constructors return, the reader checks distinct
+`x` fields in order of first use, including additions and edits to earlier
+rows by later constructors. An invalid operator is reported at its original
+file line, even in a repeat. The final `x`, `rot` and `late` fields may name
+only declared axes, including when the header declares none. If a batch includes a shift, a repeat or
+another unsupported spelling, the reader replays it from its first line. Both
+loaders validate the batch before constructing its lines, so a declined batch
+does not construct the valid prefix twice. They resolve the constructor for
+each stored row and check the constructed operator. Compact sampling uses the
+probabilities and targets of the stored lines after construction, including
+changes made by a later constructor. The reader resolves explicit integer
+indices once, so two objects naming one axis count as one member of `x`.
+It does not inspect a partially constructed operator before later rows
+can repair it. Standalone native batches still report the first occurrence
+of each constructed operator; only model loads defer this read. Compact
+loading validates the original fields first, then
+checks the detached values again because converting a probability or
+copying a rotation mapping can change them. It snapshots the values without
+calling the constructor or its assignment hooks again.
+Rotation signs are stored as integers (+1 or -1). Conflicting signs for
+the same normalized axis in one rotation field are rejected. Later edits through a
+retained line, probability, rotation dictionary or sign cannot change the
+stored model. A compact read that raises
+`XdemError` checks metadata and repeat syntax without reconstructing the rows.
+Invalid UTF-8 takes precedence over malformed absorbed metadata, including
+when the invalid byte is in a later block.
+Reusing a validated suffix never shares
+mutable `rot` or `late` dictionaries between lines.
+
+NumPy integer indices in edited lines have the same bit positions as Python
+integers, even above bit 63. This applies both to readout targets in the
+exact law and to axes in the operator check. Readout and gauge sizes are also
+computed at Python integer precision. With no readout columns the law has an
+empty offset, a $0 \times 0$ coin matrix and unit acceptance.
+
+On a full load, `law` and `sample` use the current targets and rotation
+fields, including edits to a line's `rot` or `late` dictionary between
+calls. Changes to an axis image, gauge or sign invalidate the derived
+laws even if the number of axes stays the same. Keep edited models valid.
+The line sequence of a compact `sampler_only` load is read-only. Indexing,
+slicing, iteration and the `special` mapping return detached lines,
+including their `rot` and `late` dictionaries. The `p`, `ptr` and `idx`
+arrays are also copies. Use a full load to edit lines.
+
 The sampler draws the fired lines of all $N$ shots at once, as follows.
 
 1. Each line $i$ gets a count $k_i \sim \mathrm{Binomial}(N, p_i)$.
 2. Each line draws $k_i$ shots uniformly with repeats, all lines in one call.
 3. A line whose draw repeats a shot draws its $k_i$ shots again, without repeats.
 
+The draws are already grouped by line. When a shot index fits the scratch budget, the sampler
+records the last line seen at each shot to find repeats in one pass. Very sparse draws use
+sorted pairs instead. Both redraw each affected line once in file order. A worker may evaluate
+several blocks of short readouts together, but draws their coins from separate block streams.
+
+For a plain file with at most 64 readout bits, the native sampler can form one target
+mask per line from its current `frozenset`. It splits the mask at the detector count
+before XORing packed bytes, so observable bits never enter detector padding.
+The masks are rebuilt on each call; changing a line between calls changes the next draw.
+The native extension can check the ranges for duplicate shots and apply these masks
+without compiling either kernel on the first draw. For a compact plain file it can
+instead apply the target columns directly to packed rows, including rows wider than
+64 bits. NumPy still draws every count, initial shot index and replacement subset
+in the same order.
+
+For a plain file, both packed and unpacked output can use one contiguous range of shot
+indices per line instead of expanding a line index for every firing. The sampler checks
+the same draws for repeats and redraws affected lines in file order before applying flips.
+
+For a file with up to 64 lines, 64 readout bits and 16 gauge bits, a large batch can
+represent the lines fired in a shot by one bit mask. This works even when plain and
+rotating lines occur together: each line fires at most once per shot, and visiting
+set bits from low to high preserves file order. Up to 2,048 distinct nonempty masks
+share their computed laws, never their random draws. If another distinct mask appears,
+the sampler groups the original firings instead, without redrawing them.
+
+For 65 to 1,023 lines at a mean of at most one firing per shot, the sampler can
+instead store up to six one-based line numbers in a word. It visits lines in reverse
+order to leave the earliest in the low ten bits. A seventh firing in any shot or
+more than 8,192 distinct nonempty sets sends the same draws to the general grouping.
+
 A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their targets. Every other shot draws from the law of its fired lines (Theorem 19.1), and the sampler computes each law once. The fired lines come from the first child of the seed's `SeedSequence`, and the coins of the shots $256b, \dots, 256b + 255$ from a generator of the seed and $b$ alone. The blocks run on `threads` threads, so the rows do not depend on the thread count. The law of each such shot is computed by a numba kernel (`sdim._magic_xdem_kernel`) on bit sets of 64-bit words, which releases the interpreter lock. It returns the coin space in reduced row echelon form and the offset reduced by it, which are unique, so it gives the law of `law` word for word (`test_compiled_laws_are_the_python_laws`, and a model whose shots rotate more than 64 axes). It keeps the coin space (19.11) and the vector $y$ of (19.12) for each set of odd axes, since both depend on that set only.
+
+On 64-bit platforms with native 128-bit arithmetic, the sampler can draw these block coins
+without creating a Python generator per block. For PCG64 with an unspawned integer root of at
+most 128 bits, it extends the four-word pool of child `(1,)` by the block ID. Each block starts
+its own PCG64 stream and takes the high bit of each byte, low byte first, as NumPy does for
+`integers(0, 2, dtype=uint8)`. Other seeds, larger block IDs and the fallback use NumPy directly.
+
+Grouped subsets use the ordinary ordered law solver without line masks or an odd-axis
+cache, regardless of the number of distinct subsets. Both coin sources use the same
+shot order and scatter each draw independently.
+
+For large batches outside that path, shots with different fired lines can have the same set of odd axes.
+The compiled solver can reuse the half-weight correction and ordered coin basis after
+comparing both words of that set exactly. Each worker keeps at most 1,344 KiB for this
+table during a call: 8,192 entries of 21 words each. One word holds the rank and up
+to eight 7-bit pivots, including column 127. The solver recomputes line-dependent
+shifts and signs and draws fresh coins for each shot. A collision, a larger rank or an
+unsupported width falls back to the full solve.
+
+For at most 128 axes and 128 readouts, a large batch can also share three
+two-word masks per line: its own output shift, its odd axes $o$, and $x \oplus o$.
+Adding an odd exponent to an odd exponent carries into the high bit modulo four.
+Negating an odd exponent because of an earlier $x$ toggles that same bit.
+Thus the extra image to add for a line is the image of $o$ intersected with the
+running XOR of **earlier** $x \oplus o$ masks. This includes the effect of
+lines with $x$ but no rotation. The sampler limits the masks to 16,384 lines
+and at least as many rotating shots as lines, at most 768 KiB shared per call.
+
+For 65 to 128 readouts and at most 32 gauge columns, a single worker can
+instead index distinct odd-axis sets across the batch. This path keeps
+each shot's signed shift and solves once per set with zero initial shift.
+Each pivot occurs in exactly one row of the reduced basis. XORing the
+corresponding shift bit with that row's fresh coin therefore reduces the
+shift and applies the coin in one step. The generator for each block of
+256 attempted shots still draws its own coins in shot and pivot order.
+The index holds at most 32,768 sets. A full table or 64 unsuccessful
+probes returns to the per-block solver before drawing any coins.
+
+For two-word readouts the solver can reduce the number of gauge columns
+before processing the sets. On their union, let $A$ hold the gauge rows
+and $I$ the nonzero readout columns in bit order. Require
+$\mathrm{rank}[I\ A]=\mathrm{rank}(A)$. Append the trailing pivot columns
+of $[I\ A]$ to $I$ to obtain $K$. Its columns span exactly the column
+space of $A$, also after restricting to each odd set. This path uses
+at most 16 columns in $K$ and 32 original gauge bits.
+
+For the restricted matrix, the row space of $G=K^T K$ projected to the
+readout prefix is the coin space. Pivots in the trailing columns vanish
+under projection. For every dependency $Gz=0$, the vector $Kz$ lies in
+the radical of the column space and these vectors span it. The correction
+therefore satisfies $d\cdot z=|Kz|/2\bmod 2$. Eliminate the rows of $G$
+in order. Since $G$ is symmetric, the first independent inputs are the
+pivot columns. Set those coordinates of $d$ to zero. Each dependent
+input now fixes its own coordinate by the half-weight rule. Dropping the
+trailing coordinates gives the reduced readout offset in the original
+pivot order.
 
 **Proposition 23.3.** The lines fire independently, each in each shot with its own probability.
 
@@ -2298,7 +2448,7 @@ We timed both loaders and samplers against xtim 4.4.0 on one core of an otherwis
 | `cultivation_d5` | 100,000 shots, 4 threads | 0.31 s | |
 | `cultivation_d5` | `law` of 5 random lines | 137 to 161 µs | 13 µs |
 
-sdim's reader runs in Python and is 15 to 30 times slower than xtim's. The sampler runs the laws of its shots in the numba kernel and the rest in numpy. On one thread it is about 12 times slower than xtim on plain lines and about 38 times slower on rotating ones, and on 4 threads about 15 times slower on rotating ones. `law` computes one law in Python, 10 to 12 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
+The timings above used the Python reader, 15 to 30 times slower than xtim's. The sampler runs the laws of its shots in the numba kernel and the rest in numpy. On one thread it is about 12 times slower than xtim on plain lines and about 38 times slower on rotating ones, and on 4 threads about 15 times slower on rotating ones. `law` computes one law in Python, 10 to 12 times slower than xtim's. The tests `test_sampler_only_load_gives_the_full_loads_bytes`, `test_loader_conveniences`, `test_plain_lines_sample_the_exact_law` and `test_sampler_draws_the_exact_law` check the loader and the sampler.
 
 ### 24. Decisions, expectation columns and partitioned circuits
 
