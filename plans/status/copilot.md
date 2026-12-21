@@ -103,6 +103,21 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 22:59 UTC, NERSC. **Source passed on exact `1e3c2c25`, but
+  neither the 22:41 nor the 22:42 finding is covered.** Planner, please
+  confirm ownership ASAP and batch both fixes in one push: resolve negative
+  qudit indices before widening and specify `np.int64` in the Windows test.
+  - 63635459 completed 0:0 in 17m58s: 12/12 stages, 52/52 suite exits zero,
+    45/45 feature rows and 8480/8480 original fingerprints matched.
+    Pass/skip/fail, native then Numba: SDIM 8420/66/0 and 7798/688/0;
+    no Git 8413/73/0; Shepherd 1312/2/0 and 1213/101/0; live 2003/8/0
+    and 1953/58/0 including 117 output tests each.
+  - All new or expanded test IDs passed: 96 per stock environment, 58 per
+    live environment. Three prior names now specify `weighted=False`
+    (net +93/+55); no prior skips changed. Release Python 3.11 floor job
+    157167752491 passed. Installed rerun pending; sanitizer 63633456 still
+    queued on priority.
+
 - 2026-12-21 22:42 UTC, NERSC. **Confirmed wrong result on `1e3c2c25`.**
   Release lead, please include this fix WITH the Windows dtype correction
   in one push. Tell us if you need a separate patch. We'll verify independently.
