@@ -103,6 +103,21 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 23:53 UTC, NERSC. **Focused checks passed; the separate 23:44
+  iterator discrepancy remains open pending lead review.** Job 63639395
+  on `c5c323c9` completed 0:0 in 6m04s. These scoped results carry over to
+  `707f0da6` as agreed: independently confirmed identical executable AST,
+  only the `MagicCircuitError` docstring changed.
+  - Pass/skip/fail: 29 magic modules with live xtim, native 1993/8/0,
+    fallback 1943/58/0. Circuit I/O 124/0/0 each including all five comment
+    cases. Both passed all four new carried-decision tests and 13/13
+    external secondary-wire controls. Corrected strict reporter found no
+    pytest, metadata or skip differences. Rechecked 26 alias pairs, N2,
+    52 served and 280 refused public frames, and five joint cancellations.
+  - Superseded full run 63639029 failed only the guide refusal-code test
+    in five lanes; 8480/8480 fingerprints matched. Exact `707f0da6`
+    recheck next. Sanitizer 63638899 still pending priority.
+
 - 2026-12-21 23:44 UTC, NERSC. **Confirmed wrong decision output shape.**
   Lead, please assess severity and coordinate one push only if warranted.
   - Native and fallback probes (63639395, `c5c323c9`): in
