@@ -1180,6 +1180,64 @@ def test_a_random_observable_is_refused_by_name():
         assert err.value.code == "NONDETERMINISTIC_DETECTOR"
 
 
+@pytest.mark.parametrize("name", ["code_switching_faithful", "code_switching_rate"])
+def test_full_switching_fidelity_with_an_independent_logical_bit(name):
+    circuit = from_stim(_xtim_entry(name)["text"])
+    fid = compile_fidelity(circuit, allow_independent_observables=True)
+    assert fid.independent_observables == (0,)
+    seed = np.random.SeedSequence(113, spawn_key=(7,))
+    before = seed.state
+    shots = fid.sample(1024, seed=seed)
+    assert seed.state == before
+    again = fid.sample(1024, seed=seed)
+    assert shots.detectors.shape == (1024, 26)
+    assert shots.observables.shape == (1024, 1)
+    assert 440 < shots.observables.sum() < 584
+    for field in ("observables", "detectors", "outputs"):
+        np.testing.assert_array_equal(getattr(shots, field), getattr(again, field))
+    flipped = shots._replace(observables=shots.observables ^ 1)
+    for evaluator in (fid, RecordFidelity(fid)):
+        values = evaluator.evaluate(shots)
+        assert ((0 <= values) & (values <= 1)).all()
+        np.testing.assert_array_equal(values, evaluator.evaluate(flipped))
+
+
+def test_fidelity_free_bit_keeps_the_other_observables_and_rejects_correlations():
+    text = ("H 0 1\nT 1\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+            "X_ERROR(1) 2\nM 2\nOBSERVABLE_INCLUDE(1) rec[-1]\nOUTPUT_QUBITS out 1\n")
+    fid = compile_fidelity(from_stim(text), allow_independent_observables=True)
+    shots = fid.sample(257, seed=2)
+    assert set(shots.observables[:, 0]) == {0, 1}
+    assert shots.observables[:, 1].all()
+    assert np.all(fid.evaluate(shots) == 1)
+    assert np.all(RecordFidelity(fid).evaluate(shots) == 1)
+    for extra in ("OBSERVABLE_INCLUDE(2) rec[-2]", "DETECTOR rec[-2]", "DECISION(0) rec[-2]"):
+        with pytest.raises(MagicCircuitError) as err:
+            compile_fidelity(from_stim(text + extra + "\n"), allow_independent_observables=True)
+        assert err.value.code == "NONDETERMINISTIC_DETECTOR"
+
+
+def test_independent_logical_bits_with_a_rotating_output_correction():
+    text = ("H 0 1 2\nT 1\nM 0 2\nOBSERVABLE_INCLUDE(0) rec[-2]\n"
+            "OBSERVABLE_INCLUDE(1) rec[-1]\nOUTPUT_QUBITS out 1\n")
+    fid = compile_fidelity(from_stim(text), allow_independent_observables=True)
+    assert fid.independent_observables == (0, 1)
+    assert fid.sample(0, seed=31).observables.shape == (0, 2)
+    shots = fid.sample(1024, seed=31)
+    assert set(map(tuple, shots.observables)) == {(0, 0), (0, 1), (1, 0), (1, 1)}
+    # Condition the correction on L0. T|+> has unit fidelity without the
+    # correction and squared overlap 1/2 with its X image.
+    correction = np.zeros((1024, 2, 1), dtype=np.int64)
+    correction[:, 0, 0] = shots.observables[:, 0]
+    for evaluator in (fid, RecordFidelity(fid)):
+        np.testing.assert_array_equal(evaluator.evaluate(shots, correction=correction),
+                                      1 - 0.5 * shots.observables[:, 0])
+    with pytest.raises(MagicCircuitError) as err:
+        compile_fidelity(from_stim(text.replace("M 0 2", "T 0\nMX 0\nM 2")),
+                         allow_independent_observables=True)
+    assert err.value.code == "NONDETERMINISTIC_DETECTOR"
+
+
 def test_a_noiseless_ccz_state_has_fidelity_one():
     entry = _xtim_entry("cube_ccz")
     fid = compile_fidelity(from_stim(entry["text"]))
