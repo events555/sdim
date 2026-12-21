@@ -2087,6 +2087,24 @@ on the original shot array selects the same conditional record completion
 by shot index regardless of order, duplicates or correction. With no seed
 each call can draw a different completion.
 
+Independent logical bits. With `allow_independent_observables=True`, a
+qubit circuit without decisions may have random logical readouts $R$.
+On the full extended circuit, let $B$ be all other targets, including the
+undone output. Require their noiseless determinism. Let $W$ be the span
+of the gauge rows of $B$ and the true $\kappa_g$ of all axes with a
+nonempty image on any target. Require the gauge rows of $R$ to increase
+the rank of $W$ by $|R|$. For any parity involving a nonempty subset
+of $R$, every Pauli term obtained by conjugation through the rotations
+has a nonzero gauge flip: the contributing axes have nonempty image
+and cannot cancel the gauge row of the parity. Pauli faults change the
+signs, not the possible labels. Hence all these Walsh coefficients vanish
+for each fault set and output correction. The joint law factors into
+independent uniform bits on $R$ and the marginal on $B$.
+
+Only $B$ enters the deterministic error model. The returned shots retain
+the raw bits of $R$ in their original order. This does not relax the
+record-law test for `RecordFidelity` or permit a random detector.
+
 **Proposition 22.5.** Let the correction $P_c$ be a function of $x_D$, and let $A$ be an event that reads only $x_D$. Then the fidelity of Definition 22.2 and the fidelity given every record have the same mean given $A$.
 
 *Proof.* Write $m$ for the values of all records and $F_{\text{records}}(\mathcal F, m)$ for the fidelity of the output state given the faults and $m$, with the same $P_c$. Given $\mathcal F$, the records determine $x_D$, so the state of the output given $\mathcal F$ and $x_D$ is the mixture
@@ -2172,8 +2190,8 @@ The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statev
 | Theorem 22.8 where a record tells about the output (a rotation about $Z_0Z_1$ left by a fault and a random `M_X 1`): $F$ is $1/q$ given the detectors and 0 or 1 given the record, per record outcome against the statevector | `test_a_record_that_tells_about_the_output` | 2, 3, 5 |
 | Decisions drawn with the output by the decision model: the fidelity given every record is a function of the faults and the decision, and the statevector's for one unit fault | `test_decisions_are_drawn_with_the_output` | 2, 3, 5 |
 | The replay of a correction that rotates the undo with the shot's coins, and Proposition 22.5 under a fixed correction | `test_a_correction_that_rotates_the_undo_is_replayed_with_the_coins`, `test_the_two_fidelities_have_one_mean_under_a_fixed_correction` | 2, 3, 5 |
-| Proposition 22.5 and Theorem 22.8: the mean of $1 - F$, the acceptance and the fraction of shots with each value of $F$ given every record against xtim's `RecordFidelity` on `cultivation_d3_faithful`, `miniature_oracle`, `distillation_15_1_3` and the two code switching examples at noise 0.01, and on the two cultivations at $d = 5$ at noise 0.001, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
-| An observable that is random without noise is refused by name (`NONDETERMINISTIC_DETECTOR`), and the noiseless CCZ state has $F = 1$ | `test_a_random_observable_is_refused_by_name`, `test_a_noiseless_ccz_state_has_fidelity_one` | 2 |
+| Proposition 22.5 and Theorem 22.8: the mean of $1 - F$, the acceptance and the fraction of shots with each value of $F$ given every record against xtim's `RecordFidelity` on `cultivation_d3_faithful`, `miniature_oracle`, `distillation_15_1_3` and the two code switching examples without `OBSERVABLE_INCLUDE` at noise 0.01, and on the two cultivations at $d = 5$ at noise 0.001, within 5 standard errors | `test_mean_output_infidelity_matches_xtim` | 2 |
+| A random observable is refused by default (`NONDETERMINISTIC_DETECTOR`). With `allow_independent_observables=True`, both original code switching circuits retain L0. The noiseless CCZ state has $F = 1$ | `test_a_random_observable_is_refused_by_name`, `test_full_switching_fidelity_with_an_independent_logical_bit`, `test_a_noiseless_ccz_state_has_fidelity_one` | 2 |
 | The vector of $R\lvert S\rangle$ built from Paulis is the dense one | `test_the_qubit_state_builder_matches_the_dense_one` | 2 |
 | The same against xtim itself, where `SDIM_XTIM_PYTHON` is set | `test_output_state_matches_live_xtim` | 2 |
 
