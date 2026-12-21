@@ -1423,6 +1423,35 @@ def test_earlier_operator_precedes_later_index_callback(monkeypatch, tmp_path, c
 
 
 @pytest.mark.parametrize("compact", [False, True])
+def test_constructed_axis_stops_at_first_undeclared_index(monkeypatch, tmp_path, compact):
+    path = tmp_path / "first-axis.xdem"
+    path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
+                    "axis Q0 gauge g0\nerror(1) D0 x Q0\n")
+    init = mx.XdemLine.__init__
+
+    class Later:
+        def __index__(self):
+            pytest.fail("converted an index after the first refusal")
+
+    advanced = []
+
+    class Ordered:
+        def __iter__(self):
+            yield 1
+            advanced.append(True)
+            yield Later()
+
+    def edit(self, *args):
+        init(self, *args)
+        self.x = Ordered()
+
+    monkeypatch.setattr(mx.XdemLine, "__init__", edit)
+    with pytest.raises(mx.XdemError, match="^xdem: line 3: undeclared axis Q1$"):
+        mx.XdemModel.from_file(path, sampler_only=compact)
+    assert not advanced
+
+
+@pytest.mark.parametrize("compact", [False, True])
 def test_batch_does_not_read_x_before_repair(monkeypatch, tmp_path, compact):
     path = tmp_path / "repair.xdem"
     path.write_text("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\naxis Q0 gauge g0\n"

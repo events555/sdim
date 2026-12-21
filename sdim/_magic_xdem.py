@@ -1600,21 +1600,20 @@ class _Reader:
         return self._indices[key][1]
 
     def _index_set(self, values, no=None) -> frozenset:
-        if no is None and type(values) is frozenset and all(type(v) is int for v in values):
+        if no is None and type(values) is frozenset and (not values or all(type(v) is int for v in values)):
             return values
         # Cache only the values, never a bounds verdict: one callback object
         # can supply both readout and axis indices. Custom iterators can be one-shot.
         key = id(values)
-        if key in self._index_sets:
-            indices = self._index_sets[key][1]
-        else:
-            indices = tuple(self._index(value) for value in values)
-            if type(values) not in (set, list):
-                self._index_sets[key] = (values, indices)
-        if no is not None:
-            for a in indices:
-                if not 0 <= a < len(self.axes):
-                    _refuse(no, f"undeclared axis Q{a}")
+        cached = self._index_sets.get(key)
+        source = cached[1] if cached is not None else map(self._index, values)
+        indices = []
+        for a in source:
+            if no is not None and not 0 <= a < len(self.axes):
+                _refuse(no, f"undeclared axis Q{a}")
+            indices.append(a)
+        if cached is None and type(values) not in (set, list):
+            self._index_sets[key] = (values, indices)
         return frozenset(indices)
 
     def check_operator(self, no: int, x: frozenset) -> None:
@@ -1661,7 +1660,7 @@ class _Reader:
         n_axes = len(self.axes)
         for no, line in zip(numbers, records, strict=True):
             x = line.x
-            if type(x) is not frozenset or not all(type(a) is int for a in x):
+            if type(x) is not frozenset or (x and not all(type(a) is int for a in x)):
                 # A later iterator or index callback must not mask an earlier refusal.
                 self.check_operators(first)
                 first.clear()
