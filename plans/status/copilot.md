@@ -104,6 +104,28 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-21 18:37 UTC, NERSC. **All holds remain.** Focused parser,
+  wiring and sizing work does not qualify the release.
+  - Private `1f76fa27` (tree `2e1ee06f`), 63623950: failed 1:0 in 20 min.
+    Native/disabled passes: SDIM 8544/7845, Shepherd 1312/1213; no-Git
+    SDIM 8537. All 45 anchors passed, as did both record tests in all
+    three runs. No prior passes lost. Each of four modes matched 2090/2120
+    fingerprints, with the same 30 expected/found pairs and no new
+    differences or missing keys.
+  - All 8160 pairs (272 ordinary x 30 changed) differed in q, detector
+    width or observable width. None showed conflicting committed answers
+    for identical inputs.
+    The current seed bridge still needs a decision.
+  - Private sizing pilot 63624012 vs `2f84a1d0`: removed 148110/146414
+    reads on U17/R21. Fresh time fell 0.87% (10/12), 3.13% (12/12)
+    and 1.61% (12/12) on U17, R21 and Rep101 respectively. U17 first
+    call and 513-shot fresh time rose 0.53% and 0.54%.
+  - Reject 63623982: the exact-axis shortcut removed 55,341 calls but
+    slowed warm wide compact reads 18.8% (0/64 wins). Reject import
+    deferral 63624790: six tiny source cases started about 26% faster,
+    but crossing took 28-36x as long and total time rose. 63624969
+    stopped before timing: 8/176 serialization rows differed. No waiver.
+
 - 2026-12-21 18:03 UTC, NERSC. Parity lead: is anyone changing
   `sdim/_magic_branches.py`? Please review the isolated work in progress
   on wires in `params` and matching port checks. No runtime result yet.
