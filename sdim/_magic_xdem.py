@@ -194,10 +194,11 @@ class XdemModel:
         load (`law`, `sample` for the same seed, `exact_law`, `to_text`, `to_model`), and `lines`
         is a read-only sequence whose items equal the full load's. A plain Stim DEM is read in full
         (its `repeat` blocks are unrolled), and `sampler_only` is then False, as in xtim.
-        The fallback reuses the open file, buffering non-seekable input for replay.
+        The fallback reuses the open file from its initial position, buffering non-seekable input for replay.
 
         Args:
-            path (str or os.PathLike): The file.
+            path (str, os.PathLike or int): The file. A file descriptor is read from its current
+                position and closed by the reader.
             sampler_only (bool): Keep the plain lines as arrays.
             threads (int, optional): xtim's argument, None or a positive integer. The reader runs on
                 the calling thread, so no byte of the model depends on it.
@@ -1706,7 +1707,7 @@ def read_xdem(text) -> XdemModel:
     if type(text) is str and lines[0].startswith("xdem 1 ") and "{" not in text and "}" not in text:
         if "xdem absorbed" in text:
             for raw in lines:
-                if "xdem absorbed" in raw and not _body(raw):
+                if "#" in raw and "xdem absorbed" in raw and not _body(raw):
                     reader.read_absorbed(raw)
         if not reader.ext:
             reader.start(1, _body(lines[0]))
@@ -1727,6 +1728,8 @@ def read_xdem(text) -> XdemModel:
 
 
 def _read_stream(fh) -> XdemModel:
+    # A descriptor may start partway through a file. Iteration can disable tell().
+    origin = fh.tell()
     reader = None
     metadata_error = None
     for no, raw in enumerate(fh, start=1):
@@ -1746,7 +1749,7 @@ def _read_stream(fh) -> XdemModel:
                 except (UnicodeDecodeError, _BadMetadata) as error:
                     # A block read can change the decoder's buffer-relative error position.
                     # Finish decoding line by line before reporting malformed metadata.
-                    fh.seek(0)
+                    fh.seek(origin)
                     for _ in fh:
                         pass
                     if isinstance(error, _BadMetadata):
@@ -1756,7 +1759,7 @@ def _read_stream(fh) -> XdemModel:
                     # The full reader checks metadata and repeat syntax before
                     # handling rows. Preserve that precedence without calling
                     # constructors again or swallowing a constructor's refusal.
-                    fh.seek(0)
+                    fh.seek(origin)
                     text = "".join(fh)
                     if "xdem absorbed" in text or "{" in text or "}" in text:
                         reader = _Reader()
@@ -1774,7 +1777,7 @@ def _read_stream(fh) -> XdemModel:
                 reader.read_absorbed(raw)
             except ValueError as exc:
                 metadata_error = exc
-    fh.seek(0)
+    fh.seek(origin)
     return read_xdem(fh.read())
 
 

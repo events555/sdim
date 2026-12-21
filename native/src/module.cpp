@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -373,8 +372,15 @@ nb::object flat_generators(nb::handle mechanisms) {
 // A canonical, nonnegative XDEM column or axis index. Leave diagnostics to Python.
 bool xdem_index(const char*& at, const char* end, int limit, int& value) {
     if (at == end || *at < '0' || *at > '9') return false;
-    auto [next, ec] = std::from_chars(at, end, value);
-    if (ec != std::errc{} || (*at == '0' && next != at + 1) || value >= limit) return false;
+    const char* next = at;
+    int64_t index = 0;
+    do {
+        // Each accepted prefix is below the 32-bit limit before the next multiply.
+        index = index * 10 + (*next++ - '0');
+        if (index >= limit) return false;
+    } while (next != end && *next >= '0' && *next <= '9');
+    if (*at == '0' && next != at + 1) return false;
+    value = static_cast<int>(index);
     at = next;
     return true;
 }

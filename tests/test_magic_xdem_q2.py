@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 from pathlib import Path
 
@@ -295,6 +296,29 @@ def test_sampler_only_fallback_keeps_the_open_file(tmp_path, text):
 
     model = mx.XdemModel.from_file(Path(), sampler_only=True)
     assert model == mx.read_xdem(text)
+
+
+@pytest.mark.parametrize("text", [
+    "error(0.125) D0\n",
+    "xdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\nrepeat 2 {\nerror(0.125) D0\n}\n",
+])
+def test_sampler_only_fallback_keeps_descriptor_position(tmp_path, text):
+    path = tmp_path / "records.dem"
+    prefix = b"error(0.5) D1\n"
+    path.write_bytes(prefix + text.encode())
+    with path.open("rb") as source:
+        source.seek(len(prefix))
+        model = mx.XdemModel.from_file(os.dup(source.fileno()), sampler_only=True)
+    assert model == mx.read_xdem(text)
+
+
+def test_compact_refusal_ignores_bytes_before_descriptor_position(tmp_path):
+    path = tmp_path / "records.dem"
+    path.write_bytes(b"\xff\nxdem 1 detectors 1 observables 0 gauge 0 hidden 0 tc 0\nerror(0.25) D01\n")
+    with path.open("rb") as source:
+        source.seek(2)
+        with pytest.raises(mx.XdemError, match="line 2: non-canonical integer '01'"):
+            mx.XdemModel.from_file(os.dup(source.fileno()), sampler_only=True)
 
 
 @pytest.mark.parametrize("size", [8191, 8192, 8193])
@@ -767,6 +791,10 @@ def test_compact_block_preserves_offsets_and_rejects_partial_rows():
     np.testing.assert_array_equal(np.frombuffer(idx, dtype=np.int64), [0, 2, 3, 1])
     for tail in ("D01", "L1", "D2 D2", "L0 D1", "D0\n D1", "D0\n\n", "D0\0"):
         assert native.compact_xdem(prefix + "error(0.5) " + tail, 3, 1, 9) is None
+    _, _, idx = native.compact_xdem("error(0.5) D2147483646", 2**31 - 1, 0, 0)
+    np.testing.assert_array_equal(np.frombuffer(idx, dtype=np.int64), [2147483646])
+    for digits in ("2147483647", "4294967296", "9" * 100, "0" * 100):
+        assert native.compact_xdem("error(0.5) D" + digits, 2**31 - 1, 0, 0) is None
 
 
 @pytest.mark.parametrize("lean", [False, True])
