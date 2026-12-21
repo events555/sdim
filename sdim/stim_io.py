@@ -317,6 +317,28 @@ class _Reader:
             self.emit("H", q)
             self.emit("P", q)
 
+    def _rotation_word(self, name, word, line_no):
+        """Keep the original word unless an index needs decimal normalization."""
+        parts = word.split("*")
+        qubits = set()
+        changed = False
+        for i, part in enumerate(parts):
+            match = _PAULI_FACTOR.fullmatch(part)
+            if match is None:
+                self.fail(line_no, f"expected a Pauli target such as X3 or !Z1, got {part!r}")
+            index = match[3]
+            q = int(index)
+            qubits.add(q)
+            if q > self.max_qubit:
+                self.max_qubit = q
+            if len(index) > 1 and index[0] == "0":
+                parts[i] = f"{match[1]}{match[2]}{q}"
+                changed = True
+        # A malformed factor takes precedence over a duplicate.
+        if len(qubits) != len(parts):
+            self.fail(line_no, "a Pauli product names one qubit twice")
+        self.emit(name, pauli="*".join(parts) if changed else word)
+
     def rotation(self, name, factors, line_no):
         """TPP / SPP: sdim's gate of the same name about the product of factors [(negated, letter, qubit)]."""
         qubits = [q for _, _, q in factors]
@@ -533,6 +555,9 @@ class _Reader:
                 self.emit("CCZ", qs[i], [qs[i + 1], qs[i + 2]])
             return
         if name in ("TPP", "TPP_INV", "SPP", "SPP_INV"):
+            if len(targets) == 1 and type(targets[0]) is str and targets[0].isascii():
+                self._rotation_word(name, targets[0], line_no)
+                return
             for factors in self.products(targets, line_no):
                 self.rotation(name, factors, line_no)
             return

@@ -387,6 +387,36 @@ DETECTOR rec[-1]
     assert to_stim(from_stim(written)) == written
 
 
+def test_single_rotation_words_reach_add_gate_without_rebuilding_factors(monkeypatch):
+    from sdim.stim_io import _Reader
+
+    original = Circuit.add_gate
+    calls = []
+
+    def record(self, name, *, pauli):
+        assert type(pauli) is str
+        calls.append((name, pauli))
+        return original(self, name, pauli=pauli)
+
+    def unexpected(*args):
+        pytest.fail("canonical rotation words need no factor tuples")
+
+    monkeypatch.setattr(Circuit, "add_gate", record)
+    monkeypatch.setattr(_Reader, "products", unexpected)
+    _, info = from_stim("TPP !Y12*Z0\nSPP_DAG X3*!Y1\nTPP_DAG !X0\nSPP Z2", return_info=True)
+    assert info.num_qubits == 13
+    assert calls == [("TPP", "!Y12*Z0"), ("SPP_INV", "X3*!Y1"), ("TPP_INV", "!X0"), ("SPP", "Z2")]
+
+
+def test_rotation_normalization_and_error_order():
+    circuit = from_stim("TPP X00*!Y01\nSPP Z\u0662\nTPP_DAG X0 * Y1 Z2")
+    assert [op.params["pauli"] for op in circuit.operations] == ["!X0*Y1", "Z2", "X0*Y1", "Z2"]
+    for tail in ("*!!Y1", " !!Y1"):
+        with pytest.raises(ValueError) as exc:
+            from_stim("# comment\nSPP X0*Z0" + tail)
+        assert str(exc.value) == "line 2: expected a Pauli target such as X3 or !Z1, got '!!Y1'"
+
+
 def test_pauli_product_rotations_are_read_as_sdim_gates():
     text = "H 0 1\nTPP !Y1*Z0\nTPP_DAG X0\nSPP X0*Y2 !Z1\nSPP_DAG Y2\nMX 0 1\nM 2\nDETECTOR rec[-1]\n"
     circuit = from_stim(text)
