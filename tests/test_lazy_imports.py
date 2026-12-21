@@ -9,6 +9,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 import sdim
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
@@ -62,6 +64,23 @@ def test_import_sdim_and_building_circuits_leave_numba_unimported():
         "print(len(Program(c).simulate(shots=2)))",
     ]))
     assert lines == ["False", "False", "True True", "True", "True", "2"]
+
+
+@pytest.mark.parametrize("compact, axes", [(True, True), (False, True), (False, False)])
+def test_standalone_xdem_read_leaves_dem_unimported(tmp_path, compact, axes):
+    # Exercise both native model_batch paths and eager plain-line expansion.
+    path = tmp_path / "model.xdem"
+    path.write_text(f"xdem 1 detectors 1 observables 0 gauge {int(axes)} hidden 0 tc 0\n"
+                    + ("axis Q0 gauge g0\n" if axes else "")
+                    + ("error(0.5) D0 x Q0\n" if axes else "error(0.5) D0\n") * 16)
+    _run("\n".join([
+        "import sys",
+        "from sdim._magic_xdem import XdemModel",
+        "assert 'sdim.dem' not in sys.modules",
+        f"model = XdemModel.from_file({str(path)!r}, sampler_only={compact})",
+        f"assert model.sampler_only is {compact} and len(model.lines) == 16",
+        "assert 'sdim.dem' not in sys.modules, 'standalone read loaded dem'",
+    ]))
 
 
 def test_an_outside_njit_can_inline_a_kernel_before_any_kernel_is_made():
