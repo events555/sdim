@@ -34,6 +34,7 @@ import sys
 import math
 import time
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
 from concurrent.futures import FIRST_COMPLETED, Executor, Future, ProcessPoolExecutor, wait
 from pathlib import Path
@@ -41,8 +42,8 @@ from typing import Any, Iterable
 
 import numpy as np
 
-from shepherd.stats import (FaultCountStats, StatsWriter, TaskStats, note_settings_without_effect,
-                            _read_rows, same_settings, settings_without_effect)
+from shepherd.stats import (FaultCountStats, StatsWriter, TaskStats, _open_results,
+                            note_settings_without_effect, same_settings)
 from shepherd.task import LOOP_CORRECTIONS, Task, decoder_model, is_magic_model
 from shepherd import decoder_cache
 from shepherd.worker import (WorkerState, WorkerTask, init_worker, run_batch, run_fault_count_batch,
@@ -337,17 +338,34 @@ def collect(
     _check_decoders(by_id.values(), custom_decoders, pickled=num_workers > 0)
     _check_t_gate_tasks(by_id.values(), custom_decoders, by_fault_count)
 
-    # The file's rows are summed with the same rule as the guard below. The names go with the call:
-    # an overlapping collect may note others for a decoder of the same name.
-    declared = {name: tuple(getattr(decoder, "settings_without_effect_on_predictions", ()))
-                for name, decoder in custom_decoders.items()}
-    for name, names in declared.items():
-        note_settings_without_effect(name, names)
-    previous = _read_rows(save_resume_filepath, declared) if save_resume_filepath is not None else {}
+    # The settings of each decoder of this call that change no prediction. The file's rows are summed
+    # by them, as in the guard of _run_tasks. The names go with the call: another collect may note
+    # others for a decoder of the same name.
+    declared = {name: tuple(getattr(_decoder_or_class(name, custom_decoders),
+                                    "settings_without_effect_on_predictions", ()))
+                for name in {*custom_decoders, *(t.decoder for t in by_id.values())}}
+    for name in custom_decoders:
+        note_settings_without_effect(name, declared[name])
+    # Asks the decoders, which may run a collect of their own, so before the file is read.
     settings = _resolved_settings(by_id, custom_decoders)
     # The settings that change no prediction, written into each row next to its settings.
-    no_effect = {i: (declared[t.decoder] if t.decoder in declared else settings_without_effect(t.decoder))
-                 if settings[i] else () for i, t in by_id.items()}
+    no_effect = {i: declared[t.decoder] if settings[i] else () for i, t in by_id.items()}
+    with (_open_results(save_resume_filepath, settings, no_effect, declared) if save_resume_filepath is not None
+          else nullcontext({})) as previous:
+        return _run_tasks(by_id, previous, settings, no_effect, custom_decoders, sampling, by_fault_count,
+                          num_workers=num_workers, max_shots=max_shots, max_errors=max_errors,
+                          save_resume_filepath=save_resume_filepath, start_batch_shots=start_batch_shots,
+                          max_batch_shots=max_batch_shots, target_batch_seconds=target_batch_seconds,
+                          print_progress=print_progress, decoder_cache_dir=decoder_cache_dir)
+
+
+def _run_tasks(by_id: dict[str, Task], previous: dict[str, TaskStats], settings: dict[str, dict | None],
+               no_effect: dict[str, tuple[str, ...]], custom_decoders: dict[str, Any], sampling: Any,
+               by_fault_count: bool, *, num_workers: int, max_shots: int, max_errors: int | None,
+               save_resume_filepath: str | Path | None, start_batch_shots: int, max_batch_shots: int,
+               target_batch_seconds: float, print_progress: bool,
+               decoder_cache_dir: str | Path | None) -> list[TaskStats]:
+    """The rest of `collect`: runs its tasks from the totals in `previous` on, and gives the new totals."""
     totals = {i: previous.get(i) or TaskStats(i, t.decoder, t.json_metadata) for i, t in by_id.items()}
     for i, s in totals.items():
         # Rows from before the key existed have no settings and are taken as they are. A

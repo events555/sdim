@@ -39,16 +39,20 @@ its strata. Rows without the key read back as direct-sampling rows, and the two 
 never summed together.
 
 Rows with the same strong_id are summed to get a task's totals, so a file can be appended to by
-any number of runs, and resuming a run is just reading the file back.
+any number of runs, and resuming a run is just reading the file back. Calls of `collect` in one
+process may also write to one file at the same time (see `_open_results`). Two processes must not.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+import os
+import threading
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 import numpy as np
 
@@ -381,16 +385,12 @@ class TaskStats:
         return wilson_interval(self.errors, self.kept, z)
 
     def to_row(self) -> dict:
-        fault_count = self.fault_count
-        self.fault_count = None
-        try:
-            row = asdict(self)
-        finally:
-            self.fault_count = fault_count
-        if fault_count is None:
+        # asdict on a copy without the counts, which have a row form of their own.
+        row = asdict(replace(self, fault_count=None))
+        if self.fault_count is None:
             del row["fault_count"]
         else:
-            row["fault_count"] = fault_count.to_row()
+            row["fault_count"] = self.fault_count.to_row()
         if not row["decoder_settings"]:
             del row["decoder_settings"]       # rows of decoders without settings stay as they were
         if not row["sparse_path_shots"]:
@@ -456,8 +456,8 @@ def _read_rows(path: str | Path, declared: dict[str, tuple[str, ...]]) -> dict[s
         if not line.strip():
             continue
         try:
-            rows.append(TaskStats.from_row(json.loads(line)))
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
+            rows.append(_parse_row(line))
+        except (KeyError, TypeError, ValueError) as e:
             if i == len(lines) - 1:
                 break
             raise ValueError(f"{path}:{i + 1}: bad results row: {e}") from None
@@ -470,6 +470,64 @@ def _read_rows(path: str | Path, declared: dict[str, tuple[str, ...]]) -> dict[s
     return totals
 
 
+def _parse_row(line: str | bytes) -> TaskStats:
+    return TaskStats.from_row(json.loads(line))
+
+
+# The results files that calls of `collect` in this process are writing: (path, thread, settings by
+# task id, names of the settings without effect by task id). The lock guards it, and the reading and
+# writing of the files. It is never held while a decoder runs.
+_files_lock = threading.RLock()
+_claims: list[tuple[str, int, dict, dict]] = []
+
+
+def _after_fork_in_child() -> None:
+    """A child has only the thread that forked, so the lock and the claims of other threads end here."""
+    global _files_lock, _claims
+    _files_lock = threading.RLock()
+    _claims = [claim for claim in _claims if claim[1] == threading.get_ident()]
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
+@contextmanager
+def _open_results(path: str | Path, settings: dict[str, dict | None], no_effect: dict[str, tuple[str, ...]],
+                  declared: dict[str, tuple[str, ...]]) -> Iterator[dict[str, TaskStats]]:
+    """
+    Gives the totals in a results file, as `_read_rows` does, and claims the file for one `collect`
+    until the block ends.
+
+    Calls of `collect` that nest or overlap in threads may share a file, also for the same task.
+    Rows of one task decoded with different settings could not be summed when the file is read, so
+    a call is refused when another one is writing such rows.
+
+    Args:
+        path: The results file.
+        settings: The decoder settings of each task of the call, by strong id.
+        no_effect: The names of those that change no prediction, by strong id.
+        declared: The same names by decoder, for the rows already in the file.
+    """
+    file = os.path.normcase(os.path.realpath(path))
+    claim = (file, threading.get_ident(), settings, no_effect)
+    with _files_lock:
+        for other, _, theirs, their_names in _claims:
+            for i in settings.keys() & theirs.keys() if other == file else ():
+                if settings[i] and theirs[i] and not same_settings(theirs[i], settings[i],
+                                                                   set(no_effect[i]) & set(their_names[i])):
+                    raise ValueError(f"{path}: another collect in this process is decoding task {i[:12]}... with "
+                                     f"settings {theirs[i]}, and this one would decode it with {settings[i]}; use "
+                                     f"another results file, or another decoder name")
+        rows = _read_rows(path, declared)
+        _claims.append(claim)
+    try:
+        yield rows
+    finally:
+        with _files_lock:
+            _claims[:] = [c for c in _claims if c is not claim]
+
+
 @dataclass
 class StatsWriter:
     """Appends rows to a results file, flushing each one so a killed run loses at most one row."""
@@ -480,19 +538,37 @@ class StatsWriter:
     def __enter__(self) -> StatsWriter:
         self.path = Path(self.path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # If an earlier run died mid-row, cut that partial row off before appending. Its counts
-        # were never complete, and rows written after it would otherwise hide it mid-file.
-        if self.path.exists() and self.path.stat().st_size > 0:
-            with open(self.path, "r+b") as f:
-                data = f.read()
-                if not data.endswith(b"\n"):
-                    f.truncate(data.rfind(b"\n") + 1)
-        self._file = open(self.path, "a", encoding="utf-8", newline="\n")
+        with _files_lock:
+            if self.path.exists() and self.path.stat().st_size > 0:
+                self._end_last_row()
+            self._file = open(self.path, "a", encoding="utf-8", newline="\n")
         return self
 
+    def _end_last_row(self) -> None:
+        """
+        Makes the file end with a line feed, so that the next row starts a line.
+
+        If an earlier run died mid-row, that partial row is cut off. Its counts were never
+        complete, and rows written after it would otherwise hide it mid-file. A last row that only
+        lacks its line feed counts when the file is read, so it is kept.
+        """
+        with open(self.path, "r+b") as f:
+            data = f.read()
+            if data.endswith(b"\n"):
+                return
+            start = data.rfind(b"\n") + 1
+            try:
+                _parse_row(data[start:])
+            except (KeyError, TypeError, ValueError):
+                f.truncate(start)
+            else:
+                f.write(b"\n")
+
     def write(self, stats: TaskStats) -> None:
-        self._file.write(json.dumps(stats.to_row(), sort_keys=True) + "\n")
-        self._file.flush()
+        row = json.dumps(stats.to_row(), sort_keys=True) + "\n"
+        with _files_lock:
+            self._file.write(row)
+            self._file.flush()
 
     def __exit__(self, *exc) -> None:
         self._file.close()
