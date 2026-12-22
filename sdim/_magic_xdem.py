@@ -307,6 +307,7 @@ class XdemModel:
         state = self.__dict__
         state.pop("_unmade_axes", None)
         state.pop("_unmade_lines", None)
+        state.pop("_flat", None)
         if (view := state.pop("_view", None)) is not None:
             kernel = state.get("_memo", {}).get("kernel")
             if kernel is not None and kernel[0] is view:
@@ -365,6 +366,27 @@ class XdemModel:
         """Whether the plain lines are kept as arrays (`from_file(..., sampler_only=True)` of an xdem file)."""
         lines = self._line_view()
         return isinstance(lines, _LineTable) and type(lines) is not _FullView
+
+    def _as_read(self, name: str):
+        """
+        (the function `name` of sdim._native, the arrays of the file) while the model is as read and
+        nothing that the function repeats is replaced, else None.
+
+        The arrays are (p, ptr, idx, special, axes, detectors, observables).
+        """
+        state = self.__dict__
+        flat = state.get("_flat")
+        if flat is None:
+            return None
+        p, _, _, _, packed, nd, no = flat
+        if ("axes" in state and (packed or state["axes"])
+                or "lines" in state and not (type(state["lines"]) is _LineTable and state["lines"]._p is p)):
+            return None
+        found = state["num_detectors"], state["num_observables"]
+        if type(found[0]) is not int or type(found[1]) is not int or found != (nd, no):
+            return None
+        function = getattr(_native(), name, None)
+        return None if function is None or not _unhooked() or _replaced() else (function, flat)
 
     def _line_view(self):
         """
@@ -514,6 +536,9 @@ class XdemModel:
     @property
     def num_rotating(self) -> int:
         """The lines with a rotation."""
+        if (found := self._as_read("xdem_rotating")) is not None:
+            count, flat = found
+            return 0 if flat[3] is None else count(flat[3])
         lines = self._line_view()
         raw = lines._fields() if type(lines) in (_LineTable, _FullView) else None
         if raw is not None:
@@ -624,6 +649,11 @@ class XdemModel:
         detector indices), the acceptance and the observables given acceptance, as xtim's
         `XdemSampler.law` returns them.
         """
+        if postselect is None and type(lines) is list and (found := self._as_read("xdem_law")) is not None:
+            law, flat = found
+            if (answer := law(lines, *flat)) is not None:
+                off, coins, marginals, all_zero = answer
+                return XdemLaw(off, coins, 1.0, marginals, all_zero)
         nd, no = self._readout_sizes()
         n = nd + no
         offset, coins = self._law_bits(lines)
@@ -864,6 +894,18 @@ class XdemModel:
                 ceil(D / 8) and ceil(O / 8) when packed. With `postselect`, the kept shots
                 and a third item, a dict with `attempts`, `passed` and `discarded`.
         """
+        if (type(shots) is int and shots == 1 and type(seed) is int and 0 <= seed < 2 ** 64 and postselect is None
+                and threads is None and (found := self._as_read("xdem_one")) is not None):
+            draw, flat = found
+            nd, no = flat[5], flat[6]
+            if bit_packed:
+                dets = np.zeros((1, (nd + 7) // 8), dtype=np.uint8)
+                obs = np.zeros((1, (no + 7) // 8), dtype=np.uint8)
+                draw(seed, *flat, dets, obs)
+                return dets, obs
+            out = np.zeros((1, nd + no), dtype=np.uint8)
+            draw(seed, *flat, out, None)
+            return out[:, :nd], out[:, nd:]
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"shots must be non-negative, not {shots}")
@@ -2323,6 +2365,16 @@ def _unhooked() -> bool:
             or XdemModel.__getattribute__ is not object.__getattribute__)
 
 
+# What the native answers to the first questions of a model repeat.
+_REPEATED = (_fired, _half_weight_solution, XdemModel._law_bits, XdemModel._composite, XdemModel._bitsets,
+             XdemModel._arrays, np.random.default_rng, np.random.SeedSequence)
+
+
+def _replaced() -> bool:
+    return (_fired, _half_weight_solution, XdemModel._law_bits, XdemModel._composite, XdemModel._bitsets,
+            XdemModel._arrays, np.random.default_rng, np.random.SeedSequence) != _REPEATED
+
+
 def _native_read():
     """sdim._native's xdem_read, or None when the Python reader must run."""
     read = getattr(_native(), "xdem_read", None)
@@ -2347,6 +2399,8 @@ def _from_bytes(read, data: bytes, sampler_only: bool):
     make = native.xdem_lines
     model = object.__new__(XdemModel)
     state = model.__dict__
+    # What the first shot, law and count are answered from while the model is as read.
+    state["_flat"] = p, ptr, idx, special, axes[1], nd, no
     state["num_detectors"], state["num_observables"] = nd, no
     state["num_gauge"], state["num_hidden"] = gauge, hidden
     state["tc"] = tc if extended else len(p)

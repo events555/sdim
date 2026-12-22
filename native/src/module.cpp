@@ -29,6 +29,7 @@
 #include "cpu.hpp"
 #include "dem_walk.hpp"
 #include "frame_events.hpp"
+#include "xdem_one.hpp"
 #include "xdem_read.hpp"
 #include "xdem_write.hpp"
 #include "xdem_text.hpp"
@@ -1076,6 +1077,7 @@ NB_MODULE(_native, m) {
     bind_dense_rows<int64_t>(m);
     register_dem_walk(m);
     register_xdem_read(m);
+    sdim_native::register_xdem_one(m);
     register_xdem_write(m);
 
     m.def("best_isa", [] { return std::string(sdim_native::isa_name(sdim_native::best_isa())); },

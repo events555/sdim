@@ -97,7 +97,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/decode_presolve.cpp
     src/decode_tables.cpp
     src/output_pool.cpp
-    src/xdem_read.cpp
+    src/xdem_one.cpp src/xdem_read.cpp
     src/xdem_write.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that

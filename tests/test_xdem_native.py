@@ -73,7 +73,7 @@ def _described(model: mx.XdemModel):
         kept = [line(x) for x in lines]
     axes = [(type(a), list(vars(a)), type(a.sign), a.sign, type(a.img), a.img, a.gauge, a.hidden)
             for a in model.axes]
-    return (type(model), sorted(vars(model)), model.num_detectors, model.num_observables, model.num_gauge,
+    return (type(model), sorted(k for k in vars(model) if k != "_flat"), model.num_detectors, model.num_observables, model.num_gauge,
             model.num_hidden, model.tc, axes, type(lines), kept, model.extended, model.absorbed,
             list(model.detector_coords.items()))
 
@@ -391,3 +391,98 @@ def test_a_refused_file_is_refused_by_the_read(seed, tmp_path, monkeypatch):
             assert native == [_read_only(read) for read in reads], text
         refused += native[0] is not None
     assert refused > 100
+
+
+def _linear_file(rng) -> str:
+    """
+    A random file that the reader takes: the image and x bits of every axis are linear in its gauge
+    row, so no relation of the gauge rows keeps an image or meets an x field oddly.
+    """
+    gauge, nd, no, n_axes = rng.randint(1, 5), rng.randint(1, 70), rng.randint(0, 3), rng.randint(1, 12)
+    readout = [f"D{j}" for j in range(nd)] + [f"L{j}" for j in range(no)]
+
+    def parity(a, b):
+        return bin(a & b).count("1") & 1
+
+    rows = [rng.randrange(1, 1 << gauge) for _ in range(n_axes)]
+    functionals = [rng.randrange(1 << gauge) for _ in readout]
+    shifts = [rng.randrange(1 << gauge) for _ in range(3)]
+    text = [f"xdem 1 detectors {nd} observables {no} gauge {gauge} hidden 0 tc 0"]
+    for a, row in enumerate(rows):
+        img = [name for name, f in zip(readout, functionals) if parity(f, row)]
+        kappa = [f"g{k}" for k in range(gauge) if (row >> k) & 1]
+        sign = " sign -" if rng.random() < 0.5 else ""
+        text.append(f"axis Q{a}{sign}" + (" img " + " ".join(img) if img else "") + (" gauge " + " ".join(kappa) if kappa else ""))
+    for _ in range(rng.randint(1, 30)):
+        p = rng.choice([0, 1, 0.5, 0.75, 0.999, 1e-3, rng.random(), rng.random() ** 4])
+        line = " ".join([f"error({p!r})", *sorted(rng.sample(readout, rng.randint(0, min(3, len(readout)))),
+                                                  key=readout.index)])
+        v = rng.choice([0, *shifts])
+        x = [f"Q{a}" for a, row in enumerate(rows) if parity(v, row)]
+        if x:
+            line += " x " + " ".join(x)
+        for field in ("rot", "late"):
+            chosen = sorted(rng.sample(range(n_axes), rng.randint(0, min(4, n_axes)))) if rng.random() < 0.6 else []
+            if chosen:
+                line += f" {field} " + " ".join(rng.choice("+-") + f"Q{a}" for a in chosen)
+        text.append(line)
+    return "\n".join(text) + "\n"
+
+
+def _same(a, b) -> bool:
+    return a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b, equal_nan=a.dtype.kind == "f")
+
+
+def _first_answers_agree(path, rng, monkeypatch, seeds, subsets):
+    """The native answers of a new model against the Python code on a model made the same way."""
+    for lean in (False, True):
+        fast = mx.XdemModel.from_file(path, sampler_only=lean)
+        if fast._as_read("xdem_one") is None:
+            pytest.skip("no native first answers here")
+        with monkeypatch.context() as patch:
+            patch.setattr(mx.XdemModel, "_as_read", lambda self, name: None)
+            slow = mx.XdemModel.from_file(path, sampler_only=lean)
+            n = slow.num_lines
+            ids = [[rng.randrange(n) for _ in range(rng.choice([0, 1, 2, 3, 8, n]))] for _ in range(subsets)] if n else [[]]
+            laws = [slow.law(chosen) for chosen in ids]
+            drawn = [[slow.sample(1, seed=s, bit_packed=packed) for packed in (False, True)] for s in seeds]
+            rotating = slow.num_rotating
+        for chosen, want in zip(ids, laws):
+            got = fast.law(chosen)
+            assert type(got) is mx.XdemLaw and all(
+                _same(a, b) if isinstance(a, np.ndarray) else (type(a), a) == (type(b), b)
+                for a, b in zip(want, got)), (chosen, path.read_text())
+        for seed, wants in zip(seeds, drawn):
+            for packed, want in zip((False, True), wants):
+                got = fast.sample(1, seed=seed, bit_packed=packed)
+                assert all(_same(a, b) for a, b in zip(want, got)), (seed, packed, path.read_text())
+        assert fast.num_rotating == rotating
+        assert fast._as_read("xdem_one") is not None   # nothing was made
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
+def test_the_first_answers_of_a_file(path, monkeypatch):
+    rng = random.Random(2)
+    seeds = [0, 1, 2 ** 32, 2 ** 64 - 1] + [rng.randrange(2 ** 64) for _ in range(60)]
+    _first_answers_agree(path, rng, monkeypatch, seeds, 30)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_the_first_answers_of_random_files(seed, tmp_path, monkeypatch):
+    rng = random.Random(seed)
+    path = tmp_path / "file.xdem"
+    for _ in range(150):
+        path.write_text(_linear_file(rng))
+        _first_answers_agree(path, rng, monkeypatch, [rng.randrange(2 ** 64) for _ in range(20)], 12)
+
+
+def test_an_edited_model_is_not_answered_from_the_file(tmp_path):
+    path = tmp_path / "file.xdem"
+    path.write_text("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 0\naxis Q0 img D1 gauge g0\nerror(1) D0\n")
+    model = mx.XdemModel.from_file(path)
+    model.lines[0] = mx.XdemLine(1.0, frozenset({1}))
+    assert model.sample(1, seed=0)[0].tolist() == [[0, 1]] and model.law([0]).offset.tolist() == [0, 1]
+    assert model.num_rotating == 0
+    model = mx.XdemModel.from_file(path)
+    model.num_detectors = 3
+    assert model.sample(1, seed=0)[0].shape == (1, 3) and len(model.law([0]).offset) == 3
