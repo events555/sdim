@@ -472,8 +472,11 @@ and the work after 2.0.0 starts from there.
   - `assist-frame-reference-records` (`c8e4ade1`): only its reference buffer change beyond `ef58763e` is
     missing from the release. Review that part alone.
   - `parity-columns-2` (`71faaafa`) is a merge whose parents are both in the release. Nothing to fold.
-  - `speed-magic-port`: keep the lazy kernels `7c7a92df`, the algorithm of `193eb484` and the
-    compiled-row tests. Six builder patches and `9d27a2b6` are already in the release.
+  - `speed-magic-port`: H9 decides whether the magic sampler goes on the chain stream at all, since `51f0de23`
+    takes it off. The notes that stood here belong to other branches: `7c7a92df` is from
+    `assist-tableau-runner-kernels`, `193eb484` from `parity-accepted-class`, `9d27a2b6` from
+    `assist-dem-width-limit`.
+  - The old branches are saved as tags in the owner's fork, see `plans/status/branch-tags.tsv`.
   - Keep the missing tests `5e188374` and `0b208452`. `4c82452c` edits text that no longer exists.
   - The private chain build isn't published as it is, since it holds unpublished failed history. The fold
     starts from the public branch tips, with a clean bridge that is reviewed on its own and states its
