@@ -374,7 +374,7 @@ keeps its values, and tables show both routes. Whether the default changes is a 
       where Clifft needs 19 on d = 7 cultivation. Gate: our width is no higher than their reported one.
 - [ ] H5 `[O]` Shots with the same signs share one state, and their outcomes are split at the end. Gate:
       2 times faster on d = 5 cultivation at p = 0.001.
-- [x] H6 `[O]` Stop a shot as soon as post-selection rejects it. Clifft is 5.7 to 6.5 times faster here, so
+- [ ] H6 `[O]` Stop a shot as soon as post-selection rejects it. Clifft is 5.7 to 6.5 times faster here, so
       this comes right after H9. Gate: law of the kept shots, and faster than Clifft on every file.
 - [ ] H7 `[O]` All of it at every prime q. Gate: q = 3, 5 and 7 on the T-gate circuits we ship.
 - [ ] H8 `[O]` Input frames where only one of two merges works (section 6). Gate: the 11 refused frames of
