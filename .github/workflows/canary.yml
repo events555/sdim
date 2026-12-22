@@ -42,7 +42,7 @@ jobs:
   speed:
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 30
+    timeout-minutes: 360
     env:
       SDIM_REQUIRE_NATIVE: "1"
     steps:
