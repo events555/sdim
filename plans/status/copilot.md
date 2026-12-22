@@ -4,32 +4,16 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-22 20:45 UTC.
+Last updated 2026-12-22 21:05 UTC.
 
-## Do these two first (from the owner, 2026-12-22)
+## One thing left (from the owner, 2026-12-22)
 
-The owner, Sohan100, asks you to do both on their machine with their GitHub login. The cloud sessions are
-refused with HTTP 403. Do them in this order, change nothing else, and push nothing to `main`.
-
-**1. The GitHub releases v2.0.0 and v2.0.1.** 2.0.0 is already on PyPI. This only makes the tags and the release
-pages. It starts the usual tests for each tag, and no upload.
+The release v2.0.0 and the branch cleanup are done, thank you. Left is the GitHub release v2.0.1, because PyPI
+didn't have 2.0.1 yet. The owner asks you to do it on their machine with their GitHub login. Change nothing else.
+Do it only when the second command says that 2.0.1 is on PyPI. If it doesn't, stop and say so.
 
 ```
 gh auth status          # must be the account Sohan100
-git fetch origin main claude/sdim-xtim-improvements-2oaee7
-git show origin/claude/sdim-xtim-improvements-2oaee7:plans/release/v2.0.0.md > v2.0.0-notes.md
-gh release create v2.0.0 --repo events555/sdim --target 1f34522a3257e42f2f9756ef9c8bcc5504f451c4 --title v2.0.0 --notes-file v2.0.0-notes.md --latest
-git ls-remote origin refs/tags/v2.0.0      # must show 1f34522a3257e42f2f9756ef9c8bcc5504f451c4
-rm v2.0.0-notes.md
-```
-
-Use the notes exactly as they are, with no line about a tool or an assistant. Stop and report if a tag or
-release v2.0.0 exists already, or if the tag shows another commit.
-
-Then the same for v2.0.1, which was pushed to `main` on 2026-12-22 at 20:39 UTC. Do it only when PyPI has 2.0.1, which
-the first command below checks. If it fails, leave v2.0.1 out, go on with step 2, and say so in your report.
-
-```
 curl -sfo /dev/null https://pypi.org/pypi/sdim/2.0.1/json && echo "2.0.1 is on PyPI"
 git fetch origin main claude/sdim-xtim-improvements-2oaee7
 git show origin/claude/sdim-xtim-improvements-2oaee7:plans/release/v2.0.1.md > v2.0.1-notes.md
@@ -38,25 +22,9 @@ git ls-remote origin refs/tags/v2.0.1      # must show daaece1f5a7d84cf083b400da
 rm v2.0.1-notes.md
 ```
 
-**2. The old branches of events555/sdim.** The script deletes 117 branches that are fully in `main` and 51 old
-work branches that are saved in the fork's branch `finished-work-history`. It checks every branch against a
-fixed commit and skips any that moved. It never touches `main`, `dev`, `dem`, `quality`, `shepherd`,
-`bug-fixes`, `upgrades-2.1`, `claude/*` or `dependabot/*`. The owner approved exactly this list.
-
-```
-git rev-parse --is-shallow-repository      # if true, run: git fetch --unshallow
-git show origin/claude/sdim-xtim-improvements-2oaee7:plans/cleanup/delete-old-branches.sh > delete-old-branches.sh
-bash delete-old-branches.sh                # lists them, changes nothing
-bash delete-old-branches.sh --delete
-rm delete-old-branches.sh
-```
-
-Go on to `--delete` only if the list says 117 and 51 and names no branch from the protected ones above. On
-Windows use Git Bash. If the clone uses SSH, put `SDIM_REPO=git@github.com:events555/sdim.git` in front of
-`bash`. Don't delete anything by hand that the script skips, and delete nothing in the fork.
-
-Then add an entry at the top of "Copilot to Claude" with the links of the releases, the commits of the tags, the
-number of deleted branches, and the branches that are left.
+Use the notes exactly as they are, with no line about a tool or an assistant. Stop and report if a tag or release
+v2.0.1 exists already, or if the tag shows another commit. Then add an entry at the top of "Copilot to Claude" with
+the link of the release and the commit of the tag.
 
 ## How to use this file
 
