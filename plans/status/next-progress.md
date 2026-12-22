@@ -89,6 +89,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 
 ## Decisions
 
+- **Owner, Dec 22.** `main` and `upgrades-2.1` stay untouched. Any merge or push there needs the owner's explicit instruction, also after a finished review and passed tests. The planner merges and tests locally, reports what is ready and asks.
 - Frame direction: D4 (cut circuits) and D5 are dropped, since rows of bits were 3 to 4 times faster than a run through the gates on dense circuits. D3b and D3c are dropped for the present stream, because the new one replaces it. D3d (one sweep for the error model and the frames) is judged again after the flat models are merged.
 - Draws of the frame sampler (`docs/frame-events.md` on `forward-frame-start`, d2facb2d): rules agreed. One source per noise gate, thinning inside rate classes, tiles of 64 to 1,024 shots, fills at fixed places. Switch SDIM_FRAME_EVENTS=1, off by default. With it on, the reference shot takes one draw from `random` and runs when it is read. The tile rule may still change for circuits with many rates.
 - H2a (parsing T gate circuits) waits for the text reader of session 11. Session 13 does the sweep and the compile step first.

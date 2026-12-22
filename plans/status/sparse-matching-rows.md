@@ -4,7 +4,7 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 22:36 UTC.
+Last updated 2026-12-22 22:45 UTC.
 
 ## State
 
@@ -36,6 +36,28 @@ on the branch are fine, please report their IDs.
 A first version of this finding also said that ints, lists, bools and uint8 agree with the dense route. That test had
 no error mechanisms and proved nothing. The table above replaces it. In test circuits, declare detectors with `expr=`.
 sdim takes `expression=` without an error and makes an empty detector.
+
+### First list of the nested review, 6540d537, 22:41 UTC
+
+Nothing that must change so far. Suites, sanitizers and timing are still to run. All points were passed on to Codex.
+
+1. Should change. `decoder.py:24-28`, used by `union_find.py:1441`. The float part of finding 1 is corrected in Codex's
+   local commit 6fe34436. Object arrays with whole numbers and scalars for a single detector raise ValueError too, and
+   2.0.0 took them. Accept them or name them in the changelog. The corrected uint64 values get a line under Fixed.
+2. Should change. `benchmarks/bench_decoder_accuracy.py:18-19` puts the repository root and `shepherd/src` in front of
+   `sys.path`. With installed packages it then imports the source tree without the native module, and checks the numba
+   route without saying so. Drop the last two entries.
+3. Remark. `benchmarks/bench_matching_rows.py:32` raises a bare TypeError for q = 3 names such as `rot-d11-q3`.
+4. Remark. The docstring of `run_fault_count_batch` in `worker.py` still says that every decoder with
+   `decode_shots_sparse` gets sparse rows, and `CompiledDecoder` doesn't describe `prefers_dense_samples`.
+5. Older than the branch. The dense route of the matching decoder reduces uint64 values from 2^63 up wrongly at q = 3.
+
+Correct so far. Dense and sparse predictions of a trial merge with 750c0bfe are the same bytes as 2.0.0 on 200 random
+graphs (q = 2, 3, 5, 7, 65537) and 15 memory circuits. The row grouping equals `np.unique(axis=0)` in 1,200 cases.
+
+Codex's timing table (28 cases, both orders, 6540d537 against 94f9e23d) was recomputed by the planner. The default is
+faster in all 28 and above 1.03 in both orders in 27. The exception is q = 3, d = 11, p = 0.005 at 1,024 shots with
+1.039 and 1.023. The same route differs by up to 13 % between the orders, so that case counts as no loss.
 
 ## The two failed benchmark tests
 
@@ -79,7 +101,8 @@ needed for this branch.
    tests, a run that skips 800 or more had no native module.
 9. **Commits.** Author and committer `Sohan100 <57604769+Sohan100@users.noreply.github.com>`. No trailer, and no
    name of a tool, an assistant, a plan or a task in messages, code or the branch name. A changelog line under
-   Unreleased, Changed. No pull request, and nothing to `main` or `upgrades-2.1`. The planner merges.
+   Unreleased, Changed. No pull request, and nothing to `main` or `upgrades-2.1`. A merge there needs the owner's
+   explicit instruction. A finished review and passed tests only show that the branch is ready.
 
 ## What the review needs from Codex
 
