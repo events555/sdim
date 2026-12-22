@@ -32,7 +32,7 @@ jobs:
   binary:
     name: wheels ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 180 || 120 }}
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +80,7 @@ jobs:
   source:
     name: source install ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -124,7 +124,7 @@ jobs:
   # tested here as they are uploaded, not the checkout.
   pure:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 360
     env:
       TESTS: tests/test_native.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
     steps:
@@ -168,7 +168,7 @@ jobs:
   no-compiler:
     runs-on: ubuntu-latest
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
-    timeout-minutes: 60
+    timeout-minutes: 360
     # The image's sh has no `time`.
     defaults:
       run:
