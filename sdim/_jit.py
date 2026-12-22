@@ -13,12 +13,15 @@ they need, kernels load numba's own way.  The machine code is the same either wa
 """
 
 import functools
+import os
+import re
 import threading
 
 import numba
 import numpy as np
 from numba import njit
 from numba.core import sigutils
+from numba.core.bytecode import FunctionIdentity
 from numba.core.caching import FunctionCache, IndexDataCacheFile
 from numba.core.compiler_lock import global_compiler_lock
 from numba.core.dispatcher import Dispatcher
@@ -154,6 +157,55 @@ def _holds_overload_of(data, sig) -> bool:
     return True
 
 
+class _RandomIds:
+    """
+    An endless iterator of random function ids from `_FIRST_RANDOM_ID` up, for numba's
+    `FunctionIdentity`.
+
+    numba tells two functions with the same qualified name and argument types apart by an id in
+    their symbol names, and it counts the ids from 1 in every process.  The helpers of `np.sort` and
+    `np.argsort` are such functions: both are closures named `partition`, `insertion_sort` and so on.
+    One process can then save a kernel that sorts with the helper `partition` of id 24, and another
+    process a kernel, or compile a function of the user, whose `partition` of id 24 is the one of
+    `np.argsort`.  A process that has both gets one of the two for both names, and one of them
+    returns wrong values without an error.
+
+    Ids drawn from the operating system do not repeat across processes, forked ones included.
+    """
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> int:
+        return _FIRST_RANDOM_ID | int.from_bytes(os.urandom(8), "little") >> 2
+
+
+# The random ids are 62 random bits with this bit set, so an id below it is one that numba counted.
+_FIRST_RANDOM_ID = 1 << 62
+
+# The id in the symbol name of a compiled function (`itanium_mangler.mangle_identifier`), as the tag
+# B<length>v<id>.
+_ID_TAG = re.compile(r"B\d+v(\d+)(?=B|E|$)")
+
+# Whether numba draws its function ids from `_RandomIds`.  Without it no kernel is saved.
+_RANDOM_IDS = hasattr(FunctionIdentity, "_unique_ids")
+if _RANDOM_IDS:
+    FunctionIdentity._unique_ids = _RandomIds()
+
+
+def _has_only_random_ids(library) -> bool:
+    """
+    Whether every function in the code library of a compiled kernel has a random id in its name.
+
+    A helper that numba compiled before this module was imported has a counted id, and a kernel
+    compiled later links that same helper.
+    """
+    if not _RANDOM_IDS:
+        return False
+    ids = [int(tag) for function in library._final_module.functions for tag in _ID_TAG.findall(function.name)]
+    return bool(ids) and min(ids) >= _FIRST_RANDOM_ID
+
+
 class _CheckedCacheFile(IndexDataCacheFile):
     """
     The index and data files of one kernel in numba's cache, where a file that cannot be used reads
@@ -206,12 +258,20 @@ class _QuickLoadCache(FunctionCache):
     The kernel's code library is a `_LazyLinkLibrary`, which parses the kernel's LLVM bitcode only
     if a kernel compiled later links it.  The cache reads its files through `_CheckedCacheFile`,
     which compiles the kernel again in place of an entry that it cannot use.
+
+    It saves only kernels whose functions all have random ids (`_RandomIds`), so no name in a saved
+    kernel is the name of another function in the process that loads it.  A kernel that links a
+    helper compiled before sdim's first kernel is not saved, and compiles again in each such process.
     """
 
     def __init__(self, py_func):
         super().__init__(py_func)
         if _CHECKED_FILES and type(getattr(self, "_cache_file", None)) is IndexDataCacheFile:
             self._cache_file.__class__ = _CheckedCacheFile
+
+    def save_overload(self, sig, data):
+        if _has_only_random_ids(data.library):
+            super().save_overload(sig, data)
 
     def load_overload(self, sig, target_context):
         if not _QUICK_LOAD:
