@@ -15,6 +15,12 @@ inline bool plain_value(PyObject* v) {
 // The list compilers leave subclasses, bools and integers outside int64 to Python.
 inline bool instruction_int64(PyObject* value, int64_t& out) {
     if (!PyLong_CheckExact(value)) return false;
+#if PY_VERSION_HEX >= 0x030C0000
+    if (PyUnstable_Long_IsCompact(reinterpret_cast<PyLongObject*>(value))) {
+        out = PyUnstable_Long_CompactValue(reinterpret_cast<PyLongObject*>(value));
+        return true;
+    }
+#endif
     int overflow = 0;
     const long long v = PyLong_AsLongLongAndOverflow(value, &overflow);
     if (overflow || (v == -1 && PyErr_Occurred())) {

@@ -46,6 +46,7 @@ bool same_keys(PyObject* own, PyObject* keys) {
     if (!PyTuple_CheckExact(own)) return false;
     if (PyDict_CheckExact(keys)) {
         if (PyTuple_GET_SIZE(own) != PyDict_GET_SIZE(keys)) return false;
+        if (PyTuple_GET_SIZE(own) == 0) return true;
         Py_ssize_t pos = 0, i = 0;
         PyObject *k, *v;
         while (PyDict_Next(keys, &pos, &k, &v))
@@ -77,7 +78,8 @@ bool same_head(PyObject* head, PyObject* gate_data, PyObject* id, PyObject* name
         || PyTuple_GET_ITEM(head, 2) != name || !same_text(PyTuple_GET_ITEM(head, 3), given))
         return false;
     int64_t x, y;
-    return instruction_int64(PyTuple_GET_ITEM(head, 1), x) && instruction_int64(id, y) && x == y
+    return (PyTuple_GET_ITEM(head, 1) == id
+            || (instruction_int64(PyTuple_GET_ITEM(head, 1), x) && instruction_int64(id, y) && x == y))
            && same_keys(PyTuple_GET_ITEM(head, 4), keys) && same_fixed(PyTuple_GET_ITEM(head, 5), fixed);
 }
 
@@ -160,7 +162,9 @@ bool StoreWriter::ready() const {
     PyObject* params = store_slot(store_, store_slots.params);
     PyObject* pending = store_slot(store_, store_slots.pending);
     if (pending == nullptr || !PyList_CheckExact(pending) || PyList_GET_SIZE(pending)) return false;
-    return store_slot(store_, store_slots.closed) == Py_False && readers != nullptr && PyLong_CheckExact(readers) && !PyObject_IsTrue(readers) && rows != nullptr
+    int64_t reading;
+    return store_slot(store_, store_slots.closed) == Py_False && readers != nullptr
+           && instruction_int64(readers, reading) && reading == 0 && rows != nullptr
            && PyByteArray_CheckExact(rows) && qudits != nullptr && PyByteArray_CheckExact(qudits) && targets != nullptr
            && PyByteArray_CheckExact(targets) && heads != nullptr && PyList_CheckExact(heads) && params != nullptr
            && PyList_CheckExact(params);
@@ -208,12 +212,20 @@ char* StoreWriter::grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added
         PyErr_NoMemory();
         return nullptr;
     }
-    if (PyByteArray_Resize(buffer, old_size + added) < 0) {
+    // A bytearray grows by an eighth at a time, which a small circuit would do dozens of times. Up to 64 KB
+    // its room doubles instead: a size of at least half the room keeps the room.
+    const Py_ssize_t size = old_size + added;
+    if (size < 65536 && size >= reinterpret_cast<PyByteArrayObject*>(buffer)->ob_alloc
+        && PyByteArray_Resize(buffer, 2 * size - 1) < 0) {
+        if (!PyErr_ExceptionMatches(PyExc_BufferError)) return nullptr;
+        PyErr_Clear();
+    }
+    if (PyByteArray_Resize(buffer, size) < 0) {
         if (!PyErr_ExceptionMatches(PyExc_BufferError)) return nullptr;
         PyErr_Clear();
         PyObject* copy = PyByteArray_FromStringAndSize(PyByteArray_AS_STRING(buffer), old_size);
         if (copy == nullptr) return nullptr;
-        if (PyByteArray_Resize(copy, old_size + added) < 0) {
+        if (PyByteArray_Resize(copy, size) < 0) {
             Py_DECREF(copy);
             return nullptr;
         }
@@ -270,7 +282,7 @@ bool StoreWriter::call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyO
     PyObject *k, *v, *only = nullptr;
     Py_ssize_t pos = 0;
     bool interned = true;
-    while (PyDict_Next(values, &pos, &k, &v)) {
+    while (size && PyDict_Next(values, &pos, &k, &v)) {
         interned = interned && PyUnicode_CheckExact(k) && PyUnicode_CHECK_INTERNED(k);
         only = v;
     }
