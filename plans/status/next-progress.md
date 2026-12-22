@@ -52,6 +52,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 
 ## Decisions
 
+- First calls that still import numba (G4), 160 to 330 ms each. Text session: fault counts, `apply_fired`, late imports, and the native tableau gates and frame kernel it already wrote (b2706f15, 9023d6da). Model session: `to_lines`. T gate session: the kernel in `magic.py`. `sample_sparse` goes to the event sampler. The tableau session builds on the kernels of the text session.
 - A row of the circuit store may hold a whole source line. A `kind` bit says that each operation gets its own params dict, so instructions stay as separate as they were.
 - Poisson sampler. Each block draws its own count. One extra generator for all counts was measured and lost by 40 to 50 percent at d = 3, p = 1e-5, so it was dropped. Fired lists come from a second draw that also adds the zero events, so rows are the same with and without `return_fired`. Block sizes may change until B13.
 - Circuit storage. int64 operands with a recorded item size, detectors and feedback as numbers, loops as rows. `circuit * n` keeps sharing its instructions.

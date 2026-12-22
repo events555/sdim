@@ -337,7 +337,7 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 - [ ] F1 `[O]` A native single shot from flat arrays, with no Python per instruction. Gate: d = 21 fresh
       under 5 ms.
       Also takes the first calls of `simulate`, `method="tableau"` and `sample_measurements` at q > 2 from
-      G4, which load numba for 185 to 300 ms because they have no native kernel.
+      G4, as far as the native gates of the text session (b2706f15, 9023d6da) leave something to do.
 - [ ] F2 `[O]` (first step towards M5) Measurements in batches. Store columns, never transpose, and apply up to 64 collapses in
       one pass, written from the ideas in the ultsim paper and not from its code. Gate: section 3, and
       faster than Stim from 100 to 30,000 qubits.

@@ -19,5 +19,6 @@ repetition d = 81 2.6, d = 5 2.5, d = 11 1.8 (also biased and at p = 0.01), d = 
 The base has flat circuit storage (`native/circuit-store.md`). Read rows through the header, never by offset, since the
 text reader session may add a `kind` bit. The phase-space engine is in the base too, for odd q and as an option.
 
-F1 also takes the first calls of `simulate`, `method="tableau"` and `sample_measurements` at q > 2. They load numba for
-185 to 300 ms because they have no native kernel.
+The text reader session wrote native tableau gates and a native frame kernel that take numba out of the first calls
+(b2706f15 and 9023d6da in the fork). Build on them, and take over what they leave of `simulate`, `method="tableau"` and
+`sample_measurements` at q > 2.
