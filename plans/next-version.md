@@ -222,7 +222,7 @@ out of the table. ultsim is timed by us on the same machine, and its paper is on
 | T gates, xdem files, post-selection | no | yes | no | H, I |
 | Decoder setup and decoding (PyMatching) | none | none | none | J |
 | Error search, regions, flows, diagrams | yes | in part | no | L2, N1 |
-| Threads, memory, import time | one thread | one thread | threads | L1, M10, N2 |
+| Threads, memory, import time | one thread | one thread | threads | L1, L9, M10, N2 |
 
 ## 4. The checklist
 
@@ -241,7 +241,7 @@ exact tests of section 7.
       Gate: it reproduces section 1 within 10 percent.
 - [x] A3 `[S]` A win table made from the grid, with the rule of section 3 and every loss listed. Gate: a
       test with made-up timings.
-- [ ] A4 `[S]` Peak memory and thread scaling columns. Gate: numbers for Linux, and a clear "not
+- [x] A4 `[S]` Peak memory and thread scaling columns. Gate: numbers for Linux, and a clear "not
       measured" elsewhere.
 - [ ] A5 `[S]` A speed check for CI that compares sdim with a pinned Stim on the same runner, so a slow
       machine cannot fail it. Advisory at first. Gate: it catches a planted 1.5 times slowdown.
@@ -443,8 +443,13 @@ and never open ultsim's source.
 
 ### L. Threads, features, platforms, documents
 
-- [ ] L1 `[S]` `threads=` for every sampler and for DEM extraction. Default stays as it is. Gate: same rows
-      for 1 to 16 threads, and 3.2 times faster on 4 cores.
+- [ ] L1 `[S]` `threads=` for every sampler, for DEM extraction and for decoding. Default stays as it is.
+      Today 4 threads make DEM sampling 2.1 to 2.7 times faster at d = 11, and frame sampling and decoding
+      no faster, while xtim reaches 3.2 and 2.0. Gate: same rows for 1 to 16 threads, and 3.2 times faster
+      on 4 cores in all three.
+- [ ] L9 `[S]` Memory of every step at most that of Stim and xtim, for the same output type. The import is
+      already equal. At d = 11 the error model adds 17 MiB (Stim 3), mostly Python objects, and the rest is
+      buffers. After G7, B6 and B7. Gate: no lost memory row of the grid, the int64 default listed apart.
 - [ ] L2 `[S]` Shortest error search, detecting regions, flows, diagrams, a tableau from a unitary, and
       expectation values without measuring. One commit each, at every prime q. Gate: equal to Stim at
       q = 2 and brute force at q = 3.
@@ -465,7 +470,7 @@ and never open ultsim's source.
       With it, one docs warning on Python 3.13: `GeneralizedTGateInverse` lives in `sdim/_circuit_io_cirq.py` but
       names `sdim.circuit_io` as its module.
 
-That is 97 tasks, 55 on Opus 5.6 and 42 on Sonnet 5.6.
+That is 98 tasks, 55 on Opus 5.6 and 43 on Sonnet 5.6.
 
 ## 5. One branch for all of it
 
@@ -539,7 +544,7 @@ they don't show on the main repository. Each is deleted after its merge. Names s
 | 14 xdem files | Sonnet 5.6 | I1, I2, I4 | after A1 | `_magic_xdem.py` |
 | 15 Decoders | Opus 5.6 | J1, J2, J3 | after A1 | `union_find.py`, matching code |
 | 16 Decoder edges | Sonnet 5.6 | J4, J5, J6 | after J1 | decoder entry points |
-| 17 Features and threads | Sonnet 5.6 | L1, L2, F6 | after B7 | new modules |
+| 17 Features and threads | Sonnet 5.6 | L1, L2, L9, F6 | after B7 | new modules |
 | 18 Platforms and documents | Sonnet 5.6 | L3 to L8 | after B13 | `docs/`, CI |
 | 18a New competitors | Sonnet 5.6 | A7 | after A2 | `benchmarks/` |
 | 20 Pauli strings and symbols | Opus 5.6 | M2, M4, M6 | after A1 | new `sdim/_pauli_run.py`, `native/src/pauli_run*` |

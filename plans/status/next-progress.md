@@ -31,6 +31,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | J3, prototype | `faster-dense-decoding` 9c0306d0 | Decoding in windows costs the same per round from r = 100 to 100,000 and loses no accuracy up to r = 1,000. In large batches it is much slower than decoding all rounds at once. Waits for loops (E6) |
 | Dec 22 | C2, C3, C4, C7 | `single-shot-odd-q` 4e127082 | One shot at d = 21, q = 3 0.50 ms against 144 by default, raw records at d = 11, q = 3 through Program 1,378 to 1,600 ns per shot with dtype auto and 3,092 to 4,171 with int64, where the frame simulator takes 11,431 and 12,824 (the session's numbers), every odd q. Checked by the planner against exact laws with noise (`plans/prototypes/next/phase_space_noise_law.py`, `phase_space_detectors.py`). Before the merge: changelog, two docstrings, suites on the merged commit, grid. 0.3 ms through Program waits for the flat circuits |
 | Dec 22 | A2, A3 | `benchmark-grid` e2d1e200 | The grid and its win table. First run, warm calls, grown batches, one thread, 2.0.0: 150 won, 6 ties, 50 lost of 206. This run replaces section 1 as the baseline |
+| Dec 22 | A4 | `benchmark-grid` e9714927, not pushed yet | Memory and thread columns. Memory at d = 11 and repetition 81: 23 won, 1 tie, 64 lost of 88, sdim 1.1 to 2.1 times Stim. Import is equal, the objects of the error model and the int64 output make the difference (planner's own measurement). New task L9 |
 
 ## Decisions
 
