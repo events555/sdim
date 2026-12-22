@@ -1,1 +1,3 @@
 sdim/examples/*.chp text eol=lf
+# The files of the format have LF line ends on every checkout.
+tests/testdata/**/*.xdem text eol=lf

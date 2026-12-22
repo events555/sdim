@@ -18,8 +18,9 @@ import operator
 import os
 import re
 from array import array
-from dataclasses import dataclass, field
-from io import StringIO
+from dataclasses import dataclass, field, fields
+from functools import partial
+from io import BytesIO, StringIO, TextIOWrapper
 from typing import NamedTuple
 
 import numpy as np
@@ -173,14 +174,40 @@ class _LineTable:
     The error lines of a `sampler_only` load, as a read-only sequence of `XdemLine`.
 
     The probabilities and targets of every line are flat arrays (targets in CSR form, sorted per
-    line). Only the lines with an `x`, `rot` or `late` field are kept as objects. Indexing returns
-    a detached `XdemLine` for both kinds of line.
+    line). Only the lines with an `x`, `rot` or `late` field are kept as objects, which the native
+    reader's table makes when first asked for one. Indexing returns a detached `XdemLine` for both
+    kinds of line.
     """
 
-    __slots__ = ("_p", "_ptr", "_idx", "_special")
+    __slots__ = ("_p", "_ptr", "_idx", "_special", "_unmade")
 
     def __init__(self, p: np.ndarray, ptr: np.ndarray, idx: np.ndarray, special: dict):
-        self._p, self._ptr, self._idx, self._special = p, ptr, idx, special
+        self._p, self._ptr, self._idx, self._special, self._unmade = p, ptr, idx, special, None
+
+    @classmethod
+    def _deferred(cls, p, ptr, idx, make) -> "_LineTable":
+        """A table whose `_special` is `make()`, called at the first use."""
+        table = object.__new__(cls)
+        table._p, table._ptr, table._idx, table._unmade = p, ptr, idx, make
+        return table
+
+    def __getattr__(self, name):
+        # Only an unfilled slot comes here.
+        if name != "_special":
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+        make = getattr(self, "_unmade", None)
+        if make is not None:
+            self._special = make()
+            self._unmade = None
+        return object.__getattribute__(self, "_special")
+
+    def _fields(self):
+        """
+        The lines with fields as the reader's arrays (lines, x_ptr, x, rot_ptr, rot, late_ptr,
+        late), while no object was made of them; else None. A rotation is 2 * axis + (1 for minus).
+        """
+        make = getattr(self, "_unmade", None)
+        return None if make is None else make.args[4]
 
     def __getstate__(self):
         # Keep the original slotted pickle layout even though the columns are now private.
@@ -223,11 +250,32 @@ class _LineTable:
             return XdemLine(line.p, line.targets, line.x, line.rot.copy(), line.late.copy())
         return XdemLine(float(self._p[i]), frozenset(self._idx[self._ptr[i]:self._ptr[i + 1]].tolist()))
 
+    def _from_arrays(self, i: int, raw: tuple) -> "XdemLine":
+        """Line i, made alone, so that the law makes only the lines it is asked about."""
+        where, x_ptr, x, rot_ptr, rot, late_ptr, late = raw
+        p, targets = float(self._p[i]), frozenset(self._idx[self._ptr[i]:self._ptr[i + 1]].tolist())
+        s = int(where.searchsorted(i))
+        if s == len(where) or where[s] != i:
+            return XdemLine(p, targets)
+        signs = [{v >> 1: -1 if v & 1 else 1 for v in values[ptr[s]:ptr[s + 1]].tolist()}
+                 for ptr, values in ((rot_ptr, rot), (late_ptr, late))]
+        return XdemLine(p, targets, frozenset(x[x_ptr[s]:x_ptr[s + 1]].tolist()), *signs)
+
     def __iter__(self):
         return (self[i] for i in range(len(self._p)))
 
 
 # ------------------------------------------------------------------------------ the model
+class _FullView(_LineTable):
+    """
+    The reader's arrays as the lines of a full model whose list is not made yet.
+
+    Read it as a `_LineTable`. The model stays a full one, so it takes the full kernels.
+    """
+
+    __slots__ = ()
+
+
 @dataclass
 class XdemModel:
     """
@@ -253,6 +301,18 @@ class XdemModel:
     extended: bool = False
     absorbed: tuple | None = None
     detector_coords: dict = field(default_factory=dict)
+
+    def __getstate__(self):
+        self.axes, self.lines   # pickles and copies hold them, in the order of the fields
+        state = self.__dict__
+        state.pop("_unmade_axes", None)
+        state.pop("_unmade_lines", None)
+        state.pop("_flat", None)
+        if (view := state.pop("_view", None)) is not None:
+            kernel = state.get("_memo", {}).get("kernel")
+            if kernel is not None and kernel[0] is view:
+                del state["_memo"]["kernel"]
+        return {**{f.name: state[f.name] for f in fields(self) if f.name in state}, **state}
 
     @classmethod
     def from_file(cls, path, *, sampler_only: bool = False, threads=None) -> "XdemModel":
@@ -289,14 +349,13 @@ class XdemModel:
         if not isinstance(sampler_only, bool):
             raise TypeError(f"sampler_only must be a bool, got {type(sampler_only).__name__}")
         _check_threads(threads)
+        if isinstance(path, (str, bytes, os.PathLike)) and (read := _native_read()) is not None:
+            return _load_path(read, os.fspath(path), sampler_only)
         if not sampler_only and isinstance(path, (str, bytes, os.PathLike)):
             # A full path read needs no incremental decoder. Keep the text
             # wrapper for passed-in descriptors, which may be nonblocking.
             with open(path, "rb", buffering=0) as source:
-                text = source.read().decode("utf-8")
-                if "\r" in text:
-                    text = text.replace("\r\n", "\n").replace("\r", "\n")
-                return read_xdem(text)
+                return read_xdem(_decode(source.read()))
         with open(path, encoding="utf-8") as source:
             if not sampler_only:
                 return read_xdem(source.read())
@@ -305,13 +364,54 @@ class XdemModel:
     @property
     def sampler_only(self) -> bool:
         """Whether the plain lines are kept as arrays (`from_file(..., sampler_only=True)` of an xdem file)."""
-        return isinstance(self.lines, _LineTable)
+        lines = self._line_view()
+        return isinstance(lines, _LineTable) and type(lines) is not _FullView
+
+    def _as_read(self, name: str):
+        """
+        (the function `name` of sdim._native, the arrays of the file) while the model is as read and
+        nothing that the function repeats is replaced, else None.
+
+        The arrays are (p, ptr, idx, special, axes, detectors, observables).
+        """
+        state = self.__dict__
+        flat = state.get("_flat")
+        if flat is None:
+            return None
+        p, _, _, _, packed, nd, no = flat
+        if ("axes" in state and (packed or state["axes"])
+                or "lines" in state and not (type(state["lines"]) is _LineTable and state["lines"]._p is p)):
+            return None
+        found = state["num_detectors"], state["num_observables"]
+        if type(found[0]) is not int or type(found[1]) is not int or found != (nd, no):
+            return None
+        function = getattr(_native(), name, None)
+        return None if function is None or not _unhooked() or _replaced() else (function, flat)
+
+    def _line_view(self):
+        """
+        The lines, to read: `lines`, or a table over the reader's arrays while the list is not made.
+
+        Sampling, the law and the writer go through this, so they make no line object that the
+        answer does not need. A caller must not change what it gets.
+        """
+        state = self.__dict__
+        if "lines" not in state and (unmade := state.get("_unmade_lines")) is not None:
+            view = state.get("_view")
+            if view is None:
+                make, p, ptr, idx, special, _ = unmade[0].args
+                view = state.setdefault("_view", _FullView(p, ptr, idx, {}) if special is None else
+                                        _FullView._deferred(p, ptr, idx,
+                                                             partial(_make_lines, make, p, ptr, idx, special, False)))
+            return view
+        return self.lines
 
     def _special_lines(self):
         """(index, line) of the lines with an `x`, `rot` or `late` field, in file order."""
-        if isinstance(self.lines, _LineTable):
-            return sorted(self.lines._special.items())
-        return [(i, line) for i, line in enumerate(self.lines) if line.x or line.rot or line.late]
+        lines = self._line_view()
+        if isinstance(lines, _LineTable):
+            return sorted(lines._special.items())
+        return [(i, line) for i, line in enumerate(lines) if line.x or line.rot or line.late]
 
     def _readout_sizes(self) -> tuple[int, int]:
         # Counts can be edited after construction. Add and shift them as Python integers.
@@ -329,10 +429,13 @@ class XdemModel:
         # The compact sequence is read-only. An eager list can change even
         # when its length and every line object's identity stay the same.
         cached = memo.get("kernel")
-        compact = isinstance(self.lines, _LineTable)
-        if cached is not None and compact and cached[0] is self.lines:
+        lines = self._line_view()
+        compact = isinstance(lines, _LineTable)
+        if cached is not None and compact and cached[0] is lines:
             return targets + cached[1]
-        fields = self._special_lines()
+        exponents = getattr(_native(), "xdem_exponents", None) if compact else None
+        raw = lines._fields() if exponents is not None else None
+        fields = [] if raw is not None else self._special_lines()
         if cached is not None and not compact and isinstance(cached[0], list):
             previous = cached[0]
             if len(previous) == len(fields) and all(
@@ -352,7 +455,7 @@ class XdemModel:
             for k in ax.gauge:
                 gauge[a, k >> 6] |= np.uint64(1) << np.uint64(k & 63)
             sign[a] = ax.sign
-        n_lines = len(self.lines)
+        n_lines = len(lines)
         e_ptr = np.zeros(n_lines + 1, dtype=np.int64)
         x_ptr = np.zeros(n_lines + 1, dtype=np.int64)
         e_axis, e_val, x_axis = [], [], []
@@ -368,28 +471,36 @@ class XdemModel:
         # the pointers of the plain lines between the special ones: running maxima
         e_ptr = np.maximum.accumulate(e_ptr)
         x_ptr = np.maximum.accumulate(x_ptr)
-        tables = (e_ptr, np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
-                  np.array(x_axis, dtype=np.int64), img, gauge, sign)
-        snapshot = self.lines if compact else [
+        if raw is None:
+            columns = (e_ptr, np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
+                       np.array(x_axis, dtype=np.int64))
+        else:
+            columns = exponents(n_lines, raw)
+        tables = (*columns, img, gauge, sign)
+        snapshot = lines if compact else [
             (i, frozenset(line.x), dict(line.rot), dict(line.late)) for i, line in fields]
         memo["kernel"] = snapshot, tables
         return targets + tables
 
     def _arrays(self, *, omit_empty_mask=False, packed_shots=None) -> tuple:
         """Probabilities, special-line mask and CSR targets, or (None, masks) for narrow plain packed rows."""
-        n = len(self.lines)
-        fields = self._special_lines()
-        special = None
-        if fields or not omit_empty_mask:
-            special = np.zeros(n, dtype=bool)
-            for i, _ in fields:
-                special[i] = True
-        lines = self.lines
+        lines = self._line_view()
+        n = len(lines)
         compact = type(lines) is _LineTable
         use_table = isinstance(lines, _LineTable)
+        raw = lines._fields() if use_table else None
+        view = lines if use_table else None   # held: another thread may make the list meanwhile
         del lines
+        fields = [] if raw is not None else self._special_lines()
+        special = None
+        if fields or raw is not None or not omit_empty_mask:
+            special = np.zeros(n, dtype=bool)
+            if raw is not None:
+                special[raw[0]] = True
+            for i, _ in fields:
+                special[i] = True
         if use_table:
-            columns = self.lines._p, special, self.lines._ptr, self.lines._idx
+            columns = view._p, special, view._ptr, view._idx
             if compact and omit_empty_mask and special is not None and 64 < n <= 1023:
                 return _CompactColumns(columns)
             return columns
@@ -408,22 +519,39 @@ class XdemModel:
         idx = np.fromiter((t for line in self.lines for t in sorted(line.targets)), dtype=np.int64, count=int(ptr[-1]))
         return p, special, ptr, idx
 
+    def _length(self, name: str) -> int:
+        """len of `axes` or `lines`, which are not made for it."""
+        state = self.__dict__
+        unmade = None if name in state else state.get("_unmade_" + name)
+        return len(getattr(self, name)) if unmade is None else unmade[1]
+
     @property
     def num_axes(self) -> int:
-        return len(self.axes)
+        return self._length("axes")
 
     @property
     def num_lines(self) -> int:
-        return len(self.lines)
+        return self._length("lines")
 
     @property
     def num_rotating(self) -> int:
         """The lines with a rotation."""
+        if "_flat" in self.__dict__ and (found := self._as_read("xdem_rotating")) is not None:
+            count, flat = found
+            return 0 if flat[3] is None else count(flat[3])
+        lines = self._line_view()
+        raw = lines._fields() if type(lines) in (_LineTable, _FullView) else None
+        if raw is not None:
+            return int(np.count_nonzero((np.diff(raw[3]) > 0) | (np.diff(raw[5]) > 0)))
         return sum(1 for _, line in self._special_lines() if line.rot or line.late)
 
     @property
     def late_axes(self) -> list:
         """The axes with a non-zero late exponent on some line."""
+        lines = self._line_view()
+        raw = lines._fields() if type(lines) in (_LineTable, _FullView) else None
+        if raw is not None:
+            return np.flatnonzero(np.bincount(raw[6] >> 1)).tolist()
         return sorted({a for _, line in self._special_lines() for a in line.late})
 
     # -------------------------------------------------------------- the law
@@ -431,7 +559,7 @@ class XdemModel:
         """
         The image and gauge bitsets and derived laws depend on the current axis definitions.
         """
-        key = (self.num_detectors, self.num_observables, self.num_gauge, len(self.lines),
+        key = (self.num_detectors, self.num_observables, self.num_gauge, len(self._line_view()),
                tuple((ax.sign, frozenset(ax.img), frozenset(ax.gauge)) for ax in self.axes))
         memo = self.__dict__.get("_memo")
         if memo is None or memo["key"] != key:
@@ -440,9 +568,10 @@ class XdemModel:
             self.__dict__["_memo"] = memo
         return memo
 
-    def _composite(self, ids) -> tuple:
+    def _composite(self, ids, alone: bool = False) -> tuple:
         """(F, tau, eta) of the fired lines: repeats cancel, composed in file order (23.3)."""
-        n = len(self.lines)
+        lines = self._line_view()
+        n = len(lines)
         count: dict = {}
         for i in ids:
             i = int(i)
@@ -452,8 +581,9 @@ class XdemModel:
         F = 0
         tau: set = set()
         eta: dict = {}
+        raw = lines._fields() if alone and type(lines) in (_LineTable, _FullView) else None
         for i in sorted(k for k, c in count.items() if c):
-            line = self.lines[i]
+            line = lines[i] if raw is None else lines._from_arrays(i, raw)
             F ^= _bits(line.targets)
             if not (line.x or line.rot or line.late):
                 continue
@@ -467,8 +597,11 @@ class XdemModel:
 
     def _law_bits(self, ids) -> tuple:
         """(offset, coins) as int bitsets over the readout: Theorem 19.1 on the axes of the file."""
-        F, _, eta = self._composite(ids)
+        memo = self.__dict__.get("_memo")
+        # One question makes only its own lines. A second one makes them all, once.
+        F, _, eta = self._composite(ids, alone=memo is None or "asked" not in memo)
         memo = self._bitsets()
+        memo["asked"] = True
         img_of, gauge_of = memo["img"], memo["gauge"]
         axes = self.axes
         offset = F
@@ -516,6 +649,12 @@ class XdemModel:
         detector indices), the acceptance and the observables given acceptance, as xtim's
         `XdemSampler.law` returns them.
         """
+        if ("_flat" in self.__dict__ and postselect is None and type(lines) is list
+                and (found := self._as_read("xdem_law")) is not None):
+            law, flat = found
+            if (answer := law(lines, *flat)) is not None:
+                off, coins, marginals, all_zero = answer
+                return XdemLaw(off, coins, 1.0, marginals, all_zero)
         nd, no = self._readout_sizes()
         n = nd + no
         offset, coins = self._law_bits(lines)
@@ -756,6 +895,18 @@ class XdemModel:
                 ceil(D / 8) and ceil(O / 8) when packed. With `postselect`, the kept shots
                 and a third item, a dict with `attempts`, `passed` and `discarded`.
         """
+        if (type(shots) is int and shots == 1 and type(seed) is int and 0 <= seed < 2 ** 64 and postselect is None
+                and threads is None and "_flat" in self.__dict__ and (found := self._as_read("xdem_one")) is not None):
+            draw, flat = found
+            nd, no = flat[5], flat[6]
+            if bit_packed:
+                dets = np.zeros((1, (nd + 7) // 8), dtype=np.uint8)
+                obs = np.zeros((1, (no + 7) // 8), dtype=np.uint8)
+                draw(seed, *flat, dets, obs)
+                return dets, obs
+            out = np.zeros((1, nd + no), dtype=np.uint8)
+            draw(seed, *flat, out, None)
+            return out[:, :nd], out[:, nd:]
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"shots must be non-negative, not {shots}")
@@ -788,7 +939,7 @@ class XdemModel:
                     apply(dets, obs, nd, fs, first, idx)
                 elif bit_packed:
                     from ._backend import _native
-                    apply = getattr(_native(), "xor_xdem_ranges", None) if isinstance(self.lines, _LineTable) else None
+                    apply = getattr(_native(), "xor_xdem_ranges", None) if self.sampler_only else None
                     if apply is None:
                         from ._magic_xdem_kernel import xor_plain_ranges as apply
                     apply(dets, obs, nd, fs, first, ptr, idx)
@@ -855,7 +1006,7 @@ class XdemModel:
                     and n <= 128 and len(rows) >= 4096 * (threads or 1)):
                 from threading import local
                 reuse = local()
-                if len(self.lines) <= min(len(rows), 16384):
+                if len(self._line_view()) <= min(len(rows), 16384):
                     from ._magic_xdem_kernel import line_masks
                     masks = line_masks(tables)
             blocks = rows >> 8
@@ -990,13 +1141,50 @@ class XdemModel:
         separators and cancelling targets dropped, and its detector coordinates as Stim prints them.
         """
         nd = operator.index(self.num_detectors)
-        name = lambda t: f"D{t}" if t < nd else f"L{operator.index(t) - nd}"  # noqa: E731
         out = []
         if self.extended:
             out.append(f"xdem 1 detectors {nd} observables {self.num_observables} gauge {self.num_gauge} "
                        f"hidden {self.num_hidden} tc {self.tc}")
             if self.absorbed is not None:
                 out.append(f"# xdem absorbed faults={self.absorbed[0]} mass={_g17(self.absorbed[1])}")
+        head = "".join(line + "\n" for line in out)
+        out = []
+        touched = np.zeros(0 if self.extended else max(0, nd + operator.index(self.num_observables)), dtype=np.uint8)
+        body = self._native_body(nd, None if self.extended else touched)
+        if body is None:
+            body, touched = self._body(nd)
+        else:
+            touched = set(np.flatnonzero(touched).tolist())
+        if not self.extended:
+            for j in range(nd):
+                if j in self.detector_coords:
+                    out.append(f"detector({self.detector_coords[j]}) D{j}")
+                elif j not in touched:
+                    out.append(f"detector D{j}")
+            out += [f"logical_observable L{k}" for k in range(self.num_observables) if nd + k not in touched]
+        text = head + body + "".join(line + "\n" for line in out)
+        return text or "\n"
+
+    def _native_body(self, nd: int, touched):
+        """The axis and error lines of `to_text` from sdim._native, or None for `_body` to write."""
+        write = getattr(_native(), "xdem_write", None)
+        if write is None or not _unhooked():
+            return None
+        axes = self.axes if self.extended else []
+        lines = self._line_view()
+        if type(lines) in (_LineTable, _FullView):
+            raw = lines._fields()
+            lines = lines._p, lines._ptr, lines._idx, lines._special if raw is None else raw
+        elif type(lines) is not list:
+            return None
+        # A value of another kind, or a number outside 64 bits, is left to `_body`.
+        return write(nd, axes, lines, _PLAIN[0], touched) if -2 ** 63 <= nd < 2 ** 63 else None
+
+    def _body(self, nd: int) -> tuple:
+        """The axis and error lines of `to_text` in Python, and the columns the error lines target."""
+        name = lambda t: f"D{t}" if t < nd else f"L{operator.index(t) - nd}"  # noqa: E731
+        out = []
+        if self.extended:
             for a, ax in enumerate(self.axes):
                 parts = [f"axis Q{a}"]
                 if ax.sign:
@@ -1019,14 +1207,37 @@ class XdemModel:
             if line.late:
                 parts.append("late " + " ".join(f"{'+' if s > 0 else '-'}Q{a}" for a, s in sorted(line.late.items())))
             out.append(" ".join(parts))
-        if not self.extended:
-            for j in range(nd):
-                if j in self.detector_coords:
-                    out.append(f"detector({self.detector_coords[j]}) D{j}")
-                elif j not in touched:
-                    out.append(f"detector D{j}")
-            out += [f"logical_observable L{k}" for k in range(self.num_observables) if nd + k not in touched]
-        return "\n".join(out) + "\n"
+        return "".join(line + "\n" for line in out), touched
+
+
+class _Unmade:
+    """
+    `XdemModel.axes` or `lines` of a file the native reader read: the list, made when first looked at.
+
+    The model holds `_unmade_<name>`, (a function that makes the list, its length), in its place.
+    An instance attribute hides this descriptor, so every other model reads its list as usual.
+    """
+
+    def __init__(self, name: str):
+        self.name, self.key = name, "_unmade_" + name
+
+    def __get__(self, model, owner=None):
+        if model is not None:
+            state = model.__dict__
+            unmade = state.get(self.key)
+            if unmade is not None:
+                # Threads that race here all get the list that was stored first.
+                made = state.setdefault(self.name, unmade[0]())
+                state.pop(self.key, None)
+                return made
+            if self.name in state:
+                return state[self.name]
+        raise AttributeError(f"'{owner.__name__}' object has no attribute '{self.name}'")
+
+
+# Set after the dataclass is made, which would take them for the fields' defaults.
+XdemModel.axes = _Unmade("axes")
+XdemModel.lines = _Unmade("lines")
 
 
 def _check_threads(threads):
@@ -1575,11 +1786,8 @@ class _Reader:
         return val
 
     def read_absorbed(self, raw: str) -> None:
-        if match := _ABSORBED.match(raw.strip()):
-            try:
-                self.absorbed = (int(match.group(1)), float(match.group(2)))
-            except ValueError as error:
-                raise XdemError(f"xdem: comment {raw.strip()[:80]!r}: {error}") from None
+        if (absorbed := _absorbed_comment(raw)) is not None:
+            self.absorbed = absorbed
 
     def start(self, no: int, body: str) -> None:
         self.ext = True
@@ -2131,6 +2339,155 @@ def _items(lines, reader: _Reader) -> list:
     return out
 
 
+# ------------------------------------------------------------------------------ the native reader
+def _absorbed_comment(raw: str):
+    """(N, mass) of a `# xdem absorbed` comment, or None for another comment."""
+    if match := _ABSORBED.match(raw.strip()):
+        try:
+            return int(match.group(1)), float(match.group(2))
+        except ValueError as error:
+            raise XdemError(f"xdem: comment {raw.strip()[:80]!r}: {error}") from None
+    return None
+
+
+# The native reader and writer build and read the objects of a model themselves. They run only
+# while nothing that they would pass by has been replaced: the classes, their hooks, the reader
+# and, for reading a file, `open`.
+_PLAIN = (XdemLine, XdemLine.__init__, XdemAxis, XdemAxis.__init__, XdemModel, XdemModel.__init__,
+          _LineTable, _Reader, _Reader.handle)
+
+
+def _unhooked() -> bool:
+    """Whether the classes, their hooks and the reader are as this module defines them."""
+    return not ((XdemLine, XdemLine.__init__, XdemAxis, XdemAxis.__init__, XdemModel, XdemModel.__init__,
+                _LineTable, _Reader, _Reader.handle) != _PLAIN
+            or XdemLine.__setattr__ is not object.__setattr__ or XdemLine.__new__ is not object.__new__
+            or XdemAxis.__getattribute__ is not object.__getattribute__
+            or XdemModel.__getattribute__ is not object.__getattribute__)
+
+
+# What the native answers to the first questions of a model repeat.
+_REPEATED = (_fired, _half_weight_solution, XdemModel._law_bits, XdemModel._composite, XdemModel._bitsets,
+             XdemModel._arrays, np.random.default_rng, np.random.SeedSequence)
+
+
+def _replaced() -> bool:
+    return (_fired, _half_weight_solution, XdemModel._law_bits, XdemModel._composite, XdemModel._bitsets,
+            XdemModel._arrays, np.random.default_rng, np.random.SeedSequence) != _REPEATED
+
+
+def _native_read():
+    """sdim._native's xdem_read, or None when the Python reader must run."""
+    read = getattr(_native(), "xdem_read", None)
+    return None if read is None or "open" in globals() or not _unhooked() else read
+
+
+def _from_bytes(read, data: bytes, sampler_only: bool):
+    """The model of a file that the native reader takes, or None for the Python reader."""
+    found = read(data)
+    if found is None:
+        return None
+    (extended, nd, no, gauge, hidden, tc), axes, comments, p, ptr, idx, special, coords = found
+    absorbed = None
+    for raw in comments:
+        try:
+            absorbed = _absorbed_comment(raw) or absorbed
+        except XdemError:
+            return None   # the Python reader reports it, in its own order
+    # The axes and lines are made when first looked at, maybe inside _without_native(), so take
+    # the functions now.
+    native = _native()
+    make = native.xdem_lines
+    model = object.__new__(XdemModel)
+    state = model.__dict__
+    # What the first shot, law and count are answered from while the model is as read.
+    state["_flat"] = p, ptr, idx, special, axes[1], nd, no
+    state["num_detectors"], state["num_observables"] = nd, no
+    state["num_gauge"], state["num_hidden"] = gauge, hidden
+    state["tc"] = tc if extended else len(p)
+    n_axes, packed = axes
+    if n_axes:
+        state["_unmade_axes"] = partial(_make_axes, native.xdem_axes, packed), n_axes
+    else:
+        state["axes"] = []
+    if sampler_only and extended:
+        state["lines"] = (_LineTable(p, ptr, idx, {}) if special is None else
+                          _LineTable._deferred(p, ptr, idx, partial(_make_lines, make, p, ptr, idx, special, False)))
+    else:
+        state["_unmade_lines"] = partial(_make_lines, make, p, ptr, idx, special, True), len(p)
+    state["extended"] = extended
+    state["absorbed"], state["detector_coords"] = absorbed if extended else None, coords
+    return model
+
+
+def _make_axes(make, packed):
+    """sdim._native's xdem_axes: the list of `XdemAxis`."""
+    from ._gc import _gc_paused
+
+    with _gc_paused():
+        return make(packed, _PLAIN[2])
+
+
+def _make_lines(make, p, ptr, idx, special, every):
+    """sdim._native's xdem_lines: every line in a list, or only the special ones in a dict."""
+    from ._gc import _gc_paused
+
+    with _gc_paused():
+        return make(p, ptr, idx, special, _PLAIN[0], every)
+
+
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+# A `sampler_only` load of a larger file reads it in blocks, so its text is never held whole.
+_WHOLE_FILE = 1 << 25
+
+
+def _read_rest(fd: int, path: str, chunks: list) -> bytes:
+    """`chunks` and everything left in the file."""
+    try:
+        while chunk := os.read(fd, 1 << 16 if len(chunks) < 2 else 1 << 24):
+            chunks.append(chunk)
+    except IsADirectoryError as error:
+        raise IsADirectoryError(error.errno, error.strerror, path) from None
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def _decode(data: bytes) -> str:
+    """The text of a file as text mode reads it."""
+    text = data.decode("utf-8")
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text
+
+
+def _load_path(read, path: str, sampler_only: bool) -> XdemModel:
+    """`XdemModel.from_file` of a path with the native reader."""
+    fd = os.open(path, _OPEN_FLAGS)
+    try:
+        if not sampler_only:
+            data = _read_rest(fd, path, [])
+            model = _from_bytes(read, data, False)
+            return read_xdem(_decode(data)) if model is None else model
+        try:
+            first = os.read(fd, 1 << 16)
+        except IsADirectoryError as error:
+            raise IsADirectoryError(error.errno, error.strerror, path) from None
+        if len(first) < 1 << 16 or os.fstat(fd).st_size <= _WHOLE_FILE:
+            data = _read_rest(fd, path, [first] if first else [])
+            model = _from_bytes(read, data, True)
+            if model is not None:
+                return model
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+            except OSError:   # a pipe: replay what was read
+                return _read_stream(StringIO(TextIOWrapper(BytesIO(data), encoding="utf-8").read()))
+        else:
+            os.lseek(fd, 0, os.SEEK_SET)
+        with open(fd, encoding="utf-8", closefd=False) as source:
+            return _read_stream(source if source.seekable() else StringIO(source.read()))
+    finally:
+        os.close(fd)
+
+
 def read_xdem(text) -> XdemModel:
     """
     Reads an xdem file, or a plain Stim DEM, into an `XdemModel`, by xtim's rules.
@@ -2159,6 +2516,10 @@ def read_xdem(text) -> XdemModel:
     if not isinstance(text, str):
         raise TypeError(f"read_xdem expects xdem or DEM text (str) or a stim.DetectorErrorModel, "
                         f"got {type(text).__name__}")
+    if type(text) is str and text.isascii() and (read := _native_read()) is not None:
+        model = _from_bytes(read, text.encode(), False)
+        if model is not None:
+            return model
     reader = _Reader()
     # Validate all targets before constructing lines. Comments can carry absorbed metadata.
     if type(text) is str and text.startswith("xdem 1 "):

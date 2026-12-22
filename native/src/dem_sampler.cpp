@@ -2,6 +2,7 @@
 // mechanisms of a model without tables (DetectorErrorModel._flatten, _sample_plan and the arrays
 // of the fired lists), and the block states of _block_states.  Integer work and comparisons of
 // doubles only, except the cost, which repeats NumPy's pairwise sum operation for operation.
+#include "seed_mixer.hpp"
 #include "compile.hpp"
 #include "dem_walk.hpp"
 #include "dem_chain.hpp"
@@ -500,21 +501,7 @@ nb::object dem_sampler_setup(nb::handle mechanisms, nb::handle mechanism_type, i
     return nb::make_tuple(cost, args);
 }
 
-struct SeedMixer {
-    uint32_t hash_const = 0x43b0d7e5u;
-
-    uint32_t hashmix(uint32_t v) {
-        v ^= hash_const;
-        hash_const *= 0x931e8875u;
-        v *= hash_const;
-        return v ^ (v >> 16);
-    }
-
-    static uint32_t mix(uint32_t a, uint32_t b) {
-        const uint32_t r = 0xca01f9ddu * a - 0x4973f715u * b;
-        return r ^ (r >> 16);
-    }
-};
+using sdim_native::SeedMixer;
 
 // The (seed, gamma) of sdim.dem._stream_key for np.random.SeedSequence(seed) with an int seed in
 // [0, 2**64): its pool as numpy's SeedSequence mixes it (mix_entropy with the default pool of four
