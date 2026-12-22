@@ -548,7 +548,9 @@ class _Sweep:
     target n_real + g is axis g.
     """
 
-    def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset(), across=frozenset()):
+    @staticmethod
+    def _parse(circuit: Circuit) -> tuple:
+        """The op list of the circuit as written, its T gates, its noise gates and its targets."""
         if not isinstance(circuit, Circuit):
             raise TypeError(f"sdim.magic.analyze needs a Circuit, not {type(circuit).__name__}")
         d = _plain_int(circuit.dimension)
@@ -667,6 +669,17 @@ class _Sweep:
         if feedback:
             gid, qa, qb, mul_a, mul_inv, instruction = _splice_feedback(gid, qa, qb, mul_a, mul_inv, instruction,
                                                                         feedback, d)
+        return (d, n_qudits, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, t_parent,
+                noise, dets, obs, det_labels, obs_labels)
+
+    def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset(), across=frozenset(),
+                 written: tuple | None = None):
+        # `written` is the `_parse` of the circuit, when the caller has it: the retry with merging
+        # starts from the op list of the sweep as written.
+        self.written = written if written is not None else self._parse(circuit)
+        (d, n_qudits, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, t_parent, noise,
+         dets, obs, det_labels, obs_labels) = self.written
+        n_axes = len(t_sign)
         self.merge_report = None
         if merge:
             # Runs of T gates about one axis whose net weight is Clifford become that Clifford gate
@@ -739,7 +752,8 @@ class _Sweep:
         # the identity, which is the IR index of sdim.dem) of every noise gate, in circuit order.
         self.noise = noise
 
-    def run(self, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chains: bool = False):
+    def run(self, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chains: bool = False, stop_probes: int = 0,
+            stop_target: int = 0):
         """
         Sweeps backward and reads the probes.
 
@@ -755,6 +769,9 @@ class _Sweep:
         With `probe_dedupe` (one flag per probe) a flagged probe is stored only if its response
         is not a scalar multiple of the response of a flagged probe read before it. Probes are
         read from the end of the circuit to its start, in the given order within one op.
+
+        The probes k < stop_probes are checks: the sweep ends at the first one whose response holds
+        a target t >= stop_target, as in `_magic_kernel`.
 
         Returns:
             tuple: (ptr, tgt, val, phase, rep). Probe k has the entries ptr[k]:ptr[k + 1] of tgt
@@ -773,12 +790,12 @@ class _Sweep:
                              np.ascontiguousarray(probe_qudit, dtype=np.int64),
                              np.ascontiguousarray(probe_kind, dtype=np.int64),
                              np.ascontiguousarray(probe_dedupe, dtype=np.int64), self.dimension, self.num_qudits,
-                             n_targets)
+                             n_targets, stop_probes, stop_target)
 
 
 @_kernel(nogil=True)
 def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit,
-                  probe_kind, probe_dedupe, d, n_qudits, n_targets):
+                  probe_kind, probe_dedupe, d, n_qudits, n_targets, stop_probes=0, stop_target=0):
     """
     One backward sweep over a Clifford+T circuit: the responses of the probes and the phases.
 
@@ -833,6 +850,10 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     entry by cross multiplication. On a memory circuit almost all gauge columns are multiples of
     a few, and this keeps the output at the size of the distinct ones.
 
+    The probes k < stop_probes are checks: the sweep ends right after it reads a check whose
+    response holds a target t >= stop_target, and the probes it has not read by then have empty
+    responses. With stop_probes = 0 the sweep runs over the whole circuit.
+
     Returns:
         tuple: (ptr, tgt, val, phase, rep). Probe k's response is the entries ptr[k]:ptr[k + 1]
             of tgt (targets, in increasing order) and val (non-zero values mod q). phase[t] is
@@ -874,6 +895,7 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     # Up to two merges per op: (destination map, source map or -1 - record, multiplier).
     act = np.empty((2, 3), dtype=np.int64)
     v = 0
+    stopped = False
     op = n_ops - 1
     while True:
         while v < n_probes and probe_op[visit[v]] >= op:
@@ -954,7 +976,13 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
             res_len[pr] = n
             w += n
             v += 1
-        if op < 0:
+            if pr < stop_probes:
+                for i in range(w - n, w):
+                    if out_t[i] >= stop_target:
+                        stopped = True
+                if stopped:
+                    break
+        if op < 0 or stopped:
             break
         g = gid[op]
         n_act = 0
@@ -1797,7 +1825,7 @@ def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int,
 
 
 def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
-             merge: bool | None = False, fires=frozenset(), across=frozenset()):
+             merge: bool | None = False, fires=frozenset(), across=frozenset(), written: tuple | None = None):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -1811,12 +1839,13 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
 
     A circuit whose gates as written fail the commutation test is analyzed again with
     `merge=True`: the runs of gates about one axis whose net weight is Clifford become that
-    Clifford gate first (section 17 of the note). With `merge=None` it is refused as written, as
-    before merging existed, for tests that compare with reference code that does not merge. `fires`
-    holds the instruction indices of noise gates that keep two gates apart whatever their probability.
-    The T gates at the instructions `across` merge across them all the same (section 24.8).
+    Clifford gate first (section 17 of the note). The retry starts from `written`, the op list that
+    the sweep as written parsed. With `merge=None` it is refused as written, as before merging
+    existed, for tests that compare with reference code that does not merge. `fires` holds the
+    instruction indices of noise gates that keep two gates apart whatever their probability. The T
+    gates at the instructions `across` merge across them all the same (section 24.8).
     """
-    sweep = _Sweep(circuit, merge=bool(merge), fires=fires, across=across)
+    sweep = _Sweep(circuit, merge=bool(merge), fires=fires, across=across, written=written)
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -1845,19 +1874,23 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
         probe_qudit = np.concatenate((probe_qudit, parsed.probe_qudit))
         probe_kind = np.concatenate((probe_kind, parsed.probe_kind))
         probe_dedupe = np.concatenate((probe_dedupe, np.zeros(len(parsed.probe_op), dtype=np.int64)))
+    # As written, the first clash is all that the merge retry needs: the sweep ends there.
+    stop = n_axes if merge is False else 0
     if d == 2:
         # Labels lifted to Z_4 and phases mod 4 (section 19.2 of the note).
         ptr, tgt, val, phase, rep = _magic_qubit.run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe,
-                                                           chains=chains)
+                                                           chains=chains, stop_probes=stop, stop_target=n_real)
     else:
-        ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe, chains=chains)
+        ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe, chains=chains,
+                                              stop_probes=stop, stop_target=n_real)
 
     # Commutation: no later axis has an X component on the qudit of an earlier T gate.
     end = int(ptr[n_axes])
     clash = np.flatnonzero(tgt[:end] >= n_real)
     if len(clash):
         if merge is False:
-            return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires, across=across)
+            return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires, across=across,
+                            written=sweep.written)
         _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, n_axes, int(clash[0]))
     img_ptr = ptr[:n_axes + 1].copy()
     img_tgt = tgt[:end].copy()

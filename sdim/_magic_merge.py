@@ -245,6 +245,24 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
     rtgt = np.arange(n_axes, dtype=np.int64)
     rcoef = np.ones(n_axes, dtype=np.int64)
 
+    def sweep(probe_op, probe_qudit, probe_kind, stop):
+        visit = np.argsort(-probe_op, kind="stable")
+        dedupe = np.zeros(len(probe_op), dtype=np.int64)
+        if d == 2:
+            # The qubit sweep (section 19 of the note): labels mod 2 for the rows, phases mod 4.
+            from ._magic_qubit import _qubit_kernel
+            return _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
+                                 probe_qudit, probe_kind, dedupe, n_qudits, n_axes, stop, 0)
+        return _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit,
+                             probe_kind, dedupe, d, n_qudits, n_axes, stop, 0)
+
+    # A round whose axes commute ends the pass and needs nothing else, so a first sweep reads only
+    # the anticommuting axes of each gate, and ends at the first one it finds.
+    first = sweep(axis_op, np.ascontiguousarray(qa[axis_op]), np.ones(n_axes, dtype=np.int64), n_axes)
+    if not first[0][-1]:
+        empty = np.zeros(0, dtype=np.int64)
+        return _Round(axis_op, empty, empty, empty, empty, empty, empty, False)
+
     resets = np.flatnonzero(gid == _RESET)
     meas = np.flatnonzero(is_meas)
     slots = meas[qb[meas] >= 0]
@@ -267,16 +285,7 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
     probe_qudit = np.concatenate([p[1] for p in parts]).astype(np.int64)
     probe_kind = np.concatenate([p[2] for p in parts]).astype(np.int64)
     bounds = np.cumsum([0] + [len(p[0]) for p in parts])
-    visit = np.argsort(-probe_op, kind="stable")
-    dedupe = np.zeros(len(probe_op), dtype=np.int64)
-    if d == 2:
-        # The qubit sweep (section 19 of the note): labels mod 2 for the rows, phases mod 4.
-        from ._magic_qubit import _qubit_kernel
-        ptr, tgt, val, phase, _ = _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
-                                                probe_op, probe_qudit, probe_kind, dedupe, n_qudits, n_axes)
-    else:
-        ptr, tgt, val, phase, _ = _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
-                                                probe_op, probe_qudit, probe_kind, dedupe, d, n_qudits, n_axes)
+    ptr, tgt, val, phase, _ = sweep(probe_op, probe_qudit, probe_kind, 0)
     probe_of = np.repeat(np.arange(len(probe_op), dtype=np.int64), np.diff(ptr))
 
     # Anticommuting pairs: probe g holds the later axes h with an X component on the qudit of g.

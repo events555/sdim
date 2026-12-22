@@ -113,7 +113,8 @@ using Vec = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cp
 
 template <size_t Words>
 inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp, Vec rt, Vec rc,
-                        Vec visit, Vec po, Vec pq, Vec pk, Vec dedupe, int64_t nq, int64_t nt) try {
+                        Vec visit, Vec po, Vec pq, Vec pk, Vec dedupe, int64_t nq, int64_t nt,
+                        int64_t stop_probes, int64_t stop_target) try {
     constexpr bool sparse = Words == 0;
     using Row = std::conditional_t<sparse, SparseRow, Planes<Words>>;
     using Bits = typename Row::Bits;
@@ -174,6 +175,18 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     std::unordered_map<Bits, int64_t, Hash> seen;
     size_t entries = 0;
     size_t v = 0;
+    // The probes j < stop_probes are checks. The sweep ends at the first one that holds a target at
+    // or above stop_target, and no later probe is read.
+    bool stopped = false;
+    auto last_target = [](const Bits& bits) -> int64_t {
+        if constexpr (sparse) {
+            return bits.empty() ? -1 : bits.back();
+        } else {
+            for (size_t k = Words; k-- > 0;)
+                if (bits[k]) return static_cast<int64_t>(64 * k + 63 - std::countl_zero(bits[k]));
+            return -1;
+        }
+    };
     for (int64_t i = static_cast<int64_t>(n) - 1; i >= -1; --i) {
         while (v < p) {
             const auto j = visit(v);
@@ -197,9 +210,11 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
                 rep[j] = it->second;
                 if (!inserted) continue;
             }
+            stopped = j < stop_probes && last_target(bits) >= std::max<int64_t>(stop_target, 0);
             rows[j] = std::move(bits);
+            if (stopped) break;
         }
-        if (i < 0) break;
+        if (i < 0 || stopped) break;
         const auto g = gid(i), b = qb(i);
         // OUTPUT_QUBITS and DECISION have no qubit operand (SKIPPED_ANNOTATION_IDS).
         if (g == 0 || (g >= 17 && g <= 22) || g == 34 || g == 35) continue;
@@ -285,7 +300,8 @@ inline void bind_qubit_sweep(nb::module_& m) {
         m.def(name, fn,
               "gid"_a.noconvert(), "qa"_a.noconvert(), "qb"_a.noconvert(), "a"_a.noconvert(), "inv"_a.noconvert(),
               "rec"_a.noconvert(), "rp"_a.noconvert(), "rt"_a.noconvert(), "rc"_a.noconvert(), "visit"_a.noconvert(),
-              "po"_a.noconvert(), "pq"_a.noconvert(), "pk"_a.noconvert(), "dedupe"_a.noconvert(), "nq"_a, "nt"_a);
+              "po"_a.noconvert(), "pq"_a.noconvert(), "pk"_a.noconvert(), "dedupe"_a.noconvert(), "nq"_a, "nt"_a,
+              "stop_probes"_a = 0, "stop_target"_a = 0);
     };
     bind("qubit_sweep_small", &qubit_small::sweep<1>);
     bind("qubit_sweep_wide", &qubit_small::sweep<4>);
