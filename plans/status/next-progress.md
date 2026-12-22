@@ -64,6 +64,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | v2.0.0 release page and branch cleanup | events555/sdim | Done by the owner's helper, checked at 21:03 UTC. Tag v2.0.0 at 1f34522a, notes as prepared, 168 branches deleted, nine left as planned. The page for v2.0.1 follows when PyPI has it |
 | Dec 22 | Equal values on Python 3.11 | `flat-circuit-storage` 5d88a607 | Shares equal values on 3.11, builds small circuits faster than 2.0.0 there. Merged locally with the test fixes and 2.0.1 (e588e2ea), suites run |
 | Dec 22 | Text readers | f938eaae, not to be merged | All suites passed, but `sample_measurements` at q >= 5 with rare noise got two times slower. Fixed in 1d0c9f2d with an AVX2 version, suites run again |
+| Dec 22 | T gates: H9, H6 and the first part of H1 | `faster-t-gate-circuits` e934c31a | Suites, tomography and fingerprints passed there. The planner compared 400 random T gate circuits with 2.0.0 at q = 2, 3, 5, 7 in three modes, no difference (`plans/prototypes/next/t_gate_circuits_compare.py`). Merged locally. Open: the 126 cells against xtim with both instruction sets, Clifft with AVX2 |
+| Dec 22 | Native xdem files, final | `native-xdem-files` 7133f8d8 | Suites in all modes and 2,120 fingerprints passed there. 2,000 more random files equal 2.0.0 on the merged tree. to_model and to_dem are not slower. Merged locally (750c0bfe), all suites run on the combined tree. Windows CI in the fork still open |
 
 ## Decisions
 
