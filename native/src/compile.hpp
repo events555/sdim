@@ -4,6 +4,7 @@
 
 #include <nanobind/nanobind.h>
 #include <cstdint>
+#include <vector>
 
 namespace sdim_native {
 
@@ -14,6 +15,12 @@ inline bool plain_value(PyObject* v) {
 // The list compilers leave subclasses, bools and integers outside int64 to Python.
 inline bool instruction_int64(PyObject* value, int64_t& out) {
     if (!PyLong_CheckExact(value)) return false;
+#if PY_VERSION_HEX >= 0x030C0000
+    if (PyUnstable_Long_IsCompact(reinterpret_cast<PyLongObject*>(value))) {
+        out = PyUnstable_Long_CompactValue(reinterpret_cast<PyLongObject*>(value));
+        return true;
+    }
+#endif
     int overflow = 0;
     const long long v = PyLong_AsLongLongAndOverflow(value, &overflow);
     if (overflow || (v == -1 && PyErr_Occurred())) {
@@ -35,6 +42,12 @@ void bind_dem_core(nanobind::module_& m);  // dem_core.cpp
 void bind_frame_prep(nanobind::module_& m);  // frame_prep.cpp
 void bind_first_call(nanobind::module_& m);  // first_call.cpp
 void bind_circuit_append(nanobind::module_& m);  // circuit_append.cpp
+// The columns of sdim._native's store_arrays, and its list of params: circuit_store.cpp. With texts, the
+// list is for the caller alone: a detector without other parameters has its text there instead of a dict.
+nanobind::object flat_columns(nanobind::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
+                              std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
+                              bool texts = false);
+void bind_circuit_store(nanobind::module_& m);  // circuit_store.cpp
 void bind_dem_fused(nanobind::module_& m);  // dem_fused.cpp
 void bind_dem_sampler(nanobind::module_& m);  // dem_sampler.cpp
 void bind_frame_fused(nanobind::module_& m);  // frame_fused.cpp

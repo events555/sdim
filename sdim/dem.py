@@ -6887,7 +6887,7 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int, merge: 
             _NOISE_DENOMINATORS.clear()
         den = _NOISE_DENOMINATORS[d] = [1.0 - 1 / d ** k for k in (1, 2, 4)]
     if merge is not None:
-        out = native.dem_from_blocks(operations.blocks, n_qudits, circuit.dimension, d, _store_resolver(d), _N1,
+        out = native.dem_from_blocks(operations.flat(), n_qudits, circuit.dimension, d, _store_resolver(d), _N1,
                                      *den, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,
                                      _class_rows(d), ErrorMechanism, _CLASS_NAME_LIST, merge,
                                      _program_module._NON_CLIFFORD_SCAN)
@@ -7138,8 +7138,8 @@ def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | 
         return entry[2]
     # The store only grows by appending blocks. len(store) would materialize its arrays
     # even on the first call, where neither they nor the responses need to be retained.
-    if not program._seen_again(_LAST_COMPILE, circuit, len(store.blocks)):
-        if backward and merge is not None and store._cache is None and len(store.blocks) <= program._SMALL_ID_SCAN:
+    if not program._seen_again(_LAST_COMPILE, circuit, store.count()):
+        if backward and merge is not None and store._cache is None and store.count() <= program._SMALL_ID_SCAN:
             compiled = _store_compiled(store, circuit, circuit.num_qudits, circuit.dimension, merge)
             if compiled is not None:
                 return compiled

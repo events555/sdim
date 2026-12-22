@@ -211,10 +211,11 @@ bool same_nested_params(nb::list params, nb::list copies) {
     return true;
 }
 
-// The params dict (item 4) of block i of a store's blocks, or nullptr where the block is not a tuple
-// of at least 5 items whose item 4 is an exact dict.
+// The params dict of item i of a list of a store's params, or of its blocks (their item 4), or nullptr
+// where it is neither an exact dict nor a tuple of at least 5 items whose item 4 is one.
 PyObject* block_params(PyObject* blocks, Py_ssize_t i) {
     PyObject* block = PyList_GET_ITEM(blocks, i);
+    if (PyDict_CheckExact(block)) return block;
     if (!PyTuple_Check(block) || PyTuple_GET_SIZE(block) < 5) return nullptr;
     PyObject* params = PyTuple_GET_ITEM(block, 4);
     return PyDict_CheckExact(params) ? params : nullptr;

@@ -765,8 +765,9 @@ bool store_terms_core(I64Span ends, I64Span gate_ids, PyObject* params, I64Span 
         if (static_cast<size_t>(PyList_GET_SIZE(params)) != blocks) return false;
         nb::object held_params = nb::borrow(PyList_GET_ITEM(params, block));
         PyObject* block_params = held_params.ptr();
-        if (!PyDict_CheckExact(block_params)) return false;
-        PyObject* expr = PyDict_GetItemWithError(block_params, expr_key);
+        const bool text = PyUnicode_CheckExact(block_params);       // its only parameter (see flat_columns)
+        if (!text && !PyDict_CheckExact(block_params)) return false;
+        PyObject* expr = text ? block_params : PyDict_GetItemWithError(block_params, expr_key);
         if (expr == nullptr) {
             if (PyErr_Occurred()) throw nb::python_error();
             return false;
@@ -830,7 +831,7 @@ bool store_terms_core(I64Span ends, I64Span gate_ids, PyObject* params, I64Span 
         const Entry& entry = entries[e];
         const int64_t seen = detector_seen.p[i];
         if (seen < entry.needed) return false;
-        PyObject* label = PyDict_GetItemWithError(block_params, label_key);
+        PyObject* label = text ? nullptr : PyDict_GetItemWithError(block_params, label_key);
         if (label == nullptr && PyErr_Occurred()) throw nb::python_error();
         nb::object held_label = nb::borrow(label);
         if (label != nullptr && !PyUnicode_CheckExact(label)) return false;

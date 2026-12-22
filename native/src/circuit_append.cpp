@@ -2,9 +2,9 @@
 // Circuit._check_gate has already passed (an entry of sdim.circuit._KNOWN_CALLS), with qudits
 // given as Python ints or lists of them.  It appends the same block to the circuit's
 // _OperationStore as the Python path (sdim.circuit._known_call and the pairing code after it) and
-// returns True.  Like the Python path, it puts in the block the objects that the full path puts
-// there (a new upper-case string, the gate's own id, the name from GateData.get_gate_name), so
-// that pickles are equal.  Any other call (another type of qudits, an empty list, a pairing
+// returns True: a row of its arrays (circuit_store.hpp), from which the store makes the objects that
+// the full path makes (a new upper-case string, the gate's own id, the name from
+// GateData.get_gate_name), so that pickles are equal.  Any other call (another type of qudits, an empty list, a pairing
 // error, an entry the gate table no longer agrees with, ...) returns False before it changes
 // anything, and Python then runs its own path, with its errors.  Bound as plain METH_FASTCALL
 // functions, since the call costs as much as the work.
@@ -24,6 +24,7 @@
 //
 // gate_table_copy fills a new GateData with the default gate table (see
 // sdim.gatedata._copy_default_table), as the Python code does.
+#include "circuit_store.hpp"
 #include "compile.hpp"
 
 #include <Python.h>
@@ -51,7 +52,6 @@ PyObject* store_type = nullptr;         // sdim.circuit._OperationStore
 PyObject* circuit_globals = nullptr;    // the globals of sdim.circuit
 PyObject* get_gate_name = nullptr;      // GateData.get_gate_name as sdim.gatedata defines it
 PyObject* get_gate_id = nullptr;        // GateData.get_gate_id as sdim.gatedata defines it, if given
-Py_ssize_t blocks_offset = -1, closed_offset = -1, readers_offset = -1;   // of the _OperationStore slots
 
 PyObject* s_gate_map = nullptr;
 PyObject* s_alias_map = nullptr;
@@ -66,9 +66,6 @@ PyObject* s_dimension = nullptr;
 PyObject* s_make_instructions = nullptr;
 PyObject* s_new_instructions = nullptr;
 PyObject* s_pauli_probs = nullptr;
-PyObject* s_blocks = nullptr;
-PyObject* s_closed = nullptr;
-PyObject* s_readers = nullptr;
 PyObject* s_reuse_or_canonical = nullptr;
 PyObject* s_num_gates = nullptr;
 PyObject* s_get_gate_name = nullptr;
@@ -92,6 +89,31 @@ PyObject* qudit_list(PyObject* x) {
         if (!PyLong_CheckExact(PyList_GET_ITEM(x, i))) return nullptr;
     }
     return PyList_GetSlice(x, 0, n);
+}
+
+// The indices of x (an int or a list of ints) in out: 1, or 0 for anything else, an empty list included,
+// or 2 when they are ints that do not all fit in an int64.
+int qudit_values(PyObject* x, std::vector<int64_t>& out) {
+    out.clear();
+    int64_t v;
+    if (PyLong_CheckExact(x)) {
+        if (!instruction_int64(x, v)) return 2;
+        out.assign(1, v);
+        return 1;
+    }
+    if (!PyList_CheckExact(x)) return 0;
+    const Py_ssize_t n = PyList_GET_SIZE(x);
+    if (n == 0) return 0;
+    int fit = 1;
+    out.resize(static_cast<std::size_t>(n));
+    int64_t* values = out.data();
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject* item = PyList_GET_ITEM(x, i);
+        if (!PyLong_CheckExact(item)) return 0;
+        if (fit == 1 && instruction_int64(item, v)) values[i] = v;
+        else fit = 2;
+    }
+    return fit;
 }
 
 // a == b for two objects, -1 on an error.
@@ -541,12 +563,70 @@ int pauli_reuse(nb::object& table_out, PyObject* pauli_probs, PyObject* d, PyObj
     return 1;
 }
 
-// The block of a call that resolved to this gate (see resolve), made as the Python known path
-// makes it: 1 with the block in block_out, 0 when Python is to handle the call (nothing changed),
-// -1 on an error.
+// The qudits of a call as lists of Python ints, paired as add_gate pairs them (targets None for a call
+// without a target): 1, 0 when Python is to handle the call, -1 on an error. For indices outside int64.
+int pair_objects(PyObject* control, PyObject* target, nb::object& controls, nb::object& targets) {
+    controls = nb::steal(qudit_list(control));
+    if (!controls.is_valid()) return PyErr_Occurred() ? -1 : 0;
+    targets = nb::none();
+    if (target == Py_None) return 1;
+    targets = nb::steal(qudit_list(target));
+    if (!targets.is_valid()) return PyErr_Occurred() ? -1 : 0;
+    Py_ssize_t nc = PyList_GET_SIZE(controls.ptr()), nt = PyList_GET_SIZE(targets.ptr());
+    if (nc == 1) {
+        controls = nb::steal(PySequence_Repeat(controls.ptr(), nt));
+        if (!controls.is_valid()) return -1;
+    } else if (nt == 1) {
+        targets = nb::steal(PySequence_Repeat(targets.ptr(), nc));
+        if (!targets.is_valid()) return -1;
+    } else if (nc != nt) {
+        return 0;
+    }
+    Py_ssize_t n = PyList_GET_SIZE(controls.ptr());
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        int same = equal(PyList_GET_ITEM(controls.ptr(), i), PyList_GET_ITEM(targets.ptr(), i));
+        if (same != 0) return same < 0 ? -1 : 0;
+    }
+    return 1;
+}
+
+// Those lists of indices that are in vectors.
+nb::object index_list(const std::vector<int64_t>& values) {
+    nb::object out = nb::steal(PyList_New(static_cast<Py_ssize_t>(values.size())));
+    for (std::size_t i = 0; out.is_valid() && i < values.size(); ++i) {
+        PyObject* x = PyLong_FromLongLong(values[i]);
+        if (x == nullptr) return nb::object();
+        PyList_SET_ITEM(out.ptr(), static_cast<Py_ssize_t>(i), x);
+    }
+    return out;
+}
+
+// The vectors of emit's qudits, kept between calls. A call inside emit's own Python code gets new ones.
+struct Scratch {
+    std::vector<int64_t> controls, targets;
+    static Scratch& kept() {
+        static Scratch s;
+        return s;
+    }
+    Scratch() = default;
+    void swap(Scratch& other) {
+        controls.swap(other.controls);
+        targets.swap(other.targets);
+    }
+};
+struct ScratchUse {
+    Scratch mine;
+    ScratchUse() { mine.swap(Scratch::kept()); }
+    ~ScratchUse() {
+        if (mine.controls.capacity() <= 65536 && mine.targets.capacity() <= 65536) mine.swap(Scratch::kept());
+    }
+};
+
+// Appends the row of a call that resolved to this gate (see resolve), as the Python known path makes
+// it: 1, 0 when Python is to handle the call (nothing changed), -1 on an error.
 // last, when not null, is the last parameter values found in the entry's set, and new_given is set
 // to the values found in the set now when they differ.
-int emit(nb::object& block_out, PyObject* gate_data, PyObject* gate_name, PyObject* control, PyObject* target,
+int emit(PyObject* operations, StoreHint& hint, PyObject* gate_data, PyObject* gate_name, PyObject* control, PyObject* target,
          PyObject* kwargs, PyObject* entry, PyObject* id, PyObject* name, PyObject* defaults,
          PyObject* dimension, PyObject* last, nb::object& new_given) {
     bool has_control = control != Py_None, has_target = target != Py_None;
@@ -607,32 +687,24 @@ int emit(nb::object& block_out, PyObject* gate_data, PyObject* gate_name, PyObje
         }
     }
 
-    // The qudits, paired as add_gate pairs them.
-    nb::object controls, targets = nb::none();
-    if (!has_control) {
-        controls = nb::steal(PyTuple_Pack(1, Py_None));
-        if (!controls.is_valid()) return -1;
-    } else {
-        controls = nb::steal(qudit_list(control));
-        if (!controls.is_valid()) return PyErr_Occurred() ? -1 : 0;
-        if (has_target) {
-            targets = nb::steal(qudit_list(target));
-            if (!targets.is_valid()) return PyErr_Occurred() ? -1 : 0;
-            Py_ssize_t nc = PyList_GET_SIZE(controls.ptr()), nt = PyList_GET_SIZE(targets.ptr());
-            if (nc == 1) {
-                controls = nb::steal(PySequence_Repeat(controls.ptr(), nt));
-                if (!controls.is_valid()) return -1;
-            } else if (nt == 1) {
-                targets = nb::steal(PySequence_Repeat(targets.ptr(), nc));
-                if (!targets.is_valid()) return -1;
-            } else if (nc != nt) {
-                return 0;
-            }
-            Py_ssize_t n = PyList_GET_SIZE(controls.ptr());
-            for (Py_ssize_t i = 0; i < n; ++i) {
-                int same = equal(PyList_GET_ITEM(controls.ptr(), i), PyList_GET_ITEM(targets.ptr(), i));
-                if (same != 0) return same < 0 ? -1 : 0;
-            }
+    // The qudits, paired as add_gate pairs them: in the vectors, or as lists where one does not fit.
+    ScratchUse scratch;
+    std::vector<int64_t>&cs = scratch.mine.controls, &ts = scratch.mine.targets;
+    nb::object controls, targets;
+    bool flat = true;
+    if (has_control) {
+        const int a = qudit_values(control, cs), b = has_target ? qudit_values(target, ts) : 1;
+        if (a == 0 || b == 0) return 0;
+        flat = a == 1 && b == 1;
+        if (!flat) {
+            const int paired = pair_objects(control, target, controls, targets);
+            if (paired <= 0) return paired;
+        } else if (has_target) {
+            if (cs.size() == 1) cs.resize(ts.size(), cs[0]);
+            else if (ts.size() == 1) ts.resize(cs.size(), ts[0]);
+            else if (cs.size() != ts.size()) return 0;
+            for (std::size_t i = 0; i < cs.size(); ++i)
+                if (cs[i] == ts[i]) return 0;
         }
     }
 
@@ -667,54 +739,32 @@ int emit(nb::object& block_out, PyObject* gate_data, PyObject* gate_name, PyObje
             if (!present && PyDict_SetItem(kwargs, k, v) < 0) return -1;
         }
     }
-    long kind = (has_control ? 1 : 0) | (has_target ? 2 : 0);
-    nb::object kind_object = nb::steal(PyLong_FromLong(kind));
-    if (!kind_object.is_valid()) return -1;
-    nb::object upper_object = nb::steal(upper_of(gate_name));
-    if (!upper_object.is_valid()) return -1;
-    PyObject* block = PyTuple_New(8);
-    if (block == nullptr) return -1;
-    PyObject* items[8] = {controls.release().ptr(), targets.release().ptr(), id, kind_object.release().ptr(),
-                          params.release().ptr(), gate_data, upper_object.release().ptr(), name};
-    Py_INCREF(id);
-    Py_INCREF(gate_data);
-    Py_INCREF(name);
-    for (int i = 0; i < 8; ++i) PyTuple_SET_ITEM(block, i, items[i]);
-    block_out = nb::steal(block);
-    return 1;
-}
-
-// Appends the block to operations.blocks, and runs operations.late() when operations.closed is
-// set, as the Python path does after its append (code run meanwhile may have closed the store).
-int append_block(PyObject* operations, nb::object& block) {
-    // Recheck after emit, which can run Python. The GIL covers this check through
-    // PyList_Append. If a Program is reading, wait on the circuit lock instead.
-    PyObject* readers = *(PyObject**)((char*)operations + readers_offset);
-    if (readers == nullptr || !PyLong_CheckExact(readers) || PyObject_IsTrue(readers)) {
-        nb::object done = nb::steal(PyObject_CallMethod(operations, "append", "(O)", block.ptr()));
-        return done.is_valid() ? 1 : -1;
+    // The code above can run Python, so what the store allows is read here. Nothing below runs Python
+    // before the row is in place.
+    int64_t gate;
+    if (flat && instruction_int64(id, gate) && gate >= 0 && gate <= INT32_MAX) {
+        StoreWriter writer(operations);
+        if (writer.ready())
+            return writer.call(gate_data, id, static_cast<std::int32_t>(gate), name, gate_name, params.ptr(),
+                               has_control ? cs.data() : nullptr, has_target ? ts.data() : nullptr,
+                               has_control ? static_cast<std::int64_t>(cs.size()) : 1, hint) ? 1 : -1;
     }
-    PyObject* blocks = *(PyObject**)((char*)operations + blocks_offset);
-    if (blocks == nullptr) {
-        PyErr_SetString(PyExc_AttributeError, "blocks");
-        return -1;
+    // Its tuple, through the store's append, which waits for a Program that reads the store and adds to
+    // a list that has been made of it.
+    if (!has_control) {
+        controls = nb::steal(PyTuple_Pack(1, Py_None));
+        targets = nb::none();
+    } else if (flat) {
+        controls = index_list(cs);
+        targets = has_target ? index_list(ts) : nb::none();
     }
-    nb::object hold_blocks = nb::borrow(blocks);
-    if (PyList_CheckExact(blocks)) {
-        if (PyList_Append(blocks, block.ptr()) < 0) return -1;
-    } else {
-        nb::object appended = nb::steal(PyObject_CallMethod(blocks, "append", "O", block.ptr()));
-        if (!appended.is_valid()) return -1;
-    }
-    PyObject* closed = *(PyObject**)((char*)operations + closed_offset);
-    if (closed == Py_False) return 1;
-    if (closed == nullptr) {
-        PyErr_SetString(PyExc_AttributeError, "closed");
-        return -1;
-    }
-    int set = PyObject_IsTrue(closed);
-    if (set <= 0) return set < 0 ? -1 : 1;
-    nb::object done = nb::steal(PyObject_CallMethod(operations, "late", nullptr));
+    nb::object kind = nb::steal(PyLong_FromLong((has_control ? 1 : 0) | (has_target ? 2 : 0)));
+    nb::object upper = nb::steal(upper_of(gate_name));
+    if (!controls.is_valid() || !targets.is_valid() || !kind.is_valid() || !upper.is_valid()) return -1;
+    nb::object block = nb::steal(PyTuple_Pack(8, controls.ptr(), targets.ptr(), id, kind.ptr(), params.ptr(), gate_data,
+                                              upper.ptr(), name));
+    if (!block.is_valid()) return -1;
+    nb::object done = nb::steal(PyObject_CallMethod(operations, "append", "(O)", block.ptr()));
     return done.is_valid() ? 1 : -1;
 }
 
@@ -731,6 +781,7 @@ struct Resolved {
     PyObject* name;
     PyObject* defaults;
     PyObject* last_given;     // the last parameter values found in the entry's set, or nullptr
+    StoreHint hint;           // where the last row of the call has its head and params
 };
 
 // The gates of a gate map, in its order, as they were when watched: a gate's __dict__ can be
@@ -1080,9 +1131,7 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
     if (fields == nullptr || !PyDict_CheckExact(fields)) return 0;
     PyObject* operations = PyDict_GetItemWithError(fields, s_operations);
     if (operations == nullptr || (PyObject*)Py_TYPE(operations) != store_type) return PyErr_Occurred() ? -1 : 0;
-    PyObject* blocks = *(PyObject**)((char*)operations + blocks_offset);
-    PyObject* closed = *(PyObject**)((char*)operations + closed_offset);
-    if (blocks == nullptr || !PyList_CheckExact(blocks) || closed != Py_False) return 0;
+    if (store_slot(operations, store_slots.closed) != Py_False) return 0;
     PyObject* gate_data = PyDict_GetItemWithError(fields, s_gate_data);
     if (gate_data == nullptr || (PyObject*)Py_TYPE(gate_data) != gate_data_type) return PyErr_Occurred() ? -1 : 0;
     PyObject* make = PyDict_GetItemWithError(circuit_globals, s_make_instructions);
@@ -1093,7 +1142,7 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
     if (dimension == nullptr && PyErr_Occurred()) return -1;
     // Held: code run below (_reuse_or_canonical, a collection) may change the circuit.
     nb::object hold_operations = nb::borrow(operations), hold_gate_data = nb::borrow(gate_data);
-    nb::object hold_dimension = nb::borrow(dimension), block;
+    nb::object hold_dimension = nb::borrow(dimension);
 
 #if SDIM_DICT_WATCH
     release_retired();
@@ -1124,13 +1173,15 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
             nb::object defaults = nb::borrow(r->defaults), last = nb::borrow(r->last_given), given;
             std::size_t index = r - list->data();
             std::uint64_t generation = resolved_generation;
-            int done = emit(block, gate_data, gate_name, control, target, kwargs, entry.ptr(), id.ptr(), name.ptr(),
+            StoreHint hint = r->hint;
+            int done = emit(operations, hint, gate_data, gate_name, control, target, kwargs, entry.ptr(), id.ptr(), name.ptr(),
                             defaults.ptr(), dimension, last.ptr(), given);
             // Code run by emit (a collection, say) may have changed the kept lookups.
-            if (given.is_valid() && generation == resolved_generation) {
-                Py_XSETREF((*list)[index].last_given, given.release().ptr());
+            if (generation == resolved_generation) {
+                (*list)[index].hint = hint;
+                if (given.is_valid()) Py_XSETREF((*list)[index].last_given, given.release().ptr());
             }
-            return done <= 0 ? done : append_block(operations, block);
+            return done;
         }
     }
 #endif
@@ -1161,9 +1212,9 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
     }
 #endif
     nb::object unused;
-    int done = emit(block, gate_data, gate_name, control, target, kwargs, f.entry.ptr(), f.id.ptr(), f.name.ptr(),
-                    f.defaults.ptr(), dimension, nullptr, unused);
-    return done <= 0 ? done : append_block(operations, block);
+    StoreHint hint;
+    return emit(operations, hint, gate_data, gate_name, control, target, kwargs, f.entry.ptr(), f.id.ptr(), f.name.ptr(),
+                f.defaults.ptr(), dimension, nullptr, unused);
 }
 
 // append_known(circuit, gate_name, control, target, kwargs) -> bool
@@ -1186,7 +1237,7 @@ bool intern_names() {
         {&s_arg_count, "arg_count"}, {&s_defaults, "defaults"}, {&s_name, "name"}, {&s_upper, "upper"},
         {&s_operations, "operations"}, {&s_gate_data, "gate_data"}, {&s_dimension, "dimension"},
         {&s_make_instructions, "_make_instructions"}, {&s_new_instructions, "_new_instructions"},
-        {&s_pauli_probs, "pauli_probs"}, {&s_blocks, "blocks"}, {&s_closed, "closed"}, {&s_readers, "readers"},
+        {&s_pauli_probs, "pauli_probs"}, 
         {&s_reuse_or_canonical, "_reuse_or_canonical"}, {&s_num_gates, "num_gates"},
         {&s_get_gate_name, "get_gate_name"}, {&s_get_gate_id, "get_gate_id"},
     };
@@ -1196,15 +1247,6 @@ bool intern_names() {
     }
     empty_tuple = PyTuple_New(0);
     return empty_tuple != nullptr;
-}
-
-// The offset of an object slot (a __slots__ member) of a type, or -1.
-Py_ssize_t slot_offset(PyObject* type, PyObject* name) {
-    PyObject* descr = _PyType_Lookup((PyTypeObject*)type, name);
-    if (descr == nullptr || !Py_IS_TYPE(descr, &PyMemberDescr_Type)) return -1;
-    PyMemberDef* member = ((PyMemberDescrObject*)descr)->d_member;
-    if (member->type != T_OBJECT_EX && member->type != T_OBJECT) return -1;
-    return member->offset;
 }
 
 #if SDIM_DICT_WATCH
@@ -1221,12 +1263,7 @@ PyObject* configure(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
         return nullptr;
     }
     if (!intern_names()) return nullptr;
-    Py_ssize_t blocks = slot_offset(args[3], s_blocks), closed = slot_offset(args[3], s_closed);
-    Py_ssize_t readers = slot_offset(args[3], s_readers);
-    if (blocks < 0 || closed < 0 || readers < 0) {
-        PyErr_SetString(PyExc_TypeError, "_OperationStore has no blocks, closed and readers slots");
-        return nullptr;
-    }
+    if (!configure_store(args[3])) return nullptr;
 #if SDIM_DICT_WATCH
     drop_table();
     ensure_watcher();
@@ -1241,9 +1278,6 @@ PyObject* configure(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
         Py_XSETREF(*slots[i], args[i]);
     }
     Py_XSETREF(get_gate_id, nargs == 7 ? Py_NewRef(args[6]) : nullptr);
-    blocks_offset = blocks;
-    closed_offset = closed;
-    readers_offset = readers;
     Py_RETURN_NONE;
 }
 
