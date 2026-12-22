@@ -4,7 +4,7 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 22:30 UTC.
+Last updated 2026-12-22 22:36 UTC.
 
 ## State
 
@@ -16,11 +16,26 @@ on the branch are fine, please report their IDs.
 
 ### Findings so far
 
-1. Should change, reproduced by the planner. `checked_sparse_rows` (`decoder.py`, new) also serves `union_find`, whose
-   `decode_shots_sparse` took float arrays of whole numbers up to now, also in 2.0.1. With the branch they raise
-   ValueError. The public behaviour has to stay, so accept floats that are whole numbers and refuse the others. To
-   reproduce, call `decode_shots_sparse` of a compiled `union_find` decoder with `shot_ptr * 1.0`. Ints, lists, bools
-   and uint8 give the same predictions as the dense rows in both decoders, at q = 2 and 3.
+1. Should change, confirmed on the released code. `checked_sparse_rows` (`decoder.py`, new) also serves `union_find`.
+   In 2.0.0 and 2.0.1 its `decode_shots_sparse` takes float arrays, and whole numbers give the right predictions. The
+   branch raises ValueError for every float. Accept floats that are whole numbers and go on refusing fractions and NaN.
+   To reproduce, pass `shot_ptr * 1.0` to a compiled `union_find` decoder.
+
+   Checked with 400 random syndromes each at q = 2, 3 and 5, where 111 to 211 shots have a prediction other than 0:
+
+   | Input of `union_find` | 2.0.1 | 6540d537 |
+   |---|---|---|
+   | ints, lists, uint8, int32, values not reduced mod q | equal to the dense route | equal |
+   | floats that are whole numbers | equal | ValueError |
+   | fractions | cut off without a word | ValueError, better |
+   | NaN | wrong predictions | ValueError, better |
+   | uint64 values above 2^63 | wrong at q = 3 and 5 | equal, corrected |
+
+   The matching decoder of the branch behaves the same. The docstring asks for integers, so this isn't severe.
+
+A first version of this finding also said that ints, lists, bools and uint8 agree with the dense route. That test had
+no error mechanisms and proved nothing. The table above replaces it. In test circuits, declare detectors with `expr=`.
+sdim takes `expression=` without an error and makes an empty detector.
 
 ## The two failed benchmark tests
 
