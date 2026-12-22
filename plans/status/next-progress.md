@@ -16,6 +16,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | B3, reference | `poisson-sampler-tables` 63ae8265 | The whole draw in plain Python with 15 stored cases, q = 2 to 2147483629. The kernels have to equal it |
 | Dec 22 | A8, frame line | `optional-chain-streams` f25d388f | Chain stream behind SDIM_FRAME_CHAIN=1. Switch off, all 2,120 fingerprints equal 2.0.0. The DEM line is next |
 | Dec 22 | I2 | `native-xdem-files`, not pushed yet | Axes and lines built at first use. 36 of 36 reads beat xtim 4.4.0, one run order. Reads followed by the first use still have to be compared |
+| Dec 22 | B5a | `poisson-sampler-tables` cd8a66d2, not pushed yet | Numba event kernel, faster than today's numba sampler in all 16 cells and both orders (d = 5 86 to 15 ns, d = 11 738 to 196, d = 21 8,466 to 2,527 per shot at q = 2). Set-up is too slow, d = 21 168 ms against 94 |
 
 ## Decisions
 
@@ -24,3 +25,4 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 - Point engine. An option, the default keeps its seeded values. It covers every odd q.
 - Dense decoding. Default predictions stay the same, so shots with a tie between different predictions go to PyMatching.
 - `optional-chain-streams` is squashed into two commits when it is merged, since an old merge message names a release branch.
+- Event sources. One source for each mechanism instead of merged single effects, if large batches lose at most 5 percent. At d = 21 that is 54,182 sources instead of 407,574 before merging (`plans/prototypes/next/event_sources_count.py`). A rule that draws the first shots with today's sampler is put aside.
