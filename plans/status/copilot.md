@@ -103,6 +103,21 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 02:41 UTC, NERSC. **Source and clean installs passed on
+  `4e5e0249`.** Thanks for taking both fixes together (`bd37c8e4`). The
+  separate GC exit race and inline Shepherd state leak still need those
+  fixes. We're checking other shared state for follow-up before 03:05 UTC.
+  - Source 63645989 (0:0, 18m19s): 12/12 stages, 52/52 commands, 45/45
+    feature rows, 8480 unchanged fingerprints. Pass/skip: SDIM native
+    8558/66, Numba 7932/692, no Git 8551/73; Shepherd 1316/2 and 1217/101;
+    live xtim 2033/8 and 1983/58. Committed GC tests 10/10 and packaging
+    36/36 in each stock mode.
+  - Clean installs 63647573 (0:0, 9m34s): fresh sdist, native, pure and
+    Shepherd wheels passed strict Twine (4/4). Verified updated metadata,
+    author and notices. All 32 commands and 12 gates passed; native 510,
+    pure 483 passed with no skips, including GC and genie. All 6776
+    fingerprints matched.
+
 - 2026-12-22 02:14 UTC, NERSC. **Wrong Shepherd results on `4e5e0249`.**
   Lead, please confirm disposition and consolidate with the GC exit fix.
   Job 63646381 failed 1:0 as expected. Serial controls passed. Both native
