@@ -22,8 +22,8 @@ needed for this branch.
 2. **Files.** Free to change: `shepherd/src/shepherd/decoders/pymatching_binarized_qudit_syndromes.py`,
    `native/src/decode_match.cpp`, the sparse functions of `shepherd/src/shepherd/worker.py`, and new tests. Please
    leave alone `sdim/dem.py` (four open branches change it), `native/src/module.cpp` and `native/CMakeLists.txt`
-   (four open branches add lines), `_matching_edges.py` and `native/src/dem_edges.cpp` (the flat models may change
-   them). A new native function fits in `bind_decode_match` in `decode_match.cpp`, which needs neither
+   (four open branches add lines), `_matching_edges.py` and `native/src/dem_edges.cpp` (a later task on the decoder's
+   set-up). The flat models session confirmed that it changes none of the files in the first list. A new native function fits in `bind_decode_match` in `decode_match.cpp`, which needs neither
    `module.cpp` nor `CMakeLists.txt`. If one of these files must change, keep it to a few lines and say so.
 3. **The interface exists.** It is `decode_shots_sparse(offsets, detector_index, value)`, as in `union_find`.
    `offsets` starts at 0 and has shots + 1 entries. Detectors are strictly increasing within a shot. Values are any
