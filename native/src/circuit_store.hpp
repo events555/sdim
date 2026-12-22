@@ -81,7 +81,7 @@ struct StoreView {
     std::int64_t start(std::int64_t row) const { return row ? rows[row - 1].end : 0; }
 };
 
-// The head and the slot of params that a kind of call used last, tried first by its next call.
+// The head and the slot of params that a kind of call used last, tried first by its next call (-1 for none).
 struct StoreHint {
     std::int64_t head = -1, slot = -1;
 };
@@ -141,6 +141,8 @@ public:
 private:
     char* grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added);
     std::int64_t block(const std::int64_t* pairs, std::int64_t n);
+    template <class Holds>
+    std::int64_t recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const;
     bool lookback(std::int64_t& record, std::int64_t records_before) const;
     bool put(const StoreRow& row, const std::int64_t* qudits, const std::int64_t* targets, std::int64_t n);
     PyObject* store_;

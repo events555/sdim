@@ -20,7 +20,7 @@
 // dict; the name scan reads the gates before it).  The lookups are made only while GateData and
 // the GateData have the get_gate_name of sdim.gatedata, whose scan they repeat, and its
 // get_gate_id, whose lookup they repeat.  Python 3.11, which has no dict watchers, looks
-// everything up on every call.
+// everything up on every call, but keeps the scan of the last table (see ScannedGate).
 //
 // gate_table_copy fills a new GateData with the default gate table (see
 // sdim.gatedata._copy_default_table), as the Python code does.
@@ -188,6 +188,35 @@ PyObject* dict_of(PyObject* x) {
     return *slot;
 }
 
+#if !SDIM_DICT_WATCH
+// The first gates of the gate map scanned last, in its order, with the gate_id of each. Python 3.11 gives
+// a dict a new version, which no other dict ever had, whenever it changes (PEP 509). So with the map's
+// version these are its gates, alive and in place, and with the version of a gate's __dict__ its gate_id
+// is still this one.
+struct ScannedGate {
+    PyObject *key, *gate;       // borrowed from the map, read only while its version is the same
+    uint64_t fields_version;
+    int64_t id;
+};
+std::vector<ScannedGate> scanned;
+uint64_t scanned_version = 0;
+
+uint64_t version_of_dict(PyObject* dict) { return reinterpret_cast<PyDictObject*>(dict)->ma_version_tag; }
+
+// The key of the first gate with this id if the kept gates still hold and have it, else nullptr.
+PyObject* scanned_name(PyObject* gate_map, int64_t id) {
+    if (scanned_version == 0 || version_of_dict(gate_map) != scanned_version || plain_type == nullptr
+        || plain_type_version == 0 || plain_type->tp_version_tag != plain_type_version)
+        return nullptr;
+    for (const ScannedGate& g : scanned) {
+        PyObject* fields = Py_TYPE(g.gate) == plain_type ? dict_of(g.gate) : nullptr;
+        if (fields == nullptr || version_of_dict(fields) != g.fields_version) return nullptr;
+        if (g.id == id) return g.key;
+    }
+    return nullptr;
+}
+#endif
+
 // Whether v has one of the types of sdim.circuit._KNOWN_VALUE_TYPES (exactly).
 bool value_type_known(PyObject* v) {
     return PyUnicode_CheckExact(v) || PyLong_CheckExact(v) || PyFloat_CheckExact(v) || PyBool_Check(v);
@@ -323,30 +352,35 @@ int resolve(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has
     {
         Py_ssize_t pos = 0, size = PyDict_GET_SIZE(gate_map);
         PyObject *k, *v;
-        // The id as a C long when it is an int that fits; the gates whose gate_id is such an int
+        // The id as an int64 when it is an int that fits; the gates whose gate_id is such an int
         // too are compared without running any Python code.
-        bool exact = PyLong_CheckExact(f.id.ptr());
-        long id_value = 0;
-        if (exact) {
-            int overflow = 0;
-            id_value = PyLong_AsLongAndOverflow(f.id.ptr(), &overflow);
-            exact = !overflow;
-        }
+        int64_t id_value = 0;
+        const bool exact = instruction_int64(f.id.ptr(), id_value);
         if (!exact) f.cacheable = false;
-        while (PyDict_Next(gate_map, &pos, &k, &v)) {
+#if !SDIM_DICT_WATCH
+        if (exact) f.name = nb::borrow(scanned_name(gate_map, id_value));
+        if (!f.name.is_valid()) {
+            scanned.clear();
+            scanned_version = version_of_dict(gate_map);
+        }
+#endif
+        while (!f.name.is_valid() && PyDict_Next(gate_map, &pos, &k, &v)) {
             PyObject* other = exact ? plain_gate_id(v) : nullptr;
-            if (other != nullptr && PyLong_CheckExact(other)) {
-                int overflow = 0;
-                long other_value = PyLong_AsLongAndOverflow(other, &overflow);
-                if (!overflow) {
-                    if (other_value == id_value) {
-                        f.name = nb::borrow(k);
-                        break;
-                    }
-                    continue;
+            int64_t other_value;
+            if (other != nullptr && instruction_int64(other, other_value)) {
+#if !SDIM_DICT_WATCH
+                scanned.push_back({k, v, version_of_dict(dict_of(v)), other_value});
+#endif
+                if (other_value == id_value) {
+                    f.name = nb::borrow(k);
+                    break;
                 }
+                continue;
             }
             f.cacheable = false;
+#if !SDIM_DICT_WATCH
+            scanned_version = 0;        // code runs below, and this gate is not kept
+#endif
             nb::object hold_key = nb::borrow(k), hold_gate = nb::borrow(v);
             nb::object value = nb::steal(PyObject_GetAttr(v, s_gate_id));
             if (!value.is_valid()) return -1;
