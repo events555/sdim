@@ -4,7 +4,7 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 23:26 UTC.
+Last updated 2026-12-22 23:27 UTC.
 
 ## State
 
@@ -99,6 +99,24 @@ messages and read the difference.
 
 With `PYTHONSAFEPATH=1` three tests in `tests/test_grid.py` fail, found by Codex. The cause is older than the branch
 (`benchmarks/grid/worker.py`) and is corrected elsewhere. Until then that file runs without the setting.
+
+### Interim report of the review session on bdfe4c9d, 23:25 UTC
+
+No finding that must change. The verdict waits for its suites and the sanitizer run.
+
+- Points 1 to 4 are closed. Both scripts were run from an installed copy.
+- Float input of 6fe34436 is right at 2^63, -2^63, -0.0, float16, float32, long double and for empty arrays. The check
+  takes about 0.1 s for 20 million int64 events.
+- Predictions equal 2.0.0, dense and sparse, native and numba only, on up to 200 random graphs and 15 memory circuits.
+  Shepherd tasks with equal seeds give the same rows and task IDs.
+- Its own timing of 35539f49 against 94f9e23d agrees with Codex. The default route is faster in all 28 cells. One order
+  of one cell first gave 1.00 with three calls, and 0.93 and 0.78 with longer runs.
+
+Two remarks for later, neither blocks the branch.
+1. The sparse route is faster than the dense default in some large batches at q = 2 (3.1 against 4.9 us per shot at
+   d = 11, p = 0.001, 65,536 shots). A later task can choose the route by q, model and batch size.
+2. With batches of about 1,000 shots a new decoder builds its solver tables on the third sparse call and not on the
+   first. Until then the sparse route takes up to 2.2 times as long (d = 21, p = 0.005).
 
 ## The two failed benchmark tests
 

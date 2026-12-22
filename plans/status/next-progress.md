@@ -95,6 +95,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | `tests/test_grid.py`, open | 750c0bfe | Three tests fail with `PYTHONSAFEPATH=1`, since `benchmarks/grid/worker.py` doesn't add its own folder. Session 11 corrects it together with the child processes |
 | Dec 22 | Test tree handed over | `merged-upgrades` on the fork | Session 4 merges the text readers, forward frames, flat models and its own branch, builds and tests. The planner only reviews. Next for session 12 is G8 on `flat-decoder-setup` |
 | Dec 22 | Event sampler, default threads slower | `poisson-sampler-tables`, local in session 2 | Calls with less than about 1 ms of work were up to four times slower with the default of four threads (d = 5, packed, 65,536 shots, 1,068 against 270 us on one thread). A new local commit runs them on the calling thread. The limit was tuned on four circuits, so it is measured on other cells before anyone calls it better |
+| Dec 22 | Windows CI of `native-xdem-files` | 7133f8d8 | The build works and all fingerprints match. 11 tests failed on `np.random.randint(2 ** 40)`, a mistake of the test that 750c0bfe already corrects. The two Windows jobs of `native-128-bit-on-windows` 6577b6ec are still queued |
 
 ## Decisions
 
