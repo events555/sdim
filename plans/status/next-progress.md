@@ -17,6 +17,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | A8, frame line | `optional-chain-streams` f25d388f | Chain stream behind SDIM_FRAME_CHAIN=1. Switch off, all 2,120 fingerprints equal 2.0.0. The DEM line is next |
 | Dec 22 | I2 | `native-xdem-files`, not pushed yet | Axes and lines built at first use. 36 of 36 reads beat xtim 4.4.0, one run order. Reads followed by the first use still have to be compared |
 | Dec 22 | B5a | `poisson-sampler-tables` cd8a66d2, not pushed yet | Numba event kernel, faster than today's numba sampler in all 16 cells and both orders (d = 5 86 to 15 ns, d = 11 738 to 196, d = 21 8,466 to 2,527 per shot at q = 2). Set-up is too slow, d = 21 168 ms against 94 |
+| Dec 22 | C2, C7, C3 | `single-shot-odd-q`, not pushed yet | Engine for every odd q, options `sample_measurements(method="phase_space")` and `reference="phase_space"`. First rough time, q = 9, d = 7: 0.042 ms against 789 ms on the Weyl tableau. Suites running |
 
 ## Decisions
 
