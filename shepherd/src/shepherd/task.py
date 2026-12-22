@@ -111,7 +111,9 @@ def circuit_model(circuit: Circuit) -> Any:
 def is_magic_model(model: Any) -> bool:
     """Whether `model` is an `sdim.magic.MagicDetectorErrorModel` (without importing sdim.magic first)."""
     magic = sys.modules.get("sdim.magic")
-    return magic is not None and isinstance(model, magic.MagicDetectorErrorModel)
+    # The class is missing while another thread is still importing sdim.magic: no model is one yet.
+    kind = getattr(magic, "MagicDetectorErrorModel", None)
+    return kind is not None and isinstance(model, kind)
 
 
 # id(model) -> the first-order decoder model of a MagicDetectorErrorModel, kept while the model

@@ -32,6 +32,8 @@ from __future__ import annotations
 import hashlib
 import json
 import pickle
+import sys
+import types
 
 import numpy as np
 import pytest
@@ -49,7 +51,7 @@ from shepherd.experiment import Experiment  # noqa: E402
 from shepherd.noise_model import NoiseModel  # noqa: E402
 from shepherd.stats import read_stats_file  # noqa: E402
 from shepherd.study import Study, run_study  # noqa: E402
-from shepherd.task import Task, decoder_model, has_t_gates  # noqa: E402
+from shepherd.task import Task, decoder_model, has_t_gates, is_magic_model  # noqa: E402
 
 
 def noise(q: int, p: float) -> NoiseModel:
@@ -262,6 +264,12 @@ class _DefaultSettings(Decoder):
 
     def compile_decoder_for_dem(self, dem):
         return Decoder.create("union_find").compile_decoder_for_dem(dem)
+
+
+def test_a_model_is_no_magic_model_while_another_thread_imports_sdim_magic(monkeypatch):
+    """Until its class exists, the half-loaded module holds no name of it, and no model can be one."""
+    monkeypatch.setitem(sys.modules, "sdim.magic", types.ModuleType("sdim.magic"))
+    assert not is_magic_model(DetectorErrorModel(2, 1, 0, []))
 
 
 @pytest.mark.parametrize("decoder, expected", [("none", 0), ("union_find", 1), ("default_settings", 1)])
