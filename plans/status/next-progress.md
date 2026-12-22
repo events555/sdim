@@ -36,6 +36,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | G7, layout | same branch, after the merge | Approved. Arrays as the sampler builder reads them, sources as gate rows or one text buffer, made with the list |
 | Dec 22 | B4, B12 | `poisson-sampler-tables` 2caafb46 | Packed output 2 to 11 times faster than today's native sampler in every cell measured, equal to the prototype. Dense output still loses at d = 3, a dense writer is next. First shot with flat models beats Stim from d = 5, loses at d = 3 (0.075 against 0.026 ms) and for repetition codes |
 | Dec 22 | A5 | `benchmark-grid` bcfd3f3a | Advisory speed check in the canary. It flags a planted 1.5 times slowdown. The baseline has to come from a CI runner |
+| Dec 22 | A8 done | `optional-chain-streams` b2813233 | Suites, tomography and all 2,120 fingerprints pass with the switches off. The planner squashed it into two commits after the two bug fixes, ready to push to `upgrades-2.1` when its own suites pass. The fixes alone are 7bc798ce and 8d18425e, on `main` |
 
 ## Decisions
 

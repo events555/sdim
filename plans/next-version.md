@@ -233,7 +233,7 @@ exact tests of section 7.
 
 - [ ] A1 `[O, planner]` Cut `upgrades-2.1` from `main` and fold in every upgrade branch that leaves the
       sampler streams alone (section 5). Gate: both suites.
-- [ ] A8 `[O]` Fold in the frame and DEM chain streams, each behind a switch that is off. The frame line
+- [x] A8 `[O]` Fold in the frame and DEM chain streams, each behind a switch that is off. The frame line
       turns its stream on by default today, and the DEM line has no switch. Gate: with the switches off,
       every fingerprint of 2.0.0 is unchanged. With them on, the lines' own tests pass.
 - [x] A2 `[S]` One grid script for every step: build, read, DEM, setup, sampling, decoding, one shot,
