@@ -233,3 +233,82 @@ def test_threads_get_one_list():
         with ThreadPoolExecutor(4) as pool:
             got = list(pool.map(lambda _: (model.axes, model.lines), range(4)))
         assert all(axes is model.axes and lines is model.lines for axes, lines in got)
+
+
+def _texts(model: mx.XdemModel, monkeypatch) -> str:
+    """to_text with the native writer and without it, which must agree."""
+    native = _outcome_of_text(model)
+    with monkeypatch.context() as patch:
+        patch.setattr(mx.XdemModel, "_native_body", lambda *_: None)
+        python = _outcome_of_text(model)
+    assert native == python
+    return native
+
+
+def _outcome_of_text(model):
+    try:
+        return model.to_text()
+    except Exception as error:
+        return type(error), str(error)
+
+
+@pytest.mark.parametrize("text", CANONICAL + [p.read_text() for p in FILES],
+                         ids=[f"text{i}" for i in range(len(CANONICAL))] + [p.stem for p in FILES])
+def test_native_text_is_the_python_text(text, tmp_path, monkeypatch):
+    path = tmp_path / "file.xdem"
+    path.write_text(text)
+    unmade = mx.XdemModel.from_file(path)
+    lean = mx.XdemModel.from_file(path, sampler_only=True)
+    first = _texts(unmade, monkeypatch)
+    assert _texts(lean, monkeypatch) == first
+    looked = mx.XdemModel.from_file(path)
+    assert len(looked.lines) == looked.num_lines and _texts(looked, monkeypatch) == first
+    if lean.sampler_only:
+        assert len(lean.lines.special) >= 0 and getattr(lean.lines, "_unmade", None) is None
+        assert _texts(lean, monkeypatch) == first
+    assert mx.read_xdem(first).to_text() == first
+
+
+def test_files_of_xtim_come_back_byte_for_byte():
+    for path in FILES:
+        text = path.read_text()
+        kept = "".join(line for line in text.splitlines(True) if not line.startswith("#") or "absorbed" in line)
+        if text.startswith("xdem 1 "):
+            model = mx.read_xdem(text)
+            assert getattr(_backend._native(), "xdem_write") is not None and model.to_text() == kept, path.stem
+
+
+def test_unmade_models_are_written_without_making_objects(tmp_path):
+    path = tmp_path / "file.xdem"
+    path.write_text(CANONICAL[1])
+    model = mx.XdemModel.from_file(path)
+    model.to_text()
+    assert "lines" not in vars(model)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda m: setattr(m.lines[0], "p", float("nan")),
+    lambda m: setattr(m.lines[0], "p", -0.0),
+    lambda m: setattr(m.lines[0], "p", 1),
+    lambda m: setattr(m.lines[0], "p", np.float64(0.25)),
+    lambda m: setattr(m.lines[0], "targets", {np.int64(1), 0}),
+    lambda m: setattr(m.lines[0], "targets", [1, 1, 0]),
+    lambda m: setattr(m.lines[0], "targets", frozenset({-3, 2**70})),
+    lambda m: setattr(m.lines[0], "targets", {True}),
+    lambda m: setattr(m.lines[0], "x", frozenset({5, -1})),
+    lambda m: m.lines[0].rot.update({3: 0, 1: -7, 2: 2}),
+    lambda m: m.lines[0].late.update({True: 1}),
+    lambda m: setattr(m.lines[0], "late", None),
+    lambda m: setattr(m, "lines", tuple(m.lines)),
+    lambda m: setattr(m.axes[0], "sign", "no"),
+    lambda m: setattr(m.axes[0], "img", [3, 0, 3]),
+    lambda m: setattr(m.axes[0], "gauge", frozenset()),
+    lambda m: setattr(m, "axes", tuple(m.axes)),
+    lambda m: setattr(m, "num_observables", -9),
+    lambda m: setattr(m, "extended", False),
+    lambda m: m.lines.append("not a line"),
+])
+def test_edited_models_are_written_as_before(edit, monkeypatch):
+    model = mx.read_xdem(CANONICAL[1])
+    edit(model)
+    _texts(model, monkeypatch)

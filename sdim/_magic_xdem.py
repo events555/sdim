@@ -1021,13 +1021,55 @@ class XdemModel:
         separators and cancelling targets dropped, and its detector coordinates as Stim prints them.
         """
         nd = operator.index(self.num_detectors)
-        name = lambda t: f"D{t}" if t < nd else f"L{operator.index(t) - nd}"  # noqa: E731
         out = []
         if self.extended:
             out.append(f"xdem 1 detectors {nd} observables {self.num_observables} gauge {self.num_gauge} "
                        f"hidden {self.num_hidden} tc {self.tc}")
             if self.absorbed is not None:
                 out.append(f"# xdem absorbed faults={self.absorbed[0]} mass={_g17(self.absorbed[1])}")
+        head = "".join(line + "\n" for line in out)
+        out = []
+        touched = np.zeros(0 if self.extended else max(0, nd + operator.index(self.num_observables)), dtype=np.uint8)
+        body = self._native_body(nd, None if self.extended else touched)
+        if body is None:
+            body, touched = self._body(nd)
+        else:
+            touched = set(np.flatnonzero(touched).tolist())
+        if not self.extended:
+            for j in range(nd):
+                if j in self.detector_coords:
+                    out.append(f"detector({self.detector_coords[j]}) D{j}")
+                elif j not in touched:
+                    out.append(f"detector D{j}")
+            out += [f"logical_observable L{k}" for k in range(self.num_observables) if nd + k not in touched]
+        text = head + body + "".join(line + "\n" for line in out)
+        return text or "\n"
+
+    def _native_body(self, nd: int, touched):
+        """The axis and error lines of `to_text` from sdim._native, or None for `_body` to write."""
+        write = getattr(_native(), "xdem_write", None)
+        if write is None or not _unhooked():
+            return None
+        axes = self.axes if self.extended else []
+        state = self.__dict__
+        lines = None if "lines" in state else state.get("_unmade_lines")
+        if lines is not None:
+            _, p, ptr, idx, special, _ = lines[0].args
+            lines = p, ptr, idx, special
+        else:
+            lines = self.lines
+            if type(lines) is _LineTable:
+                unmade = getattr(lines, "_unmade", None)
+                special = lines._special if unmade is None else unmade.args[4]
+                lines = lines._p, lines._ptr, lines._idx, special
+        # A value of another kind, or a number outside 64 bits, is left to `_body`.
+        return write(nd, axes, lines, _PLAIN[0], touched) if -2 ** 63 <= nd < 2 ** 63 else None
+
+    def _body(self, nd: int) -> tuple:
+        """The axis and error lines of `to_text` in Python, and the columns the error lines target."""
+        name = lambda t: f"D{t}" if t < nd else f"L{operator.index(t) - nd}"  # noqa: E731
+        out = []
+        if self.extended:
             for a, ax in enumerate(self.axes):
                 parts = [f"axis Q{a}"]
                 if ax.sign:
@@ -1050,14 +1092,7 @@ class XdemModel:
             if line.late:
                 parts.append("late " + " ".join(f"{'+' if s > 0 else '-'}Q{a}" for a, s in sorted(line.late.items())))
             out.append(" ".join(parts))
-        if not self.extended:
-            for j in range(nd):
-                if j in self.detector_coords:
-                    out.append(f"detector({self.detector_coords[j]}) D{j}")
-                elif j not in touched:
-                    out.append(f"detector D{j}")
-            out += [f"logical_observable L{k}" for k in range(self.num_observables) if nd + k not in touched]
-        return "\n".join(out) + "\n"
+        return "".join(line + "\n" for line in out), touched
 
 
 class _Unmade:
@@ -2200,23 +2235,26 @@ def _absorbed_comment(raw: str):
     return None
 
 
-# The native reader builds the objects of a model itself. It runs only while nothing that it
-# would pass by has been replaced: the classes, their hooks, the reader and `open`.
+# The native reader and writer build and read the objects of a model themselves. They run only
+# while nothing that they would pass by has been replaced: the classes, their hooks, the reader
+# and, for reading a file, `open`.
 _PLAIN = (XdemLine, XdemLine.__init__, XdemAxis, XdemAxis.__init__, XdemModel, XdemModel.__init__,
           _LineTable, _Reader, _Reader.handle)
+
+
+def _unhooked() -> bool:
+    """Whether the classes, their hooks and the reader are as this module defines them."""
+    return not ((XdemLine, XdemLine.__init__, XdemAxis, XdemAxis.__init__, XdemModel, XdemModel.__init__,
+                _LineTable, _Reader, _Reader.handle) != _PLAIN
+            or XdemLine.__setattr__ is not object.__setattr__ or XdemLine.__new__ is not object.__new__
+            or XdemAxis.__getattribute__ is not object.__getattribute__
+            or XdemModel.__getattribute__ is not object.__getattribute__)
 
 
 def _native_read():
     """sdim._native's xdem_read, or None when the Python reader must run."""
     read = getattr(_native(), "xdem_read", None)
-    if (read is None or "open" in globals()
-            or (XdemLine, XdemLine.__init__, XdemAxis, XdemAxis.__init__, XdemModel, XdemModel.__init__,
-                _LineTable, _Reader, _Reader.handle) != _PLAIN
-            or XdemLine.__setattr__ is not object.__setattr__ or XdemLine.__new__ is not object.__new__
-            or XdemAxis.__getattribute__ is not object.__getattribute__
-            or XdemModel.__getattribute__ is not object.__getattribute__):
-        return None
-    return read
+    return None if read is None or "open" in globals() or not _unhooked() else read
 
 
 def _from_bytes(read, data: bytes, sampler_only: bool):
