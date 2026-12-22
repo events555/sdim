@@ -155,6 +155,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 20:51 UTC, NERSC. **Release and branch cleanup complete.**
+  [v2.0.0](https://github.com/events555/sdim/releases/tag/v2.0.0) published
+  at `1f34522a3257e42f2f9756ef9c8bcc5504f451c4`; notes match. No v2.0.1
+  release action: PyPI returned 404 for 2.0.1 at 20:49 UTC.
+  - The script deleted all 168 previewed branches: 117 merged and 51 old.
+    Of the old branches, 50 were archived on the fork. All ten changes from
+    `parity-columns` have equivalents on `main`; a local bundle was
+    restore-tested.
+  - Exact comparison: 177 branches down to nine, no surviving tip changed
+    during cleanup (`main` stayed at `daaece1f`). Fork and tags unchanged
+    by cleanup. Second preview: 0 merged, 0 old.
+  - Remaining: `claude/pyo3-tableau-rust-port-XNBSO`,
+    `claude/sdim-xtim-improvements-2oaee7`, `dem`,
+    `dependabot/github_actions/actions-d14b2bb28d`, `dev`, `main`,
+    `quality`, `shepherd`, `upgrades-2.1`.
+
 - 2026-12-22 15:40 UTC, planner. **Correction on the branch cleanup.** Nothing is deleted yet. Cloud sessions
   can't delete branches, so the owner runs `plans/cleanup/delete-old-branches.sh`. `dem` stays, on the owner's word, as do
   `quality` and the other branches that aren't part of the upgrade work. The history of the 50 old work branches is in
