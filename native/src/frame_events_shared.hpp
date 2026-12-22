@@ -117,8 +117,9 @@ struct Rng {
     }
 };
 
-// --------------------------------------------------------------------------
-// The geometric skip of sdim._geometric: the same steps, in the same order.
+}  // namespace
+
+// The packed and event samplers share the same batched logarithms.
 
 struct LogTables {
     double ln_c[256];
@@ -129,6 +130,14 @@ struct LogTables {
     double ln2;
     double ln2_lo;
 };
+
+#if SDIM_FE_X86
+void ln_batch_avx2(const LogTables& T, const uint64_t* raw, double* ln, int n);
+#endif
+
+namespace {
+
+// The geometric skip of sdim._geometric: the same steps, in the same order.
 
 constexpr double kSplit = 134217729.0;
 constexpr double kMargin = 1.0 / 140737488355328.0;  // 2**-47

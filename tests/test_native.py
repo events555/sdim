@@ -566,6 +566,38 @@ def test_params_expressions_holds_its_params_while_a_key_eq_runs():
     assert out.tolist() == [0, 1, 2] and len(keep) == 3
 
 
+def test_store_record_check_counts_blocks_and_falls_back_on_missing_requirements():
+    _require_native()
+    from sdim import _native
+
+    ends = np.array([3, 5, 5, 7, 8, 9], dtype=np.int64)
+    ids = np.array([14, 19, 20, 15, 20, 19], dtype=np.int64)
+    a, b = "rec[-2]", "rec[3]"
+    params = [None, {"expr": a}, None, None, {"expr": b}, {"expr": a}]
+    assert _native.store_record_check(ends, ids, params, {a: 2, b: 4}) == ([a, b, a], (-1, 3, 1, 5))
+    for needs in ({a: 2}, {a: 2, b: None}, {a: 2, b: 2 ** 70}):
+        assert _native.store_record_check(ends, ids, params, needs) == [a, b, a]
+
+
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("later", ["rec[99]", "rec[i]"])
+def test_store_record_check_reports_first_bad_reference(monkeypatch, warm, later):
+    _require_native()
+    from sdim import Circuit, Program, program
+
+    c = Circuit(1, 2)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-2]", label="first")
+    c.add_gate("DETECTOR", expr=later)
+    monkeypatch.setattr(program, "_RECORDS_NEEDED", {})
+    if warm:
+        for expr in ("rec[-1]", "rec[-2]", later):
+            program._records_needed_cached(expr)
+    with pytest.raises(ValueError, match=r"LOGICAL_OBSERVABLE 0 \(label 'first'\) refers to rec\[-2\]"):
+        Program(c).sample_detectors(1, method="frame")
+
+
 def test_store_detector_records_holds_its_params_while_a_key_eq_runs():
     _require_native()
     from sdim import _native

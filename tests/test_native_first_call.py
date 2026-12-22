@@ -312,6 +312,31 @@ def test_native_ir_matches_the_python_build(q, monkeypatch):
         assert native[2][:2] == python[2][:2]
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_fused_table_rows_and_chain_probabilities_match_listed_gates(q, mixed):
+    from sdim import program as program_module
+
+    def circuit():
+        c = Circuit(2, q)
+        for _ in range(24):
+            c.add_gate("N1", 0, pauli_probs={})
+            c.add_gate("N1", 1, prob=0.01)
+            c.add_gate("N2", 0, 1, pauli_probs={"X,X": 0.01, "Z,I": 0.02} if mixed else {})
+        c.add_gate("M", [0, 1])
+        return c
+
+    fused = Program(circuit())._fused_reference(1)
+    assert fused is not None
+    listed = circuit()
+    listed.operations  # Materialize instructions for the independent Python build.
+    expected = program_module._program_ir._build_ir([listed], 1, sample_noise=False)[3]
+    for field in ("table_offset", "table_size", "table_cdf", "table_exponents", "table_probs"):
+        np.testing.assert_array_equal(getattr(fused[3], field), getattr(expected, field), strict=True)
+    np.testing.assert_array_equal(fused[5][-1]["table_probs"], expected.table_probs, strict=True)
+
+
 def _detector_program(groups, rows, q):
     import sdim.program as program_module
     program = program_module._DetectorProgram.__new__(program_module._DetectorProgram)
@@ -568,6 +593,104 @@ def _detector_circuit(q, seed):
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_frame_sum_checks_each_occurrence_before_gathering():
+    import sdim.program as program
+
+    expr = "rec[-2] + rec[-1]"
+    source, args, needed, shift = program._record_template(expr)
+    templates = {expr: (source, tuple(args), needed, shift)}
+    functions = {(source, 2): program._compile_detector(source, 2)}
+    forms = {(source, 2): program._linear_form(source, 2)}
+    params = [{"expr": expr}, {"expr": expr}]
+
+    def i64(*values):
+        return np.array(values, dtype=np.int64)
+
+    def rows(seen, measurements):
+        return _backend._native().frame_sum_rows(i64(1, 2), i64(19, 20), params, i64(0, 1), seen,
+                                                 templates, functions, forms, 2, measurements)
+
+    assert rows(i64(1, 3), i64(0, 2, 3)) is None
+    assert rows(i64(2, 3), i64(0, 2)) is None
+    out = rows(i64(2, 3), i64(0, 2, 3))
+    assert out[2].tolist() == [0, 1, 1, 2]
+    assert [part[1].tolist() for part in out[-1]] == [[0, 2], [2, 3]]
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_frame_sum_batch_preserves_entries_and_mutable_expressions(monkeypatch):
+    import sdim.program as program
+
+    def circuit():
+        c = Circuit(3, 2)
+        for i in range(130):
+            c.add_gate("M", [0, 1, 2])
+            c.add_gate("DETECTOR", expr="rec[-2] + rec[-1]", label=i)
+            c.add_gate("LOGICAL_OBSERVABLE" if i % 7 == 0 else "DETECTOR", expr="rec[0]")
+        return c
+
+    def build(c):
+        return Program(c)._fused_reference(1)[2]
+
+    _frame_run(circuit(), 41, 1)
+    c = circuit()
+    fast = build(c)
+    assert type(vars(fast)["detector_data"]) is program._PendingEntries
+    assert "_linear" in vars(fast)
+    with monkeypatch.context() as m:
+        m.setattr(program, "_NATIVE_FRAME_DETECTORS", False)
+        slow = build(c)
+    params = _open_store(c).block_arrays()[3][1]
+    params["expr"] = "rec[-1] + rec[-1]"
+    params["label"] = "edited"
+    assert fast.detector_data == slow.detector_data
+    assert fast.detector_functions == slow.detector_functions
+    assert build(c).detector_data[0][2] == [2]
+    assert fast.detector_data[0][2] == [1, 2]
+    params["expr"] = "rec[-4]"
+    with pytest.raises(ValueError, match="DETECTOR 0"):
+        Program(c).sample_detectors(1)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_nonbinary_detector_batches_skip_the_binary_sum_scan(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("nonbinary batch attempted the binary sum scan")
+
+    monkeypatch.setattr(_backend._native(), "frame_sum_rows", unexpected)
+    c = Circuit(3, 3)
+    for _ in range(32):
+        c.add_gate("M", [0, 1, 2])
+        c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    det, _ = Program(c).sample_detectors(1)
+    np.testing.assert_array_equal(det, np.zeros((1, 32), dtype=np.int64))
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("expr", ["rec[-2] + rec[-1]", "rec[-1] - rec[-2]", "rec[-1] + rec[-1]", "rec[-1] + 1"])
+def test_frame_sum_rows_match_grouped_and_eager_builds(expr, monkeypatch):
+    import sdim.program as program
+
+    def circuit():
+        c = Circuit(3, 2)
+        for _ in range(16):
+            c.add_gate("H", 0)
+            c.add_gate("N1", [0, 1], prob=0.2)
+            c.add_gate("M", [0, 1, 2])
+            c.add_gate("DETECTOR", expr=expr)
+            c.add_gate("LOGICAL_OBSERVABLE", expr="rec[1] + rec[0]")
+        return c
+
+    cold = _frame_run(circuit(), 73, 17)
+    warm = _frame_run(circuit(), 73, 17)
+    assert isinstance(warm[0], list)
+    monkeypatch.setattr(program, "_NATIVE_FRAME_DETECTORS", False)
+    assert warm == cold == _frame_run(circuit(), 73, 17)
+    monkeypatch.setattr(program, "_BATCH_MIN_DETECTORS", 1)
+    assert warm == _frame_run(circuit(), 73, 17)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_native_frame_detectors_match_the_python_build(q, monkeypatch):
     import sdim.program as program_module
@@ -741,9 +864,12 @@ def test_native_packed_setup_matches_the_python_setup(q, monkeypatch):
     assert any(made)
 
 
+@pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_packed_run_matches_the_python_loop(monkeypatch):
     from sdim import frame_packed
+    # _drawer and _run_native implement the sequential noise stream only.
+    monkeypatch.setattr("sdim.frame_chain.ENABLED", False)
     calls = []
     run_native = frame_packed.PackedFrameShots._run_native
 
@@ -776,6 +902,69 @@ def test_native_packed_run_matches_the_python_loop(monkeypatch):
     assert sum(drawers) > 20
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_packed_chain_keeps_draws_when_direct_construction_declines(monkeypatch):
+    from sdim import frame_chain
+
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    native = _backend._native()
+    make = native.packed_draw2_from
+    built = []
+
+    def checked(*args):
+        drawer = make(*args)
+        built.append(drawer)
+        return drawer
+
+    def sample():
+        circuit = Circuit(3, 2)
+        circuit.add_gate("N1", [0, 1, 2], pauli_probs={"X*": 0.02, "Z*": 0.04})
+        circuit.add_gate("M", [0, 1, 2])
+        return _packed_run(circuit, 29, 513, ("measurements", True, 64))
+
+    monkeypatch.setattr(native, "packed_draw2_from", checked)
+    direct = sample()
+    assert built and all(drawer is not None and drawer.chain_only and drawer.chain for drawer in built)
+    with pytest.raises(ValueError, match="chain-only"):
+        built[0].draw(64, 0, 64, 0, 64, 64, np.zeros(3, np.int64), np.ones(4, np.uint64),
+                      np.zeros((1, 1), np.uint64), np.zeros(192, np.int64))
+    monkeypatch.setattr(native, "packed_draw2_from", lambda *args: make(*args[:5]))
+    assert sample() == direct
+    monkeypatch.setattr(native, "packed_draw2_from", lambda *args: None)
+    assert sample() == direct
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_native_packed_chain_matches_the_numba_loop(monkeypatch):
+    from sdim import frame_chain
+
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    native = _backend._native()
+    run = native.packed_run2
+    calls = []
+
+    def traced(*args):
+        done = run(*args)
+        calls.append(done)
+        return done
+
+    monkeypatch.setattr(native, "packed_run2", traced)
+    c = Circuit(2, 2)
+    c.add_gate("H", 0)
+    c.add_gate("N2", 0, 1, prob=0.03)
+    c.add_gate("M", [0, 1])
+    c.add_gate("RESET", 0)
+    for packed in (False, True):
+        how = ("measurements", packed, 257)
+        calls.clear()
+        actual = _packed_run(c, 71, 8193, how)
+        assert calls and all(calls)
+        assert isinstance(actual[0], list)
+        with _backend._without_native():
+            expected = _packed_run(c, 71, 8193, how)
+        assert actual == expected
+
+
 def _forked_runs(packed, drawer, state, python=True, **plan):
     """packed_run2 and (with python) _run_native of `drawer` on copies of `packed` from the noise state `state`,
     with `plan`'s arrays replaced: (what packed_run2 returned, its records and noise state, those of _run_native)."""
@@ -802,9 +991,11 @@ def _forked_runs(packed, drawer, state, python=True, **plan):
     return done, out[0], out[-1]
 
 
+@pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_packed_run_keeps_compact_ops_only_for_the_same_arrays(monkeypatch):
     from sdim import frame_packed
+    monkeypatch.setattr("sdim.frame_chain.ENABLED", False)
     seen = {}
     drawer = frame_packed.PackedFrameShots._drawer
 
@@ -1733,6 +1924,33 @@ def test_native_noise_defaults_match_numpy(count):
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("numpy_defaults", [False, True])
+def test_supplied_table_columns_need_no_per_row_defaults(numpy_defaults):
+    import tracemalloc
+    from contextlib import nullcontext
+    from sdim import program
+
+    if tracemalloc.is_tracing():
+        pytest.skip("needs an isolated allocation trace")
+    count = 32768
+    c = Circuit(2, 2)
+    c.add_gate("N1", [0] * count, prob=0.001)
+    tables = program._TableRows(2)
+    fast = program._store_ir(c, 2, 2, tables)
+    assert fast is not None and len(fast) == 10 and len(fast[1]) == count
+    with _backend._without_native() if numpy_defaults else nullcontext():
+        tracemalloc.start()
+        try:
+            model = program._store_build_ir(c, 2, 2, True, 1, fast=fast, tables=tables, ir=False)[3]
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    assert model.table_offset is fast[7] and model.table_size is fast[8]
+    assert np.all(model.cdf_offset == -1)
+    assert peak < model.cdf_offset.nbytes + 64 * 1024
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_tableau_identity_copies_and_basis_check_match_numpy():
     from sdim.program import _default_tableau
     from sdim.tableau import tableau_prime
@@ -1843,6 +2061,28 @@ def test_native_modulo_decides_as_the_kernel_after_an_array_changes(monkeypatch)
             assert got == run(n, d, name, what, True), (n, d, name, what)
             if what == "unchanged":
                 assert got[0] is None and all(np.frombuffer(a[3], np.int64).min() >= 0 for a in got[1])
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("before, after", [(0, 15), (15, 0), (17, 15)])
+def test_packed_frame_setup_declines_changed_slot_counts(before, after):
+    op = np.array([before], dtype=np.int64)
+    zero = np.zeros(1, dtype=np.int64)
+
+    class Target:
+        def __dlpack_device__(self):
+            return zero.__dlpack_device__()
+
+        def __dlpack__(self, *args, **kwargs):
+            op[0] = after
+            return zero.__dlpack__()
+
+    linear = (Target(), zero, zero, zero, zero)
+    result = _backend._native().packed_frame_setup(
+        op, zero, np.zeros(1, dtype=bool), zero, 1, 1, 0, int(before == 17), 0, 256, 2,
+        0.0, 1.0, 1, 1 << 20, 65536, 1 << 18, 1 << 18, True, linear, 1, None, 0)
+    assert op[0] == after
+    assert result is None
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
@@ -1997,3 +2237,11 @@ def test_kept_scratch_does_not_change_results():
             assert got == expected[i][0]
     for i in order:
         assert _frame_run(circuits[i], 11, 40)[0] == expected[i][1]
+
+
+@pytest.fixture
+def previous_stream(monkeypatch):
+    """The stream before sdim.frame_chain's (SDIM_FRAME_CHAIN=0), which PackedDraw2's own draw pass
+    and the Python loop of _run_native draw: the tests of that loop run on it."""
+    from sdim import frame_chain
+    monkeypatch.setattr(frame_chain, "ENABLED", False)

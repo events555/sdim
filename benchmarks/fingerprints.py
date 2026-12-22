@@ -58,6 +58,12 @@ instruction set (when it is built), with numba alone (SDIM_NO_NATIVE=1), and wit
 instruction set the extension supports on this CPU (SDIM_NATIVE_ISA), the last ones at the
 dimensions of `--isa-q` only. It exits with status 1 if any mode fails. CI runs it on every
 platform, so every output must be the same on Linux, Windows and macOS.
+
+`--chains` turns on the optional sampler streams (the variables in CHAIN_SWITCHES). They draw other
+seeded rows, so with it `--check` replaces the values of the keys in fingerprints-chains.json before
+it compares, and `--write` writes only the keys whose values differ from fingerprints.json. Every
+key that is not in fingerprints-chains.json must keep its value with the switches on:
+    python benchmarks/fingerprints.py --check --chains --all-modes
 """
 
 from __future__ import annotations
@@ -83,6 +89,10 @@ from circuits import Spec, build  # noqa: E402
 from sdim_adapter import to_sdim  # noqa: E402
 
 DEFAULT_PATH = os.path.join(HERE, "fingerprints.json")
+CHAINS_PATH = os.path.join(HERE, "fingerprints-chains.json")
+# The variables that turn on the optional sampler streams. sdim reads each when it first loads the
+# module of that stream, after main has set them.
+CHAIN_SWITCHES = ("SDIM_FRAME_CHAIN",)
 QS = (2, 3, 5, 7, 65537, 1000003, 2147483629)
 SEED = 20261211
 FRAME_SHOTS = 400
@@ -1046,6 +1056,8 @@ def _all_modes(args) -> int:
     except ImportError:  # a checkout from before the extension
         isas, best = [], None
     base = [sys.executable, os.path.abspath(__file__), "--quiet", "--check", args.check]
+    if args.chains:
+        base.append("--chains")
     modes = [("numba", {"SDIM_NO_NATIVE": "1"}, args.q)]
     if best is not None:
         modes.insert(0, (f"native {best}", {"SDIM_NATIVE_ISA": best}, args.q))
@@ -1068,8 +1080,9 @@ def _all_modes(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--q", type=int, nargs="+", default=list(QS), help="dimensions (default: all)")
-    parser.add_argument("--write", nargs="?", const=DEFAULT_PATH, metavar="PATH",
-                        help=f"write the fingerprints as JSON (default path {DEFAULT_PATH})")
+    parser.add_argument("--write", nargs="?", const="", metavar="PATH",
+                        help=f"write the fingerprints as JSON (default path {DEFAULT_PATH}, or "
+                             f"{CHAINS_PATH} with --chains)")
     parser.add_argument("--check", nargs="?", const=DEFAULT_PATH, metavar="PATH",
                         help="compare against a JSON written by --write")
     parser.add_argument("--quiet", action="store_true", help="do not print every fingerprint")
@@ -1080,9 +1093,14 @@ def main(argv=None) -> int:
                         help="report mismatches but exit with status 0 (CI on platforms with open fixes)")
     parser.add_argument("--all-modes", action="store_true",
                         help="run the check once per backend and instruction set (needs --check)")
+    parser.add_argument("--chains", action="store_true",
+                        help="turn on the optional sampler streams and expect fingerprints-chains.json's values")
     parser.add_argument("--isa-q", type=int, nargs="+", default=[2, 3, 65537, 2147483629],
                         help="dimensions for the extra instruction sets of --all-modes")
     args = parser.parse_args(argv)
+    # Without --chains the outputs are those of the default streams, whatever the caller's environment.
+    for name in CHAIN_SWITCHES:
+        os.environ[name] = "1" if args.chains else "0"
     if args.all_modes:
         if not args.check:
             parser.error("--all-modes needs --check")
@@ -1100,7 +1118,13 @@ def main(argv=None) -> int:
         for key, value in found.items():
             print(f"{key}  {value}")
 
-    if args.write:
+    if args.write is not None:
+        args.write = args.write or (CHAINS_PATH if args.chains else DEFAULT_PATH)
+        written = found
+        if args.chains:
+            with open(DEFAULT_PATH) as f:
+                default = json.load(f)["fingerprints"]
+            written = {k: v for k, v in found.items() if default.get(k) != v}
         import numba
         try:
             from sdim import _backend
@@ -1110,13 +1134,16 @@ def main(argv=None) -> int:
         meta = {"commit": _commit(), "python": sys.version.split()[0], "numpy": np.__version__,
                 "numba": numba.__version__, "native": native, "qs": list(args.q)}
         with open(args.write, "w") as f:
-            json.dump({"meta": meta, "fingerprints": found}, f, indent=1, sort_keys=True)
+            json.dump({"meta": meta, "fingerprints": written}, f, indent=1, sort_keys=True)
             f.write("\n")
         log(f"wrote {args.write}")
 
     if args.check:
         with open(args.check) as f:
             expected = json.load(f)["fingerprints"]
+        if args.chains:
+            with open(CHAINS_PATH) as f:
+                expected.update(json.load(f)["fingerprints"])
         prefixes = tuple(f"q={q}/" for q in args.q)
         expected = {k: v for k, v in expected.items() if k.startswith(prefixes)}
         changed = sorted(k for k in found.keys() & expected.keys() if found[k] != expected[k])

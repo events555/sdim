@@ -49,6 +49,19 @@ def test_stored_table_takes_the_fast_path(monkeypatch):
         assert op.params == circuit.operations[0].params
 
 
+def test_single_table_noise_exports_do_not_share_writable_data():
+    from sdim.program import _TableRows
+
+    rows = _TableRows(3)
+    assert rows({"X": 0.1, "Z": 0.2}, 1) is not None
+    first = (*rows.arrays(), rows.probabilities())
+    expected = [v.copy() for v in first]
+    for v in first:
+        v.fill(0)
+    for got, want in zip((*rows.arrays(), rows.probabilities()), expected):
+        np.testing.assert_array_equal(got, want)
+
+
 def test_equal_dict_and_mutated_copy_are_checked(monkeypatch):
     circuit, stored = _stored()
     calls = _count_checks(monkeypatch)

@@ -246,7 +246,8 @@ nb::object fresh_tableau(nb::handle state, nb::handle cls, nb::tuple keys, nb::h
 // The default arrays of sdim.program._store_build_ir's NoiseModel for `count` noise rows:
 // (cdf_offset, cdf_data, table_offset, table_size, table_cdf, table_exponents), as np.full(count,
 // -1), np.zeros(0), np.full(count, -1), np.zeros(count, int64), np.zeros(0), np.zeros((0, 4), int64).
-nb::object noise_defaults(int64_t count) {
+// With supplied columns, return None in the two slots the caller replaces from store_ir.
+nb::object noise_defaults(int64_t count, bool supplied) {
     auto& np = numpy_out_detail::numpy();
     if (count < 0 || !np.ok()) return nb::none();
     const size_t m = static_cast<size_t>(count);
@@ -258,10 +259,13 @@ nb::object noise_defaults(int64_t count) {
     };
     nb::object cdf_offset = make(np.i64, 1, m, 0);
     for (size_t i = 0; i < m; ++i) static_cast<int64_t*>(out)[i] = -1;
-    nb::object table_offset = make(np.i64, 1, m, 0);
-    for (size_t i = 0; i < m; ++i) static_cast<int64_t*>(out)[i] = -1;
-    nb::object table_size = make(np.i64, 1, m, 0);
-    if (m) std::memset(out, 0, m * 8);
+    nb::object table_offset = nb::none(), table_size = nb::none();
+    if (!supplied) {
+        table_offset = make(np.i64, 1, m, 0);
+        for (size_t i = 0; i < m; ++i) static_cast<int64_t*>(out)[i] = -1;
+        table_size = make(np.i64, 1, m, 0);
+        if (m) std::memset(out, 0, m * 8);
+    }
     nb::object cdf_data = make(np.f64, 1, 0, 0);
     nb::object table_cdf = make(np.f64, 1, 0, 0);
     nb::object table_exponents = make(np.i64, 2, 0, 4);
@@ -275,7 +279,8 @@ void bind_frame_first(nb::module_& m) {
     m.def("tableau_copies", &tableau_copies, "x"_a, "z"_a, "ph"_a, "dx"_a, "dz"_a, "dph"_a, "n"_a);
     m.def("basis_state", &basis_state, "x"_a, "d"_a);
     m.def("fresh_tableau", &fresh_tableau, "state"_a, "cls"_a, "keys"_a, "atomic"_a);
-    m.def("noise_defaults", &noise_defaults, "count"_a);
+    m.def("noise_defaults", [](int64_t count) { return noise_defaults(count, false); }, "count"_a);
+    m.def("noise_defaults_with_columns", [](int64_t count) { return noise_defaults(count, true); }, "count"_a);
 }
 
 }  // namespace sdim_native
