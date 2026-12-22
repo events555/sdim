@@ -436,6 +436,18 @@ void spread_u8_avx2(const uint8_t* bits, uint8_t* out, int64_t n, bool nt) {
         for (; c < n && (reinterpret_cast<uintptr_t>(out + c) & 31); ++c) {
             out[c] = static_cast<uint8_t>((bits[c >> 3] >> (c & 7)) & 1);
         }
+        if (!(c & 7)) {
+            // Four independent broadcasts expand 16 packed bytes to two cache lines.
+            for (; n - c >= 128; c += 128) {
+                for (int i = 0; i < 4; ++i) {
+                    int32_t word;
+                    std::memcpy(&word, bits + (c >> 3) + 4 * i, sizeof(word));
+                    const __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(word), pick);
+                    _mm256_stream_si256(reinterpret_cast<__m256i*>(out + c + 32 * i),
+                                        _mm256_min_epu8(_mm256_and_si256(v, mask), one));
+                }
+            }
+        }
         for (; c + 32 <= n; c += 32) {
             const uint32_t word = static_cast<uint32_t>(bits_at(bits, c));
             __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(word)), pick);

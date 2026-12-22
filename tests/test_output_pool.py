@@ -452,6 +452,64 @@ def _circuit(q, n=9, rounds=5, p=0.02):
     return c
 
 
+@pytest.mark.parametrize("n, flat", [(7, False), (9, True)])
+def test_recycled_detector_pages_preserve_seeded_rows(pool, monkeypatch, n, flat):
+    from sdim import Program
+
+    program = Program(_circuit(2, n=n, p=0.001))
+    seen = []
+    alloc = _backend.output_empty_warm
+
+    def take(shape, dtype):
+        array, warm = alloc(shape, dtype)
+        seen.append(warm)
+        return array, warm
+
+    monkeypatch.setattr(_backend, "output_empty_warm", take)
+    pool._output_pool_poison(0xAB)
+
+    def sample():
+        random.seed(51)
+        np.random.seed(51)
+        return tuple(row.tobytes() for row in program.sample_detectors(131073, dtype="auto"))
+
+    expected = sample()
+    assert sample() == expected
+    assert seen == ([False, True] if flat else [])
+    with _backend._without_pool():
+        assert sample() == expected
+    assert seen == ([False, True, False] if flat else [])
+
+
+def test_warm_detector_writes_preserve_unaligned_edges(pool, monkeypatch):
+    from sdim import Program
+
+    if _backend.native_isa() != "avx2":
+        pytest.skip("needs the AVX2 frame writer")
+    program = Program(_circuit(2, n=9, p=0.001))
+
+    def sample():
+        random.seed(51)
+        np.random.seed(51)
+        return program.sample_detectors((1 << 22) // 48 + 2, dtype="auto", method="frame")
+
+    expected = sample()
+    assert expected[0].nbytes > 1 << 22
+    buf = np.empty(expected[0].nbytes + 128, dtype=np.uint8)
+    # After the head, the first full store starts on a packed byte for offset 8 but not 1.
+    for offset in (8, 1):
+        buf.fill(0xA5)
+        start = 64 - _address(buf) % 32 + offset
+        end = start + expected[0].nbytes
+        target = buf[start:end].reshape(expected[0].shape)
+        monkeypatch.setattr(_backend, "output_empty_warm", lambda shape, dtype, out=target: (out, True))
+        det, obs = sample()
+        assert det is target
+        np.testing.assert_array_equal(det, expected[0])
+        np.testing.assert_array_equal(obs, expected[1])
+        assert (buf[:start] == 0xA5).all() and (buf[end:] == 0xA5).all()
+
+
 def _sample_all(q=2, shots=20000):
     """Bytes of every sampler kind on the test circuit at dimension q, under fixed seeds."""
     from sdim import Program

@@ -1284,7 +1284,7 @@ class EventFrameShots:
             rows = self._rows[key] = tuple(rows)
         return rows
 
-    def compute(self, span: tuple, outs: tuple, bit_packed: bool):
+    def compute(self, span: tuple, outs: tuple, bit_packed: bool, warm: bool = False):
         """Writes the rows of the shots of span into outs (detectors, observables)."""
         first, last = span
         if last == first:
@@ -1298,7 +1298,7 @@ class EventFrameShots:
         runner = self._layout.native()
         if runner is not None and all(o.dtype.kind in "biu" for o in outs):
             next_hit = stream.next_hit[:g]
-            runner.run(first, last, self.shots, stream.rng, next_hit, polys_last, outs[0], outs[1], bit_packed)
+            runner.run(first, last, self.shots, stream.rng, next_hit, polys_last, outs[0], outs[1], bit_packed, warm)
             self.gate[:, _G_NEXT] = next_hit
             return
         det_out, det64, det_mode = self._target(outs[0], bit_packed)
@@ -1544,8 +1544,8 @@ def event_frame(stream, program, widths, bit_packed: bool):
         return None
     source = EventFrameShots(stream, model)
 
-    def compute(span, outs):
-        source.compute(span, outs, bit_packed)
+    def compute(span, outs, warm=False):
+        source.compute(span, outs, bit_packed, warm)
 
     return source, compute
 
