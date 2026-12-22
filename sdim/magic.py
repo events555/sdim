@@ -132,7 +132,9 @@ detectors, observables = sampler.sample(10_000)
 The faults of a shot come from the walk of `sdim.dem.CompiledDemSampler`, with its seeding and
 threads. A shot adds the rows f and tau of its faults, and for each axis with a non-zero total
 T_g it draws the coins of the gauge columns of kappa_g and adds the rotation term. On a circuit
-whose faults rotate no axis the rows are those of `CompiledDemSampler` for the same seed.
+whose faults rotate no axis the rows are those of `CompiledDemSampler` for the same seed. This
+holds on the default stream: SDIM_DEM_CHAIN=1 changes the rows of `CompiledDemSampler` and not
+those of the sampler here.
 
 ## Export and the decoder model
 

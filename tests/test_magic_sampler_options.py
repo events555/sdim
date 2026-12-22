@@ -20,7 +20,7 @@ from sdim._magic_sample import fired_hypothesis, fired_rows
 from . import _magic_circuits as circuits
 from .test_magic_model import LARGE, SMALL, noisy
 from .test_magic_operator import with_observable
-from .test_magic_sampler import rows_dem
+from .test_magic_sampler import compiled_rows, rows_dem
 
 
 def noisy_protocol(d, seed=3):
@@ -559,7 +559,7 @@ def test_a_model_without_live_axes_is_drawn_by_the_walk_of_sdim_dem(d):
 def test_axis_free_partial_blocks_keep_compiled_rows_and_fired_layout(threads):
     model = magic.model(spp_circuit(2, n=10))
     sampler = magic.compile_sampler(model, seed=53, dtype="auto")
-    expected = rows_dem(model).compile_sampler(seed=53, dtype="auto").sample(800)
+    expected = compiled_rows(rows_dem(model), 53, 800, "auto")
     # Request fired replay inside both a short initial block and a packed draw's dense tail.
     first = sampler.sample(5)
     short = sampler.sample(24, return_fired=True, return_coins=True, threads=threads)

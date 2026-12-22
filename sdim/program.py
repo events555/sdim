@@ -4683,12 +4683,14 @@ class _DemCache(_FrameCache):
     qudits and dimension of the program stay unchanged, and builds the model again otherwise.
     The model does not depend on the initial tableau, which these calls only check to be a
     computational basis state.  Memory: the snapshot, a tuple of fields per operation, and the
-    fast walk's arrays (`sdim.dem_fast.FastWalk`), a few bytes per entry of the model.
+    fast walk's arrays (`sdim.dem_fast.FastWalk`), a few bytes per entry of the model. With
+    SDIM_DEM_CHAIN=1 they are those of the chain walk (`sdim.dem_chain.ChainWalk`).
     """
 
-    def __init__(self, snapshot, size, arrays, num_detectors: int, num_observables: int):
+    def __init__(self, snapshot, size, arrays, num_detectors: int, num_observables: int, chain: bool = False):
         super().__init__(*snapshot, None, size, None, None, None, None, None, None, None)
         self.arrays = arrays              # the model packed for the fast walk (sdim.dem_fast.FastWalk)
+        self.chain = chain                # whether `arrays` is a ChainWalk instead
         self.num_detectors = num_detectors
         self.num_observables = num_observables
 
@@ -4701,17 +4703,23 @@ class _DemShots:
     """
     The shot source of _ArraySampler for `method="dem"`: the blocks of 256 shots of one stream of
     the DEM sampler (`sdim.dem._BlockStream`).  `next(count)` returns the index of the block the
-    next `count` shots start in, which is where the rows of `_draw_blocks` start.
+    next `count` shots start in, which is where the rows of `_draw_blocks` start. With `chain`, the
+    blocks are those of the chain walk, whose first 256 shots come in nine blocks (`sdim._blocks`).
     """
 
-    def __init__(self, shots: int, stream, alignment: int):
+    def __init__(self, shots: int, stream, alignment: int, chain: bool = False):
         self.shots = shots
         self.position = 0
         self.stream = stream
         self.alignment = alignment
+        self.chain = chain
 
     def next(self, count: int) -> int:
-        first = self.position // self.alignment
+        if self.chain:
+            from ._blocks import blocks_for
+            first = blocks_for(0, self.position)
+        else:
+            first = self.position // self.alignment
         self.position += count
         return first
 
@@ -5684,7 +5692,7 @@ class Program:
         Checks the arguments of sample_detectors(method="dem"), builds or reuses the program's
         detector error model packed for the fast walk (see _DemCache), and makes the one draw from
         NumPy's global generator that seeds the walk's stream.  The rows are those of
-        `DetectorErrorModel.sample(shots, seed, fast=True)` for that seed.
+        `DetectorErrorModel.sample(shots, seed, fast=True)` for that seed, on either stream.
         """
         shots = operator.index(shots)
         if shots < 0:
@@ -5693,7 +5701,7 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        from .dem import _SAMPLE_CHUNK, _BlockStream
+        from .dem import _CHAIN_STREAM, _SAMPLE_CHUNK, _BlockStream
         size = self._tableau_size()
         dtype = _sample_dtype(dtype, size[1])
         if bit_packed:
@@ -5702,7 +5710,7 @@ class Program:
             raise ValueError('method="dem" needs an initial tableau that is a computational basis state, the '
                              'state a detector error model starts from; method="frame" samples any initial state.')
         cache = self._dem_cache
-        if cache is None or not cache.matches(self):
+        if cache is None or cache.chain != _CHAIN_STREAM or not cache.matches(self):
             self._dem_cache = None
             cache = self._new_dem_cache(size)
         stream = _BlockStream(int(np.random.randint(0, 2 ** 64, dtype=np.uint64)))
@@ -5720,7 +5728,9 @@ class Program:
             chunk_size = _default_chunk_size(sum(widths), dtype.itemsize, _SAMPLE_CHUNK)
         # The sampler needs no memory besides the rows, so one piece fills a whole take.
         piece = max(_SAMPLE_CHUNK, -(-shots // _SAMPLE_CHUNK) * _SAMPLE_CHUNK)
-        sampler = _ArraySampler(_DemShots(shots, stream, _SAMPLE_CHUNK), compute, widths, dtype, piece, zeroed=True)
+        # The chain walk writes every value, the fast walk only the nonzero ones.
+        sampler = _ArraySampler(_DemShots(shots, stream, _SAMPLE_CHUNK, cache.chain), compute, widths, dtype, piece,
+                                zeroed=not cache.chain)
         sampler.chunk_size = chunk_size
         return sampler
 
@@ -5734,8 +5744,7 @@ class Program:
             ValueError: If `DetectorErrorModel.from_circuit` or `_sampler_arrays` refuses the circuits.
             IndexError: If a gate acts on a qudit outside the program.
         """
-        from .dem import DetectorErrorModel
-        from .dem_fast import FastWalk
+        from .dem import _CHAIN_STREAM, DetectorErrorModel
         num_qudits, dimension = size
         circuits = self.circuits
         if len(circuits) == 1 and (circuits[0].num_qudits, circuits[0].dimension) == (num_qudits, dimension):
@@ -5746,7 +5755,12 @@ class Program:
             circuit.operations = [instruction for c in circuits for instruction in c.operations]
         try:
             dem = DetectorErrorModel.from_circuit(circuit)
-            arrays = FastWalk(dem)
+            if _CHAIN_STREAM:
+                from .dem_chain import ChainWalk
+                arrays = ChainWalk.of_model(dem)
+            else:
+                from .dem_fast import FastWalk
+                arrays = FastWalk(dem)
         except (ValueError, IndexError) as error:
             kind = IndexError if isinstance(error, IndexError) else ValueError
             raise kind(f'method="dem" cannot sample this program: {error}') from error
@@ -5754,7 +5768,8 @@ class Program:
             snapshot = _FrameCache.snapshot(circuits)
         except Exception:
             snapshot = None                 # params that cannot be copied: nothing is kept
-        cache = _DemCache(snapshot or ([], [], [], []), size, arrays, dem.num_detectors, dem.num_observables)
+        cache = _DemCache(snapshot or ([], [], [], []), size, arrays, dem.num_detectors, dem.num_observables,
+                          _CHAIN_STREAM)
         if snapshot is not None:
             self._dem_cache = cache
         return cache

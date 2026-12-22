@@ -5,8 +5,9 @@ measurement outcomes.
 Every frame sampler (simulate's frame run, `Program.sample_measurements`, `sample_detectors`,
 `iter_detectors`, in numba and in sdim._native, at every q) draws the same numbers this way, so
 they give the same values, and `sample_detectors(shots)` the frame values of `simulate(shots + 1)`.
-The stream is used when `ENABLED` is true, which only SDIM_FRAME_CHAIN=1 sets. By default, and for a
-shot count beyond int64, the samplers draw the stream of `sdim.program._frame_ops`.
+The stream is experimental and used when `ENABLED` is true, which only SDIM_FRAME_CHAIN=1 sets. The
+rows for a seed then differ. By default, and for a shot count beyond int64, the samplers draw the
+stream of `sdim.program._frame_ops`. A later release may remove the switch.
 
 Blocks.  The shots run in blocks of the stream's block size B (see `_frame_block_size`); block c
 holds the shots c B .. c B + W - 1, W = B but for a last block that the shot count cuts short.

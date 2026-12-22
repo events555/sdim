@@ -92,7 +92,7 @@ DEFAULT_PATH = os.path.join(HERE, "fingerprints.json")
 CHAINS_PATH = os.path.join(HERE, "fingerprints-chains.json")
 # The variables that turn on the optional sampler streams. sdim reads each when it first loads the
 # module of that stream, after main has set them.
-CHAIN_SWITCHES = ("SDIM_FRAME_CHAIN",)
+CHAIN_SWITCHES = ("SDIM_FRAME_CHAIN", "SDIM_DEM_CHAIN")
 QS = (2, 3, 5, 7, 65537, 1000003, 2147483629)
 SEED = 20261211
 FRAME_SHOTS = 400

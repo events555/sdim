@@ -970,8 +970,35 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ## Unreleased
 
+### Added
+
+- Two experimental sampler streams, both off by default. Each has the exact law of the default
+  stream, and the rows for a seed differ when it is on. With both off, every seeded output is that of
+  2.0.0. A later release may remove the switches or make a stream the default. The
+  switches are environment variables that sdim reads when it loads. Native and numba kernels give
+  the same bytes on every instruction set.
+  - `SDIM_FRAME_CHAIN=1` turns on the chain stream of the frame samplers (`sdim.frame_chain`):
+    `Program.sample_detectors` and `iter_detectors`, `sample_measurements` and `iter_measurements`,
+    and the frame shots of `simulate`. Each block of frame shots draws from generators keyed by the
+    stream's seed and the block, one set for each group of equal noise, so the detector samplers walk
+    only the groups that reach a detector or an observable. A one-qudit `pauli_probs` table is split
+    into independent mechanisms where it has such a split. `NoiseModel.table_probs` holds the
+    probabilities this needs. The native runners are `ChainRunner` (q = 2) and `ChainRunnerQ` (q > 2).
+  - `SDIM_DEM_CHAIN=1` turns on the chain walk of the DEM samplers (`sdim.dem_chain`):
+    `DetectorErrorModel.sample`, `CompiledDemSampler` and `sample_detectors` and `iter_detectors`
+    with `method="dem"`. Mechanisms of one kind, number of generators and probability form a chain,
+    and one geometric skip walks all mechanisms of a chain and all shots of a block. The first 256
+    shots of a stream come in blocks of 1, 1, 2, 4, ..., 128 shots, so a small first call walks only
+    its own shots. `fast=True` then draws the same rows as `fast=False` and offers every call.
+    `sdim.magic.MagicSampler` keeps its stream. `sdim.attempts`, `sdim.port` and the samplers of
+    magic decisions draw their faults with a `CompiledDemSampler`, so their rows follow the switch.
+- `benchmarks/fingerprints.py --chains` turns both streams on. The 670 keys whose values they change
+  are in `benchmarks/fingerprints-chains.json`, and `--check --chains` checks them and that every
+  other key keeps its value.
+
 ### Changed
 
+- The numba kernels of the frame samplers load only when a draw needs them.
 - The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first
 
 ### Fixed

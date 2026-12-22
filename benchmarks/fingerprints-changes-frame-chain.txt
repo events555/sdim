@@ -1,5 +1,6 @@
-# Fingerprint keys changed by the frame samplers' chain stream (sdim.frame_chain).
-# Each block of frame shots now draws from generators keyed by the stream's seed and the block: a
+# Fingerprint keys changed by the frame samplers' chain stream (sdim.frame_chain), which is on only
+# with SDIM_FRAME_CHAIN=1. The values are in fingerprints-chains.json.
+# Each block of frame shots then draws from generators keyed by the stream's seed and the block: a
 # fill generator for the frame's random rows, and four skip lanes and an aux generator for each
 # group of equal noise mechanisms. One-qudit pauli_probs tables split into independent subgroup
 # mechanisms. Same law of rows, different seeded rows. Every key below is a frame-sampler output

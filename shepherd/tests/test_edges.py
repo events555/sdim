@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("sdim.dem")
+import sdim.dem as dem_module  # noqa: E402
 from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
 
 from shepherd.benchmarking.ler import LogicalErrorRate  # noqa: E402
@@ -802,6 +803,15 @@ _NO_TABLE_PREDICTIONS = {
     ("pymatching", "generators"): "4b37181a79ea0c6f",
     ("pymatching_keppens", None): "6502ff0bb4c4713c",
 }
+if dem_module._CHAIN_STREAM:                                # SDIM_DEM_CHAIN=1: other shots for the seed
+    _NO_TABLE_PREDICTIONS = {
+        ("union_find", "auto"): "e5fceda8ee360165",
+        ("union_find", "lines"): "0b3e795b448bdd15",
+        ("union_find", "generators"): "e5fceda8ee360165",
+        ("pymatching", "auto"): "ad9f6fa0f877ba4b",
+        ("pymatching", "generators"): "2ea79df63bc19fbe",
+        ("pymatching_keppens", None): "bdedea59c6367628",
+    }
 
 
 @pytest.mark.parametrize("name, edges", sorted(_NO_TABLE_PREDICTIONS, key=str))

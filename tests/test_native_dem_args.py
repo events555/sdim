@@ -15,6 +15,7 @@ import pytest
 
 import sdim.dem as D
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
+from tests._streams import dem_chain_only, dem_default_only
 
 SHOTS = 256
 
@@ -80,6 +81,7 @@ def test_dem_walk_refuses_rows_narrower_than_the_targets(det_cols, obs_cols, bit
     assert _outside(buf, det, obs) == 0
 
 
+@dem_default_only
 def test_dem_sampler_core_refuses_rows_narrower_than_the_targets():
     _walk()
     core = _model().compile_sampler(5)._core
@@ -87,6 +89,18 @@ def test_dem_sampler_core_refuses_rows_narrower_than_the_targets():
         pytest.skip("no native sampler core")
     buf, det, obs = _rows(10, 0)
     assert core.draw(det, obs, D._BlockStream(5).states(0, 1), 1, -1, "avx2") is False
+    assert _outside(buf, det, obs) == 0
+
+
+@dem_chain_only
+def test_dem_sampler_core_refuses_rows_narrower_than_the_targets_on_the_chain():
+    from sdim import dem_chain
+    native = dem_chain._native()
+    core = _model().compile_sampler(5)._core
+    if native is None or core is None or core.chain() is None:
+        pytest.skip("no native sampler core")
+    buf, det, obs = _rows(10, 0)
+    assert native.chain_walk(core.chain(), 0, 0, 1, D._BlockStream(5).states(0, 1), det, obs, False, "avx2") is False
     assert _outside(buf, det, obs) == 0
 
 
@@ -121,6 +135,41 @@ def test_dem_walk_refuses_bins_sampler_arrays_does_not_make(log_keep):
     assert _call(native, a, det, obs) is False
 
 
+@dem_chain_only
+def test_chain_walk_takes_what_sampler_arrays_makes(monkeypatch):
+    """The chain walk's checks refuse nothing the sampler passes: tables, a table no mechanism uses
+    (one of no rows), bits and dense rows, q = 2 and q > 2."""
+    from sdim import dem_chain
+    native = dem_chain._native()
+    if native is None:
+        pytest.skip("no native extension")
+    took = []
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+        def chain_walk(self, *args):
+            took.append(native.chain_walk(*args))
+            return took[-1]
+
+    monkeypatch.setattr(D._backend, "_native_chain", lambda: Counted())
+    table = PauliTable(2, [[1, 0], [0, 1], [1, 1]], [0.2, 0.3, 0.1])
+    empty = ErrorMechanism(0.0, [{0: 1}, {}], table=PauliTable(2, [], []))
+    for d in (2, 3, 5):
+        rest = [ErrorMechanism(0.3, [{0: 1}, {1: d - 1}]), ErrorMechanism(0.6, [{0: 1}, {2: 1}], table=table),
+                ErrorMechanism(1.0, [{1: 1, 2: 1}])]
+        for mechs in (rest, rest + [empty], [empty] + rest):
+            dem = DetectorErrorModel(d, 2, 1, mechs)
+            for shots in (1, 300):
+                dem.sample(shots, seed=1)
+                dem.compile_sampler(seed=1).sample(shots)
+                if d == 2:
+                    dem.sample(shots, seed=1, bit_packed=True)
+    assert took and all(took), took
+
+
+@dem_default_only
 def test_dem_walk_takes_what_sampler_arrays_makes(monkeypatch):
     """The checks above refuse nothing the sampler passes: tables, a table no mechanism uses (one of
     no rows), bits and dense rows, q = 2 and q > 2."""
