@@ -1,6 +1,6 @@
 # Session 13: T gates
 
-Model: `claude-opus-5-6`. Branch: `t-gate-postselection`, cut from `upgrades-2.1`.
+Model: `claude-opus-5-6`. Branch: `faster-t-gate-circuits`, cut from `upgrades-2.1`.
 
 Read `plans/briefs/next-common.md` on the planning branch first. All its rules hold here.
 

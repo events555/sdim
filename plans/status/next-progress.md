@@ -39,6 +39,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | A8 done | `optional-chain-streams` b2813233 | Suites, tomography and all 2,120 fingerprints pass with the switches off. The planner squashed it into two commits after the two bug fixes, ready to push to `upgrades-2.1` when its own suites pass. The fixes alone are 7bc798ce and 8d18425e, on `main` |
 | Dec 22 | A6 | `benchmark-grid` 7d6c8fde | The fingerprint check peaks at 1.8 GB instead of 3.5 to 3.7, all 2,120 equal. Five growth tests fit an exponent over four sizes and catch a planted quadratic step that the old ratio let through |
 | Dec 22 | B4 and B12, dense output and small set-ups | `poisson-sampler-tables`, after 2caafb46 | Dense output beats today's sampler in every type and cell timed (uint8 at d = 11 520 to 205 ns, int64 2,330 to 1,890). A first call for up to 32 shots draws only its own rows. First shot with flat models 0.026 ms at d = 3 (Stim 0.023), 0.65 at d = 11 (3.0), 7.1 at d = 21 (28 to 31). Repetition d = 9 still loses to Stim (0.034 against 0.022) and q = 3 waits for B8 |
+| Dec 22 | J1, J2 finished | `faster-dense-decoding` 8e5685b2 | Checked by the planner: 436 models (surface codes, biased noise, random graphs, q = 2 to 2147483629) give the predictions and statistics of 2.0.0, 2 to 7 times faster (`plans/prototypes/next/union_find_compare.py`). The session is closed, the branch waits for the merge |
 
 ## Decisions
 
