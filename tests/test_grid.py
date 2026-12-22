@@ -137,6 +137,6 @@ def test_first_mode_times_one_call_and_large_outputs_are_left_out(fake_tool):
 def test_the_second_order_is_the_reverse():
     import run
     names = list(run.tools())
-    assert names[0] == "sdim" and "stim" in names
+    assert names[0] == "sdim" and {"stim", "pymatching", "xtim", "quickqudits"} <= set(names)
     assert run.run_order(names, 0) == names
     assert run.run_order(names, 1) == names[::-1]
