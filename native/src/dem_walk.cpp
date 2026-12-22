@@ -3423,7 +3423,7 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
                           sdim_native::numpy_array<uint64_t>(std::move(images), total, 2));
 }
 
-// Writes the shots of whole blocks with these random states into zero arrays, rows 256 * c onwards for block c:
+// Writes the shots of whole blocks with these random states into arrays, rows 256 * c onwards for block c:
 // integers of any size, or bit-packed rows with nd = bits_nd detectors when that is not negative. Returns False, with
 // nothing written, when the arrays do not fit.
 bool magic_lane_rows(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi,
@@ -3549,7 +3549,7 @@ void register_dem_walk(nb::module_& m) {
           "the places among them of the rows that are not zero, those rows, two words each).");
     m.def("magic_lane_rows", &magic_lane_rows, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "det"_a.noconvert(),
           "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1,
-          "Write the shots of magic_walk on whole blocks of 256 shots into zero arrays, or return False.");
+          "Write the shots of magic_walk on whole blocks of 256 shots into arrays, or return False.");
     m.def("magic_kept_rows", &magic_kept_rows, "at"_a.noconvert(), "rows"_a.noconvert(), "det"_a.noconvert(), "obs"_a.noconvert(),
           "Write the rows of magic_kept_draw into zero arrays of detectors and observables.");
     m.def("dem_walk", &dem_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(), "chunk"_a,

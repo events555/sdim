@@ -4761,12 +4761,16 @@ class MagicSampler:
     def _draw(self, shots: int, fired: bool, threads, packed=False):
         """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
         from ._magic_sample import coin_rows, coins_of, draw, draw_lanes, fired_lists, join_coins, no_coins
+        rows = np.zeros
+        if not fired and self._has_mechanisms and self._lane_plan(self._next_block * _SAMPLE_CHUNK + shots) is not None:
+            # The plan clears the rows of its blocks, and the others are written whole. A plan once made is kept.
+            from ._backend import output_empty as rows
         if packed:
-            det = np.zeros((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
-            obs = np.zeros((shots, (self._num_observables + 7) // 8), dtype=np.uint8)
+            det = rows((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
+            obs = rows((shots, (self._num_observables + 7) // 8), dtype=np.uint8)
         else:
-            det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-            obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+            det = rows((shots, self._num_detectors), dtype=self._dtype)
+            obs = rows((shots, self._num_observables), dtype=self._dtype)
         if not self._has_mechanisms or shots == 0:
             if fired:
                 return det, obs, _no_fired(shots), no_coins(shots)
@@ -4857,11 +4861,15 @@ class MagicSampler:
             # `magic_walk` stays faster for a small model with one or two bins and more than one candidate per shot.
             fits = len(bin_pmax) > 2 or self._model.num_mechanisms > 64 or candidates <= 1
             if isa == "avx2":
-                # And here also for small models without axes, and wherever candidates are neither rare nor so
-                # many that most of the time goes to the rotations.
-                large = self._model.num_mechanisms > 64 if self._axis_free else (
-                    candidates > 2 and self._model.num_mechanisms > 1000)
-                fits = fits and (large or (candidates < 0.5 and len(bin_pmax) <= 8 and not self._axis_free))
+                # Eight lanes take two registers here, so a block costs more per candidate. The plan pays when
+                # candidates are rare, when most of the time goes to the rotations, and where `magic_walk` has no
+                # table (more than 128 chain positions, or a large model without axes).
+                mechanisms, few = self._model.num_mechanisms, len(bin_pmax) <= 8
+                if self._axis_free:
+                    fits = fits and mechanisms > 64
+                else:
+                    fits = fits and ((few and (candidates < 0.7 or len(self._arrays.axes[3]) > 128))
+                                     or (candidates > 2 and mechanisms > 1000))
             elif isa != "avx512":
                 fits = False
             plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None

@@ -151,3 +151,18 @@ def test_the_other_calls_share_the_stream(lanes):
     keep = ~full[0][4000:6000].any(axis=1)
     assert_rows(kept[:2], [rows[4000:6000][keep] for rows in full])
     assert_rows(last, [rows[6000:] for rows in full])
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_the_rows_do_not_depend_on_what_the_memory_held(packed, lanes):
+    """The arrays come from a pool of used buffers. The kernel and the partial blocks must write all of them."""
+    model = magic.model(cultivation("cultivation_d5"))
+    used, clean = [magic.compile_sampler(model, seed=5) for _ in range(2)]
+    clean._lanes = False
+    clean._lane_plan = lambda shots: None
+    for shots in (5000, 5001, 4999, 256, 5100):
+        for rows in used.sample(shots, bit_packed=packed):
+            rows[...] = 255 if packed else 1  # goes back to the pool like this
+        del rows
+        clean.sample(shots, bit_packed=packed)
+        assert_rows(used.sample(shots, bit_packed=packed), clean.sample(shots, bit_packed=packed))

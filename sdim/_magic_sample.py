@@ -274,7 +274,7 @@ def _lane_tasks(n_blocks: int, cost: float, threads) -> tuple:
 
 def draw_lanes(plan, cost: float, states, det, obs, threads, bits: int = -1) -> None:
     """
-    Fills det and obs, zero arrays of whole blocks, with the shots of the blocks with these random states.
+    Fills det and obs, arrays of whole blocks that may hold anything, with the shots of the blocks with these random states.
 
     Args:
         plan: The `MagicKeptPlan` of the sampler with no masked detector.

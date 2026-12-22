@@ -531,7 +531,7 @@ struct KeptOut {
     }
 };
 
-// RowsOut writes every shot into zero arrays: rows of one integer per target, or bit-packed ones (item = 0).
+// RowsOut writes every shot into arrays: rows of one integer per target, or bit-packed ones (item = 0).
 struct RowsOut {
     static constexpr bool kAll = true;
     uint8_t *det, *obs;
@@ -539,7 +539,11 @@ struct RowsOut {
     int64_t ds, os;  // the bytes of a row
     TurnCache* cache;
 
-    void start(int64_t, int) const {}
+    // The arrays may hold anything. A block clears its rows when it starts, so they are in the cache when it writes.
+    void start(int64_t c, int) const {
+        std::memset(det + c * kKeptChunk * ds, 0, static_cast<size_t>(kKeptChunk * ds));
+        std::memset(obs + c * kKeptChunk * os, 0, static_cast<size_t>(kKeptChunk * os));
+    }
     void stop(int64_t, int, int64_t) const {}
 
 #if SDIM_WALK_X86
