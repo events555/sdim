@@ -7,6 +7,7 @@ longer than many of those calls, so there they use wall time. Python reports a r
 100 ns for Windows' GetProcessTimes() whatever its real step, so check the platform as well.
 """
 
+import math
 import os
 import sys
 import time
@@ -43,3 +44,39 @@ def time_budget(seconds):
     else:
         scale = SANITIZER_SCALE if sanitizer_loaded() else 1.0
     return seconds * scale
+
+
+def growth_exponent(seconds, sizes, limit, *, rounds=3, batches=3, pause=0.0):
+    """
+    The exponent b of time ~ size**b, a least-squares fit of log time against log size.
+
+    `seconds(size)` runs the work of one size once and returns the time it took. Each size keeps
+    its best of `rounds` calls, taken in turn so that a slow phase of the machine hits all of
+    them. A batch whose exponent is not below `limit` is followed by another after `pause`
+    seconds, since a stall can outlast one batch. Work of the named order passes some batch, and
+    a step of a higher order fails every one.
+
+    Give four or more sizes. With three spaced evenly in log, the middle one has no weight and
+    the fit is again one ratio.
+
+    Returns:
+        tuple: (exponent, best seconds of each size).
+    """
+    if len(sizes) < 4:
+        raise ValueError("fit an exponent over four sizes or more")
+    xs = [math.log(n) for n in sizes]
+    mean_x = sum(xs) / len(xs)
+    best = [math.inf] * len(sizes)
+    for batch in range(batches):
+        if batch:
+            time.sleep(pause)
+        for _ in range(rounds):
+            for i, size in enumerate(sizes):
+                best[i] = min(best[i], seconds(size))
+        ys = [math.log(max(t, 1e-9)) for t in best]
+        mean_y = sum(ys) / len(ys)
+        exponent = (sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+                    / sum((x - mean_x) ** 2 for x in xs))
+        if exponent < limit:
+            break
+    return exponent, best

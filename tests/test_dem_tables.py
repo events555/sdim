@@ -23,6 +23,7 @@ from sdim.dem import (DetectorErrorModel, ErrorMechanism, PauliTable, compile_un
 import sdim.dem as dem_module
 
 from . import _law as law
+from ._timing import growth_exponent
 
 TOLERANCE = 1e-12
 LARGE_PRIMES = [65537, 1000003, 2147483629]
@@ -1056,42 +1057,27 @@ def test_chain_circuit_law_small():
         assert tv(c, DetectorErrorModel.from_circuit(c)) < TOLERANCE
 
 
-def _best_times(small, large, ratio, limit, rounds=11, batches=4):
-    """
-    The best time of each circuit over `rounds` rounds of one call each, so that a slow phase of the machine hits both.
-
-    A batch whose exponent is not below `limit` is followed by another after a pause, as a stall can outlast
-    one batch; the best times are kept. A quadratic step fails every batch.
-    """
-    best = [math.inf, math.inf]
-    for batch in range(batches):
-        if batch:
-            time.sleep(1)
-        for _ in range(rounds):
-            for i, circuit in enumerate((small, large)):
-                start = time.perf_counter()
-                DetectorErrorModel.from_circuit(circuit)
-                best[i] = min(best[i], time.perf_counter() - start)
-        if math.log(best[1] / best[0]) / math.log(ratio) < limit:
-            break
-    return best
-
-
 @pytest.mark.parametrize("tables", [True, False])
 @pytest.mark.parametrize("d", [3, 2147483629])
 def test_compile_time_is_near_linear_in_the_circuit_size(tables, d):
     """
     Eight times the rounds takes about eight times as long, with tables and without.
 
-    The fitted exponent of the time against the number of gates must stay
-    below 1.35. A quadratic step would give 2.
+    The fitted exponent of the time against the number of gates, over four
+    sizes, must stay below 1.35. A quadratic step would give 2.
     """
-    small, large = chain_circuit(d, 60, tables), chain_circuit(d, 480, tables)
+    circuits = {r: chain_circuit(d, r, tables) for r in (60, 120, 240, 480)}
+    by_gates = {len(c.operations): c for c in circuits.values()}
+    large = circuits[480]
     DetectorErrorModel.from_circuit(chain_circuit(d, 2, tables))      # compile the kernels first
-    ratio = len(large.operations) / len(small.operations)
-    t_small, t_large = _best_times(small, large, ratio, 1.35)
-    exponent = math.log(t_large / t_small) / math.log(ratio)
-    assert exponent < 1.35, (t_small, t_large, exponent)
+
+    def seconds(gates):
+        start = time.perf_counter()
+        DetectorErrorModel.from_circuit(by_gates[gates])
+        return time.perf_counter() - start
+
+    exponent, best = growth_exponent(seconds, sorted(by_gates), 1.35, rounds=11, batches=4, pause=1.0)
+    assert exponent < 1.35, (exponent, best)
     if tables:
         dem = DetectorErrorModel.from_circuit(large)
         assert len({id(m.table) for m in dem.mechanisms if m.table is not None}) == 2
