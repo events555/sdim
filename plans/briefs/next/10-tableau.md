@@ -11,3 +11,13 @@ F1, F2, M3, M5, F3, F4. The small steps are under "Session 10" in `plans/next-st
 ## Notes
 
 Records, `deterministic` flags and `stabilizer_tableau` for a seed stay those of 2.0.0. Do not open the source of ultsim. Its paper is arXiv 2612.28715.
+
+Cells to win first, one tableau shot, times behind Stim in the first grid run (`plans/status/losses-first-run.md`):
+repetition d = 9 6.2 (1.25 on a second circuit object), d = 3 with 5,000 rounds 3.7, d = 5 with 1,000 rounds 3.1,
+repetition d = 81 2.6, d = 5 2.5, d = 11 1.8 (also biased and at p = 0.01), d = 21 1.5.
+
+The base has flat circuit storage (`native/circuit-store.md`). Read rows through the header, never by offset, since the
+text reader session may add a `kind` bit. The phase-space engine is in the base too, for odd q and as an option.
+
+F1 also takes the first calls of `simulate`, `method="tableau"` and `sample_measurements` at q > 2. They load numba for
+185 to 300 ms because they have no native kernel.
