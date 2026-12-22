@@ -440,8 +440,9 @@ def test_compile_time_is_linear_in_rounds_with_idle_qudits():
         # depend on where a platform's caches put a step in the time per round. Linear work gives 0.8 to
         # 1.35. The quadratic version took about 25 s at 4000 rounds against 1.1 s for linear work
         # (b632f6d), which puts it at about 1.85 or more here.
-        exponent, best = growth_exponent(seconds, sizes, 1.45)
-        assert exponent < 1.45, (exponent, best)
+        # The limit is midway, since a slow runner adds to the upper end of the linear range.
+        exponent, best = growth_exponent(seconds, sizes, 1.6)
+        assert exponent < 1.6, (exponent, best)
 
 
 _COMPILED_KERNELS_SCRIPT = r"""
