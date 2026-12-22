@@ -45,6 +45,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | B3 proof | `poisson-sampler-tables`, local after 2caafb46 | The margin of the quick count is proven for every rounding mode and raised from 1e-11 to 1e-10. A use after free in calls on several threads was found and fixed before any push |
 | Dec 22 | G1, first version | `stim-text-reader-writer` fce1b7a2 | Reads d = 5 with 1,000 rounds in 0.23 to 0.33 ms with REPEAT (1,150 before, Stim 0.09) and in 33 to 38 without (Stim 10 to 12). 25 to 120 times faster, still 2 to 4 times behind Stim, so the gate is open |
 | Dec 22 | B2 on two platforms, small set-ups closed | `poisson-sampler-tables` b3a87e14 | Wheel jobs green on ARM Linux (8,837 passed) and Windows (8,774). Linux x86 and Mac run on the new commit. Two more ideas for the native plan brought 2 percent or less at small models and were dropped. First shot from flat arrays: d = 3 0.027 ms (Stim 0.024), repetition d = 9 0.036 (Stim 0.024). Both stay behind until something else changes. Session 4 (q > 2) started from this commit |
+| Dec 22 | H9 ported, not pushed | `faster-t-gate-circuits` | Building models that merge across ports, first rough times: mirror k = 400 1,298 to 134 ms at q = 2 and 909 to 118 at q = 2147483629, checked r = 512 367 to 93. Nothing of `speed-magic-port` is taken, since it changes seeded rows |
 
 ## Decisions
 
