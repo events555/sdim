@@ -22,6 +22,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | G2 | `stim-text-reader-writer` 06457719 | Native writers. DEM text at d = 21 164 to 44.5 ms, Stim takes 107. Circuit text 907 to 40.6 ms. `.chp` comes last |
 | Dec 22 | B5, spans | `poisson-sampler-tables` | One source for each mechanism wins or ties large batches too, d = 21 2,460 to 1,763 ns per shot, about 5 times faster than 2.0.0's numba path. Set-up at d = 21 78 to 82 ms, 94 to 96 before. The same session goes on with B4 and B12 |
 | Dec 22 | G3, steps 2 to 5 | `flat-circuit-storage` 3ac1aa6c | Build beats Stim and xtim in all three cells, r = 5,000 346 to 149 ms, Stim 196, xtim 303. Memory there 65 to 19 MB. Two slower rows of the error model and the suites are open |
+| Dec 22 | I2, I4 | `native-xdem-files` 5dffa736 | Reads win 36 of 36 against xtim 4.4.0 in both orders, the writer gives equal bytes. Read plus first use still loses: one shot wins 10 of 36, law 14, a batch 28. The set-up of the first sample is next. Eight batch cells wait for I3 |
 
 ## Decisions
 
