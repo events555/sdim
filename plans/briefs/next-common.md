@@ -26,6 +26,8 @@ https://github.com/Sohan100/sdim, which is the `origin` of your checkout.
 8. Do not start other sessions. Small helper agents are fine if they use Sonnet 5.6 or Opus 5.6.
 9. Do not add dependencies or install other simulators beyond Stim, PyMatching, xtim,
    QuickQudits, Clifft (`clifft`), Tsim (`bloqade-tsim`) and lagsim, wheels only, each in its own environment.
+   ultsim is built from https://github.com/aly-nasrallah/ultsim by session 21 only. If you write kernels, don't
+   open its source.
 10. Report to the planner session with `send_message` when a task closes, when you are blocked, and at
     the end. Give the commit, the measured table, the machine, the tests you ran with their counts,
     and everything that failed or that you left out.
