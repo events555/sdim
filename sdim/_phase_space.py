@@ -1,5 +1,5 @@
 """
-Shots of a stabilizer circuit at odd prime q that follow one point of a phase space each.
+Shots of a stabilizer circuit at odd q that follow one point of a phase space each.
 
 A shot keeps two numbers mod q for each qudit, x and z, instead of a tableau, and the law of its
 records is exact (sdim/tableau/PHASE_SPACE.md has the theory).  `PointPlan` compiles a circuit once,
@@ -845,7 +845,7 @@ class PointPlan:
     [0, n), the scalars of MUL must have inverses, and FEEDBACK must read an earlier record.
 
     Args:
-        q (int): An odd prime below 2**31.
+        q (int): An odd number below 2**31, prime or not.
         n (int): The number of qudits.
         gid, qa, qb, pa, pb: The gates (see _lower).
         noise (tuple | None): (kinds, modes, log_q, cdf_offset, cdf_data, table_offset, table_size,
@@ -856,7 +856,7 @@ class PointPlan:
 
     def __init__(self, q, n, gid, qa, qb, pa, pb, noise=None, start=None):
         if not 2 < q < 2 ** 31 or q % 2 == 0:
-            raise ValueError(f"The phase space method needs an odd prime dimension below 2**31, not {q}.")
+            raise ValueError(f"The phase space method needs an odd dimension from 3 to 2**31 - 1, not {q}.")
         self.q, self.n = int(q), int(n)
         gid, qa, qb, pa, pb = (_as(column) for column in (gid, qa, qb, pa, pb))
         if noise is None:
@@ -987,6 +987,12 @@ def tableau_points(tableau) -> tuple:
 def _half_products(a, b, q: int):
     """a_i . b_i / 2 mod q for each row i."""
     return (a * b % q).sum(axis=1) % q * ((q + 1) // 2) % q
+
+
+def weyl_phases(x_block, z_block, point, q: int):
+    """The same for the generators of a WeylTableau: the values b x - a z of its Weyl operators."""
+    a, b = _generators(x_block, z_block, q)
+    return (_dot(b, point[0::2], q) - _dot(a, point[1::2], q)) % q
 
 
 def tableau_phases(x_block, z_block, point, q: int):

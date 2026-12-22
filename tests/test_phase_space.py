@@ -1,19 +1,21 @@
 """
-The formulas of sdim/tableau/PHASE_SPACE.md against matrices at q = 3, 5 and 7, and the exact law of
+The formulas of sdim/tableau/PHASE_SPACE.md against matrices at q = 3, 5, 7, 9 and 15, and the exact law of
 whole records against the statevector simulator of tests/_statevector.py.
 """
 
 import functools
 import itertools
+import math
 import random
 
 import numpy as np
 import pytest
 
 from sdim import Circuit
+from sdim._primes import isprime
 from tests import _phase_space, _statevector
 
-DIMENSIONS = (3, 5, 7)
+DIMENSIONS = (3, 5, 7, 9, 15)
 ONE_QUDIT = ("I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV")
 TWO_QUDIT = ("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP")
 
@@ -52,7 +54,7 @@ def test_point_operators(q):
 
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_one_qudit_maps(q):
-    gates = [(name, None) for name in ONE_QUDIT] + [("MUL", {"a": c}) for c in range(1, q)]
+    gates = [(name, None) for name in ONE_QUDIT] + [("MUL", {"a": c}) for c in range(1, q) if math.gcd(c, q) == 1]
     for name, params in gates:
         u = _statevector.gate_matrix(name, q, params)
         linear, offset = _phase_space.gate_map(name, q, (params or {"a": 1})["a"])
@@ -64,7 +66,7 @@ def test_one_qudit_maps(q):
 @pytest.mark.parametrize("q", DIMENSIONS)
 @pytest.mark.parametrize("name", TWO_QUDIT)
 def test_two_qudit_maps(q, name):
-    """Every point at q = 3. At q = 5 and 7, points that span the space affinely, and random ones."""
+    """Every point at q = 3. At larger q, points that span the space affinely, and random ones."""
     u = _statevector.gate_matrix(name, q)
     linear, offset = _phase_space.gate_map(name, q)
     if q == 3:
@@ -136,7 +138,10 @@ def random_circuit(rng, q, n, gates, measurements, *, noise=0, feedback=False):
         if kind == "gate":
             name = rng.choice(ONE_QUDIT + TWO_QUDIT + ("H", "P", "MUL"))
             if name == "MUL":
-                c.add_gate(name, a, a=rng.randrange(1, q))
+                scalar = rng.randrange(1, q)
+                while math.gcd(scalar, q) > 1:
+                    scalar = rng.randrange(1, q)
+                c.add_gate(name, a, a=scalar)
             elif name in TWO_QUDIT:
                 c.add_gate(name, a, b)
             else:
@@ -150,10 +155,16 @@ def random_circuit(rng, q, n, gates, measurements, *, noise=0, feedback=False):
                 c.add_gate("N2", a, b, prob=0.3)
             else:
                 c.add_gate("N1", a, noise_channel=rng.choice("dfp"), prob=0.3)
-        elif records:
+        elif records and isprime(q):         # sdim has no FEEDBACK at composite q
             c.add_gate(rng.choice(("CNOT", "CNOT_INV", "CZ", "CZ_INV")), f"rec[-{rng.randrange(1, records + 1)}]", a)
     c.add_gate("M", list(range(n)))
     return c
+
+
+@pytest.fixture(autouse=True)
+def composite_oracle(monkeypatch):
+    """The oracle refuses composite q because of its T gate, which no circuit here has."""
+    monkeypatch.setattr(_statevector, "_is_prime", lambda n: True)
 
 
 def assert_same_law(circuit):
@@ -164,19 +175,20 @@ def assert_same_law(circuit):
         assert abs(expected.get(record, 0) - found.get(record, 0)) < 1e-9, record
 
 
-@pytest.mark.parametrize("q,n,count", [(3, 3, 40), (5, 2, 25), (7, 2, 15)])
-def test_record_law(q, n, count):
+@pytest.mark.parametrize("q,n,count,measured", [(3, 3, 40, 3), (5, 2, 25, 3), (7, 2, 15, 3), (9, 2, 12, 2),
+                                                 (15, 2, 4, 1)])
+def test_record_law(q, n, count, measured):
     """Whole records of noiseless random circuits, with feedback in every second one."""
     rng = random.Random(100 + q)
     for k in range(count):
-        assert_same_law(random_circuit(rng, q, n, 14, 3, feedback=k % 2 == 1))
+        assert_same_law(random_circuit(rng, q, n, 14, measured, feedback=k % 2 == 1))
 
 
-@pytest.mark.parametrize("q,count", [(3, 20), (5, 6)])
+@pytest.mark.parametrize("q,count", [(3, 20), (5, 6), (9, 1)])
 def test_record_law_with_noise(q, count):
     rng = random.Random(200 + q)
     for _ in range(count):
-        assert_same_law(random_circuit(rng, q, 2, 10, 2, noise=2 if q == 3 else 1))
+        assert_same_law(random_circuit(rng, q, 2, 10, 2 if q < 9 else 1, noise=2 if q == 3 else 1))
 
 
 def test_reset_record_is_the_outcome_before_it():

@@ -22,6 +22,12 @@ def measurement_outcome(d: int) -> int:
     return (random if rng is None else rng).choice(range(d))
 
 
+def outcome_generator():
+    """The generator `measurement_outcome` draws from: the one `private_draws` set on this thread, else `random`."""
+    rng = getattr(_local, "rng", None)
+    return random if rng is None else rng
+
+
 @contextlib.contextmanager
 def private_draws(rng: random.Random):
     """Makes `measurement_outcome` draw from `rng` on this thread while the block runs."""

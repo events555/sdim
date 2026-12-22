@@ -18,10 +18,10 @@ import random
 import numpy as np
 
 from . import _backend, _phase_space
-from ._primes import isprime
 from .program import (_check_bit_packed, _check_simulation, _compact_tableau, _FrameCache, _FramePlan,
                       _FrameShots, _FrameStream, _prepare_frame, _sample_dtype, _tableau_arrays)
 from .tableau import tableau_prime
+from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 
 
@@ -35,27 +35,30 @@ class PointCache(_FrameCache):
     def __init__(self, program):
         """
         Raises:
-            ValueError: If the dimension is not an odd prime, the initial tableau is not an
-                ExtendedTableau of the program's size whose destabilizers pair with its
-                stabilizers, or Program._build_ir refuses the circuits.
+            ValueError: If the dimension is even or 2**31 or more, the initial tableau is not of the
+                program's size, it is neither |0...0> nor an ExtendedTableau whose destabilizers
+                pair with its stabilizers, or Program._build_ir refuses the circuits.
         """
         size = n, q = program._tableau_size()
-        if q % 2 == 0 or q >= 2 ** 31 or not isprime(int(q)):
-            raise ValueError(f"The phase space method needs an odd prime dimension below 2**31, not {q}.  At "
-                             "dimension 2 no such method is exact (see sdim/tableau/PHASE_SPACE.md).")
+        if q % 2 == 0 or q >= 2 ** 31:
+            raise ValueError(f"The phase space method needs an odd dimension below 2**31, not {q}.  At even "
+                             "dimensions no such method is exact (see sdim/tableau/PHASE_SPACE.md).")
         initial = program._shot_initial()
         pending = type(initial) is PendingIdentity and tableau_prime.plain_copies()
         if not pending:
             initial = program.initial_tableau
-            if type(initial) is not ExtendedTableau:
-                raise ValueError("The phase space method needs an ExtendedTableau as the initial tableau, "
-                                 f"not {type(initial).__name__}.")
+            if type(initial) not in (ExtendedTableau, WeylTableau):
+                raise ValueError("The phase space method needs an ExtendedTableau or a WeylTableau as the initial "
+                                 f"tableau, not {type(initial).__name__}.")
         if (initial.num_qudits, initial.dimension) != size:
             raise ValueError(f"The initial tableau has size {(initial.num_qudits, initial.dimension)} and the "
                              f"program {size}.")
         # From |0...0> no start step is needed: its generators are Z's of phase 0, in any basis.
         self.start = None
         if not pending and ((initial.x_block % q).any() or (initial.phase_vector % q).any()):
+            if type(initial) is WeylTableau:
+                raise ValueError("The phase space method starts a WeylTableau, the tableau of composite dimensions, "
+                                 "from |0...0> only (see sdim/tableau/PHASE_SPACE.md, section 6).")
             self.start = _phase_space.tableau_points(initial)
         ir_array, _, detector_info, noise_model = program._build_ir(program.circuits, 1, sample_noise=False,
                                                                     num_qudits=n)
@@ -131,8 +134,8 @@ class PendingShot:
                 rounds[qudit] += 1
         if self.tableau:
             tableau = helper._stabilizer_tableau
-            tableau.phase_vector[:] = _phase_space.tableau_phases(tableau.x_block, tableau.z_block, self.point,
-                                                                  tableau.dimension)
+            phases = _phase_space.weyl_phases if type(tableau) is WeylTableau else _phase_space.tableau_phases
+            tableau.phase_vector[:] = phases(tableau.x_block, tableau.z_block, self.point, tableau.dimension)
 
 
 def _cache(program) -> PointCache:

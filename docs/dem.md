@@ -208,7 +208,7 @@ np.random.seed(1)
 outcomes = Program(circuit).sample_measurements(1, method='tableau') # Shape (1, 6): circuit order (0, 1, 2, 0, 1, 2), not grouped by qudit as in simulate(shots=1)
 ```
 
-At odd prime q, `sample_measurements(shots, method='phase_space')` returns noisy shots with the same law as `method='tableau'`, at the cost of a few additions per gate. The values under one seed are others than the tableau's. `sample_measurements`, `sample_detectors` and their iterators also take `reference='phase_space'`, which makes the frame simulator's reference shot in the same way. The detector values stay the same under the same NumPy seed, and the raw outcomes do not. See [PHASE_SPACE.md](../sdim/tableau/PHASE_SPACE.md):
+At odd q, prime or composite, `sample_measurements(shots, method='phase_space')` returns noisy shots with the same law as `method='tableau'`, at the cost of a few additions per gate. The values under one seed are others than the tableau's. `sample_measurements`, `sample_detectors` and their iterators also take `reference='phase_space'`, which makes the frame simulator's reference shot in the same way. The detector values stay the same under the same NumPy seed, and the raw outcomes do not. See [PHASE_SPACE.md](../sdim/tableau/PHASE_SPACE.md):
 
 ```python
 import random

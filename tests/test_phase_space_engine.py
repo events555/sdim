@@ -18,6 +18,7 @@ from tests import _phase_space as reference, _statevector
 from tests.test_phase_space import random_circuit
 
 BIG = (65537, 2147483629)
+COMPOSITE = (9, 15, 21, 25, 27, 2147483645)     # the last one is 5 * 19 * 22605091
 
 
 def ir_of(circuit):
@@ -147,6 +148,15 @@ def test_law_of_1000_circuits(part):
     assert_law(circuits, 3000, part)
 
 
+@pytest.mark.parametrize("q,count", ((9, 40), (15, 12)))
+def test_law_at_composite_dimensions(q, count):
+    """Every gate, resets and noise, against exact laws. sdim has no FEEDBACK there."""
+    rng = random.Random(q)
+    circuits = [random_circuit(rng, q, 2, 16, 1 + (q == 9 and k % 4 > 0), noise=int(q == 9 and k % 4 == 0))
+                for k in range(count)]
+    assert_law(circuits, 20000, q)
+
+
 @pytest.mark.parametrize("q", (3, 5))
 def test_law_of_every_noise_kind(q):
     rng = random.Random(q)
@@ -158,7 +168,7 @@ def test_law_of_every_noise_kind(q):
     assert_law(circuits, 20000, q)
 
 
-@pytest.mark.parametrize("q", (3, 5, 7, *BIG))
+@pytest.mark.parametrize("q", (3, 5, 7, *BIG, 15, COMPOSITE[-1]))
 def test_noise_rate(q):
     """Hits per shot and exponents of a gate, whose shots share one sequence of trials with other gates."""
     c = Circuit(2, q)
@@ -177,7 +187,7 @@ def test_noise_rate(q):
         assert abs(total - q / 2) < 5 * q / np.sqrt(12 * hits.sum())
 
 
-@pytest.mark.parametrize("q", (3, 5, *BIG))
+@pytest.mark.parametrize("q", (3, 5, *BIG, *COMPOSITE))
 def test_records_with_fixed_relations(q):
     """Repeated measurements, and the ZZ and XX values of an entangled pair, at every size of q."""
     c = Circuit(4, q)
@@ -247,7 +257,7 @@ def same_plan(a, b):
 
 
 @pytest.mark.skipif(not _backend.native_available(), reason="needs the C++ extension")
-@pytest.mark.parametrize("q", (3, 5, 7, *BIG))
+@pytest.mark.parametrize("q", (3, 5, 7, *BIG, 9, 15, COMPOSITE[-1]))
 def test_native_and_numba_give_the_same_bytes(q, monkeypatch):
     rng = random.Random(q + 1)
     for k in range(12):
@@ -313,7 +323,7 @@ def test_refusals():
         return np.array(list(rows), dtype=_IR_DTYPE)
 
     for q in (2, 4, 1, 2 ** 31 + 11):
-        with pytest.raises(ValueError, match="odd prime"):
+        with pytest.raises(ValueError, match="odd dimension"):
             engine.compile_ir(ir((14, 0, -1, 0)), 1, q)
     with pytest.raises(ValueError, match="gate id 23"):
         engine.compile_ir(ir((23, 0, -1, 0)), 1, 5)

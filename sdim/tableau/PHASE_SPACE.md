@@ -1,8 +1,8 @@
-## One shot at odd prime dimension: a point instead of a tableau
+## One shot at odd dimension: a point instead of a tableau
 
-At an odd prime $q$ we can simulate one shot of a stabilizer circuit by following one point of a classical phase space. A shot keeps $2n$ integers mod $q$ instead of a tableau of $4n^2$, and a gate changes at most two of them. The method is exact, with noise, resets and feedback included. It is known theory (Gross [1], Veitch et al. [2], Mari and Eisert [3]), and this note writes it down with sdim's phase conventions. `tests/test_phase_space.py` checks every formula below against matrices at $q = 3, 5, 7$. The plain Python version it uses is `tests/_phase_space.py`.
+At an odd $q$, prime or composite, we can simulate one shot of a stabilizer circuit by following one point of a classical phase space. A shot keeps $2n$ integers mod $q$ instead of a tableau of $4n^2$, and a gate changes at most two of them. The method is exact, with noise, resets and feedback included. It is known theory (Gross [1], Veitch et al. [2], Mari and Eisert [3]), and this note writes it down with sdim's phase conventions. `tests/test_phase_space.py` checks every formula below against matrices at $q = 3, 5, 7, 9$ and $15$. The plain Python version it uses is `tests/_phase_space.py`.
 
-All integers below are mod $q$, and $1/2$ means $2^{-1} = (q+1)/2$. So $q = 2$ is not covered, and section 7 shows why it can't be.
+All integers below are mod $q$, and $1/2$ means $2^{-1} = (q+1)/2$. So the method needs an odd $q$, and nothing in sections 1 to 5 needs a prime. `MUL` needs a scalar with an inverse, as it does everywhere in sdim. Even $q$ is not covered, and section 7 shows why it can't be.
 
 ### 1. Points and operators
 
@@ -65,7 +65,7 @@ A measurement always draws one number. The method never learns whether an outcom
 
 ### 4. Noise and feedback
 
-$X^a Z^b$ moves the point to $(x + a, z + b)$, and its global phase does not matter. So a Pauli channel draws its exponents and adds them, for `N1` and `N2` with every kind of parameter. `FEEDBACK` applies the Weyl operator of $m\,(a, b)$ for the recorded value $m$, and adds $m\,(a, b)$ to its qudit.
+$X^a Z^b$ moves the point to $(x + a, z + b)$, and its global phase does not matter. So a Pauli channel draws its exponents and adds them, for `N1` and `N2` with every kind of parameter. `FEEDBACK` applies the Weyl operator of $m\,(a, b)$ for the recorded value $m$, and adds $m\,(a, b)$ to its qudit. sdim has this gate at prime $q$ only.
 
 ### 5. Why the law is exact
 
@@ -73,17 +73,19 @@ Let $\rho = \sum_u p(u) A(u)$ with a probability distribution $p$, which holds a
 
 ### 6. Other states, and the tableau of a shot
 
-**A start from a tableau.** Let $s_i = (a_i, b_i)$ be the stabilizers and $d_i$ the destabilizers, with $[d_i, s_j] = \delta_{ij}$ and $[d_i, d_j] = [s_i, s_j] = 0$. The points of the state are
+**A start from a tableau.** Here $q$ is prime. Let $s_i = (a_i, b_i)$ be the stabilizers and $d_i$ the destabilizers, with $[d_i, s_j] = \delta_{ij}$ and $[d_i, d_j] = [s_i, s_j] = 0$. The points of the state are
 
 $$ u = \sum_i \left(\tfrac12\, a_i\cdot b_i - p_i\right) d_i + \sum_i r_i\, s_i, $$
 
-and a shot draws $r_1, \dots, r_n$ uniformly. The first sum solves (1), and adding a stabilizer to a point leaves (1) as it is. The commutators of the destabilizers with each other aren't used.
+and a shot draws $r_1, \dots, r_n$ uniformly. The first sum solves (1), and adding a stabilizer to a point leaves (1) as it is. The commutators of the destabilizers with each other aren't used. At composite $q$ a stabilizer group can need up to $2n$ generators, and they have no such destabilizers. We only start from $\lvert 0\dots0\rangle$ there and refuse other tableaus.
 
 **The tableau at the end.** The $X$ and $Z$ parts of the tableau, and which measurements are random, depend on the gates and not on the outcomes, the Pauli noise or the feedback. So one noiseless tableau run gives them for every shot. The phases of the stabilizers are then (1) at the last point of the shot. This works after noise and feedback too.
 
-### 7. Why this fails at q = 2
+It needs no prime. The expectation value of a stabilizer is the average of $\omega^{b\cdot x - a\cdot z}$ over the points a shot can have. It has absolute value 1, so all of them give the same number. So each point of a shot gives the right value for every stabilizer. The tableau of composite $q$ stores $\omega^{-p} W(a, b)$, so its phase is $p = b\cdot x - a\cdot z$. Its columns can depend on the way sdim eliminates them, but they always generate the same group up to phases, which is all we use.
 
-The value $\omega^{bx - az}$ needs the $1/2$ in $W(a, b)$, which doesn't exist mod 2. No other choice of values repairs it. On two qubits the nine operators of the Mermin square can't all have values $\pm 1$ that agree with their products, and Clifford circuits can measure them. We refuse $q = 2$.
+### 7. Why this fails at even q
+
+The value $\omega^{bx - az}$ needs the $1/2$ in $W(a, b)$, which doesn't exist mod 2. No other choice of values repairs it. On two qubits the nine operators of the Mermin square can't all have values $\pm 1$ that agree with their products, and Clifford circuits can measure them. At any other even $q$ the $1/2$ is missing too, so this construction does not exist there. We refuse every even $q$.
 
 ### 8. Cost
 
@@ -91,12 +93,12 @@ A shot costs a bounded number of additions for each gate and one draw for each q
 
 ### 9. Where sdim uses it
 
-Two options of `Program` use this method at odd prime $q$. The defaults do not change.
+Two options of `Program` use this method at odd $q$. The defaults do not change.
 
 1. `sample_measurements(shots, method="phase_space")` returns the raw records of independent noisy shots. They have the law of `method="tableau"`.
 2. `reference="phase_space"` in the array samplers of the frame simulator makes the noiseless reference shot with it. The detector values do not depend on the reference shot, so they stay the same under the same NumPy seed.
 
-The tableau draws one number for each random measurement. This method never learns which measurements those are, so it can't give the same outcomes from the same seed. This is why both are options and not the default.
+The tableau draws a number only for a random measurement. This method never learns which measurements those are, so it can't give the same outcomes from the same seed. This is why both are options and not the default.
 
 `measurement_results` and `stabilizer_tableau` hold the last shot of the first option, or the reference shot of the second. They run one shot on the tableau when one of them is first read, as section 6 explains.
 

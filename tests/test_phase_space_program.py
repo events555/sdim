@@ -11,13 +11,15 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _phase_shots
+from sdim.tableau import _draws
 from sdim.tableau._draws import private_draws
+from sdim.tableau.tableau_composite import WeylTableau
 from sdim.tableau.tableau_prime import ExtendedTableau
 from tests import _phase_space as reference_law
 from tests.test_phase_space import random_circuit
-from tests.test_phase_space_engine import BIG, chi_squared, counts_of, noise_terms
+from tests.test_phase_space_engine import BIG, COMPOSITE, chi_squared, counts_of, noise_terms
 
-DIMENSIONS = (3, 5, 7, *BIG)
+DIMENSIONS = (3, 5, 7, *BIG, *COMPOSITE)
 
 
 def noisy_circuit(q, seed=0, n=4, noise=3):
@@ -52,6 +54,22 @@ class Outcomes:
         value = self.values.pop(0)
         assert value in options
         return value
+
+
+@pytest.fixture(autouse=True)
+def weyl_outcomes(monkeypatch):
+    """A WeylTableau takes an outcome of `Outcomes` too, if it is one of kappa + eta k."""
+    draw = WeylTableau._generate_measurement_outcome
+
+    def outcome(kappa, eta, dimension):
+        source = _draws.outcome_generator()
+        if type(source) is not Outcomes:
+            return draw(kappa, eta, dimension)
+        value = source.values.pop(0)
+        assert (value - kappa) % eta == 0
+        return value
+
+    monkeypatch.setattr(WeylTableau, "_generate_measurement_outcome", staticmethod(outcome))
 
 
 def in_order(program):
@@ -92,7 +110,9 @@ def assert_state(program, row, initial=None):
         other.sample_measurements(1, method="tableau")
     assert [r.deterministic for r in in_order(other)] == [r.deterministic for r in results]
     ours, theirs = program.stabilizer_tableau, other.stabilizer_tableau
-    names = ["x_block", "z_block", "destab_x_block", "destab_z_block"] + ["phase_vector"] * (not noisy)
+    names = ["x_block", "z_block"] + ["phase_vector"] * (not noisy)
+    if type(ours) is ExtendedTableau:
+        names += ["destab_x_block", "destab_z_block"]
     for name in names:
         assert np.array_equal(getattr(ours, name), getattr(theirs, name)), name
     if noisy:
@@ -292,6 +312,26 @@ def test_cache(monkeypatch):
     assert len(built) == 4
 
 
+def test_starts_at_composite_dimensions():
+    c = Circuit(2, 9)
+    c.add_gate("H", 0)
+    c.add_gate("M", [0, 1])
+    assert not Program(c, tableau=WeylTableau(2, 9)).sample_measurements(9, method="phase_space")[:, 1].any()
+    used = Program(c)
+    used.simulate(shots=1)
+    used.stabilizer_tableau.x(1)
+    with pytest.raises(ValueError, match="starts a WeylTableau"):
+        Program(c, tableau=used.stabilizer_tableau).sample_measurements(1, method="phase_space")
+
+
+def test_reading_a_composite_shot_leaves_random_alone():
+    program = Program(noisy_circuit(9))
+    program.sample_measurements(2, method="phase_space")
+    state = random.getstate()
+    assert program.stabilizer_tableau.num_qudits == 4
+    assert random.getstate() == state
+
+
 def test_params_that_cannot_be_copied():
     class Probability(float):
         def __deepcopy__(self, memo):
@@ -345,11 +385,11 @@ def test_dtypes(dtype):
 
 
 def test_refusals():
-    for q in (2, 4, 9, 6):
+    for q in (2, 4, 18, 6):
         c = Circuit(1, q)
         c.add_gate("M", 0)
         for options in ({"method": "phase_space"}, {"reference": "phase_space"}):
-            with pytest.raises(ValueError, match="odd prime"):
+            with pytest.raises(ValueError, match="odd dimension"):
                 Program(c).sample_measurements(2, **options)
     program = Program(with_detectors(3))
     with pytest.raises(ValueError, match="method must be"):
@@ -371,8 +411,6 @@ def test_refusals():
         program.sample_measurements(1, method="phase_space", bit_packed=True)
     with pytest.raises(TypeError):
         program.sample_measurements(1.5, method="phase_space")
-    plus = Program(noisy_circuit(3, 1, noise=0))
-    plus.simulate(shots=1)
     c = Circuit(4, 3)
     c.add_gate("M", 0)
     tableau = ExtendedTableau(4, 3)

@@ -5224,7 +5224,7 @@ class Program:
             method (str, optional): "frame" (the default) samples with the Pauli frame
                 simulator, and "dem" samples the program's detector error model (see above).
             reference (str, optional): "tableau" (the default) runs the reference shot on the
-                tableau.  "phase_space" makes it with the phase space engine, at odd prime q
+                tableau.  "phase_space" makes it with the phase space engine, at odd q
                 only.  The detector and observable values are the same under the same NumPy
                 seed.  The draws from `random`, `measurement_results` and `stabilizer_tableau`
                 differ (see sample_measurements).
@@ -5298,7 +5298,7 @@ class Program:
                 simulator, and "dem" samples the program's detector error model, as in
                 `sample_detectors`.
             reference (str, optional): "tableau" (the default) runs the reference shot on the
-                tableau.  "phase_space" makes it with the phase space engine, at odd prime q
+                tableau.  "phase_space" makes it with the phase space engine, at odd q
                 only, as in `sample_detectors`.
 
         Returns:
@@ -5391,18 +5391,18 @@ class Program:
         `simulate`.  There is no reference shot and no frame simulator, and chunk_size is
         checked but not used.  With shots = 0 nothing runs.
 
-        With method="phase_space", at odd prime q only, every shot follows one point of phase
+        With method="phase_space", at odd q only, prime or not, every shot follows one point of phase
         space (see sdim/tableau/PHASE_SPACE.md).  The rows are independent noisy shots with
         exactly the law of method="tableau", but other values under the same seeds.  A shot costs
         a few additions per gate, whatever q and the number of qudits are.  Any initial
-        ExtendedTableau works.  The call makes one draw from `random` and one from NumPy's global
+        ExtendedTableau works, and at composite q the start must be |0...0>.  The call makes one draw from `random` and one from NumPy's global
         generator, which seed all its shots, so the last rows depend on `shots`.  chunk_size is
         checked but not used.  Afterwards `measurement_results` and `stabilizer_tableau` are those
         of the last shot.  Both run one shot on the tableau when they are first read, for the
         `deterministic` flags and the X and Z blocks.  The destabilizers' phases, which no outcome
         depends on, are not those of the shot.  With shots = 0 nothing runs.
 
-        With reference="phase_space", at odd prime q only, the frame simulator's reference shot
+        With reference="phase_space", at odd q only, the frame simulator's reference shot
         comes from the same engine, which saves the tableau shot at the first call.  It makes one
         64-bit draw from `random` instead of one draw per random measurement, so its outcomes are
         others under the same seeds, with the same law.  The draw from NumPy's generator and the
@@ -5430,7 +5430,7 @@ class Program:
                 as `simulate(shots=1)` does, and "phase_space" follows one point of phase space
                 per shot (see above).
             reference (str, optional): "tableau" (the default) runs the reference shot on the
-                tableau.  "phase_space" makes it with the phase space engine, at odd prime q
+                tableau.  "phase_space" makes it with the phase space engine, at odd q
                 only (see above).
 
         Returns:
@@ -5442,8 +5442,8 @@ class Program:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
                 integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
-                method or reference is not one of the names above, "phase_space" is asked for at a
-                dimension that is not an odd prime, or the program has a problem that `simulate`
+                method or reference is not one of the names above, "phase_space" is asked for at an
+                even dimension or a start it does not take, or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.  With
                 method="tableau", what `simulate(shots=1)` raises.
@@ -5608,7 +5608,7 @@ class Program:
                 past the last column 0.  For qubits (dimension 2) only.  dtype is still checked
                 but not used.  False by default.
             reference (str, optional): "tableau" (the default) runs the reference shot on the
-                tableau.  "phase_space" makes it with the phase space engine, at odd prime q
+                tableau.  "phase_space" makes it with the phase space engine, at odd q
                 only, as in
                 `sample_measurements`.
 
