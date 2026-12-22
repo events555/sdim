@@ -4,7 +4,7 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 22:45 UTC.
+Last updated 2026-12-22 22:48 UTC.
 
 ## State
 
@@ -58,6 +58,21 @@ graphs (q = 2, 3, 5, 7, 65537) and 15 memory circuits. The row grouping equals `
 Codex's timing table (28 cases, both orders, 6540d537 against 94f9e23d) was recomputed by the planner. The default is
 faster in all 28 and above 1.03 in both orders in 27. The exception is q = 3, d = 11, p = 0.005 at 1,024 shots with
 1.039 and 1.023. The same route differs by up to 13 % between the orders, so that case counts as no loss.
+
+### New tip 35539f49, pushed 22:46 UTC
+
+A fast forward from 6540d537. 3931681f merges 750c0bfe, 6fe34436 corrects the float input, 35539f49 changes only the
+changelog. The planner verified the IDs, authors and messages. The merge differs from an automatic one only in
+`CHANGELOG.md`.
+
+- Finding 1 is closed. The input check on 35539f49 (numba route, both decoders, q = 2, 3, 5, 400 shots each) gives the
+  dense predictions for whole-number floats and uint64 above 2^63, and ValueError for fractions and NaN.
+- Scalars and non-empty object arrays stay refused. The changelog will name both.
+- Codex's counts on the merge, passed / failed / skipped. sdim 9,466 / 0 / 178 native and 8,542 / 0 / 1,102 without,
+  shepherd 1,595 / 0 / 2 and 1,313 / 0 / 284, fingerprints 2,120 equal in each mode. 104,544 predictions equal the release.
+- Codex's accuracy comparison over 4,528,128 shots used installed wheels with the native module, by its own log.
+- Still to come from Codex are the small commits for points 1 to 4 and six repeated timing cases.
+- The review session runs its suites, sanitizers and timing on 35539f49.
 
 ## The two failed benchmark tests
 
