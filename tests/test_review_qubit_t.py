@@ -226,8 +226,8 @@ class _XRecordFeedbackSweep(magic._Sweep):
 
     replaced = 0
 
-    def __init__(self, circuit):
-        super().__init__(circuit)
+    def __init__(self, circuit, **options):
+        super().__init__(circuit, **options)
         gid, qa, qb = self.gid.copy(), self.qa.copy(), self.qb.copy()
         slot = 0
         for i in range(len(gid) - 3):
