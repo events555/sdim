@@ -141,3 +141,74 @@ def test_the_second_order_is_the_reverse():
     assert names[0] == "sdim" and {"stim", "pymatching", "xtim", "quickqudits"} <= set(names)
     assert run.run_order(names, 0) == names
     assert run.run_order(names, 1) == names[::-1]
+
+
+def _results(path, rows):
+    """A results file of made-up timings: (tool, step, batch, output, order, values or a status)."""
+    lines = [{"event": "versions", "tool": "sdim", "versions": {"sdim": "x"}}]
+    for tool, step, batch, output, order, values in rows:
+        cell = {"event": "cell", "tool": tool, "circuit": "rot-d5", "step": step, "batch": batch,
+                "output": output, "mode": "warm", "order": order, "threads": 1}
+        if isinstance(values, str):
+            cell.update(status=values, reason="made up")
+        else:
+            cell.update(status="ok", values=values)
+        lines.append(cell)
+    path.write_text("".join(json.dumps(row) + "\n" for row in lines))
+    return str(path)
+
+
+def _both(tool, step, values, other_order=None, batch=None, output=None):
+    return [(tool, step, batch, output, 0, values), (tool, step, batch, output, 1, other_order or values)]
+
+
+def test_win_table_rule(tmp_path):
+    import results
+    import wins
+    rows = (
+        # A median 3 percent faster in both orders is a win; the outlier does not count.
+        _both("sdim", "build", [0.97, 0.9, 0.97, 0.97, 9.0]) + _both("stim", "build", [1.0] * 5)
+        # 2 percent faster is a tie.
+        + _both("sdim", "dem", [0.98]) + _both("stim", "dem", [1.0])
+        # Won in one order only: a tie.
+        + _both("sdim", "frame_setup", [0.5], [1.5]) + _both("stim", "frame_setup", [1.0])
+        # Slower in both orders.
+        + _both("sdim", "dem_setup", [2.0]) + _both("stim", "dem_setup", [1.0])
+        # sdim fails where the other tool has a time.
+        + _both("sdim", "decoder_setup", "timeout") + _both("pymatching", "decoder_setup", [1.0])
+        # Neither a tool that cannot run a cell nor one that failed makes a row.
+        + _both("sdim", "one_shot", [1.0]) + _both("stim", "one_shot", "not supported")
+        # One order only.
+        + [("sdim", "read", None, None, 0, [1.0]), ("stim", "read", None, None, 0, [9.0])]
+        # sdim's default output is held against the other's fastest form, its packed one against packed.
+        + _both("sdim", "frame_sample", [3.0], batch=64, output="default")
+        + _both("sdim", "frame_sample", [1.0], batch=64, output="packed")
+        + _both("stim", "frame_sample", [4.0], batch=64, output="default")
+        + _both("stim", "frame_sample", [2.0], batch=64, output="packed")
+        + _both("xtim", "frame_sample", "not supported", batch=64, output="default")
+        + _both("xtim", "frame_sample", [5.0], batch=64, output="packed")
+    )
+    data = results.load(_results(tmp_path / "r.jsonl", rows))
+    got = {(r["step"], r["output"], r["tool"]): r["verdict"] for r in wins.table(data)}
+    assert got == {
+        ("build", None, "stim"): "win",
+        ("dem", None, "stim"): "tie",
+        ("frame_setup", None, "stim"): "tie",
+        ("dem_setup", None, "stim"): "loss",
+        ("decoder_setup", None, "pymatching"): "failed",
+        ("read", None, "stim"): "one order",
+        ("frame_sample", "default", "stim"): "loss",
+        ("frame_sample", "default", "xtim"): "win",
+        ("frame_sample", "packed", "stim"): "win",
+        ("frame_sample", "packed", "xtim"): "win",
+    }
+    text = wins.report(data)
+    assert "## Rows that are not won (6 of 10)" in text
+    assert "timeout: made up" in text
+
+
+def test_later_lines_replace_earlier_ones(tmp_path):
+    import results
+    rows = [("sdim", "build", None, None, 0, [1.0]), ("sdim", "build", None, None, 0, [2.0])]
+    data = results.load(_results(tmp_path / "r.jsonl", rows))
+    assert [results.median(c) for c in data["cells"].values()] == [2.0]
