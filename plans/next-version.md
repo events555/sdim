@@ -317,6 +317,8 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 
 - [ ] E1 `[O]` `REPEAT` kept inside `Circuit` and `Program`, with nesting. `Circuit * n` makes one. The
       old API still sees every instruction. Gate: all old tests pass unchanged.
+      `c * n` shares its instruction objects with `c`, in both directions and also when `c` is read later.
+      That stays. Deleting from `c.operations` afterwards must not change the product.
 - [ ] E2 `[O]` The backward sweep on a folded circuit, with the period found by comparing states up to a
       shift. Gate: same DEM as unrolled on random loops, at q = 2, 3 and 5.
 - [ ] E3 `[O]` A folded `DetectorErrorModel`, with `repeat` and `shift_detectors` in its text. Gate:

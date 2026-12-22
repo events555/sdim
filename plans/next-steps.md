@@ -72,6 +72,8 @@ branch and the planning branch.
 4. G4a: list what each first call imports. G4b: remove numba from the routes with a compiled part.
 
 ### Session 12, flat circuits (G3, Opus 5.6)
+The layout was approved on Dec 22: 32-byte rows, two int64 operand arrays, loops as rows followed by their body,
+`param <= -2` reserved for detector terms as numbers (step 5b). Session 11 starts G1 when `circuit_store.hpp` is pushed.
 1. Write down the array layout and what the old API must still return.
 2. Store appended gates in arrays. 3. Make instruction objects on demand.
 4. Move `Program` to the arrays. 5. Move the DEM build to the arrays. 6. Build timings.
