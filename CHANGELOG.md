@@ -972,4 +972,5 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- `sdim.magic` merges T gates about one axis 2 to 9 times faster. On a qudit checked 512 times, with a pair of T gates that cancel in every check, building the model takes 93 ms at q = 2 (367 ms before) and 105 ms at q = 3 (366 ms before). A mirror of 400 nested T gates takes 134 ms at q = 2 (1,298 ms before). Results do not change
 - The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first

@@ -88,6 +88,49 @@ def test_native_sweep_matches_sparse_phases_and_probes(width):
         np.testing.assert_array_equal(got, want)
 
 
+@pytest.mark.parametrize("n_qubits,n_axes", [(4, 30), (4, 200), (150, 200), (6, 400)])
+def test_native_sweep_matches_the_probe_classes_and_checks(n_qubits, n_axes):
+    """Classes that keep the latest ops of a target, and the stop at the first clash, against the numba sweep."""
+    from sdim import _backend, _magic_qubit
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("requires the native sweep")
+    rng = np.random.default_rng(n_axes + n_qubits)
+    n_ops = 5 * n_axes
+    gid = rng.choice([1, 3, 5, 6, 7, 8, 9, 11, 13, 16], n_ops)
+    is_t = np.zeros(n_ops, dtype=bool)
+    is_t[rng.choice(n_ops, n_axes, replace=False)] = True
+    gid[is_t] = 23
+    qa = rng.integers(0, n_qubits, n_ops)
+    qb = np.where(np.isin(gid, (9, 11, 13)), (qa + rng.integers(1, n_qubits, n_ops)) % n_qubits, -1)
+    rec = np.full(n_ops, -1)
+    rec[is_t] = np.arange(n_axes)
+    axis_op = np.flatnonzero(is_t)
+    other = rng.integers(-1, n_ops, 300)
+    probe_op = np.concatenate((axis_op, other))
+    probe_qubit = np.concatenate((qa[axis_op], rng.integers(0, n_qubits, 300)))
+    probe_kind = np.concatenate((np.ones(n_axes), rng.integers(0, 2, 300)))
+    visit = np.argsort(-probe_op, kind="stable")
+    ones = np.ones(n_ops)
+    seen = set()
+    for stop, target, limit in ((0, 0, 1), (0, 0, 3), (n_axes, 0, 32), (n_axes, n_axes - 3, 2), (n_axes, n_axes, 1)):
+        for classes in (np.zeros(len(probe_op)), rng.integers(0, 5, len(probe_op))):
+            args = tuple(np.ascontiguousarray(a, dtype=np.int64) for a in (
+                gid, qa, qb, ones, ones, rec, np.arange(n_axes + 1), np.arange(n_axes), np.ones(n_axes), visit,
+                probe_op, probe_qubit, probe_kind, classes)) + (n_qubits, n_axes, stop, target, limit)
+            expected = _magic_qubit._qubit_kernel_jit(*args)
+            small = n_axes <= 256 and n_qubits <= 128
+            names = ["qubit_sweep_sparse"] + (["qubit_sweep_wide"] if small else [])
+            for name in names + (["qubit_sweep_small"] if small and n_axes <= 64 else []):
+                actual = getattr(native, name)(*args)
+                assert actual is not None
+                for got, want in zip(actual, expected, strict=True):
+                    np.testing.assert_array_equal(got, want)
+            seen.add(int(expected[0][-1]))
+    assert len(seen) > 3
+
+
 @pytest.mark.parametrize("nq,width", [(2, 256), (513, 256), (2, 2201), (4096, 32768)])
 def test_wide_native_sweep_deduplicates_across_all_words(monkeypatch, nq, width):
     from sdim import _backend, _magic_qubit
