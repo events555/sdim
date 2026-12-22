@@ -447,8 +447,12 @@ and never open ultsim's source.
 
 - [ ] L7 `[S]` A version mark in the index of sdim's numba cache, so kernels saved by another sdim are never
       loaded, even with equal file times and sizes. Gate: a test with a kernel saved by an older mark.
+- [ ] L8 `[S]` The suite with numba switched off (`NUMBA_DISABLE_JIT=1`). 328 tests in 14 files fail there on 2.0.0
+      and on `upgrades-2.1` alike, 207 of them in `test_tableau_runner.py`. Most seem to need the compiled fast
+      path. Trace each one, skip with a reason what can't run, and fix the rest. About 580 slow tests did
+      not finish and need a smaller size in this mode. Gate: no failure, no unexplained skip.
 
-That is 94 tasks, 53 on Opus 5.6 and 41 on Sonnet 5.6.
+That is 95 tasks, 53 on Opus 5.6 and 42 on Sonnet 5.6.
 
 ## 5. One branch for all of it
 
@@ -487,7 +491,8 @@ and the work after 2.0.0 starts from there.
 - What stays out: `parity-columns` (its clean copy is in the release), the planning branch, and two older
   branches by another author, `quality` (a cupy frame sampler, useful for the GPU item) and
   `claude/pyo3-tableau-rust-port-XNBSO`. Ask the owner before using those.
-- Progress on 2026-12-22, on a local branch until 2.0.0 is checked on PyPI. In: `assist-frame-stream-lines`,
+- Progress on 2026-12-22: pushed as `683009aa`, with the kernel name fix. Both suites pass, 9,922 tests with the
+  compiled part and 9,196 without. In: `assist-frame-stream-lines`,
   `assist-legacy-prob-dist`, `parity-gates`, `review-magic-xdem`, `review-columns`, `review-qubit-t` and the
   lazy tableau kernels `7c7a92df`. Not needed: `review-section20`, since the release has a newer version of
   its file. Left to A8: both chain streams, and the lazy frame kernels that sit on them. Left to H9:
@@ -522,7 +527,7 @@ they don't show on the main repository. Each is deleted after its merge. Names s
 | 15 Decoders | Opus 5.6 | J1, J2, J3 | after A1 | `union_find.py`, matching code |
 | 16 Decoder edges | Sonnet 5.6 | J4, J5, J6 | after J1 | decoder entry points |
 | 17 Features and threads | Sonnet 5.6 | L1, L2, F6 | after B7 | new modules |
-| 18 Platforms and documents | Sonnet 5.6 | L3 to L7 | after B13 | `docs/`, CI |
+| 18 Platforms and documents | Sonnet 5.6 | L3 to L8 | after B13 | `docs/`, CI |
 | 18a New competitors | Sonnet 5.6 | A7 | after A2 | `benchmarks/` |
 | 20 Pauli strings and symbols | Opus 5.6 | M2, M4, M6 | after A1 | new `sdim/_pauli_run.py`, `native/src/pauli_run*` |
 | 21 ultsim grid and features | Sonnet 5.6 | M1, M7 to M11 | M1 after A2, the rest after M6 | `benchmarks/`, new modules |
