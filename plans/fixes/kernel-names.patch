@@ -1,0 +1,223 @@
+From 52f5aaed4653e72bb234b84eba8a83fe7a3ddd27 Mon Sep 17 00:00:00 2001
+From: Sohan100 <57604769+Sohan100@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 07:42:33 +0000
+Subject: [PATCH] Give every compiled kernel symbol names that no other process
+ uses
+
+numba counts the ids in its symbol names from 1 in every process, and the
+helpers of np.sort and np.argsort differ only in that id. A kernel saved by
+one process could take the other helper of the same id in the process that
+loaded it, and then return wrong values without an error.
+
+Function ids are now random, and a kernel that links a helper compiled
+before sdim is not saved.
+---
+ sdim/_jit.py                      | 60 +++++++++++++++++++
+ tests/test_kernel_symbol_names.py | 97 +++++++++++++++++++++++++++++++
+ 2 files changed, 157 insertions(+)
+ create mode 100644 tests/test_kernel_symbol_names.py
+
+diff --git a/sdim/_jit.py b/sdim/_jit.py
+index 8b8356a9..fbfb8e62 100644
+--- a/sdim/_jit.py
++++ b/sdim/_jit.py
+@@ -13,12 +13,15 @@ they need, kernels load numba's own way.  The machine code is the same either wa
+ """
+ 
+ import functools
++import os
++import re
+ import threading
+ 
+ import numba
+ import numpy as np
+ from numba import njit
+ from numba.core import sigutils
++from numba.core.bytecode import FunctionIdentity
+ from numba.core.caching import FunctionCache, IndexDataCacheFile
+ from numba.core.compiler_lock import global_compiler_lock
+ from numba.core.dispatcher import Dispatcher
+@@ -154,6 +157,55 @@ def _holds_overload_of(data, sig) -> bool:
+     return True
+ 
+ 
++class _RandomIds:
++    """
++    An endless iterator of random function ids from `_FIRST_RANDOM_ID` up, for numba's
++    `FunctionIdentity`.
++
++    numba tells two functions with the same qualified name and argument types apart by an id in
++    their symbol names, and it counts the ids from 1 in every process.  The helpers of `np.sort` and
++    `np.argsort` are such functions: both are closures named `partition`, `insertion_sort` and so on.
++    One process can then save a kernel that sorts with the helper `partition` of id 24, and another
++    process a kernel, or compile a function of the user, whose `partition` of id 24 is the one of
++    `np.argsort`.  A process that has both gets one of the two for both names, and one of them
++    returns wrong values without an error.
++
++    Ids drawn from the operating system do not repeat across processes, forked ones included.
++    """
++
++    def __iter__(self):
++        return self
++
++    def __next__(self) -> int:
++        return _FIRST_RANDOM_ID | int.from_bytes(os.urandom(8), "little") >> 2
++
++
++# The random ids are 62 random bits with this bit set, so an id below it is one that numba counted.
++_FIRST_RANDOM_ID = 1 << 62
++
++# The id in the symbol name of a compiled function (`itanium_mangler.mangle_identifier`), as the tag
++# B<length>v<id>.
++_ID_TAG = re.compile(r"B\d+v(\d+)(?=B|E|$)")
++
++# Whether numba draws its function ids from `_RandomIds`.  Without it no kernel is saved.
++_RANDOM_IDS = hasattr(FunctionIdentity, "_unique_ids")
++if _RANDOM_IDS:
++    FunctionIdentity._unique_ids = _RandomIds()
++
++
++def _has_only_random_ids(library) -> bool:
++    """
++    Whether every function in the code library of a compiled kernel has a random id in its name.
++
++    A helper that numba compiled before this module was imported has a counted id, and a kernel
++    compiled later links that same helper.
++    """
++    if not _RANDOM_IDS:
++        return False
++    ids = [int(tag) for function in library._final_module.functions for tag in _ID_TAG.findall(function.name)]
++    return bool(ids) and min(ids) >= _FIRST_RANDOM_ID
++
++
+ class _CheckedCacheFile(IndexDataCacheFile):
+     """
+     The index and data files of one kernel in numba's cache, where a file that cannot be used reads
+@@ -206,6 +258,10 @@ class _QuickLoadCache(FunctionCache):
+     The kernel's code library is a `_LazyLinkLibrary`, which parses the kernel's LLVM bitcode only
+     if a kernel compiled later links it.  The cache reads its files through `_CheckedCacheFile`,
+     which compiles the kernel again in place of an entry that it cannot use.
++
++    It saves only kernels whose functions all have random ids (`_RandomIds`), so no name in a saved
++    kernel is the name of another function in the process that loads it.  A kernel that links a
++    helper compiled before sdim's first kernel is not saved, and compiles again in each such process.
+     """
+ 
+     def __init__(self, py_func):
+@@ -213,6 +269,10 @@ class _QuickLoadCache(FunctionCache):
+         if _CHECKED_FILES and type(getattr(self, "_cache_file", None)) is IndexDataCacheFile:
+             self._cache_file.__class__ = _CheckedCacheFile
+ 
++    def save_overload(self, sig, data):
++        if _has_only_random_ids(data.library):
++            super().save_overload(sig, data)
++
+     def load_overload(self, sig, target_context):
+         if not _QUICK_LOAD:
+             return super().load_overload(sig, target_context)
+diff --git a/tests/test_kernel_symbol_names.py b/tests/test_kernel_symbol_names.py
+new file mode 100644
+index 00000000..2b2c205d
+--- /dev/null
++++ b/tests/test_kernel_symbol_names.py
+@@ -0,0 +1,97 @@
++"""
++Kernels saved by one process and loaded by another keep their own helpers (`sdim._jit._RandomIds`).
++
++numba names the helpers of `np.sort` and `np.argsort` alike, up to an id that it counts from 1 in
++every process. With counted ids, a kernel that sorts returned wrong values in a process whose own
++`np.argsort` had the same id.
++"""
++
++import os
++import re
++import subprocess
++import sys
++
++import pytest
++
++numba = pytest.importorskip("numba")
++
++pytestmark = pytest.mark.skipif(bool(numba.config.DISABLE_JIT), reason="no kernel compiles without the JIT")
++
++KERNEL = """
++import re
++import numpy as np
++from numba.core.bytecode import FunctionIdentity
++from sdim.dem import _hypothesis_terms
++n = 80
++ids = np.arange(n, dtype=np.int64)
++rows = np.random.default_rng(3).permutation(n).astype(np.int64)
++one = np.ones(n, dtype=np.int64)
++# One shot that rotates n axes, each a chain and a run of its own, listed out of order.
++out = _hypothesis_terms(np.array([0, 1]), np.array([0]), np.array([1]), np.array([0, n]), rows, one, 0, 3,
++                        ids + 1, ids, ids, ids + 1, np.arange(n + 1, dtype=np.int64), ids, one)
++print("runs", out[1].tolist() == ids.tolist(), out[0].tolist())
++"""
++
++ARGSORT = """
++import re
++import numpy as np
++from numba import njit
++from numba.core.bytecode import FunctionIdentity
++for _ in range({skip}):
++    next(FunctionIdentity._unique_ids)
++@njit
++def order(a):
++    return np.argsort(a)
++assert order(np.arange(40)[::-1].copy()).tolist() == list(range(40))[::-1]
++code = str(list(order.overloads.values())[0].library.get_llvm_str())
++print("partition", min(int(i) for i in re.findall(r"9partitionB\\d+v(\\d+)", code)))
++"""
++
++
++def _run(cache, *parts) -> dict:
++    env = dict(os.environ, NUMBA_CACHE_DIR=str(cache), NUMBA_NUM_THREADS="1")
++    done = subprocess.run([sys.executable, "-c", "\n".join(parts)], env=env, capture_output=True, text=True, timeout=300)
++    assert done.returncode == 0, done.stderr
++    return dict(line.split(" ", 1) for line in done.stdout.splitlines())
++
++
++def _saved_ids(cache, name="partition") -> set:
++    """The ids of the helpers `name` in the kernels saved in `cache`."""
++    pattern = re.compile(rb"%d%sB\d+v(\d+)" % (len(name), name.encode()))
++    return {int(i) for path in cache.rglob("*.nbc") for i in pattern.findall(path.read_bytes())}
++
++
++def test_a_loaded_kernel_keeps_its_own_sort(tmp_path):
++    """A user's argsort whose helper has the id of the saved kernel's helper does not replace it."""
++    right = "True [0, 80]"
++    assert _run(tmp_path, KERNEL)["runs"] == right
++    saved = _saved_ids(tmp_path)
++    assert saved, "the kernel was not saved"
++    first = int(_run(tmp_path, ARGSORT.format(skip=0))["partition"])
++    for i in saved:
++        if first <= i < 100_000:    # only counted ids can be reached
++            clash = _run(tmp_path, ARGSORT.format(skip=i - first), KERNEL)
++            assert int(clash["partition"]) == i
++            assert clash["runs"] == right
++    assert _run(tmp_path, KERNEL)["runs"] == right
++
++
++def test_saved_kernels_have_random_ids(tmp_path):
++    """Two processes save the same kernel under ids that share nothing, all of them random."""
++    ids = []
++    for cache in (tmp_path / "a", tmp_path / "b"):
++        cache.mkdir()
++        _run(cache, KERNEL)
++        ids.append(_saved_ids(cache))
++    assert ids[0] and ids[1] and not ids[0] & ids[1]
++    assert min(ids[0] | ids[1]) >= 1 << 62
++
++
++def test_a_kernel_with_a_counted_helper_is_not_saved(tmp_path):
++    """A kernel that links a helper numba compiled before sdim is right, and is not saved."""
++    sort = ARGSORT.format(skip=0).replace("np.argsort(a)", "np.sort(a)").replace("list(range(40))[::-1]", "list(range(40))")
++    got = _run(tmp_path, sort, KERNEL)
++    assert got["runs"] == "True [0, 80]"
++    assert int(got["partition"]) < 1 << 62
++    assert not [i for i in _saved_ids(tmp_path) if i < 1 << 62]
++    assert _run(tmp_path, KERNEL)["runs"] == "True [0, 80]"
+-- 
+2.43.0
+
