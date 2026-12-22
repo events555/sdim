@@ -10,4 +10,4 @@ H9, H6, H1, I3, H2, H5, H4, H8, H7, H3, in this order. The small steps are under
 
 ## Notes
 
-Shots of `sdim.magic` keep their seeded rows unless a step says otherwise and the changelog names it. The law is checked against exact state vectors. `parity-accepted-class` and `speed-magic-port` are saved in the fork, inside the branch `finished-work-history`. Find them with `git log --all --oneline`. Never bring over a commit of the branch `parity-columns`.
+Shots of `sdim.magic` keep their seeded rows unless a step says otherwise and the changelog names it. The law is checked against exact state vectors. `parity-accepted-class` ends at 193eb484 and `speed-magic-port` at 4163d270. Both are inside the fork's branch `finished-work-history`. Never bring over a commit of the branch `parity-columns`.
