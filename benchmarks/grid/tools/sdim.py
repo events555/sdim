@@ -77,6 +77,11 @@ class Runner:
             raise NotSupported("the grid writes REPEAT text for q = 2 only")
         return self._get("text", lambda: loop_text(self.spec))
 
+    def _packed(self, output) -> bool:
+        if output == "packed" and self.ir.d != 2:
+            raise NotSupported("bit-packed rows are for q = 2")
+        return output == "packed"
+
     def build(self, batch, output):
         return Case(lambda: self.to_sdim(self.ir))
 
@@ -100,13 +105,13 @@ class Runner:
         return Case(lambda c: Program(c).sample_detectors(1, dtype="auto"), lambda: self.to_sdim(self.ir))
 
     def frame_sample(self, batch, output):
+        packed = self._packed(output)
         program = self._program()
-        packed = output == "packed"
         return Case(lambda: program.sample_detectors(batch, dtype="auto", bit_packed=packed))
 
     def measure_sample(self, batch, output):
+        packed = self._packed(output)
         program = self._program()
-        packed = output == "packed"
         return Case(lambda: program.sample_measurements(batch, dtype="auto", bit_packed=packed))
 
     def dem_setup(self, batch, output):
@@ -114,8 +119,8 @@ class Runner:
         return Case(lambda dem: dem.compile_sampler(seed, dtype="auto").sample(1), self._fresh_dem)
 
     def dem_sample(self, batch, output):
+        packed = self._packed(output)
         sampler = self._get("sampler", lambda: self._dem().compile_sampler(self.args.seed, dtype="auto"))
-        packed = output == "packed"
         return Case(lambda: sampler.sample(batch, bit_packed=packed))
 
     def _make_decoder(self, dem):

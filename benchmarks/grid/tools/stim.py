@@ -1,4 +1,9 @@
-"""Stim, at q = 2."""
+"""
+Stim, at q = 2.
+
+Its setup and error model calls reuse one input object: Stim keeps nothing on it, and building
+the input again before every call would only leave it a colder cache.
+"""
 
 from __future__ import annotations
 
@@ -50,12 +55,13 @@ class Runner:
         return Case(lambda: stim.Circuit(text).detector_error_model())
 
     def dem(self, batch, output):
-        return Case(lambda c: c.detector_error_model(), self._circuit)
+        circuit = self._circuit()
+        return Case(lambda: circuit.detector_error_model())
 
     def frame_setup(self, batch, output):
-        seed = self.args.seed
-        return Case(lambda c: c.compile_detector_sampler(seed=seed).sample(1, separate_observables=True,
-                                                                          bit_packed=True), self._circuit)
+        circuit, seed = self._circuit(), self.args.seed
+        return Case(lambda: circuit.compile_detector_sampler(seed=seed).sample(1, separate_observables=True,
+                                                                               bit_packed=True))
 
     def frame_sample(self, batch, output):
         sampler = self._circuit().compile_detector_sampler(seed=self.args.seed)
@@ -68,9 +74,8 @@ class Runner:
         return Case(lambda: sampler.sample(batch, bit_packed=packed))
 
     def dem_setup(self, batch, output):
-        seed = self.args.seed
-        return Case(lambda dem: dem.compile_sampler(seed=seed).sample(1, bit_packed=True),
-                    lambda: self._circuit().detector_error_model())
+        dem, seed = self._circuit().detector_error_model(), self.args.seed
+        return Case(lambda: dem.compile_sampler(seed=seed).sample(1, bit_packed=True))
 
     def dem_sample(self, batch, output):
         sampler = self._circuit().detector_error_model().compile_sampler(seed=self.args.seed)

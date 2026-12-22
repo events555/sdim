@@ -61,8 +61,8 @@ class Runner:
 
     def dem(self, batch, output):
         import xtim
-        text = self._text()
-        return Case(lambda c: c.detector_error_model_text(), lambda: xtim.Circuit(text))
+        circuit = xtim.Circuit(self._text())
+        return Case(lambda: circuit.detector_error_model_text())
 
     def frame_setup(self, batch, output):
         import xtim
