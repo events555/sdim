@@ -27,6 +27,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | G6 | `stim-text-reader-writer` 86e99ab1 | Native reader of model text, d = 21 442 to 64 to 67 ms, Stim 71 to 74. Still 10 percent behind at d = 5, r = 1,000, which G7 should fix. Suites pass |
 | Dec 22 | A8, DEM line | `optional-chain-streams` 4ffe748b | Behind SDIM_DEM_CHAIN=1. Switches off, all 2,120 fingerprints equal 2.0.0 with and without the native part. The failure of test_shared_state.py is a bug of 2.0.0, see below |
 | Dec 22 | B12, first part | `poisson-sampler-tables`, not pushed yet | C++ builder from flat arrays, prime q without tables: 0.15, 1.0 and 7.4 ms at d = 5, 11, 21, q = 2. Today's sampler with one shot takes 0.16, 1.6 and 20. It needs G7, since `_flatten` alone takes 22 ms at d = 21. q = 3 at d = 5 and tables are open |
+| Dec 22 | J2 | `faster-dense-decoding` 5dcf50ac | Native union find. q = 3, d = 11 23.4 to 6.96 us per shot, d = 21 215 to 64.9, q = 2147483629 at d = 11 31.8 to 10.5, predictions unchanged. At p = 0.005 a third of the shots still goes to numba, to be closed |
+| Dec 22 | J3, prototype | `faster-dense-decoding` 9c0306d0 | Decoding in windows costs the same per round from r = 100 to 100,000 and loses no accuracy up to r = 1,000. In large batches it is much slower than decoding all rounds at once. Waits for loops (E6) |
 
 ## Decisions
 
