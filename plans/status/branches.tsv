@@ -1,0 +1,177 @@
+branch	tip	tip_date	tip_author	authors_not_in_main	commits_not_in_main	state
+assist-carried-product-wires	890c9929df88bcbe74d1b1ebafbe774fb3f13bb0	2026-12-21T10:55:08-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-chain-dispatch	44d5af95d2e60062da83f9db4d3a2bc6405a6b2c	2026-12-17T16:49:25-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	13	own work
+assist-decision-replay	9654c5ffdb5365b3f10134d319777b9027bc9225	2026-12-18T17:31:32-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-decoder-short	97002e422fb7b48f416b5317482f11666e8e72de	2026-12-19T11:41:31-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-dem-alignment	962e8d13204af21b8249007743a87720679390e7	2026-12-19T18:17:08-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	30	own work
+assist-dem-binary-lines	3ecc05aba4797228e295c90ca09bf49dc2d474bb	2026-12-20T02:03:57-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	30	own work
+assist-dem-bounded-exact	0af7cf762e48e356b6e5fbbf85d85b6dcfd720a5	2026-12-21T01:15:58-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	39	own work
+assist-dem-columns	af06e6885b9bfeea40a89a23db066115d5d189e6	2026-12-19T18:10:22-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	29	own work
+assist-dem-count	0995629df428a030f7477f168e711f37f0c15dd9	2026-12-18T09:36:24-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	27	own work
+assist-dem-direct-plan	d8f80333144bbe8f6d5a0260d09139dca31a1d08	2026-12-20T21:52:37-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	38	own work
+assist-dem-import	bc57b732e18e03885e46522e71306c0bc3f283ac	2026-12-19T18:07:03-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	31	own work
+assist-dem-output-rows	75d084c45d73676684e0fa8a13457ddc6effb218	2026-12-18T18:33:05-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	29	own work
+assist-dem-pair	5457040080a0e882a0173d868c6e02dffe6a60fa	2026-12-18T22:13:46-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	30	own work
+assist-dem-responses	627acf98441305b9adb6798d1f7e801149c6fb27	2026-12-20T11:15:14-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	32	own work
+assist-dem-serial	d0e96f5fe5db8835c4b5b2b374a5a926aed6c9ca	2026-12-20T01:59:20-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	33	own work
+assist-dem-small-ints	e186c9bec77ed2a9e779676bd8f933cfb88bccb5	2026-12-20T02:37:28-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	31	own work
+assist-dem-width-limit	9d27a2b6fc88cdd2e5ec8e00859cc054c806de8a	2026-12-20T02:59:35-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	31	own work
+assist-example-wheel-lf	d21b8a42861f20af4d433708a2da0509fed3f7a5	2026-12-21T01:01:48-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-feedback-loop	36b635b30dd3c003630afd633debede7791f8881	2026-12-19T01:16:29-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-fidelity-replay	0db93339fc81116dcc68181dc6c735b290fbb784	2026-12-19T12:23:06-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-frame-batch	cf7a7746e4842fd7803cd49eb8d357c27cbbd526	2026-12-18T18:10:07-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	32	own work
+assist-frame-cdf	981de556b88637cbc5486a8a75ce3665c41dbe84	2026-12-17T19:16:11-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	15	own work
+assist-frame-chain-kernels	f9824d715630083343ea2b53e3001218e43e9a91	2026-12-20T04:01:31-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	36	own work
+assist-frame-chain-storage	b139de9a5ca9f549096ba52ff19c9f50910fb933	2026-12-20T12:08:55-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	45	own work
+assist-frame-columns	4d15a6ce0d8245584150e209438087971e063764	2026-12-20T16:14:12-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-frame-empty	91e0f0ccc2939bf923fd87cca16dabd3a3ca6116	2026-12-18T09:09:30-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	32	own work
+assist-frame-event-kernels	9ab733d19dbcbe2d31a302dbd2f825046d521599	2026-12-20T03:52:33-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	35	own work
+assist-frame-gaps	d65e9dc15a876c0fcbdce1d1a4a5dd45ec7edf61	2026-12-18T18:49:17-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	33	own work
+assist-frame-layout	0d64aa29d14f1e77e5e5ab5d3bf797e33818c469	2026-12-20T13:22:28-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	46	own work
+assist-frame-owners	56af8269213bf3771b99d976b1a90189a839614d	2026-12-20T18:01:06-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-frame-packed-kernels	7be121b734636a46d1000fa1995b0bff4b9d28fd	2026-12-20T03:34:06-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	34	own work
+assist-frame-phase	7e03932daabe14f263077ba6bdca649f8f14da6d	2026-12-20T12:25:19-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-frame-rates	9b56803b4998d12c50c8d0fc67861b11f86a542a	2026-12-19T02:28:43-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	32	own work
+assist-frame-reference-records	c8e4ade1f8662ddcee37c9af23e16b1b9d627da7	2026-12-20T20:49:02-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	1	own work
+assist-frame-runs	9acc299251366b2bb5564baa652163754b404d0d	2026-12-18T22:21:01-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	34	own work
+assist-frame-scan	6de8dc4d7fd21a2010750b335cbc5cb7a162a284	2026-12-20T02:33:33-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	33	own work
+assist-frame-snapshot	fe3240fffb04b054a7c2b2055694aea702cacedc	2026-12-19T18:21:18-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	43	own work
+assist-frame-split-keys	a9e1fe6f71062a8ef84dfd3b6ac4ff8bd714744e	2026-12-20T02:45:20-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	33	own work
+assist-frame-stream-lines	a3434678a3e78c58ae3274fdb90e461e97907997	2026-12-20T06:46:39-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	3	own work
+assist-frame-table-workspace	141914cb6027020c3720a0b5b3a2a9498100760d	2026-12-20T14:41:14-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	34	own work
+assist-frame-tables	dabd4d8bed7282ba95bb1cc74f2d9a0896624dfa	2026-12-18T21:57:39-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	33	own work
+assist-frame-warm	cf3dbfcdb67e1922f60653d36bee73198366f368	2026-12-18T18:54:43-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	2	own work
+assist-frame-windows	fe757be2939e7fa047f8ed46a414c9d91196af24	2026-12-20T09:00:01-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	35	own work
+assist-fused-qudit-benchmark	fd8f6d3d10e66414c7c436d07382a61e75efb7b4	2026-12-17T15:32:06-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	10	own work
+assist-independent-observables	1e8629b8fa2b9b951e509943efea725eec503868	2026-12-19T16:47:32-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-integrated-samplers	2be44b2b8b85d094f1e58840a1847b31ec8d9875	2026-12-21T13:24:42-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-legacy-prob-dist	c098c170e1d771e938d6139260f36c2f0ff9e0f0	2026-12-18T21:57:39-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	1	own work
+assist-magic-direct-packed	42c54ab6884218381a684771d8b74fcc954b534e	2026-12-20T04:51:09-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-draw-count	c5d276bb37da4c0e1b88d77da1beb1103dc8e85e	2026-12-20T02:35:37-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-gauges	4f2e17763e882cd4439a30bef01181257d026b6b	2026-12-20T13:09:54-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-indexed-effects	f2f06879eb7ecb1537d3574da31884dad26012cb	2026-12-20T07:00:01-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-line-rows	37341bbfe8594e4e2f8d88d8074114d5e7ba33ec	2026-12-20T02:12:05-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-net-rows	19c9c6b0e0ac3bc9a2a9620853ffc4ecb7f8c582	2026-12-20T14:31:12-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-packing	1082053e6c2ebf34a226d838173859bf70dba00f	2026-12-20T03:06:34-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-placement	82f82862210e90e6ffa41b1714ccbd9b295fa285	2026-12-20T02:22:29-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-product-basis	c14274fdd7f4665f9e801f4292ed45296730610d	2026-12-20T21:18:59-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-sparse-text	b4044f5d1d47b5bd60b931740dbd1a61d834e85f	2026-12-20T08:23:41-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-magic-wide-rotations	c30bf2cfca2725a910d9e4f3d0d2d85941c36e1d	2026-12-20T05:42:28-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-p-factor-once	5c58761b7f9cd444f8bbbb1c0b61ecc70a420614	2026-12-20T20:47:49-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-params-match	586ceab25fd55349934309198a504972ec097a5e	2026-12-18T18:24:08-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	33	own work
+assist-pool-growth	60436f80f5f4f6dbfcb043d87cd00a616029aaa4	2026-12-21T02:19:17-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-pool-lazy	155504642eb6ec64ddb33390d25a9c668bc492ab	2026-12-18T22:30:15-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-qubit-sweep	1c40f89384ef24303ec4ef354783ac2b36123991	2026-12-20T02:33:18-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-qudit-event-probe	b0ec49fa6d61b139b1df77c5cf278f8138865fbf	2026-12-17T13:11:58-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	10	own work
+assist-raw-q2	67f669d80fa842d791488cb698151deb88489b98	2026-12-18T10:10:28-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	32	own work
+assist-record-single-slice	81ae8bc6bd466e3e92a5b2f5f364564a069d3e1b	2026-12-21T04:38:34-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-reference-shot	50c0b056962c748c76e047368444be0509dd4d89	2026-12-18T09:05:51-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-release-shot-counts	ef58763e68cf3a67c02208e8940eec2d745ee7c5	2026-12-21T11:24:26-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-sampling-gate	ad31c14bd1f7cba0accb4afd1ebadcf2101002ea	2026-12-17T12:55:42-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-setup-callback	d916ae2a6d55028bf26eb8d48be507d912d97b1d	2026-12-18T21:57:39-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-speed-portability	43c4739d42cf0e450559c840c979beafeb26e10f	2026-12-17T12:03:54-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-stim-emit-memory	38ec5203ed83e7331446774fcdd6b29d6b08431f	2026-12-20T11:07:46-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-stim-flat	6248069e368978523409b028d7a43cb00252ed85	2026-12-20T02:22:28-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-stim-flat-read	8d4ce3c822ae2f476a25c7057de42c98acfb5ef1	2026-12-20T07:38:35-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-stim-flips	e63ffe24db735210a44129f1e8e50c0598dee8bf	2026-12-18T09:35:28-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-stim-io-args	e43cf2ed17d4ffa1fa24202707b090e8c55e166d	2026-12-17T16:21:43-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-stim-pauli-word-wheel	9586473cd9b0439a1ce30d5deebfe74b97ed45ca	2026-12-21T00:10:46-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-stim-plain-headers	8d2bba4b2c11e0fc15c29478af36fe312688e86a	2026-12-20T20:54:47-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-stim-targets	a8776646dd31f12573cdd17d2f19ac8312c3e3ed	2026-12-20T04:17:08-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-sweep-annotations	56ca6dafc995100179a262bb393c8b81e4a064ba	2026-12-20T02:58:58-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-sweep-sparse	b01f7dfad54c00d6f21c80ff2cd02574f38658d9	2026-12-20T12:25:19-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-sweep-wide	522f91df6d8ddbd2afbf4d8d4fadf9ecd91addeb	2026-12-20T04:16:38-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-tableau-metadata	63e26e160915c7ed651e21330b7f8038ff57dd5a	2026-12-19T01:28:36-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-tableau-runner-kernels	7c7a92df1a38c0f78c6fe850a15963033b959380	2026-12-20T04:23:05-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	37	own work
+assist-tiny-detector-exact	bb1cf40601e7a6f46f3cd1f15e8ca138e3cac5a8	2026-12-21T01:53:58-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-wheel-stim-guide	d304c2c839cefe77c0208b88d2395ce96437ee38	2026-12-21T00:08:00-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-whole-workload	4c8fe8b1a521869d01a4815f5a3092e8a5bcdbc0	2026-12-17T18:33:25-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-axis-checks	56047dd0b3aa5cf3f7d078e253688d591b5b7419	2026-12-20T02:45:20-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-basis	15811b545f97d5f63235d6146d5d5b49ad62af8a	2026-12-18T09:53:14-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-batches	d19c8236ffa0a5f2b40579cafea6bb3eb121d402	2026-12-19T18:26:36-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-coins	ca546fcb66cc8efa160290a104c2c1a4c065a690	2026-12-18T17:31:43-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-columns	37d57ba571f72a495bb6429521492736e5ba6c94	2026-12-20T03:03:04-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-comments	ca2757631335d6e962d5e90c4ade7fb66a5da68e	2026-12-20T18:38:01-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-compact-order	401d656caa2fba575141bccebea31062644e1ea0	2026-12-20T06:23:30-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-compact-small	03860b5a12710ca5146be18df09cb0640abfd1c6	2026-12-20T01:46:03-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-constructed	0c793f04eb0f9242d3c19326e6903d3bfe8f7a16	2026-12-20T08:38:53-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-count-workspace	933c5d67db9bc4eaf04a8dd3d9b9af3d9e198018	2026-12-20T17:51:24-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-eager-block	f0ce3292a10bee5575ba4b8593863087b4b0d712	2026-12-20T01:38:30-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-fields	5961ba39b1e809704e5722320eeae67d002b9a85	2026-12-18T18:44:21-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-fired	8ade6855b86ec6fca69b012176a21d2a907358b6	2026-12-18T09:29:53-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-first-read-gc	090a2a8d827db8ba571ebc9c46b31da62c54e4f8	2026-12-21T01:35:16-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-full	92ff30c9a01caf841afc1b4b46cf54469582a31d	2026-12-18T20:40:17-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-groups	73352adaa47ae54cdb2d56f9c78da566e9081d08	2026-12-18T09:50:32-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-index	8eac89a1a655dd8dcca659947fb6dee164e16a55	2026-12-20T19:34:48-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-indices	8df8ec969e8eb5cbf2c8988c7464603312b42677	2026-12-20T10:41:21-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-leading	7dac3503324c7b20b9e9bbbfaf0dfd57aa1a152c	2026-12-20T07:09:14-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-masks	90aee7446057697e6fd971111d356193b825d246	2026-12-19T18:23:02-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-mixed-io	f7ef4f13e381281b18cfa357997350fd075c3b8f	2026-12-20T02:37:28-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-odd	907954649cdc1b2d6284fdcd66f24d9326532f9d	2026-12-18T09:35:42-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-odd-reuse	1e16198b600363a287dd0cfc273e74d814650627	2026-12-18T21:33:49-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-operator-checks	1b08a0db36e490eab205f4f2fe1d09b0a2e78b4b	2026-12-20T22:14:15-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-ordered	70986972f309a6ef8d2f14b92387c598d5267cb5	2026-12-18T17:35:15-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-packed	9e3e2f4d3eea2784e7878e15df79b01213d1fac0	2026-12-18T09:54:57-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-packed-ranges	b3a3c8eac74bfc030cd7bd32aaa8da583d40a6e3	2026-12-20T05:00:30-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-pivots	ba6f767d10301cd5fbe846aea9d33aaf70a864a4	2026-12-18T18:33:05-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-plain	a641381484f5ca574e06efd04e64bf47d7f4ad8a	2026-12-18T10:01:34-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-plain-order	7f8382da1e7ec038059d0fec0112c4ad7d889dd6	2026-12-20T06:19:38-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-position	b7c9a42ea88d137fa195613710a2a767da2fd0e1	2026-12-20T08:41:53-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-prefix	2bb8ec5b8609b227b8d63f273e71f2446b29f4a1	2026-12-20T05:49:31-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-ranges	7b73ff3b0ad245fdc94e6e9d2ba83e520f9152a6	2026-12-18T22:06:26-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-reader	8b2c6d5005f7308e800c847ef627452bc2f2d105	2026-12-18T09:21:51-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-readout-sizes	3c5a1d0041478a733e3d248764132e0091e48f6d	2026-12-20T11:13:05-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-reuse	efce35da38f6e7faa3896150ba31f4ba94a1ceef	2026-12-18T17:34:28-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-sampler	0fd44994e8dbaf1779fba956251967ee486a9864	2026-12-18T09:25:33-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-scatter	dd42c6d67b9777004b9848b51cfeb4e3985cb3fd	2026-12-18T20:46:33-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-short	c5b8579e90a80f37d65ff151d57b40b9724eefa3	2026-12-18T17:31:32-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-short-repeats	fd68abe87987aff29546b59ba85532937788671a	2026-12-20T22:11:31-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-snapshot	436cfe0bad4eadd7c4bede9a90c418bd1787d189	2026-12-20T09:56:35-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-sorted-keys	d5c05cc45d1a47669e9fcca4aa2e876a06c9aa97	2026-12-20T17:05:22-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-special-edits	3c9a253c41067eeca6de949a30a642abcda503ee	2026-12-20T02:27:23-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-stim-read	add037070596a90cd8f0470da55ff37289e02ad8	2026-12-19T18:02:41-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+assist-xdem-utf-order	330cde9d3432399b432d1275c98ef03e669fb04f	2026-12-20T08:06:18-08:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+claude/pyo3-tableau-rust-port-XNBSO	c40bf59b73e1782f43788617c6fe04ef54cc53f4	2026-04-06T04:55:27+00:00	Claude <noreply@anthropic.com>	Claude <noreply@anthropic.com>; Steven Nguyen <03stevennguyen@gmail.com>	37	protected
+claude/sdim-xtim-improvements-2oaee7	47f409c894f1cb2a68846d17a9840912e8c2be36	2026-12-22T10:23:07+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	327	protected
+dem	8fbacdea6281e5dff9f5d558e035e6b6b47d5987	2026-10-06T02:38:12+00:00	Sohan100 <sohang1000@gmail.com>		0	in main
+dependabot/github_actions/actions-d14b2bb28d	ec89da79e4730ec17efd6f469390f3916a376590	2026-12-22T07:10:40+00:00	dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>	dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>	1	protected
+dev	f1a0b5c4e005f41ef132bc7dfc57097635acbb3e	2025-02-18T15:34:02-05:00	Steven Nguyen <03stevennguyen@gmail.com>		0	protected
+fix-cached-kernel-names	1f34522a3257e42f2f9756ef9c8bcc5504f451c4	2026-12-22T07:42:33+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+lead-cli	06f605a460100a040220a667578e28d2b45fdc4c	2026-12-17T23:03:22+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+lead-fixes	bcf90fdf43d776e7c660dd0835458bf9a4771a1e	2026-12-18T06:18:10+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+magic-parity	5f31503d4da4b0c2a8029b1bae758ab20f1bf09b	2026-12-18T05:27:37+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+magic-weight-fixes	f6d65e7e14592f39dba805569a2e27ab78fde764	2026-12-21T22:10:44+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+main	1f34522a3257e42f2f9756ef9c8bcc5504f451c4	2026-12-22T07:42:33+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	protected
+parity-accepted-class	193eb4840bf6e45aa0ef071e9ce7aad0ba69c7af	2026-12-18T05:59:39+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	3	own work
+parity-attempts	c935fbe6c120faa742f4f33ef2a2c59cfa6eb92c	2026-12-17T23:08:44+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+parity-ch-tpp	3b46995031222424c2f1ba4c1f5843393917d2b3	2026-12-18T05:46:21+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+parity-columns	0c289a9f88c617222c07d23a6a057291a22c0aec	2026-12-17T07:53:20+00:00	Claude <noreply@anthropic.com>	Claude <noreply@anthropic.com>	10	same changes
+parity-columns-2	71faaafa79489752ceca4349e0b54102b7c9c1de	2026-12-18T05:32:36+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	1	same changes
+parity-corrections	2effc007480432deb13b2dbd1d6d8b62ed2066c6	2026-12-18T05:42:52+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+parity-decoder-model	a16bf7355d079b38a337edebc34c1da9ea1a5286	2026-12-18T06:05:33+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+parity-docs	bcf90fdf43d776e7c660dd0835458bf9a4771a1e	2026-12-18T06:18:10+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+parity-gates	605688896a2fd0e88e5e1288b039dd3dce1c314b	2026-12-18T06:20:04+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	3	own work
+parity-output-state	51c82d244b84a06e1e3b8923cbd75d07ababb34b	2026-12-18T06:03:37+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+parity-qubit-t	d0e1763330718d9f2ed33062621e97af977b963d	2026-12-18T05:13:55+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+quality	24394bd74ed8b0a11de3ab8c123c7bafcc20d858	2026-06-08T00:47:31-04:00	Steven Nguyen <03stevennguyen@gmail.com>	Steven Nguyen <03stevennguyen@gmail.com>	42	protected
+review-columns	186fe3fe7a665542a18ba4487ee20ad4005540d8	2026-12-17T13:26:36+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	1	same changes
+review-magic-io	cf0d2131691947c23e74e96c0921c46f49867c30	2026-12-18T06:06:56+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+review-magic-xdem	5e188374cc439c767abe5ecce99b5cb5dcf2eba9	2026-12-18T06:18:16+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	1	own work
+review-qubit-t	0b20845214da069c8e7cdd42e2df118d672f4fdf	2026-12-17T18:48:22+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	1	own work
+review-section20	4c82452c889d04c02cba7ab72ca003e2da406d42	2026-12-17T18:26:52+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	1	own work
+shepherd	865bebb68f47761dbff114174a16785616e07a8b	2026-11-24T07:12:42-05:00	Adeeb Kabir <ask3978@gmail.com>		0	protected
+ship-fix-dem	190b409d0b8babf2633914cc9af5ae06ee2a3bb6	2026-12-17T04:11:14+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+ship-fix-deps	d70908efd886c29d34752b4cb9536adabba91689	2026-12-17T03:47:40+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+ship-fix-lead	beca853c83d4d6cb14a3d7502989b3db40b91267	2026-12-17T18:16:39+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+ship-fix-native	255e188420b2dd0291d799d96e5779ea93f44605	2026-12-17T07:25:55+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+ship-fix-shepherd-packaging	9f13898d6371f9611fa5fcc0ec83ae56e487b79a	2026-12-17T03:42:15+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+speed-dem-sampler	c8cce4f39552b5be8451f312079de789808302ba	2026-12-18T06:07:54+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	26	own work
+speed-first-calls	697a1d13e16e35bd3593fe1aff27c1511087b0b3	2026-12-17T18:10:33+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+speed-first-calls-2	1abc4dba380ac197d7bd0707ad461863330aab7f	2026-12-18T06:18:36+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+speed-frame-sampler	8257b8b329760dece0d2cd350a2b3b2dc72b8fe5	2026-12-18T05:48:16+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	31	own work
+speed-frame-setup	e363cec1d4eb3bfe57d9f9010cbaf4fdf63086a3	2026-12-18T06:18:44+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+speed-magic-port	4163d2704e172877fa983e0a35925d47fd6ae294	2026-12-17T23:06:48+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>	Sohan100 <57604769+Sohan100@users.noreply.github.com>	12	own work
+speed-output-pool	3a26748c2070b0c4174bc3f820a141699abdaa47	2026-12-18T00:07:08+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+speed-tableau	508b6e109a1b37beb905ac331bed65c3ba2e6d48	2026-12-18T06:08:37+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+speed-xtim	a3daa1093c02f2bf034d3eb614599da937ad3675	2026-12-18T06:15:24+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
+wp7-release-2.0	90e319ded31954c589ec5f55d6d0a569963f5f54	2026-12-22T05:24:13+00:00	Sohan100 <57604769+Sohan100@users.noreply.github.com>		0	in main
