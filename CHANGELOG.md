@@ -967,3 +967,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - shepherd: the decoder cache records the SHA-256 of each entry's payload in its meta.json and removes an entry only when the entry is damaged: meta.json unreadable or not matching its key, schema and versions, a payload that is missing or does not match the hash, or no hash at all (entries written by earlier versions, which are compiled again once). The hash is checked before anything is unpickled. When a process fails to load an entry whose hash matches, for example because it cannot import a class, it warns, leaves the entry for the processes that can load it and compiles the decoder in memory. Before, any failure removed the entry, so one misconfigured worker could delete an entry the others were using.
 
 [2.0.0]: https://pypi.org/project/sdim/2.0.0/
+
+## Unreleased
+
+### Changed
+
+- The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first

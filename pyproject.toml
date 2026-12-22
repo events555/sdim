@@ -2,10 +2,11 @@
 name = "sdim"
 version = "2.0.0"
 description = "A fast stabilizer simulator for qudits, with Pauli frame sampling and detector error models"
+# Names without email addresses, since PyPI's page shows only the first of several authors that have one.
 authors = [
-    { name = "Sohan Ghosh", email = "57604769+Sohan100@users.noreply.github.com" },
-    { name = "Steven Nguyen", email = "steven.n.nguyen@rutgers.edu" },
-    { name = "Adeeb Kabir", email = "ask171@rutgers.edu" },
+    { name = "Sohan Ghosh" },
+    { name = "Steven Nguyen" },
+    { name = "Adeeb Kabir" },
 ]
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
