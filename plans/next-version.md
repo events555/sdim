@@ -1,9 +1,9 @@
 # After 2.0.0: win every comparison
 
-Last updated 2026-12-22 06:00 UTC. q is the qudit dimension, d the code distance, r the rounds.
+Last updated 2026-12-22 07:20 UTC. q is the qudit dimension, d the code distance, r the rounds.
 
-2.0.0 ships commit `90e319de` (PR #6). This page is the checklist for 2.1. No session starts before
-2.0.0 is on PyPI and checked. Correctness gates and commit rules are those of `plans/release-2.0.md`,
+2.0.0 is commit `90e319de` (PR #6), merged on 2026-12-22 at 07:09 UTC. This page is the checklist for
+2.1. No session starts before 2.0.0 is on PyPI and checked. Correctness gates and commit rules are those of `plans/release-2.0.md`,
 and the short form that goes into every brief is at the end of this page.
 
 - `[O]` runs on Opus 5.6 (`claude-opus-5-6`), for theory, design, kernels and reviews.
@@ -150,8 +150,11 @@ exact tests of section 7.
 
 ### A. Base branch and measurements
 
-- [ ] A1 `[O, planner]` Cut `upgrades-2.1` from `main` and fold in the upgrade branches, in the order of
-      section 5. Gate: both suites in three modes. The chain streams stay behind their switch.
+- [ ] A1 `[O, planner]` Cut `upgrades-2.1` from `main` and fold in every upgrade branch that leaves the
+      sampler streams alone (section 5). Gate: both suites.
+- [ ] A8 `[O]` Fold in the frame and DEM chain streams, each behind a switch that is off. The frame line
+      turns its stream on by default today, and the DEM line has no switch. Gate: with the switches off,
+      every fingerprint of 2.0.0 is unchanged. With them on, the lines' own tests pass.
 - [ ] A2 `[S]` One grid script for every step: build, read, DEM, setup, sampling, decoding, one shot,
       with `REPEAT` kept, batches of 1, 64, 1,024, 65,536 and 1,048,576 shots, and first calls apart.
       Gate: it reproduces section 1 within 10 percent.
@@ -277,6 +280,9 @@ exact tests of section 7.
 - [ ] H7 `[O]` All of it at every prime q. Gate: q = 3, 5 and 7 on the T-gate circuits we ship.
 - [ ] H8 `[O]` Input frames where only one of two merges works (section 6). Gate: the 11 refused frames of
       1,450 in the reviewer's test are served, with the right law.
+- [ ] H9 `[O]` Bring over the faster merge rounds of `parity-accepted-class`, which conflict with the
+      release in six files, and what `speed-magic-port` has that the release lacks. First task of its
+      session. Gate: same laws, and the merge benchmarks of the branch.
 
 ### I. xdem files
 
@@ -318,7 +324,7 @@ exact tests of section 7.
 - [ ] L6 `[S]` Tidy the repository. A list of internal benchmark records that could leave `main`,
       `CONTRIBUTING.md` and `SECURITY.md`. The owner decides what moves.
 
-That is 77 tasks, 45 on Opus 5.6 and 32 on Sonnet 5.6.
+That is 79 tasks, 47 on Opus 5.6 and 32 on Sonnet 5.6.
 
 ## 5. One branch for all of it
 
@@ -354,6 +360,11 @@ and the work after 2.0.0 starts from there.
 - What stays out: `parity-columns` (its clean copy is in the release), the planning branch, and two older
   branches by another author, `quality` (a cupy frame sampler, useful for the GPU item) and
   `claude/pyo3-tableau-rust-port-XNBSO`. Ask the owner before using those.
+- Progress on 2026-12-22, on a local branch until 2.0.0 is checked on PyPI. In: `assist-frame-stream-lines`,
+  `assist-legacy-prob-dist`, `parity-gates`, `review-magic-xdem`, `review-columns`, `review-qubit-t` and the
+  lazy tableau kernels `7c7a92df`. Not needed: `review-section20`, since the release has a newer version of
+  its file. Left to A8: both chain streams, and the lazy frame kernels that sit on them. Left to H9:
+  `parity-accepted-class` and `speed-magic-port`.
 - Done when both suites pass in three modes and the sampling grid is no worse than 2.0.0.
 - After that, new work branches from `upgrades-2.1` and merges back into it. Old branches are deleted
   only with the owner's OK.
@@ -365,19 +376,20 @@ the same file at once.
 
 | Session | Model | Tasks | Starts | Main files |
 |---|---|---|---|---|
+| 0 Stream lines | Opus 5.6 | A8 | after A1 | `frame_*.py`, `dem.py`, `native/src/frame_*`, `dem_*` |
 | 1 Grid and gates | Sonnet 5.6 | A2 to A6 | after A1 | `benchmarks/` |
 | 2 Poisson law and tables | Opus 5.6 | B1, B2, B3, B5 | after A1 | new `sdim/_poisson*.py`, `native/src/poisson*` |
 | 3 Poisson kernel, q = 2 | Opus 5.6 | B4, B6, B7, B11, B13 | after B3 | `poisson*`, sampler routes in `dem.py`, `frame_events.py` |
 | 4 Poisson kernel, q > 2 | Opus 5.6 | B8 | after B3 | `poisson_q*` |
 | 5 Small calls and sparse rows | Sonnet 5.6 | B9, B10, B12, G5 | after B6 | sampler entry points |
 | 6 Point engine at odd q | Opus 5.6 | C1 to C4 | after A1 | new `sdim/_point.py`, `native/src/point*` |
-| 7 Frame direction | Opus 5.6 | D1 to D5 | after A1 | `frame_packed.cpp`, `frame_events.cpp` |
+| 7 Frame direction | Opus 5.6 | D1 to D5 | after A8 | `frame_packed.cpp`, `frame_events.cpp` |
 | 8 Loops | Opus 5.6 | E1 to E4, E6, F5 | after G3 is agreed | `circuit.py`, `dem_core.cpp` |
 | 9 Loop tests and periods | Sonnet 5.6 | E5, E7, C5, C6, D6 | after E2 and C2 | `tests/` |
 | 10 Tableau | Opus 5.6 | F1 to F4 | after A1 | `tableau_run.cpp` |
 | 11 Readers and writers | Sonnet 5.6 | G1, G2, G4, G6 | after A1 | `stim_io.py`, new `native/src/text*` |
 | 12 Flat circuits | Opus 5.6 | G3 | after A1 | `circuit.py`, `circuit_append.cpp` |
-| 13 T gates | Opus 5.6 | H1 to H8, I3 | after A1 | `magic.py`, `_magic_*.py` |
+| 13 T gates | Opus 5.6 | H9, H1 to H8, I3 | after A1 | `magic.py`, `_magic_*.py` |
 | 14 xdem files | Sonnet 5.6 | I1, I2, I4 | after A1 | `_magic_xdem.py` |
 | 15 Decoders | Opus 5.6 | J1, J2, J3 | after A1 | `union_find.py`, matching code |
 | 16 Decoder edges | Sonnet 5.6 | J4, J5, J6 | after J1 | decoder entry points |
