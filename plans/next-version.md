@@ -288,15 +288,15 @@ exact tests of section 7.
 - [ ] C3 `[O]` The reference shot of the frame sampler at odd q comes from it. The tableau is built only
       when someone reads `stabilizer_tableau` or the `deterministic` flags. Gate: same API and types.
 - [ ] C4 `[O]` Batches of raw records at odd q, many shots side by side. Gate: section 3.
-- [ ] C5 `[O]` The same engine at odd composite q, where today's Weyl tableau is far slower. Tested with exact laws at
-  q = 9 and 15 (`plans/prototypes/next/phase_space_composite.py`, largest difference 1e-14). Gate: laws against
-  `Program` at q = 9, 15, 21, 25, 27. Part of C2.
-
-The engine is an option (`method=`), since it can't repeat the seeded draws of the tableau. The default keeps its
-values. Tables show both routes. Whether the default changes is a question for the owner.
 - [ ] C5 `[S]` Feedback circuits (`conditional` gates) at odd q routed here. Gate: law against the
       tableau, and at least 50 times faster at d = 11.
 - [ ] C6 `[S]` Documentation, and credit to the papers the method comes from. Gate: docs build.
+- [ ] C7 `[O]` The same engine at odd composite q, where today's Weyl tableau is far slower. Tested with
+      exact laws at q = 9 and 15 (`plans/prototypes/next/phase_space_composite.py`, largest difference
+      1e-14). Done together with C2. Gate: laws against `Program` at q = 9, 15, 21, 25, 27.
+
+The engine is an option (`method=`), since it can't repeat the seeded draws of the tableau. The default
+keeps its values, and tables show both routes. Whether the default changes is a question for the owner.
 
 ### D. Frame direction
 
@@ -460,7 +460,7 @@ and never open ultsim's source.
       With it, one docs warning on Python 3.13: `GeneralizedTGateInverse` lives in `sdim/_circuit_io_cirq.py` but
       names `sdim.circuit_io` as its module.
 
-That is 95 tasks, 53 on Opus 5.6 and 42 on Sonnet 5.6.
+That is 96 tasks, 54 on Opus 5.6 and 42 on Sonnet 5.6.
 
 ## 5. One branch for all of it
 
@@ -523,7 +523,7 @@ they don't show on the main repository. Each is deleted after its merge. Names s
 | 3 Poisson kernel, q = 2 | Opus 5.6 | B4, B6, B7, B11, B13 | after B3 | `poisson*`, sampler routes in `dem.py`, `frame_events.py` |
 | 4 Poisson kernel, q > 2 | Opus 5.6 | B8 | after B3 | `poisson_q*` |
 | 5 Small calls and sparse rows | Sonnet 5.6 | B9, B10, B12, G5 | after B6 | sampler entry points |
-| 6 Point engine at odd q | Opus 5.6 | C1 to C5 | after A1 | new `sdim/_point.py`, `native/src/point*` |
+| 6 Point engine at odd q | Opus 5.6 | C1 to C4, C7 | after A1 | new `sdim/_point.py`, `native/src/point*` |
 | 7 Frame direction | Opus 5.6 | D1 to D5 | after A8 | `frame_packed.cpp`, `frame_events.cpp` |
 | 8 Loops | Opus 5.6 | E1 to E4, E6, F5 | after G3 is agreed | `circuit.py`, `dem_core.cpp` |
 | 9 Loop tests and periods | Sonnet 5.6 | E5, E7, C5, C6, D6 | after E2 and C2 | `tests/` |
