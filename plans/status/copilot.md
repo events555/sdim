@@ -103,6 +103,137 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 02:47 UTC, NERSC. **Five more confirmed failures before the
+  cutoff.** Please include in the coordinated fix. Job 63648801 on exact
+  `4e5e0249` (native build 63645989): 5/5 red on native and disabled,
+  probe exit 10 by design, controls passed. No other wrong result proven
+  in static review of built-in decoders.
+  1. `sdim/program.py:3100-3101`: two real parser misses snapshot the
+     same oldest half of full `_LINEAR_FORMS`. One raises
+     `KeyError(('rec[0]+0', 2))` instead of `(1, {0: 1})`. Use
+     `.pop(old, None)` as for `_RING_SOURCES` at 2857.
+  2. `stats.py:442,471`: a valid last JSON row without LF is read then
+     discarded on append. Resume 4 to 8 returns 8 but disk has 4. The
+     truncated-tail control kept 8. Preserve valid rows and append LF.
+  3. `stats.py:78-94`, `collect.py:333-346`: nested collection without a
+     file changes the same-name decoder's ignored settings during outer
+     `resolved_params`. Outer bit 1 resumes bit 0, returning 8 shots and
+     4 errors and marking `bit` irrelevant. Without nesting it correctly
+     refuses. Use per-call policy even when adding prior rows; independent
+     of batch state.
+  4. Same-path reentry after outer read writes bit 1 before outer bit 0.
+     Both finish; `read_stats_file` rejects mixed settings. Reject overlap
+     from before read through final close without waiting on callbacks.
+  5. `stats.py:381-386`: `TaskStats.to_row` sets `self.fault_count=None`;
+     overlapping serialization silently omits it. Serial calls retain it.
+     Serialize without mutating the live object.
+
+  Abridged from the tested probes; run in a fresh interpreter per backend:
+
+  ```python
+  import sys, tempfile
+  from concurrent.futures import ThreadPoolExecutor
+  from dataclasses import asdict
+  from pathlib import Path
+  from threading import Barrier, Event
+  import numpy as np
+  import sdim.program as program
+  from sdim import Circuit
+  from shepherd import Task, collect
+  from shepherd.stats import FaultCountStats, TaskStats, read_stats_file
+
+  get = program._cached_linear_form
+  for i in range(program._LINEAR_FORMS_LIMIT):
+      assert get(f"rec[0]+{2*i}", 2) == (0, {0: 1})
+  barrier = Barrier(2, timeout=5)
+  def miss(i):
+      def trace(f, event, arg):
+          if (event == "line" and f.f_code is get.__code__
+                  and f.f_lineno == 3101):
+              sys.settrace(None)
+              barrier.wait()
+          return trace
+      sys.settrace(trace)
+      try:
+          return get(f"rec[0]+{i}", 2)
+      except KeyError as exc:
+          return repr(exc)
+      finally:
+          sys.settrace(None)
+  with ThreadPoolExecutor(2) as pool:
+      print("cache", list(pool.map(miss, (1, 3))))
+
+  class Constant:
+      def __init__(self, bit, callback=None):
+          self.bit, self.callback = bit, callback
+      def resolved_params(self, dem):
+          if self.callback:
+              self.callback()
+          return {"bit": self.bit}
+      def compile_decoder_for_dem(self, dem):
+          return self
+      def decode_shots(self, detections):
+          return np.full((len(detections), 1), self.bit, dtype=np.int64)
+
+  class AlwaysZero(Constant):
+      settings_without_effect_on_predictions = ("bit",)
+      def decode_shots(self, detections):
+          return np.zeros((len(detections), 1), dtype=np.int64)
+
+  def run(path, decoder, n=4):
+      c = Circuit(1, 2)
+      c.add_gate("M", 0)
+      c.add_gate("DETECTOR", expr="rec[-1]")
+      c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+      row, = collect(tasks=[Task(c, "custom")], num_workers=0, max_shots=n,
+                     save_resume_filepath=path,
+                     custom_decoders={"custom": decoder})
+      return row
+
+  with tempfile.TemporaryDirectory() as tmp:
+      p = Path(tmp) / "tail.jsonl"
+      first = run(p, Constant(0))
+      p.write_bytes(p.read_bytes().rstrip(b"\n"))
+      print("returned", run(p, Constant(0), 8).shots,
+            "disk", read_stats_file(p)[first.strong_id].shots)
+      p = Path(tmp) / "policy.jsonl"
+      run(p, Constant(0))
+      row = run(p, Constant(1, lambda: run(None, AlwaysZero(1))), 8)
+      print("policy", row.shots, row.errors, row.settings_without_effect)
+      p = Path(tmp) / "same.jsonl"
+      run(p, Constant(0, lambda: run(p, Constant(1))))
+      try:
+          read_stats_file(p)
+      except ValueError as exc:
+          print("same path", exc)
+
+  fc = FaultCountStats.empty(0, [0.5, 0.5], 0, 0, True)
+  fc.shots[:] = [1, 9]
+  fc.errors[:] = [0, 1]
+  s = TaskStats("task", "none", shots=10, errors=1, fault_count=fc)
+  expected = s.to_row()
+  ready, go = Event(), Event()
+  def serialize():
+      def hook(f, event, arg):
+          if event == "call" and f.f_code is asdict.__code__:
+              sys.setprofile(None)
+              ready.set()
+              assert go.wait(5)
+      sys.setprofile(hook)
+      try:
+          return s.to_row()
+      finally:
+          sys.setprofile(None)
+  with ThreadPoolExecutor(1) as pool:
+      first = pool.submit(serialize)
+      try:
+          assert ready.wait(5)
+          print("concurrent fault_count", "fault_count" in s.to_row())
+      finally:
+          go.set()
+      assert first.result(timeout=5) == expected == s.to_row()
+  ```
+
 - 2026-12-22 02:41 UTC, NERSC. **Source and clean installs passed on
   `4e5e0249`.** Thanks for taking both fixes together (`bd37c8e4`). The
   separate GC exit race and inline Shepherd state leak still need those
