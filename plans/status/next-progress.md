@@ -25,7 +25,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | I2, I4 | `native-xdem-files` 5dffa736 | Reads win 36 of 36 against xtim 4.4.0 in both orders, the writer gives equal bytes. Read plus first use still loses: one shot wins 10 of 36, law 14, a batch 28. The set-up of the first sample is next. Eight batch cells wait for I3 |
 | Dec 22 | B4, first result | `poisson-sampler-tables`, after 8c1c146d | Native event kernel at q = 2, equal bytes in plain C++, AVX2 and AVX-512, NEON only in qemu so far. Against today's native sampler, ns per shot: d = 5 19 to 6.5, d = 11 276 to 89, d = 21 2,697 to 1,065, biased 707 to 79. Set-up still slower (B12). xtim and Stim not compared yet |
 | Dec 22 | G6 | `stim-text-reader-writer` 86e99ab1 | Native reader of model text, d = 21 442 to 64 to 67 ms, Stim 71 to 74. Still 10 percent behind at d = 5, r = 1,000, which G7 should fix. Suites pass |
-| Dec 22 | A8, DEM line | `optional-chain-streams` 4ffe748b | Behind SDIM_DEM_CHAIN=1. Switches off, all 2,120 fingerprints equal 2.0.0 with and without the native part. Before the merge the cause of one failure of test_shared_state.py has to be found, and `is_magic_model` gets a fix |
+| Dec 22 | A8, DEM line | `optional-chain-streams` 4ffe748b | Behind SDIM_DEM_CHAIN=1. Switches off, all 2,120 fingerprints equal 2.0.0 with and without the native part. The failure of test_shared_state.py is a bug of 2.0.0, see below |
 
 ## Decisions
 
@@ -35,3 +35,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 - Dense decoding. Default predictions stay the same, so shots with a tie between different predictions go to PyMatching.
 - `optional-chain-streams` is squashed into two commits when it is merged, since an old merge message names a release branch.
 - Event sources. One source for each mechanism instead of merged single effects. Measured, it is also faster in large batches. At d = 21 that is 54,182 sources instead of 407,574 before merging (`plans/prototypes/next/event_sources_count.py`). A rule that draws the first shots with today's sampler is put aside.
+
+## Bugs of 2.0.0 found so far
+
+- `to_stim` of a circuit with default `N2` noise draws from NumPy's global generator in about 1 of 16 calls at q = 2 (`_program_ir.py`, the redraw leaves out `rng=rng`). A caller's later seeded draws then shift. Fixed in a commit of its own on `optional-chain-streams`, which should also apply on `main`.
+- shepherd's `is_magic_model` can raise an AttributeError while another thread loads `sdim.magic`. Same branch, own commit.
