@@ -495,6 +495,7 @@ _ROW = struct.Struct("=iiqqii")
 _ROW_TYPE = [("gate", "i4"), ("head", "i4"), ("end", "i8"), ("param", "i8"), ("kind", "i4"), ("body", "i4")]
 _INT64 = struct.Struct("=q")
 _NO_OPERAND = bytes(8)
+_ZEROS = [[0] * n for n in range(64)]
 _LOOP_GATE, _NO_GATE = -1, -2
 _NO_PARAMS = -1
 _ODD_ROW = 4
@@ -564,7 +565,8 @@ class _OperationStore:
     `rows` (32 bytes per row, _ROW), `qudits` and `targets` (int64 per operation) are bytearrays.
     `heads` lists what calls share, (gate_data, gate id, gate table's name, gate name, parameter names,
     ()), and `params` the values of parameters, or the dict of a row once it has been handed out.
-    `odd` holds the tuple of each call that the arrays cannot hold (see _append_block).
+    `odd` holds the tuple of each call that the arrays cannot hold (see _append_block).  Without
+    sdim._native, appends go to the list `pending` as tuples, and _pack moves them to the arrays.
 
     `blocks` gives the calls as the tuples add_gate made of them, (qudits, targets, gate id, kind,
     params, gate_data, upper-case gate name, gate table's name): the call's lists of qudit and target
@@ -574,7 +576,7 @@ class _OperationStore:
     The compile passes read the operations as arrays (see block_arrays, made when first asked and
     kept until the next append), and read an instruction only where they need one (__getitem__).
     """
-    __slots__ = ("rows", "qudits", "targets", "heads", "params", "odd", "folded", "open_loops", "item_size",
+    __slots__ = ("rows", "qudits", "targets", "heads", "params", "odd", "pending", "folded", "open_loops", "item_size",
                  "lock", "readers", "closed", "made", "taken", "_cache", "_derived", "_known_heads")
 
     def __init__(self, blocks=()):
@@ -584,6 +586,7 @@ class _OperationStore:
         self.heads = []
         self.params = []
         self.odd = {}
+        self.pending = []
         # Whether a row is a loop (see _unfold), and the rows of the loops that are not closed yet.
         self.folded = False
         self.open_loops = []
@@ -606,6 +609,14 @@ class _OperationStore:
 
     def count(self) -> int:
         """The number of calls: the rows, with the loops written out."""
+        if self.folded:
+            self._unfold()
+        return (len(self.rows) >> 5) + len(self.pending)
+
+    def _packed(self) -> int:
+        """count(), once every call is in the arrays."""
+        if self.pending:
+            self._pack()
         if self.folded:
             self._unfold()
         return len(self.rows) >> 5
@@ -633,52 +644,116 @@ class _OperationStore:
         store_append does the same.
         """
         native = _NATIVE_STORE[0]
-        if native is not None:
-            native.store_append(self, block)
+        if native is None:
+            if (len(self.rows) >> 5) + len(self.pending) >= _MAX_ROWS:
+                raise OverflowError("a circuit holds at most 2**31 - 1 add_gate calls and loops")
+            self.pending.append(block)
             return
-        try:
-            self._append_row(block)
-        except BufferError:
-            # Something views a buffer, which then cannot grow: copies take their place.
-            self.rows, self.qudits, self.targets = self.rows[:], self.qudits[:], self.targets[:]
-            self._append_row(block)
+        if self.pending:
+            self._pack()        # appended before the extension was loaded
+        native.store_append(self, block)
 
-    def _append_row(self, block) -> None:
-        rows = self.rows
-        size = len(rows)
-        if size >> 5 >= _MAX_ROWS:
-            raise OverflowError("a circuit holds at most 2**31 - 1 add_gate calls and loops")
-        end = _ROW.unpack_from(rows, size - 32)[2] if size else 0
-        if len(self.qudits) != 8 * end or len(self.targets) != 8 * end:
-            # What an append that failed has left.
-            del self.qudits[8 * end:], self.targets[8 * end:]
-        plain = self._plain_columns(block)
-        if plain is None:
-            self.odd[size >> 5] = block
-            self.rows += _ROW.pack(_NO_GATE, 0, end, _NO_PARAMS, _ODD_ROW, 0)
-            return
-        qudits, targets = plain
-        _, _, gate_id, kind, params, gate_data, gate_name, name = block
-        keys = (*params,)
-        key = (id(gate_data), gate_id, id(name), gate_name, keys)
+    def _pack(self) -> None:
+        """Moves the calls in `pending` to the arrays, with the params dicts they have."""
+        with self.lock:
+            pending = self.pending
+            count = len(pending)
+            blocks = pending[:count]
+            first = len(self.rows) >> 5
+            end = _ROW.unpack_from(self.rows, 32 * first - 32)[2] if first else 0
+            columns = self._pack_plain(blocks, end)
+            if columns is None:
+                columns = self._pack_each(blocks, first, end)
+            rows, qudits, targets, params = columns
+            if len(self.qudits) != 8 * end or len(self.targets) != 8 * end:
+                # What an append that failed has left.
+                self.qudits, self.targets = self.qudits[:8 * end], self.targets[:8 * end]
+            for name, more in (("qudits", qudits), ("targets", targets)):
+                buffer = getattr(self, name)
+                try:
+                    buffer += more
+                except BufferError:
+                    # Something views the buffer, which then cannot grow: a copy takes its place.
+                    setattr(self, name, buffer + more)
+            self.params += params
+            rows = self.rows + rows
+            # No other thread runs between these two, so that a fork copies all of it or nothing.
+            self.rows = rows
+            del pending[:count]
+
+    def _head(self, block) -> int:
+        """The index in `heads` of the head of a plain call, whose params are a dict of the call's own."""
+        _, _, gate_id, _, _, gate_data, gate_name, name = block
+        key = (id(gate_data), gate_id, id(name), gate_name)
         head = self._known_heads.get(key)
         if head is None:
             head = len(self.heads)
-            self.heads.append((gate_data, gate_id, name, gate_name, keys, ()))
+            self.heads.append((gate_data, gate_id, name, gate_name, (), ()))
             self._known_heads[key] = head
-        if keys:
-            value = (*params.values(),)
-            if len(keys) == 1 and type(value[0]) is not dict and type(value[0]) is not tuple:
-                value = value[0]
-            slots = self.params
-            if not slots or slots[-1] is not value:
-                slots.append(value)
-            param = len(slots) - 1
-        else:
-            param = _NO_PARAMS
-        self.qudits += qudits
-        self.targets += targets
-        self.rows += _ROW.pack(gate_id, head, end + (len(qudits) if kind & 1 else 1), param, kind, 0)
+        return head
+
+    def _pack_plain(self, blocks, end):
+        """(rows, qudits, targets, params) of calls that are all plain (see _plain_columns), else None."""
+        qudits, targets, params, rows = [], [], [], []
+        known, slot = {}, len(self.params)
+        for block in blocks:
+            if type(block) is not tuple or len(block) != 8:
+                return None
+            controls, block_targets, gate_id, kind, values, gate_data, gate_name, name = block
+            # A call like one of this kind before needs only the checks of its qudits and params.
+            key = (gate_id, kind, gate_name, id(gate_data), id(name), type(gate_id), type(kind), type(gate_name))
+            head = known.get(key)
+            if head is None:
+                if self._plain_columns(block) is None:
+                    return None
+                head = known[key] = self._head(block)
+            if type(values) is not dict:
+                return None
+            if kind:
+                n = len(controls)
+                if type(controls) is not list or not n:
+                    return None
+                qudits += controls
+                if kind == 3:
+                    if type(block_targets) is not list or len(block_targets) != n:
+                        return None
+                    targets += block_targets
+                elif block_targets is not None:
+                    return None
+                else:
+                    targets += _ZEROS[n] if n < 64 else [0] * n
+                end += n
+            else:
+                if controls != (None,) or type(controls) is not tuple or block_targets is not None:
+                    return None
+                qudits.append(0)
+                targets.append(0)
+                end += 1
+            params.append(values)
+            rows.append(_ROW.pack(gate_id, head, end, slot, kind, 0))
+            slot += 1
+        if not _ONLY_INT.issuperset(map(type, qudits)) or not _ONLY_INT.issuperset(map(type, targets)):
+            return None
+        try:
+            return b"".join(rows), array("q", qudits), array("q", targets), params
+        except OverflowError:
+            return None
+
+    def _pack_each(self, blocks, row, end):
+        """The same for any calls, one by one; the tuples of those the arrays cannot hold go to `odd`."""
+        rows, qudits, targets, params = [], bytearray(), bytearray(), []
+        for row, block in enumerate(blocks, row):
+            plain = self._plain_columns(block)
+            if plain is None:
+                self.odd[row] = block
+                rows.append(_ROW.pack(_NO_GATE, 0, end, _NO_PARAMS, _ODD_ROW, 0))
+                continue
+            qudits += plain[0]
+            targets += plain[1]
+            end += len(plain[0]) if block[3] else 1
+            rows.append(_ROW.pack(block[2], self._head(block), end, len(self.params) + len(params), block[3], 0))
+            params.append(block[4])
+        return b"".join(rows), qudits, targets, params
 
     @staticmethod
     def _plain_columns(block):
@@ -689,9 +764,6 @@ class _OperationStore:
         if (type(gate_id) is not int or not 0 <= gate_id < 2 ** 31 or type(kind) is not int or type(params) is not dict
                 or type(name) is not str or type(gate_name) is not str or gate_name.upper() != gate_name):
             return None
-        for key in params:
-            if type(key) is not str or sys.intern(key) is not key:
-                return None
         if kind == 0:
             if targets is None and type(controls) is tuple and controls == (None,):
                 return _NO_OPERAND, _NO_OPERAND
@@ -714,6 +786,8 @@ class _OperationStore:
         if not 0 <= repetitions < 2 ** 63:
             raise ValueError("a loop repeats at least 0 and less than 2**63 times")
         with self.lock:
+            if self.pending:
+                self._pack()
             count = len(self.rows) >> 5
             if count >= _MAX_ROWS:
                 raise OverflowError("a circuit holds at most 2**31 - 1 add_gate calls and loops")
@@ -730,6 +804,8 @@ class _OperationStore:
         with self.lock:
             if not self.open_loops:
                 raise ValueError("no loop is open")
+            if self.pending:
+                self._pack()
             at = self.open_loops.pop()
             gate, head, end, param, kind, _ = _ROW.unpack_from(self.rows, 32 * at)
             _ROW.pack_into(self.rows, 32 * at, gate, head, end, param, kind, (len(self.rows) >> 5) - at - 1)
@@ -746,6 +822,8 @@ class _OperationStore:
                 return
             if self.open_loops:
                 raise ValueError("a loop of the circuit is not closed")
+            if self.pending:
+                self._pack()
             rows = np.frombuffer(bytes(self.rows), dtype=_ROW_TYPE)
             gates, ends = rows["gate"].tolist(), rows["end"].tolist()
             repetitions, bodies = rows["param"].tolist(), rows["body"].tolist()
@@ -847,6 +925,9 @@ class _OperationStore:
         """The calls start to stop as in `blocks`, but the arrays stay in charge: the lists are copies."""
         count = self.count()
         stop = count if stop is None else min(stop, count)
+        if not self.rows:
+            return self.pending[start:stop]
+        self._packed()
         native = _NATIVE_STORE[0]
         if native is not None:
             return native.store_tuples(self, start, max(start, stop))
@@ -867,10 +948,12 @@ class _OperationStore:
     def _keep(self, row: int, block=None):
         """The tuple of a call, or `block` in its place, which the store reads the call from from now on."""
         if block is None:
+            self._packed()
             block = self.odd.get(row)
             if block is not None:
                 return block
             block, = self._tuples(row, row + 1)
+        self._packed()
         self.odd[row] = block
         gate, head, end, param, kind, body = _ROW.unpack_from(self.rows, 32 * row)
         _ROW.pack_into(self.rows, 32 * row, gate, head, end, param, kind | _ODD_ROW, body)
@@ -878,7 +961,7 @@ class _OperationStore:
 
     def flat(self):
         """What sdim._native's readers of a whole store take: the store, or its tuples where it has odd rows."""
-        self.count()
+        self._packed()
         return self._tuples() if self.odd or _NATIVE_STORE[0] is None else self
 
     def params_list(self, count: int) -> list:
@@ -886,7 +969,7 @@ class _OperationStore:
         cache = self._cache
         if cache is not None and cache[1] is not None and cache[0] >= count and not self.folded and not self.odd:
             return cache[1][3][:count]
-        self.count()
+        self._packed()
         odd = self.odd
         if not odd:
             return self._pass_params(count)
@@ -894,7 +977,7 @@ class _OperationStore:
 
     def prefix(self, count: int) -> "_OperationStore":
         """A store of the first `count` calls, sharing the objects they hold but no array."""
-        self.count()
+        self._packed()
         store = _OperationStore()
         store.rows = self.rows[:32 * count]
         end = _ROW.unpack_from(self.rows, 32 * count - 32)[2] if count else 0
@@ -946,7 +1029,7 @@ class _OperationStore:
         operations, and (qudits, targets) of the operations as int64 arrays (0 where there is
         none).  None if an index does not fit in int64.  Kept until the next append.
         """
-        count = self.count()
+        count = self._packed()
         cache = self._cache
         if cache is not None and cache[0] == count:
             return cache[1]
@@ -1188,7 +1271,7 @@ class _OperationStore:
     def __str__(self):
         lines = []
         count = self.count()
-        if not self.odd:
+        if self.rows and not self.pending and not self.odd:
             rows = list(_ROW.iter_unpack(bytes(self.rows[:32 * count])))
             end = rows[-1][2] if rows else 0
             qudits = array("q", bytes(self.qudits[:8 * end])).tolist()
@@ -1229,7 +1312,7 @@ class _OperationStore:
 
 def _block_instructions(blocks) -> list:
     """The CircuitInstructions of calls, given as _Calls or as the tuples of a store's `blocks`, in order."""
-    if type(blocks) is _Calls and not blocks.store.odd and _NATIVE_STORE[0] is not None:
+    if type(blocks) is _Calls and _NATIVE_STORE[0] is not None and not blocks.store.pending and not blocks.store.odd:
         made = _NATIVE_STORE[0].store_instructions(blocks.store, CircuitInstruction, blocks.start, blocks.stop)
         if made is not None:
             return made

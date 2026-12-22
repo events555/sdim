@@ -84,7 +84,7 @@ bool too_many_rows() {
 bool configure_store(PyObject* type) {
     struct { Py_ssize_t StoreSlots::*field; const char* name; } names[] = {
         {&StoreSlots::rows, "rows"}, {&StoreSlots::qudits, "qudits"}, {&StoreSlots::targets, "targets"},
-        {&StoreSlots::heads, "heads"}, {&StoreSlots::params, "params"}, {&StoreSlots::odd, "odd"},
+        {&StoreSlots::heads, "heads"}, {&StoreSlots::params, "params"}, {&StoreSlots::odd, "odd"}, {&StoreSlots::pending, "pending"},
         {&StoreSlots::folded, "folded"}, {&StoreSlots::open_loops, "open_loops"},
         {&StoreSlots::item_size, "item_size"}, {&StoreSlots::closed, "closed"}, {&StoreSlots::readers, "readers"},
     };
@@ -132,6 +132,8 @@ bool StoreWriter::ready() const {
     PyObject* targets = store_slot(store_, store_slots.targets);
     PyObject* heads = store_slot(store_, store_slots.heads);
     PyObject* params = store_slot(store_, store_slots.params);
+    PyObject* pending = store_slot(store_, store_slots.pending);
+    if (pending == nullptr || !PyList_CheckExact(pending) || PyList_GET_SIZE(pending)) return false;
     return store_slot(store_, store_slots.closed) == Py_False && readers != nullptr && PyLong_CheckExact(readers) && !PyObject_IsTrue(readers) && rows != nullptr
            && PyByteArray_CheckExact(rows) && qudits != nullptr && PyByteArray_CheckExact(qudits) && targets != nullptr
            && PyByteArray_CheckExact(targets) && heads != nullptr && PyList_CheckExact(heads) && params != nullptr

@@ -142,8 +142,8 @@ def test_every_reader_gives_a_call_one_params_dict(appends, q):
     passes = store.params_list(store.count())
     first = [b[4] for b in store._tuples()]
     assert all(type(p) is dict for p in first) and len(set(map(id, first))) == len(first)
-    # The compile passes read one empty dict for all calls without parameters.
-    assert passes == first and all(a is (b if b else module._EMPTY) for a, b in zip(passes, first))
+    # The compile passes can read one empty dict for all calls without parameters.
+    assert passes == first and all(a is b or a is module._EMPTY and not b for a, b in zip(passes, first))
     assert {} in first and {"expr": "0"} in first
     keep = np.arange(len(store)) % 3 > 0
     for params in (store.block_arrays()[3], store.params_list(store.count())):
@@ -195,6 +195,7 @@ def test_calls_the_arrays_cannot_hold_are_kept_as_they_are(appends):
     plain = ([4, 5], None, 5, 1, {}, gate_data, "H", "H")
     odd = odd_tuples(gate_data)
     store = _OperationStore([plain, *odd, plain])
+    store._packed()
     assert sorted(store.odd) == list(range(1, len(odd) + 1))
     got = store._tuples()
     assert got[1:-1] == odd and all(a is b for a, b in zip(got[1:-1], odd)) and got[0] == got[-1] == plain
@@ -235,6 +236,9 @@ def test_blocks_reads_and_replaces_calls(appends):
 
 
 def test_the_rows_of_both_versions_are_the_layout_of_the_note():
+    Circuit(1, 3).add_gate("H", 0)
+    if module._NATIVE_STORE[0] is None:
+        pytest.skip("needs sdim._native")
     calls = [("add_gate", "H", [1, 2], None, {}), ("add_gate", "CNOT", 1, [2, -3], {}),
              ("add_gate", "DETECTOR", None, None, {"expr": "rec[0]"}), ("add_gate", "H", 7, None, {})]
     rows = [struct.pack("=iiqqii", *row) for row in ((5, 0, 2, -1, 1, 0), (9, 1, 4, -1, 3, 0), (19, 2, 5, 0, 0, 0),
@@ -245,11 +249,16 @@ def test_the_rows_of_both_versions_are_the_layout_of_the_note():
                 patch.setattr(module, "_append_known", module._no_append_known)
                 patch.setattr(module, "_NATIVE_STORE", [None])
             store = operations_of(build(3, calls))
-            assert bytes(store.rows) == b"".join(rows)
+            store._packed()
+            # The Python version keeps the dict of every call, a slot per row.
+            assert bytes(store.rows) == b"".join(rows if native else [
+                row[:16] + struct.pack("=q", i) + row[24:] for i, row in enumerate(rows)])
             assert bytes(store.qudits) == struct.pack("=6q", 1, 2, 1, 1, 0, 7)
             assert bytes(store.targets) == struct.pack("=6q", 0, 0, 2, -3, 0, 0)
-            assert store.params == ["rec[0]"] and [h[1:] for h in store.heads] == [
-                (5, "H", "H", (), ()), (9, "CNOT", "CNOT", (), ()), (19, "DETECTOR", "DETECTOR", ("expr",), ())]
+            assert store.params == (["rec[0]"] if native else [{}, {}, {"expr": "rec[0]"}, {}])
+            assert [h[1:] for h in store.heads] == [
+                (5, "H", "H", (), ()), (9, "CNOT", "CNOT", (), ()),
+                (19, "DETECTOR", "DETECTOR", ("expr",) if native else (), ())]
 
 
 def test_equal_values_share_a_slot():
@@ -345,6 +354,8 @@ def test_a_loop_has_one_row_and_its_body(appends):
     store._close_loop()
     store._close_loop()
     circuit.add_gate("H", 0)
+    if store.pending:
+        store._pack()
     rows = [struct.unpack_from("=iiqqii", store.rows, 32 * i) for i in range(6)]
     assert [r[0] for r in rows] == [5, -1, 5, -1, 5, 5] and [r[2] for r in rows] == [1, 1, 3, 3, 4, 5]
     assert (rows[1][3], rows[1][5]) == (10 ** 12, 3) and (rows[3][3], rows[3][5]) == (0, 1)
@@ -354,7 +365,47 @@ def test_a_loop_has_one_row_and_its_body(appends):
             read()                                  # 10**12 rows are refused before anything is made
         assert bytes(store.rows) == before and not store.closed
     circuit.add_gate("H", 1)
-    assert len(store.rows) == 32 * 7
+    assert (len(store.rows) >> 5) + len(store.pending) == 7
+
+
+def test_calls_packed_in_parts_and_at_once():
+    """Without the extension: each read packs the calls made since the one before."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "_append_known", module._no_append_known)
+        patch.setattr(module, "_NATIVE_STORE", [None])
+        rng = random.Random(3)
+        calls = random_calls(rng, 5, 120)
+        whole, parts = build(5, calls), Circuit(10, 5)
+        odd = odd_tuples(parts.gate_data)
+        for i, call in enumerate(calls):
+            getattr(parts, call[0])(*call[1:4], **call[4])
+            if rng.random() < 0.2:
+                assert operations_of(parts)._packed() == i + 1 and not operations_of(parts).pending
+        for name in ("rows", "qudits", "targets", "params"):
+            operations_of(whole)._packed(), operations_of(parts)._packed()
+            assert getattr(operations_of(whole), name) == getattr(operations_of(parts), name)
+        # A call among plain ones that looks like one of them, but is not plain.
+        head = (parts.gate_data, "H", "H")
+        plain = ([4, 5], None, 5, 1, {}, *head)
+        for block in [*odd, ([], None, 5, 1, {}, *head), ([1], [2], 5, 1, {}, *head), ([1], None, 5, 1, None, *head),
+                      ([1], None, True, 1, {}, *head), ([1], None, 5, True, {}, *head)]:
+            store = _OperationStore([plain, block, plain])
+            assert store._packed() == 3 and list(store.odd) == [1] and store.odd[1] is block
+            assert store._tuples() == [plain, block, plain]
+
+
+def test_a_store_filled_before_the_extension_is_loaded_goes_on_natively():
+    circuit = Circuit(3, 3)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "_append_known", module._no_append_known)
+        patch.setattr(module, "_NATIVE_STORE", [None])
+        circuit.add_gate("H", [0, 1])
+        circuit.add_gate("CNOT", 0, 1)
+    for i in range(3):
+        circuit.add_gate("CNOT", [0, 1], 2)
+        circuit.add_gate("N1", 0, prob=0.5)
+    assert [(x.gate_name, x.qudit_index, x.target_index) for x in circuit.operations] == [
+        ("H", 0, None), ("H", 1, None), ("CNOT", 0, 1), *[("CNOT", 0, 2), ("CNOT", 1, 2), ("N1", 0, None)] * 3]
 
 
 def test_deep_loops_do_not_recurse(appends):
@@ -402,12 +453,12 @@ def test_appends_and_compiles_in_turn(appends, q):
             circuit.add_gate(call[1], call[2], call[3], **call[4])
             calls.append(call)
         store = operations_of(circuit)
-        views.append((np.frombuffer(store.qudits, dtype=np.int64), len(store)))
-        fresh = build(q, calls, 3)
-        a = Program(circuit).simulate(shots=2, show_measurement=False)
-        assert a is not None
-        for x, y in zip(store.block_arrays(), operations_of(fresh).block_arrays()):
-            assert np.array_equal(x, y)
+        if type(store) is _OperationStore:
+            size = len(store)
+            views.append((np.frombuffer(store.qudits, dtype=np.int64), size))
+            for x, y in zip(store.block_arrays(), operations_of(build(q, calls, 3)).block_arrays()):
+                assert np.array_equal(x, y)
+        Program(circuit).simulate(shots=2, show_measurement=False)     # makes the list without the extension
     whole = views[-1][0]
     for view, size in views:
         assert view.ctypes.data % 8 == 0 and np.array_equal(view, whole[:size])     # still the circuit of then
@@ -417,6 +468,7 @@ def test_appends_and_compiles_in_turn(appends, q):
 def test_a_refused_call_changes_nothing(appends):
     circuit = build(3, random_calls(random.Random(2), 3, 10))
     store = operations_of(circuit)
+    store._packed()
     state = (bytes(store.rows), bytes(store.qudits), bytes(store.targets), list(map(id, store.params)), dict(store.odd))
     for args, params in ((("CNOT", [1, 2], [2, 2]), {}), (("CNOT", [1, 2, 3], [4, 5]), {}), (("CNOT", 1, 1), {}),
                          (("H", [1, None]), {}), (("H", ["x"]), {}), (("H", [1.5]), {}), (("NOPE", 1), {}),
@@ -426,6 +478,7 @@ def test_a_refused_call_changes_nothing(appends):
             with pytest.raises((ValueError, TypeError)):
                 method(*args, **params)
     circuit.add_gate("H", [])
+    assert store._packed() == 10
     assert state == (bytes(store.rows), bytes(store.qudits), bytes(store.targets), list(map(id, store.params)),
                      dict(store.odd))
 

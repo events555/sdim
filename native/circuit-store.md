@@ -31,11 +31,17 @@ the gate, the gate name of the call, a tuple of the parameter names, and an empt
 a tuple of the values in the order of the names. Calls with the same values can share a slot. Once code
 has asked for the `params` dict of a call, the call has a slot of its own that holds the dict, and the
 dict is what counts from then on. A dict whose names are not interned strings is kept from the start.
+The compile passes read one empty dict, `sdim.circuit._EMPTY`, for all calls without parameters.
 
 `odd` maps the number of a row to the tuple of its call, `(qudits, targets, gate id, kind, params,
 gate data, upper-case name, name)`. A call is odd when the arrays cannot hold it, such as one with an
 index outside int64, or when its tuple has been read through `blocks` and its lists may have changed.
 The tuple is what counts then, and the row's entries in `qudits` and `targets` are not used.
+
+Without the extension, `add_gate` puts the tuple of each call in the list `pending`. The first read of
+the arrays packs them all at once, because a row at a time costs more in Python than the tuple did. Those
+calls keep the params dict they came with, in a slot each. Code that reads the arrays asks `_packed()`
+for the number of rows, which packs what is pending and writes the loops out.
 
 ## Loops
 
@@ -44,7 +50,7 @@ in row `i` is `i + 1 + body`. The `end` fields count the entries that are stored
 Loops nest, and a loop can have an empty body or 0 repetitions.
 
 `StoreWriter::open_loop` and `close_loop` make them, and `_open_loop` and `_close_loop` in Python.
-Code that reads calls one by one asks for `count()` first, which writes the loops out in place. Each
+`count()` and `_packed()` write the loops out in place. Each
 round then has rows and params dicts of its own. Writing out refuses more than 2^31 - 1 rows with an
 OverflowError and leaves the store as it was. `folded` tells whether there is a loop to write out.
 

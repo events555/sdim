@@ -31,7 +31,7 @@ constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
 // The offsets of the store's slots, set by circuit_append_configure.
 struct StoreSlots {
-    Py_ssize_t rows = -1, qudits = -1, targets = -1, heads = -1, params = -1, odd = -1, folded = -1,
+    Py_ssize_t rows = -1, qudits = -1, targets = -1, heads = -1, params = -1, odd = -1, pending = -1, folded = -1,
                open_loops = -1, item_size = -1, closed = -1, readers = -1;
 };
 extern StoreSlots store_slots;
