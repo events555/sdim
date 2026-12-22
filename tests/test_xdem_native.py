@@ -8,8 +8,11 @@ texts are xtim's example files, small files at the edges of the format, and rand
 
 from __future__ import annotations
 
+import copy
 import pathlib
+import pickle
 import random
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -96,13 +99,13 @@ def _compare(text: str, path: pathlib.Path, monkeypatch, *, lean=(False, True)):
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
 def test_example_files_are_read_natively_and_equally(path, tmp_path, monkeypatch):
     text = path.read_text()
-    assert NATIVE(text.encode(), mx.XdemAxis) is not None   # none of them falls back
+    assert NATIVE(text.encode()) is not None   # none of them falls back
     _compare(text, tmp_path / "file.xdem", monkeypatch)
 
 
 @pytest.mark.parametrize("text", CANONICAL)
 def test_canonical_texts_are_read_natively_and_equally(text, tmp_path, monkeypatch):
-    assert NATIVE(text.encode(), mx.XdemAxis) is not None
+    assert NATIVE(text.encode()) is not None
     _compare(text, tmp_path / "file.xdem", monkeypatch)
 
 
@@ -167,12 +170,12 @@ def test_random_axes_pass_the_same_checks(seed, tmp_path, monkeypatch):
 
 def test_a_large_file_is_read_in_blocks(tmp_path, monkeypatch):
     path = tmp_path / "file.xdem"
-    text = HEAD + "error(0.125) D0 L1\n" * 100
+    text = HEAD + "error(0.125) D0 L1\n" * 5000
     path.write_text(text)
     monkeypatch.setattr(mx, "_WHOLE_FILE", 16)
     monkeypatch.setattr(mx, "_from_bytes", lambda *_: pytest.fail("read the whole file at once"))
     model = mx.XdemModel.from_file(path, sampler_only=True)
-    assert model.sampler_only and model.num_lines == 100 and np.array_equal(model.lines.idx[:2], [0, 4])
+    assert model.sampler_only and model.num_lines == 5000 and np.array_equal(model.lines.idx[:2], [0, 4])
 
 
 @pytest.mark.parametrize("lean", [False, True])
@@ -182,3 +185,51 @@ def test_path_errors_are_those_of_open(lean, tmp_path, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(mx, "_native_read", lambda: None)
             assert _outcome(lambda: mx.XdemModel.from_file(path, sampler_only=lean)) == native
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
+def test_lines_are_made_when_looked_at(path, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(mx, "_native_read", lambda: None)
+        eager = mx.XdemModel.from_file(path)
+    full = mx.XdemModel.from_file(path)
+    assert full.num_lines == eager.num_lines and full.num_axes == eager.num_axes
+    assert "lines" not in vars(full) and ("axes" not in vars(full) or not eager.axes)
+    for copied in (copy.copy(full), copy.deepcopy(mx.XdemModel.from_file(path)),
+                   pickle.loads(pickle.dumps(mx.XdemModel.from_file(path)))):
+        assert list(vars(copied)) == list(vars(eager)) and copied == eager
+    lines = full.lines
+    assert type(lines) is list and full.lines is lines and lines == eager.lines
+    assert pickle.loads(pickle.dumps(mx.XdemModel.from_file(path))) == pickle.loads(pickle.dumps(eager))
+    lean = mx.XdemModel.from_file(path, sampler_only=True)
+    if lean.sampler_only:
+        assert not hasattr(lean.lines, "nothing") and lean.lines.special == mx.XdemModel.from_file(
+            path, sampler_only=True).lines.special
+        assert list(lean.lines) == eager.lines
+
+
+def test_edits_before_and_after_the_first_look(tmp_path):
+    path = tmp_path / "file.xdem"
+    path.write_text(HEAD + "error(0.125) D0\n")
+    model = mx.XdemModel.from_file(path)
+    model.lines = []
+    assert model.num_lines == 0 and model.lines == []
+    assert pickle.loads(pickle.dumps(model)).lines == []
+    model = mx.XdemModel.from_file(path)
+    model.lines[0].p = 0.5
+    assert model.lines[0].p == 0.5 and "error(0.5)" in model.to_text()
+    with _backend._without_native():
+        assert model == model
+    model = mx.XdemModel.from_file(path)
+    with _backend._without_native():   # the function was taken at the read
+        assert model.lines == [mx.XdemLine(0.125, frozenset({0}))] and model.axes == []
+    with pytest.raises(AttributeError):
+        mx.XdemModel.lines
+
+
+def test_threads_get_one_list():
+    for _ in range(20):
+        model = mx.XdemModel.from_file(FILES[4])
+        with ThreadPoolExecutor(4) as pool:
+            got = list(pool.map(lambda _: (model.axes, model.lines), range(4)))
+        assert all(axes is model.axes and lines is model.lines for axes, lines in got)

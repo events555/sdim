@@ -18,7 +18,8 @@ import operator
 import os
 import re
 from array import array
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from functools import partial
 from io import BytesIO, StringIO, TextIOWrapper
 from typing import NamedTuple
 
@@ -173,14 +174,32 @@ class _LineTable:
     The error lines of a `sampler_only` load, as a read-only sequence of `XdemLine`.
 
     The probabilities and targets of every line are flat arrays (targets in CSR form, sorted per
-    line). Only the lines with an `x`, `rot` or `late` field are kept as objects. Indexing returns
-    a detached `XdemLine` for both kinds of line.
+    line). Only the lines with an `x`, `rot` or `late` field are kept as objects, which the native
+    reader's table makes when first asked for one. Indexing returns a detached `XdemLine` for both
+    kinds of line.
     """
 
-    __slots__ = ("_p", "_ptr", "_idx", "_special")
+    __slots__ = ("_p", "_ptr", "_idx", "_special", "_unmade")
 
     def __init__(self, p: np.ndarray, ptr: np.ndarray, idx: np.ndarray, special: dict):
         self._p, self._ptr, self._idx, self._special = p, ptr, idx, special
+
+    @classmethod
+    def _deferred(cls, p, ptr, idx, make) -> "_LineTable":
+        """A table whose `_special` is `make()`, called at the first use."""
+        table = object.__new__(cls)
+        table._p, table._ptr, table._idx, table._unmade = p, ptr, idx, make
+        return table
+
+    def __getattr__(self, name):
+        # Only an unfilled slot comes here.
+        if name != "_special":
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+        make = getattr(self, "_unmade", None)
+        if make is not None:
+            self._special = make()
+            self._unmade = None
+        return object.__getattribute__(self, "_special")
 
     def __getstate__(self):
         # Keep the original slotted pickle layout even though the columns are now private.
@@ -253,6 +272,13 @@ class XdemModel:
     extended: bool = False
     absorbed: tuple | None = None
     detector_coords: dict = field(default_factory=dict)
+
+    def __getstate__(self):
+        self.axes, self.lines   # pickles and copies hold them, in the order of the fields
+        state = self.__dict__
+        state.pop("_unmade_axes", None)
+        state.pop("_unmade_lines", None)
+        return {**{f.name: state[f.name] for f in fields(self) if f.name in state}, **state}
 
     @classmethod
     def from_file(cls, path, *, sampler_only: bool = False, threads=None) -> "XdemModel":
@@ -407,13 +433,19 @@ class XdemModel:
         idx = np.fromiter((t for line in self.lines for t in sorted(line.targets)), dtype=np.int64, count=int(ptr[-1]))
         return p, special, ptr, idx
 
+    def _length(self, name: str) -> int:
+        """len of `axes` or `lines`, which are not made for it."""
+        state = self.__dict__
+        unmade = None if name in state else state.get("_unmade_" + name)
+        return len(getattr(self, name)) if unmade is None else unmade[1]
+
     @property
     def num_axes(self) -> int:
-        return len(self.axes)
+        return self._length("axes")
 
     @property
     def num_lines(self) -> int:
-        return len(self.lines)
+        return self._length("lines")
 
     @property
     def num_rotating(self) -> int:
@@ -1026,6 +1058,36 @@ class XdemModel:
                     out.append(f"detector D{j}")
             out += [f"logical_observable L{k}" for k in range(self.num_observables) if nd + k not in touched]
         return "\n".join(out) + "\n"
+
+
+class _Unmade:
+    """
+    `XdemModel.axes` or `lines` of a file the native reader read: the list, made when first looked at.
+
+    The model holds `_unmade_<name>`, (a function that makes the list, its length), in its place.
+    An instance attribute hides this descriptor, so every other model reads its list as usual.
+    """
+
+    def __init__(self, name: str):
+        self.name, self.key = name, "_unmade_" + name
+
+    def __get__(self, model, owner=None):
+        if model is not None:
+            state = model.__dict__
+            unmade = state.get(self.key)
+            if unmade is not None:
+                # Threads that race here all get the list that was stored first.
+                made = state.setdefault(self.name, unmade[0]())
+                state.pop(self.key, None)
+                return made
+            if self.name in state:
+                return state[self.name]
+        raise AttributeError(f"'{owner.__name__}' object has no attribute '{self.name}'")
+
+
+# Set after the dataclass is made, which would take them for the fields' defaults.
+XdemModel.axes = _Unmade("axes")
+XdemModel.lines = _Unmade("lines")
 
 
 def _check_threads(threads):
@@ -2159,7 +2221,7 @@ def _native_read():
 
 def _from_bytes(read, data: bytes, sampler_only: bool):
     """The model of a file that the native reader takes, or None for the Python reader."""
-    found = read(data, XdemAxis)
+    found = read(data)
     if found is None:
         return None
     (extended, nd, no, gauge, hidden, tc), axes, comments, p, ptr, idx, special, coords = found
@@ -2169,20 +2231,44 @@ def _from_bytes(read, data: bytes, sampler_only: bool):
             absorbed = _absorbed_comment(raw) or absorbed
         except XdemError:
             return None   # the Python reader reports it, in its own order
+    # The axes and lines are made when first looked at, maybe inside _without_native(), so take
+    # the functions now.
     native = _native()
-    if sampler_only and extended:
-        lines = _LineTable(p, ptr, idx, {} if special is None else
-                           native.xdem_lines(p, ptr, idx, special, XdemLine, False))
-    else:
-        from ._gc import _gc_paused
-
-        with _gc_paused():
-            lines = native.xdem_lines(p, ptr, idx, special, XdemLine, True)
+    make = native.xdem_lines
     model = object.__new__(XdemModel)
-    model.__dict__.update(num_detectors=nd, num_observables=no, num_gauge=gauge, num_hidden=hidden,
-                          tc=tc if extended else len(lines), axes=axes, lines=lines, extended=extended,
-                          absorbed=absorbed if extended else None, detector_coords=coords)
+    state = model.__dict__
+    state["num_detectors"], state["num_observables"] = nd, no
+    state["num_gauge"], state["num_hidden"] = gauge, hidden
+    state["tc"] = tc if extended else len(p)
+    n_axes, packed = axes
+    if n_axes:
+        state["_unmade_axes"] = partial(_make_axes, native.xdem_axes, packed), n_axes
+    else:
+        state["axes"] = []
+    if sampler_only and extended:
+        state["lines"] = (_LineTable(p, ptr, idx, {}) if special is None else
+                          _LineTable._deferred(p, ptr, idx, partial(_make_lines, make, p, ptr, idx, special, False)))
+    else:
+        state["_unmade_lines"] = partial(_make_lines, make, p, ptr, idx, special, True), len(p)
+    state["extended"] = extended
+    state["absorbed"], state["detector_coords"] = absorbed if extended else None, coords
     return model
+
+
+def _make_axes(make, packed):
+    """sdim._native's xdem_axes: the list of `XdemAxis`."""
+    from ._gc import _gc_paused
+
+    with _gc_paused():
+        return make(packed, _PLAIN[2])
+
+
+def _make_lines(make, p, ptr, idx, special, every):
+    """sdim._native's xdem_lines: every line in a list, or only the special ones in a dict."""
+    from ._gc import _gc_paused
+
+    with _gc_paused():
+        return make(p, ptr, idx, special, _PLAIN[0], every)
 
 
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0)
@@ -2216,8 +2302,12 @@ def _load_path(read, path: str, sampler_only: bool) -> XdemModel:
             data = _read_rest(fd, path, [])
             model = _from_bytes(read, data, False)
             return read_xdem(_decode(data)) if model is None else model
-        if os.fstat(fd).st_size <= _WHOLE_FILE:
-            data = _read_rest(fd, path, [])
+        try:
+            first = os.read(fd, 1 << 16)
+        except IsADirectoryError as error:
+            raise IsADirectoryError(error.errno, error.strerror, path) from None
+        if len(first) < 1 << 16 or os.fstat(fd).st_size <= _WHOLE_FILE:
+            data = _read_rest(fd, path, [first] if first else [])
             model = _from_bytes(read, data, True)
             if model is not None:
                 return model
@@ -2225,6 +2315,8 @@ def _load_path(read, path: str, sampler_only: bool) -> XdemModel:
                 os.lseek(fd, 0, os.SEEK_SET)
             except OSError:   # a pipe: replay what was read
                 return _read_stream(StringIO(TextIOWrapper(BytesIO(data), encoding="utf-8").read()))
+        else:
+            os.lseek(fd, 0, os.SEEK_SET)
         with open(fd, encoding="utf-8", closefd=False) as source:
             return _read_stream(source if source.seekable() else StringIO(source.read()))
     finally:

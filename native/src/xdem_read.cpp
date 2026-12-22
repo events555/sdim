@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <string>
 #include <string_view>
@@ -384,29 +385,51 @@ nb::object steal(PyObject* object) {
     return nb::steal(object);
 }
 
-nb::object frozen(const std::vector<int64_t>& values) {
-    nb::object set = steal(PyFrozenSet_New(nullptr));
-    for (int64_t value : values) {
-        nb::object number = steal(PyLong_FromLongLong(value));
-        if (PySet_Add(set.ptr(), number.ptr()) < 0) throw nb::python_error();
+// The axes as one run of int64: for each, the sign, then the length and values of img, gauge
+// and hidden.
+nb::bytes pack_axes(const std::vector<Axis>& axes) {
+    std::vector<int64_t> flat;
+    for (const Axis& row : axes) {
+        flat.push_back(row.sign);
+        for (const auto* set : {&row.img, &row.gauge, &row.hidden}) {
+            flat.push_back(static_cast<int64_t>(set->size()));
+            flat.insert(flat.end(), set->begin(), set->end());
+        }
     }
-    return set;
+    return nb::bytes(flat.data(), flat.size() * sizeof(int64_t));
 }
 
-// The XdemAxis objects, filled without a call of their constructor.
-nb::list make_axes(const Parsed& out, nb::handle type) {
-    nb::list axes;
+// The XdemAxis objects of pack_axes, filled without a call of their constructor.
+nb::list xdem_axes(nb::bytes packed, nb::handle type) {
+    if (!PyType_Check(type.ptr()) || packed.size() % sizeof(int64_t))
+        throw nb::value_error("xdem_axes: inconsistent arguments");
+    std::vector<int64_t> flat(packed.size() / sizeof(int64_t));
+    if (!flat.empty()) std::memcpy(flat.data(), packed.c_str(), packed.size());
     PyTypeObject* cls = reinterpret_cast<PyTypeObject*>(type.ptr());
     nb::str sign("sign"), img("img"), gauge("gauge"), hidden("hidden");
     auto set = [](nb::handle object, nb::handle name, nb::handle value) {
         if (PyObject_GenericSetAttr(object.ptr(), name.ptr(), value.ptr()) < 0) throw nb::python_error();
     };
-    for (const Axis& row : out.axes) {
+    size_t at = 0;
+    auto next = [&] {
+        if (at == flat.size()) throw nb::value_error("xdem_axes: truncated axes");
+        return flat[at++];
+    };
+    auto group = [&] {
+        nb::object made = steal(PyFrozenSet_New(nullptr));
+        for (int64_t count = next(); count > 0; --count) {
+            nb::object number = steal(PyLong_FromLongLong(next()));
+            if (PySet_Add(made.ptr(), number.ptr()) < 0) throw nb::python_error();
+        }
+        return made;
+    };
+    nb::list axes;
+    while (at != flat.size()) {
         nb::object made = steal(cls->tp_alloc(cls, 0));
-        set(made, sign, nb::int_(row.sign));
-        set(made, img, frozen(row.img));
-        set(made, gauge, frozen(row.gauge));
-        set(made, hidden, frozen(row.hidden));
+        set(made, sign, nb::int_(next()));
+        set(made, img, group());
+        set(made, gauge, group());
+        set(made, hidden, group());
         axes.append(made);
     }
     return axes;
@@ -415,10 +438,9 @@ nb::list make_axes(const Parsed& out, nb::handle type) {
 nb::object array(std::vector<int64_t>& values) { return sdim_native::numpy_array(std::move(values)); }
 
 // None, or (header, axes, comments, p, ptr, idx, special, coords): header is
-// (extended, nd, no, gauge, hidden, tc), and special is None or
+// (extended, nd, no, gauge, hidden, tc), axes is (their number, pack_axes), and special is None or
 // (lines, x_ptr, x, rot_ptr, rot, late_ptr, late).
-nb::object xdem_read(nb::bytes data, nb::handle axis_type) {
-    if (!PyType_Check(axis_type.ptr())) throw nb::type_error("xdem_read: axis_type must be a class");
+nb::object xdem_read(nb::bytes data) {
     Parsed out;
     if (!parse(std::string_view(data.c_str(), data.size()), out)) return nb::none();
     if (out.extended) {
@@ -432,7 +454,7 @@ nb::object xdem_read(nb::bytes data, nb::handle axis_type) {
             if (column >= kLogical) column += nd - kLogical;
     }
     nb::tuple head = nb::make_tuple(out.extended, out.nd, out.no, out.gauge, out.hidden, out.tc);
-    nb::list axes = make_axes(out, axis_type);
+    nb::tuple axes = nb::make_tuple(out.axes.size(), pack_axes(out.axes));
     nb::list comments;
     for (std::string_view line : out.comments) comments.append(nb::str(line.data(), line.size()));
     nb::dict coords;
@@ -533,6 +555,7 @@ nb::object xdem_lines(Weights p, Indices ptr, Indices idx, nb::object special, n
 
 void register_xdem_read(nb::module_& m) {
     m.def("xdem_read", &xdem_read);
+    m.def("xdem_axes", &xdem_axes);
     m.def("xdem_lines", &xdem_lines, nb::arg("p").noconvert(), nb::arg("ptr").noconvert(), nb::arg("idx").noconvert(),
           nb::arg("special").none(), nb::arg("line_type"), nb::arg("lines"));
 }
