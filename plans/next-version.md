@@ -374,22 +374,22 @@ keeps its values, and tables show both routes. Whether the default changes is a 
       where Clifft needs 19 on d = 7 cultivation. Gate: our width is no higher than their reported one.
 - [ ] H5 `[O]` Shots with the same signs share one state, and their outcomes are split at the end. Gate:
       2 times faster on d = 5 cultivation at p = 0.001.
-- [ ] H6 `[O]` Stop a shot as soon as post-selection rejects it. Clifft is 5.7 to 6.5 times faster here, so
+- [x] H6 `[O]` Stop a shot as soon as post-selection rejects it. Clifft is 5.7 to 6.5 times faster here, so
       this comes right after H9. Gate: law of the kept shots, and faster than Clifft on every file.
 - [ ] H7 `[O]` All of it at every prime q. Gate: q = 3, 5 and 7 on the T-gate circuits we ship.
 - [ ] H8 `[O]` Input frames where only one of two merges works (section 6). Gate: the 11 refused frames of
       1,450 in the reviewer's test are served, with the right law.
-- [ ] H9 `[O]` Bring over the faster merge rounds of `parity-accepted-class`, which conflict with the
+- [x] H9 `[O]` Bring over the faster merge rounds of `parity-accepted-class`, which conflict with the
       release in six files, and what `speed-magic-port` has that the release lacks. First task of its
       session. Gate: same laws, and the merge benchmarks of the branch.
 
 ### I. xdem files
 
-- [ ] I1 `[S]` A native reader into flat arrays. Gate: 36 of 36 reads against xtim.
-- [ ] I2 `[S]` Lines made only when someone looks at them. Gate: same objects as today.
+- [x] I1 `[S]` A native reader into flat arrays. Gate: 36 of 36 reads against xtim.
+- [x] I2 `[S]` Lines made only when someone looks at them. Gate: same objects as today.
 - [ ] I3 `[O]` The law of each shot worked out in gauge space, which an earlier session checked against
       today's law on all 17 example files. Gate: the widest file wins, packed output included.
-- [ ] I4 `[S]` A native writer. Gate: byte-equal files, and xtim reads them.
+- [x] I4 `[S]` A native writer. Gate: byte-equal files, and xtim reads them.
 
 ### J. Decoders
 

@@ -78,6 +78,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | Frame direction, fourth report | `forward-frame-start` 78853588 | 1,943 random circuits equal in every way of running, suites passed on 1e77d46d. Off by default. Open: without the extension 1.3 to 7 times slower than today, d = 5 loses to Stim at 1 and 64 shots (set-up plus one shot 99 to 116 us against 23 to 26) |
 | Dec 22 | 128-bit work on Windows | `native-128-bit-on-windows` 6577b6ec, on 7133f8d8 | Native xdem reading and coins also build without a 128-bit integer. 20 million random products equal to the compiler's own type, suites and 2,120 fingerprints passed in the portable build. On Linux the portable form takes 1.00 to 1.06 times as long. Windows CI is the first build with MSVC, result to come |
 | Dec 22 | Sparse rows for the matching decoder, pushed | `faster-matching-rows` 6540d537, four commits on 94f9e23d | Commit rules met, conflicts only in the changelog. The default decoder stays on the dense route. Review by a nested session |
+| Dec 22 | Second push to `upgrades-2.1` | 750c0bfe | 2.0.1, faster T gates (H6, H9, first part of H1), native xdem files (I1, I2, I4), three test corrections. sdim 9,482 passed native and 8,542 without, shepherd 1,553 and 1,273, tomography 16, fingerprints 2,120 equal and none changed. CI runs 51186146085, 51186146037, 51186146115 |
+| Dec 22 | Next tree | 4a8cefb0, local | 750c0bfe, native text readers, event sampler b3a87e14 and forward frame sampler 78853588. 191 circuits read from Stim text give the same forward rows as the same circuits from lists. Suites running (tag m5) |
 
 ## Decisions
 
