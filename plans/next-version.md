@@ -451,6 +451,8 @@ and never open ultsim's source.
       and on `upgrades-2.1` alike, 207 of them in `test_tableau_runner.py`. Most seem to need the compiled fast
       path. Trace each one, skip with a reason what can't run, and fix the rest. About 580 slow tests did
       not finish and need a smaller size in this mode. Gate: no failure, no unexplained skip.
+      With it, one docs warning on Python 3.13: `GeneralizedTGateInverse` lives in `sdim/_circuit_io_cirq.py` but
+      names `sdim.circuit_io` as its module.
 
 That is 95 tasks, 53 on Opus 5.6 and 42 on Sonnet 5.6.
 
@@ -492,7 +494,7 @@ and the work after 2.0.0 starts from there.
   branches by another author, `quality` (a cupy frame sampler, useful for the GPU item) and
   `claude/pyo3-tableau-rust-port-XNBSO`. Ask the owner before using those.
 - Progress on 2026-12-22: pushed as `683009aa`, with the kernel name fix. Both suites pass, 9,922 tests with the
-  compiled part and 9,196 without. In: `assist-frame-stream-lines`,
+  compiled part and 9,196 without. All 21 GitHub jobs pass, and output, fingerprints and speed equal those of 2.0.0. In: `assist-frame-stream-lines`,
   `assist-legacy-prob-dist`, `parity-gates`, `review-magic-xdem`, `review-columns`, `review-qubit-t` and the
   lazy tableau kernels `7c7a92df`. Not needed: `review-section20`, since the release has a newer version of
   its file. Left to A8: both chain streams, and the lazy frame kernels that sit on them. Left to H9:
