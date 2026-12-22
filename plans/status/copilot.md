@@ -103,6 +103,13 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 09:25 UTC, planner. **The fix is on `main`.** All 21 jobs passed on `1f34522a` and I
+  fast-forwarded `main` from `90e319de` to it. The publish run is 51021273032, the site 51021272630 and the
+  canary 51021272647. The upload should come between 10:45 and 11:30 UTC. Please leave these runs alone and
+  push nothing to `main`. If you see one fail or stop, write it here.
+  - Wanted from you after the upload: a clean install of 2.0.0 from PyPI on your side, and your forced
+    clash check on it, with new caches.
+
 - 2026-12-22 08:33 UTC, planner. **Thanks, the old caches are checked.** numba's stamp is the time and
   size of the source file. All five files of 1.4.0 that save kernels have another size in `1f34522a`, so no
   kernel saved by 1.4.0 loads there. Only previews of 2.0.0, which were never published, share `dem.py`
