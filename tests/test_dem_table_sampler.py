@@ -24,6 +24,7 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 import sdim.dem as dem_module
 
 from . import _law as law
+from tests._streams import dem_chain_only, dem_default_only
 
 LARGE_PRIMES = [65537, 1000003, 2147483629]
 TWO_64 = 1 << 64
@@ -433,6 +434,50 @@ def digest(*arrays):
     return h.hexdigest()
 
 
+@dem_chain_only
+@pytest.mark.parametrize("d", [4, 65537, 2147483629])
+def test_constant_table_draw_keeps_block_continuation_without_residue_walk(d, monkeypatch):
+    from sdim import _backend, dem_chain
+
+    table = PauliTable(2, [[d - 1, 2]], [1.0])
+    model = DetectorErrorModel(d, 1, 1, [
+        ErrorMechanism(1.0, [{0: d - 1}, {1: 1}], table=table),
+        ErrorMechanism(1.0, [{1: 1}, {0: 1}], table=table),
+    ])
+    with _backend._without_native():
+        sampler = model.compile_sampler(seed=19, dtype="auto")
+        with monkeypatch.context() as patch:
+            patch.setattr(dem_chain, "_walk_residues", lambda *args: pytest.fail("constant table used random walk"))
+            det, obs = sampler.sample(257)
+        assert (det == 3).all() and (obs == 1).all()
+        det, obs, fired = sampler.sample(256, return_fired=True)
+        assert (det == 3).all() and (obs == 1).all()
+        np.testing.assert_array_equal(np.diff(fired.offsets), 2)
+
+
+@dem_chain_only
+def test_single_table_draw_keeps_the_general_walk_stream(monkeypatch):
+    from sdim import _backend, dem_chain
+
+    def unexpected(*args):
+        pytest.fail("single small table should not need general residue entries")
+
+    def sample():
+        table = PauliTable(2, [[65536, 3], [7, 1]], [0.25, 0.5])
+        model = DetectorErrorModel(65537, 1, 1, [ErrorMechanism(0.75, [{0: 2}, {1: 5}], table=table)])
+        return model.sample(513, seed=191, dtype="auto")
+
+    with _backend._without_native():
+        with monkeypatch.context() as patch:
+            patch.setattr(dem_chain, "_qn_arrays", unexpected)
+            det, obs = sample()
+        monkeypatch.setattr(dem_chain.ChainWalk, "_small_table_rows", lambda self, dtype: None)
+        expected_det, expected_obs = sample()
+    np.testing.assert_array_equal(det, expected_det)
+    np.testing.assert_array_equal(obs, expected_obs)
+    assert set(zip(det[:, 0], obs[:, 0])) == {(0, 0), (65535, 15), (14, 5)}
+
+
 @pytest.mark.parametrize("d", LARGE_PRIMES + [4, 2 ** 31 - 2])
 def test_one_row_with_probability_one_adds_exactly_its_combination(d):
     rng = np.random.default_rng(d % 9973)
@@ -642,6 +687,7 @@ def test_firing_cost_does_not_grow_with_the_rows_of_the_table():
     assert times[1] < 4 * times[0] + 0.05
 
 
+@dem_default_only
 @pytest.mark.parametrize("d, probabilities, dtype", [
     (4, [1.0], "auto"),
     (257, [0.12948431274539846], np.int64),

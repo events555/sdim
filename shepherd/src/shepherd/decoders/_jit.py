@@ -60,3 +60,12 @@ else:
     def njit(**options):
         """numba.njit(**options), made on first use (the inlined helpers)."""
         return lambda func: _Kernel(func, options, False)
+
+
+def sdim_native():
+    """sdim's native module, or None (none built, SDIM_NO_NATIVE set, or an sdim without one)."""
+    try:
+        from sdim._backend import _native
+    except ImportError:
+        return None
+    return _native()

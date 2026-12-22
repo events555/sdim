@@ -17,6 +17,7 @@ import pytest
 import sdim.dem as dem_module
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism
 from tests.test_dem_fast_paths import _exact_distribution
+from tests._streams import DEM_CHAIN, dem_chain_only, dem_default_only
 
 
 def _model(d, n_det, n_obs, n_mech, probs):
@@ -68,6 +69,17 @@ _DIGESTS = {
     "d2147483647": "41254b468e00dc40",
 }
 
+if DEM_CHAIN:
+    _DIGESTS = {
+        "readme": "11a7748ab34c59d5",
+        "d2": "cd276b176807e4bb",
+        "d3": "cf13b924770cffe2",
+        "d4": "be08fbc774b850e4",
+        "d5_many_bins": "6bf32b1bf3c53a47",
+        "d7": "b9ecbc4a6975e7f1",
+        "d2147483647": "a9815367ec1ed026",
+    }
+
 
 def _digest(dem):
     h = hashlib.sha256()
@@ -109,6 +121,22 @@ def test_sample_into_reuses_buffers_and_continues_the_stream(q, fast):
         np.testing.assert_array_equal(got, want[offset:])
 
 
+@dem_chain_only
+@pytest.mark.parametrize("nd,no,rank", [(0, 1, 1), (448, 0, 64), (449, 0, 64), (384, 64, 65)])
+def test_first_binary_row_is_independent_and_continues_the_stream(nd, no, rank):
+    generators = [{i % (nd + no): 1} for i in range(rank)]
+    model = DetectorErrorModel(2, nd, no, [ErrorMechanism(1., generators)])
+    expected = model.compile_sampler(seed=91, dtype="auto").sample(256)
+    sampler = model.compile_sampler(seed=91, dtype="auto")
+    first = sampler.sample(1)
+    for got, want in zip(first, expected):
+        np.testing.assert_array_equal(got, want[:1])
+        got.fill(7)
+    for got, want in zip(sampler.sample(255), expected):
+        np.testing.assert_array_equal(got, want[1:])
+    assert all((a == 7).all() for a in first)
+
+
 def test_sample_into_validates_before_writing_or_drawing():
     model = _model(3, 1, 1, 8, _MIXED)
     sampler = model.compile_sampler(seed=11)
@@ -120,6 +148,16 @@ def test_sample_into_validates_before_writing_or_drawing():
             sampler.sample_into(det, bad)
         assert (det == 4).all()
     for got, want in zip(sampler.sample(256), model.sample(256, seed=11)):
+        np.testing.assert_array_equal(got, want)
+
+
+@dem_chain_only
+def test_oversized_first_call_rejects_without_advancing_the_stream():
+    model = _model(3, 2, 1, 8, _MIXED)
+    sampler = model.compile_sampler(seed=11)
+    with pytest.raises(ValueError):
+        sampler.sample(2 ** 63)
+    for got, want in zip(sampler.sample(257), model.sample(257, seed=11)):
         np.testing.assert_array_equal(got, want)
 
 
@@ -162,6 +200,7 @@ def _walk_models():
     return models
 
 
+@dem_default_only
 def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
     from sdim import _backend
     native = dem_module._native_walk()
@@ -190,6 +229,46 @@ def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
     monkeypatch.setattr(dem_module, "_native_walk", lambda: None)
     expected = [rows(dem, shots, seed, packed) for _, dem, shots, seed, packed in cases]
     monkeypatch.setattr(dem_module, "_native_walk", lambda: Counted())
+    for isa in _backend.native_supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        calls[0] = 0
+        for (name, dem, shots, seed, packed), want in zip(cases, expected):
+            got = rows(dem, shots, seed, packed)
+            for a, b in zip(got, want):
+                assert a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes(), (
+                    name, shots, seed, packed, isa)
+        assert calls[0] > 0
+
+
+@dem_chain_only
+def test_native_walk_gives_the_bytes_of_numba_for_every_isa_on_the_chain(monkeypatch):
+    from sdim import _backend, dem_chain
+    native = dem_chain._native()
+    if native is None:
+        pytest.skip("no native extension")
+    calls = [0]
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+        def chain_walk(self, *args):
+            took = native.chain_walk(*args)
+            calls[0] += took
+            return took
+
+    def rows(dem, shots, seed, bit_packed):
+        sampler = dem.compile_sampler(seed=seed)
+        if bit_packed:
+            return sampler.sample(shots, bit_packed=True)
+        return sampler.sample(shots)
+
+    cases = [(name, dem, shots, seed, packed) for name, dem in _walk_models().items()
+             for shots in (0, 1, 63, 64, 65, 700) for seed in (0, 5)
+             for packed in ((False, True) if dem.dimension == 2 else (False,))]
+    monkeypatch.setattr(_backend, "_native_chain", lambda: None)
+    expected = [rows(dem, shots, seed, packed) for _, dem, shots, seed, packed in cases]
+    monkeypatch.setattr(_backend, "_native_chain", lambda: Counted())
     for isa in _backend.native_supported_isas():
         monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
         calls[0] = 0
@@ -313,6 +392,55 @@ def test_calls_from_several_threads_take_turns():
     assert sorted(runs[r.tobytes()] for r in results) == list(range(0, len(det), 100))
 
 
+@dem_chain_only
+@pytest.mark.parametrize("q", [2, 7])
+def test_serial_native_draw_defers_python_walk_until_fired_lists(q):
+    from sdim import _backend
+    if _backend._native() is None:
+        pytest.skip("no native extension")
+    model = _reference_models()[f"d{q}"]
+    sampler = model.compile_sampler(5)
+    expected = model.compile_sampler(5)
+    packed = q == 2
+    first = sampler.sample(17, bit_packed=packed)
+    assert sampler._walk[0] is None
+    for got, want in zip(first, expected.sample(17, return_fired=True, bit_packed=packed)[:2]):
+        np.testing.assert_array_equal(got, want)
+    det, obs, fired = sampler.sample(300, return_fired=True)
+    ref_det, ref_obs, ref_fired = expected.sample(300, return_fired=True)
+    for got, want in zip((det, obs, *fired), (ref_det, ref_obs, *ref_fired)):
+        np.testing.assert_array_equal(got, want)
+    for got, want in zip(sampler.sample(256), expected.sample(256)):
+        np.testing.assert_array_equal(got, want)
+
+
+@dem_chain_only
+def test_large_native_draw_uses_the_current_number_of_workers(monkeypatch):
+    from sdim import _backend
+    if _backend._native() is None:
+        pytest.skip("no native extension")
+    model = _reference_models()["d7"]
+    sampler = model.compile_sampler(5)
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 1)
+    first = sampler.sample(17)
+    serial = sampler.sample(4096)
+    assert sampler._walk[0] is None
+    workers = []
+    run_tasks = dem_module._run_tasks
+
+    def record(task, n_tasks, n_threads):
+        workers.append(n_threads)
+        run_tasks(task, n_tasks, n_threads)
+
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 2)
+    monkeypatch.setattr(dem_module, "_run_tasks", record)
+    parallel = sampler.sample(4096)
+    assert 2 in workers
+    for a, b, c, want in zip(first, serial, parallel, model.sample(17 + 8192, seed=5)):
+        np.testing.assert_array_equal(np.concatenate([a, b, c]), want)
+
+
+@dem_default_only
 def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
     dem = _reference_models()["d7"]
     det, obs = dem.sample(1000, seed=5)
@@ -332,6 +460,33 @@ def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
     with pytest.raises(RuntimeError, match="interrupted"):
         sampler.sample(600)
     monkeypatch.setattr(dem_module, "_draw_blocks", draw_blocks)
+    rest = sampler.sample(900)
+    np.testing.assert_array_equal(np.concatenate([first[0], rest[0]]), det)
+    np.testing.assert_array_equal(np.concatenate([first[1], rest[1]]), obs)
+
+
+@dem_chain_only
+@pytest.mark.parametrize("with_walk", [False, True])
+def test_a_call_that_raises_leaves_the_stream_where_it_was_on_the_chain(monkeypatch, with_walk):
+    dem = _reference_models()["d7"]
+    det, obs = dem.sample(1000, seed=5)
+    sampler = dem.compile_sampler(5)
+    first = sampler.sample(100)
+    cls, method = (type(sampler._chain()), "draw") if with_walk else (type(sampler), "_draw")
+    draw = getattr(cls, method)
+    calls = []
+
+    def interrupted(self, *args, **kwargs):
+        # The call below draws one whole block, then fails on its last, partly returned block.
+        calls.append(args)
+        if len(calls) == 2:
+            raise RuntimeError("interrupted")
+        return draw(self, *args, **kwargs)
+
+    monkeypatch.setattr(cls, method, interrupted)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        sampler.sample(600)
+    monkeypatch.setattr(cls, method, draw)
     rest = sampler.sample(900)
     np.testing.assert_array_equal(np.concatenate([first[0], rest[0]]), det)
     np.testing.assert_array_equal(np.concatenate([first[1], rest[1]]), obs)
@@ -646,6 +801,7 @@ def test_first_draws_of_blocks_at_power_of_two_offsets_are_not_correlated():
             assert abs(z) < 5, (seed, k, z)
 
 
+@dem_default_only
 @pytest.mark.parametrize("seed", _SEEDS_OF_OLD_REPEATS[:3])
 def test_compiled_sampler_blocks_far_apart_are_not_correlated(seed):
     """The shots before each block's first firing come from the block's first draws, so they used to be correlated
@@ -663,6 +819,26 @@ def test_compiled_sampler_blocks_far_apart_are_not_correlated(seed):
     for k in range(41):
         # 0.2 is over six standard deviations of the correlation of independent blocks.
         assert abs(np.corrcoef(start, first_firings(2 ** k))[0, 1]) < 0.2, k
+
+
+@dem_chain_only
+@pytest.mark.parametrize("seed", _SEEDS_OF_OLD_REPEATS[:3])
+def test_compiled_sampler_blocks_far_apart_are_not_correlated_on_the_chain(seed):
+    """The shots before each block's first firing come from the block's first draws, so they used to be correlated
+    between blocks 2**k apart for half the seeds or more from about k = 15 on. Block 9 is the first of 256 shots."""
+    dem = DetectorErrorModel(1000003, 1, 0, [ErrorMechanism(0.01, [{0: 1}])])
+    n_blocks = 1024
+
+    def first_firings(block):
+        sampler = dem.compile_sampler(seed)
+        sampler._next_block = block
+        fired = sampler.sample(256 * n_blocks)[0].reshape(n_blocks, 256) != 0
+        return np.where(fired.any(axis=1), fired.argmax(axis=1), 256)
+
+    start = first_firings(9)
+    for k in range(41):
+        # 0.2 is over six standard deviations of the correlation of independent blocks.
+        assert abs(np.corrcoef(start, first_firings(9 + 2 ** k))[0, 1]) < 0.2, k
 
 
 @pytest.mark.parametrize("seed", [0, 1, 7, 12345])
@@ -702,3 +878,36 @@ def test_compiled_sampler_cannot_be_copied_or_pickled():
     rest = sampler.sample(300)
     np.testing.assert_array_equal(np.concatenate([first[0], rest[0]]), det)
     np.testing.assert_array_equal(np.concatenate([first[1], rest[1]]), obs)
+
+
+
+@pytest.mark.parametrize("n", [2, 31, 32, 33])
+def test_exact_chain_order_and_grouping_work(monkeypatch, n):
+    from sdim import dem_chain
+
+    info = np.empty((n, 2), dtype=np.int64)
+    info[:, 0] = np.arange(n)
+    info[:, 1].view(np.float64)[:] = 0.5
+    order = np.arange(n)[::-1]
+    pack = np.resize(np.array([2, 1]), n)
+    if n <= dem_chain.EXACT_GROUPS:
+        monkeypatch.setattr(np, "lexsort", lambda keys: pytest.fail("bounded plan used lexsort"))
+    logs = []
+    plan = dem_chain.ChainPlan(2, order, info, np.empty(0, np.int64), pack, np.empty((0, 4), np.int64),
+                              lambda p: logs.append(p) or -p)
+    assert logs == [0.25, 0.375]
+    assert plan.ch_n.tolist() == [n // 2, n - n // 2]
+    expected = sorted(range(n), key=lambda i: (pack[i], order[i]))
+    np.testing.assert_array_equal(plan.rec_off, expected)
+    np.testing.assert_array_equal(plan.rec_mech, order[expected])
+
+
+
+def test_small_chain_numpy_underflow_before_log():
+    from sdim.dem_chain import ChainPlan
+
+    info = np.array([[0, 1], [1, 0]], dtype=np.int64)  # First probability is the least subnormal.
+    info[:, 1].view(np.float64)[1] = 0.5
+    with np.errstate(under="raise"), pytest.raises(FloatingPointError, match="underflow encountered in multiply"):
+        ChainPlan(2, [0, 1], info, np.empty(0, np.int64), np.ones(2, np.int64), np.empty((0, 4), np.int64),
+                  lambda p: pytest.fail("log before multiply"))

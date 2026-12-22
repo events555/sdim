@@ -50,14 +50,21 @@ Usage:
 names each one. With `--q`, only the keys of those dimensions are compared.
 
 At q=65537 the exact `to_lines` output contains up to 5,308,494 merged mechanisms per circuit.
-It is the full public model, not the dimension-independent generator approximation. Allow several
-GiB and run the checks serially; the comparison circuits at this dimension run in fresh processes.
+It is the full public model, not the dimension-independent generator approximation. It is hashed a
+batch of lines at a time (`to_lines_model`), and the comparison circuits at this dimension run in
+fresh processes, so a check needs under 2 GiB.
 
 `--all-modes` runs the check in one process per mode: with the C++ extension at its default
 instruction set (when it is built), with numba alone (SDIM_NO_NATIVE=1), and with every other
 instruction set the extension supports on this CPU (SDIM_NATIVE_ISA), the last ones at the
 dimensions of `--isa-q` only. It exits with status 1 if any mode fails. CI runs it on every
 platform, so every output must be the same on Linux, Windows and macOS.
+
+`--chains` turns on the optional sampler streams (the variables in CHAIN_SWITCHES). They draw other
+seeded rows, so with it `--check` replaces the values of the keys in fingerprints-chains.json before
+it compares, and `--write` writes only the keys whose values differ from fingerprints.json. Every
+key that is not in fingerprints-chains.json must keep its value with the switches on:
+    python benchmarks/fingerprints.py --check --chains --all-modes
 """
 
 from __future__ import annotations
@@ -72,6 +79,7 @@ import random
 import subprocess
 import sys
 import time
+import zlib
 
 import numpy as np
 
@@ -83,6 +91,10 @@ from circuits import Spec, build  # noqa: E402
 from sdim_adapter import to_sdim  # noqa: E402
 
 DEFAULT_PATH = os.path.join(HERE, "fingerprints.json")
+CHAINS_PATH = os.path.join(HERE, "fingerprints-chains.json")
+# The variables that turn on the optional sampler streams. sdim reads each when it first loads the
+# module of that stream, after main has set them.
+CHAIN_SWITCHES = ("SDIM_FRAME_CHAIN", "SDIM_DEM_CHAIN")
 QS = (2, 3, 5, 7, 65537, 1000003, 2147483629)
 SEED = 20261211
 FRAME_SHOTS = 400
@@ -201,6 +213,53 @@ def line_model(model) -> tuple:
             repr(None if line_mechanism is None else [int(i) for i in line_mechanism]))
 
 
+class _Packed(_ListRepr):
+    """The repr of a long list, taken a piece at a time and held compressed."""
+
+    def __init__(self):
+        self.pieces = []
+
+    def extend(self, values) -> None:
+        text = ", ".join(map(repr, values))
+        if text:
+            self.pieces.append(zlib.compress(text.encode(), 1))
+
+    def chunks(self):
+        yield "["
+        for i, piece in enumerate(self.pieces):
+            yield (", " if i else "") + zlib.decompress(piece).decode()
+        yield "]"
+
+
+def to_lines_model(dem) -> tuple:
+    """
+    `line_model(dem.to_lines(approximate=True))` without holding every line at once.
+
+    At q = 65537 a small circuit has over five million lines, and as objects they take gigabytes.
+    `to_lines` builds them a batch at a time from flat arrays (`_unpack_line_batches`), so this
+    takes its batches one by one, keeps their parts and lets the objects go. The parts, and so
+    the digest, are those of the whole model. A model of one batch goes through `to_lines`.
+    """
+    from sdim import dem as sdim_dem
+
+    d, has_tables, mechs, pls = dem._line_inputs(10 ** 6, True)
+    expanded = sdim_dem._expanded_lines(mechs, d)
+    group = None if expanded is None else sdim_dem._line_groups(*expanded[1:])
+    if group is None or len(group) <= sdim_dem._LINE_BATCH:
+        return line_model(dem.to_lines(approximate=True))
+    batches = sdim_dem._pack_line_batches(group, expanded[0], *expanded[1:])
+    del expanded, group
+    probabilities, generators, sources = [], _Packed(), _Packed()
+    batches.reverse()
+    while batches:
+        lines = sdim_dem._unpack_line_batches([batches.pop()], mechs, pls)
+        probabilities.append(np.fromiter((m.probability for m in lines), dtype=np.float64, count=len(lines)))
+        generators.extend([sorted((int(t), int(v)) for t, v in g.items()) for g in m.generators] for m in lines)
+        sources.extend(m.source for m in lines)
+    return (np.concatenate(probabilities), generators, sources,
+            repr(bool(dem.approximate) or has_tables), repr(None))
+
+
 def _reason(error: BaseException) -> str:
     if isinstance(error, MemoryError):
         raise error  # resource exhaustion is not a fingerprint of a product refusal
@@ -296,7 +355,7 @@ def circuit_fingerprints(circuit, out: dict, prefix: str, *, decode_shots: int =
     if circuit.dimension == 2:
         put("dem/sample_bit_packed", lambda: dem.sample(DEM_SHOTS, seed=SEED, bit_packed=True))
         put("dem/sample_fast_bit_packed", lambda: dem.sample(DEM_SHOTS, seed=SEED, fast=True, bit_packed=True))
-    put("dem/to_lines", lambda: line_model(dem.to_lines(approximate=True)))
+    put("dem/to_lines", lambda: to_lines_model(dem))
     put("dem/to_generator_lines", lambda: line_model(dem.to_generator_lines(approximate=True)))
 
     # Decoders and task ids.
@@ -338,10 +397,11 @@ def shepherd_fingerprints(q: int, out: dict) -> None:
             continue
         record(out, f"{prefix}/circuit_text", str(points[0].task.circuit))
         record(out, f"{prefix}/dem/text", str(points[0].task.dem()))
-        for key, lines in (("to_lines", lambda dem: dem.to_lines(approximate=True)),
-                           ("to_generator_lines", lambda dem: dem.to_generator_lines(approximate=True))):
+        for key, parts in (("to_lines", to_lines_model),
+                           ("to_generator_lines",
+                            lambda dem: line_model(dem.to_generator_lines(approximate=True)))):
             try:
-                record(out, f"{prefix}/dem/{key}", line_model(lines(points[0].task.dem())))
+                record(out, f"{prefix}/dem/{key}", parts(points[0].task.dem()))
             except Exception as error:
                 out[f"{prefix}/dem/{key}"] = _reason(error)
         for pt in points:
@@ -1046,6 +1106,8 @@ def _all_modes(args) -> int:
     except ImportError:  # a checkout from before the extension
         isas, best = [], None
     base = [sys.executable, os.path.abspath(__file__), "--quiet", "--check", args.check]
+    if args.chains:
+        base.append("--chains")
     modes = [("numba", {"SDIM_NO_NATIVE": "1"}, args.q)]
     if best is not None:
         modes.insert(0, (f"native {best}", {"SDIM_NATIVE_ISA": best}, args.q))
@@ -1068,8 +1130,9 @@ def _all_modes(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--q", type=int, nargs="+", default=list(QS), help="dimensions (default: all)")
-    parser.add_argument("--write", nargs="?", const=DEFAULT_PATH, metavar="PATH",
-                        help=f"write the fingerprints as JSON (default path {DEFAULT_PATH})")
+    parser.add_argument("--write", nargs="?", const="", metavar="PATH",
+                        help=f"write the fingerprints as JSON (default path {DEFAULT_PATH}, or "
+                             f"{CHAINS_PATH} with --chains)")
     parser.add_argument("--check", nargs="?", const=DEFAULT_PATH, metavar="PATH",
                         help="compare against a JSON written by --write")
     parser.add_argument("--quiet", action="store_true", help="do not print every fingerprint")
@@ -1080,9 +1143,14 @@ def main(argv=None) -> int:
                         help="report mismatches but exit with status 0 (CI on platforms with open fixes)")
     parser.add_argument("--all-modes", action="store_true",
                         help="run the check once per backend and instruction set (needs --check)")
+    parser.add_argument("--chains", action="store_true",
+                        help="turn on the optional sampler streams and expect fingerprints-chains.json's values")
     parser.add_argument("--isa-q", type=int, nargs="+", default=[2, 3, 65537, 2147483629],
                         help="dimensions for the extra instruction sets of --all-modes")
     args = parser.parse_args(argv)
+    # Without --chains the outputs are those of the default streams, whatever the caller's environment.
+    for name in CHAIN_SWITCHES:
+        os.environ[name] = "1" if args.chains else "0"
     if args.all_modes:
         if not args.check:
             parser.error("--all-modes needs --check")
@@ -1100,7 +1168,13 @@ def main(argv=None) -> int:
         for key, value in found.items():
             print(f"{key}  {value}")
 
-    if args.write:
+    if args.write is not None:
+        args.write = args.write or (CHAINS_PATH if args.chains else DEFAULT_PATH)
+        written = found
+        if args.chains:
+            with open(DEFAULT_PATH) as f:
+                default = json.load(f)["fingerprints"]
+            written = {k: v for k, v in found.items() if default.get(k) != v}
         import numba
         try:
             from sdim import _backend
@@ -1110,13 +1184,16 @@ def main(argv=None) -> int:
         meta = {"commit": _commit(), "python": sys.version.split()[0], "numpy": np.__version__,
                 "numba": numba.__version__, "native": native, "qs": list(args.q)}
         with open(args.write, "w") as f:
-            json.dump({"meta": meta, "fingerprints": found}, f, indent=1, sort_keys=True)
+            json.dump({"meta": meta, "fingerprints": written}, f, indent=1, sort_keys=True)
             f.write("\n")
         log(f"wrote {args.write}")
 
     if args.check:
         with open(args.check) as f:
             expected = json.load(f)["fingerprints"]
+        if args.chains:
+            with open(CHAINS_PATH) as f:
+                expected.update(json.load(f)["fingerprints"])
         prefixes = tuple(f"q={q}/" for q in args.q)
         expected = {k: v for k, v in expected.items() if k.startswith(prefixes)}
         changed = sorted(k for k in found.keys() & expected.keys() if found[k] != expected[k])

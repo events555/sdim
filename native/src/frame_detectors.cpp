@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 namespace nb = nanobind;
@@ -35,6 +36,20 @@ bool small_int(PyObject* value, int64_t& out) {
 struct Linear {
     std::vector<int64_t> offsets{0}, rows, coefs, consts, cols;
 };
+
+nb::object finish_linear(Linear (&packed)[2]) {
+    nb::object result[2];
+    for (int k = 0; k < 2; ++k) {
+        Linear& out = packed[k];
+        if (out.cols.empty()) {
+            result[k] = nb::none();
+            continue;
+        }
+        result[k] = nb::make_tuple(ints(std::move(out.offsets)), ints(std::move(out.rows)), ints(std::move(out.coefs)),
+                                   ints(std::move(out.consts)), ints(std::move(out.cols)));
+    }
+    return nb::make_tuple(result[0], result[1]);
+}
 
 // The linear rows of _DetectorProgram.__init__ (without _groups) for the detector data made here,
 // or None where any detector goes to its `other` list, a value would not convert as there, or
@@ -102,17 +117,7 @@ nb::object linear_rows(nb::list data, nb::list functions, int64_t dimension, Par
         out.consts.push_back(constant);
         out.cols.push_back(static_cast<int64_t>(out.cols.size()));
     }
-    nb::object result[2];
-    for (int k = 0; k < 2; ++k) {
-        Linear& out = packed[k];
-        if (out.cols.empty()) {
-            result[k] = nb::none();
-            continue;
-        }
-        result[k] = nb::make_tuple(ints(std::move(out.offsets)), ints(std::move(out.rows)), ints(std::move(out.coefs)),
-                                   ints(std::move(out.consts)), ints(std::move(out.cols)));
-    }
-    return nb::make_tuple(result[0], result[1]);
+    return finish_linear(packed);
 }
 
 // The one-by-one loop of _store_detectors where every detector takes the usual case (a params dict
@@ -304,17 +309,137 @@ nb::object linear_groups(PartsBool logical, nb::list groups, PartsInt64 measurem
         out.consts.push_back(consts[g]);
         out.cols.push_back(col);
     }
-    nb::object result[2];
-    for (int k = 0; k < 2; ++k) {
-        Linear& out = packed[k];
-        if (out.cols.empty()) {
-            result[k] = nb::none();
-            continue;
-        }
-        result[k] = nb::make_tuple(ints(std::move(out.offsets)), ints(std::move(out.rows)), ints(std::move(out.coefs)),
-                                   ints(std::move(out.consts)), ints(std::move(out.cols)));
+    return finish_linear(packed);
+}
+
+nb::object lookup(nb::dict& dict, PyObject* key) {
+    PyObject* value = PyDict_GetItemWithError(dict.ptr(), key);
+    if (!value && PyErr_Occurred()) throw nb::python_error();
+    return value ? nb::borrow(value) : nb::none();
+}
+
+struct Sum {
+    nb::object resolution, function;
+    int64_t needed, shift;
+    std::vector<int64_t> args;
+};
+
+// Check the actual resolved form, including term order. A repeated argument
+// can cancel modulo d, so recognizing '+' in the source would not suffice.
+bool read_sum(Sum& sum, nb::object t, nb::dict& functions, nb::dict& forms, int64_t d, nb::dict& checked) {
+    if (!PyTuple_CheckExact(t.ptr()) || PyTuple_GET_SIZE(t.ptr()) != 4) return false;
+    sum.resolution = t;
+    PyObject* source = PyTuple_GET_ITEM(t.ptr(), 0);
+    PyObject* args = PyTuple_GET_ITEM(t.ptr(), 1);
+    if (!PyUnicode_CheckExact(source) || !PyTuple_CheckExact(args) ||
+        !small_int(PyTuple_GET_ITEM(t.ptr(), 2), sum.needed) || sum.needed < 1 ||
+        !small_int(PyTuple_GET_ITEM(t.ptr(), 3), sum.shift) || (sum.shift != 0 && sum.shift != 1))
+        return false;
+    const Py_ssize_t width = PyTuple_GET_SIZE(args);
+    sum.args.reserve(width);
+    for (Py_ssize_t j = 0; j < width; ++j) {
+        int64_t a;
+        if (!small_int(PyTuple_GET_ITEM(args, j), a) || a < 0 || a >= sum.needed) return false;
+        sum.args.push_back(a);
     }
-    return nb::make_tuple(result[0], result[1]);
+    // Distinct record offsets often rewrite to the same source. Only the
+    // function and its checked arity are common, not the bounds or indices.
+    nb::object prior = lookup(checked, source);
+    if (!prior.is_none()) {
+        sum.function = nb::borrow(PyTuple_GET_ITEM(prior.ptr(), 0));
+        return PyLong_AsSsize_t(PyTuple_GET_ITEM(prior.ptr(), 1)) == width;
+    }
+    nb::tuple key = nb::make_tuple(nb::borrow(source), d);
+    sum.function = lookup(functions, key.ptr());
+    if (!PyFunction_Check(sum.function.ptr())) return false;
+    nb::object compiled = nb::getattr(sum.function, "compiled_from", nb::none());
+    int64_t dimension, constant;
+    if (!PyTuple_CheckExact(compiled.ptr()) || PyTuple_GET_SIZE(compiled.ptr()) != 2 ||
+        !PyUnicode_CheckExact(PyTuple_GET_ITEM(compiled.ptr(), 0)) ||
+        PyUnicode_Compare(source, PyTuple_GET_ITEM(compiled.ptr(), 0)) != 0 ||
+        !small_int(PyTuple_GET_ITEM(compiled.ptr(), 1), dimension) || dimension != d)
+        return false;
+    nb::object form = lookup(forms, key.ptr());
+    if (!PyTuple_CheckExact(form.ptr()) || PyTuple_GET_SIZE(form.ptr()) != 2 ||
+        !small_int(PyTuple_GET_ITEM(form.ptr(), 0), constant) || constant != 0)
+        return false;
+    PyObject* terms = PyTuple_GET_ITEM(form.ptr(), 1);
+    if (!PyDict_CheckExact(terms) || PyDict_GET_SIZE(terms) != width) return false;
+    PyObject *index, *coef;
+    Py_ssize_t pos = 0, next = 0;
+    while (PyDict_Next(terms, &pos, &index, &coef)) {
+        int64_t j, c;
+        if (!small_int(index, j) || j != next++ || !small_int(coef, c) || c != 1) return false;
+    }
+    checked[nb::handle(source)] = nb::make_tuple(sum.function, width);
+    return true;
+}
+
+// Frame-only: read the current params and record bounds at every occurrence.
+// A miss leaves cache fills, errors and nonstandard dict lookups to the original path.
+nb::object frame_sum_rows(PartsInt64 ends, PartsInt64 gates, nb::list params, PartsInt64 positions,
+                          PartsInt64 seen, nb::dict templates, nb::dict functions, nb::dict forms,
+                          int64_t d, PartsInt64 rows) {
+    const size_t n = positions.shape(0), blocks = ends.shape(0);
+    if (seen.shape(0) != n || gates.shape(0) != blocks) return nb::none();
+    std::unordered_map<PyObject*, Sum> sums;
+    nb::dict checked;
+    Linear packed[2];
+    nb::list ordered, labels;
+    nb::str empty("");
+    std::vector<uint8_t> logical(n);
+    std::vector<int64_t> offsets{0}, arguments;
+    size_t block = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const int64_t at = positions.data()[i];
+        while (block < blocks && ends.data()[block] <= at) ++block;
+        if (block >= blocks || at < (block ? ends.data()[block - 1] : 0) ||
+            static_cast<size_t>(PyList_GET_SIZE(params.ptr())) != blocks)
+            return nb::none();
+        const int64_t gate = gates.data()[block];
+        if (gate != 19 && gate != 20) return nb::none();
+        logical[i] = gate == 20;
+        PyObject* p = PyList_GET_ITEM(params.ptr(), block);
+        if (!PyDict_CheckExact(p)) return nb::none();
+        // Iteration cannot call a custom key's __eq__ before falling back.
+        Py_ssize_t pos = 0;
+        PyObject *key, *value, *expr = nullptr, *label = empty.ptr();
+        while (PyDict_Next(p, &pos, &key, &value)) {
+            if (!PyUnicode_CheckExact(key)) return nb::none();
+            if (PyUnicode_CompareWithASCIIString(key, "expr") == 0) expr = value;
+            else if (PyUnicode_CompareWithASCIIString(key, "label") == 0) label = value;
+            else return nb::none();
+        }
+        if (!expr || !PyUnicode_CheckExact(expr)) return nb::none();
+        nb::object held = nb::borrow(expr);
+        labels.append(nb::borrow(label));
+        nb::object t = lookup(templates, held.ptr());
+        auto [it, inserted] = sums.try_emplace(t.ptr());
+        if (inserted && !read_sum(it->second, t, functions, forms, d, checked)) return nb::none();
+        const Sum& sum = it->second;
+        const int64_t count = seen.data()[i];
+        if (count < sum.needed) return nb::none();
+        const int64_t shift = sum.shift ? count - sum.needed : 0;
+        Linear& out = packed[logical[i]];
+        for (int64_t a : sum.args) {
+            const int64_t record = a + shift;  // 0 <= a < needed, so record < count
+            if (static_cast<size_t>(record) >= rows.shape(0)) return nb::none();
+            arguments.push_back(record);
+            out.rows.push_back(rows.data()[record]);
+        }
+        offsets.push_back(static_cast<int64_t>(arguments.size()));
+        out.offsets.push_back(static_cast<int64_t>(out.rows.size()));
+        ordered.append(sum.function);
+    }
+    for (auto& out : packed) {
+        out.coefs.assign(out.rows.size(), 1);
+        out.consts.assign(out.offsets.size() - 1, 0);
+        out.cols.resize(out.consts.size());
+        for (size_t i = 0; i < out.cols.size(); ++i) out.cols[i] = static_cast<int64_t>(i);
+    }
+    const size_t count = packed[1].cols.size();
+    return nb::make_tuple(ordered, ints(std::move(offsets)), ints(std::move(arguments)), labels,
+                          numpy_bools(std::move(logical)), count, finish_linear(packed));
 }
 
 // The columns part of sdim.frame_events.EventModel.build, from the linear rows of its detectors
@@ -447,6 +572,9 @@ nb::object event_model_layout(PartsInt64 comp_start, PartsInt64 comp_end, PartsI
 }  // namespace
 
 void bind_frame_detectors(nb::module_& m) {
+    m.def("frame_sum_rows", &frame_sum_rows, "ends"_a.noconvert(), "gates"_a.noconvert(), "params"_a,
+          "positions"_a.noconvert(), "seen"_a.noconvert(), "templates"_a, "functions"_a, "forms"_a,
+          "d"_a, "rows"_a.noconvert());
     m.def("store_frame_detectors", &store_frame_detectors, "ends"_a.noconvert(), "gate_ids"_a.noconvert(),
           "params"_a, "detector_at"_a.noconvert(), "detector_seen"_a.noconvert(), "record_templates"_a,
           "compiled_detectors"_a, "dimension"_a, "program_dimension"_a, "measurement_rows"_a.noconvert(),

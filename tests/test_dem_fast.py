@@ -25,6 +25,7 @@ import sdim.dem_fast as fast_module
 from sdim.tableau.tableau_optimized import JIT_ENABLED
 
 from . import _law as law
+from tests._streams import dem_chain_only, dem_default_only
 
 LARGE_PRIMES = [65537, 1000003, 2147483629]
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -126,6 +127,20 @@ def test_law_is_the_exact_law(q):
         assert result.passed, (q, k, result)
 
 
+@dem_chain_only
+@pytest.mark.parametrize("q", [2, 3])
+def test_fast_gives_the_default_rows(q):
+    for k, dem in enumerate(_small_models(q)):
+        expected = law.dem_law(dem)
+        a = dem.sample(100_000, seed=7 + k, fast=True)
+        b = dem.sample(100_000, seed=7 + k)
+        assert law.chi_square_test(*a, expected).passed
+        assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+        c = dem.compile_sampler(7 + k, fast=True).sample(100_000)
+        assert np.array_equal(a[0], c[0]) and np.array_equal(a[1], c[1])
+
+
+@dem_default_only
 @pytest.mark.parametrize("q", [2, 3])
 def test_law_is_the_default_walks_law(q):
     for k, dem in enumerate(_small_models(q)):
@@ -147,6 +162,7 @@ def test_a_probability_above_1_is_1():
         assert np.array_equal(a[0], b[0])
 
 
+@dem_default_only
 def test_law_with_many_bins_and_thinning():
     """Mechanisms of many probabilities share bins (within 9/8), so most candidates are thinned."""
     rng = np.random.default_rng(3)
@@ -157,6 +173,29 @@ def test_law_with_many_bins_and_thinning():
     assert law.chi_square_test(det, obs, law.dem_law(dem)).passed
 
 
+@dem_chain_only
+@pytest.mark.parametrize("q", [2, 3])
+def test_law_with_many_bins_and_thinning_on_the_chain(q):
+    """
+    Mechanisms of one and two generators with as many probabilities, each below 1/64 (p' of a
+    group of one), all go to binned chains (within 9/8 of their chain's largest), so every record
+    but the largest of each chain has a threshold, and most candidates are thinned or kept by a draw.
+    """
+    rng = np.random.default_rng(3)
+    mechs = [ErrorMechanism(float(p), [{int(t): 1}]) for p, t in zip(rng.uniform(0.002, 0.022, 160),
+                                                                       rng.integers(0, 4, 160))]
+    mechs += [ErrorMechanism(float(p), [{int(a): 1}, {int(b): q - 1}])
+              for p, a, b in zip(rng.uniform(0.002, 0.017, 60), rng.integers(0, 4, 60), rng.integers(0, 4, 60))]
+    dem = DetectorErrorModel(q, 4, 0, mechs)
+    from sdim.dem_chain import FULL, ChainWalk
+    plan = ChainWalk.of_model(dem).plan
+    assert plan.ch_binned.all()
+    assert (np.asarray(plan.rec_thr) < FULL).mean() > 0.7
+    det, obs = dem.sample(200_000, seed=1, fast=True)
+    assert law.chi_square_test(det, obs, law.dem_law(dem)).passed
+
+
+@dem_default_only
 def test_more_than_64_generators_at_q_2():
     """Each detector of a mechanism of r > 64 generators (one detector each) is 1 with probability p / 2."""
     r = 70
@@ -164,6 +203,24 @@ def test_more_than_64_generators_at_q_2():
     dem = DetectorErrorModel(2, r, 0, [ErrorMechanism(p, [{g: 1} for g in range(r)])])
     sampler = dem.compile_sampler(5, fast=True)
     assert sampler._fast.gshift == 16 and sampler._fast.ent.dtype == np.int64
+    det, _ = sampler.sample(40_000)
+    fired = det.any(axis=1)
+    # A firing changes at least one detector.
+    rate = fired.mean()
+    assert abs(rate - p) < 5 * np.sqrt(p * (1 - p) / len(det))
+    marginal = det.mean(axis=0)
+    assert np.all(np.abs(marginal - p / 2) < 5 * np.sqrt(p / 2 * (1 - p / 2) / len(det)))
+    packed, _ = dem.compile_sampler(5, fast=True).sample(40_000, bit_packed=True)
+    assert np.array_equal(packed, np.packbits(det, axis=1, bitorder="little"))
+
+
+@dem_chain_only
+def test_more_than_64_generators_at_q_2_on_the_chain():
+    """Each detector of a mechanism of r > 64 generators (one detector each) is 1 with probability p / 2."""
+    r = 70
+    p = 0.4
+    dem = DetectorErrorModel(2, r, 0, [ErrorMechanism(p, [{g: 1} for g in range(r)])])
+    sampler = dem.compile_sampler(5, fast=True)
     det, _ = sampler.sample(40_000)
     fired = det.any(axis=1)
     # A firing changes at least one detector.
@@ -229,7 +286,7 @@ def test_bit_packed_rows_are_the_dense_rows_packed():
     assert np.array_equal(b[0], det[300:])
 
 
-@pytest.mark.parametrize("width", [1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 300])
+@pytest.mark.parametrize("width", [1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 300])
 def test_row_widths(width):
     """Rows of every width, above and below a word and a group of 8, copy and spread right."""
     mechs = [ErrorMechanism(0.3, [{t: 1}]) for t in range(width + 1)]
@@ -241,6 +298,44 @@ def test_row_widths(width):
     assert np.array_equal(pdet, np.packbits(det, axis=1, bitorder="little"))
     assert np.array_equal(pobs, np.packbits(obs, axis=1, bitorder="little"))
     assert abs(det.mean() - 0.15) < 0.03
+
+
+@dem_chain_only
+@pytest.mark.parametrize("width", [9, 33, 65, 97])
+def test_dense_vector_tail_stays_in_the_output(width):
+    mechs = [ErrorMechanism(0.3, [{t: 1}]) for t in range(width + 1)]
+    dem = DetectorErrorModel(2, width, 1, mechs)
+    sampler = dem.compile_sampler(seed=width, dtype="auto")
+    for shots in (1, 7, 255, 257):
+        det = np.full((shots + 2, width), 17, dtype=np.uint8)
+        obs = np.full((shots + 2, 1), 17, dtype=np.uint8)
+        sampler.sample_into(det[1:-1], obs[1:-1])
+        for rows in (det, obs):
+            assert np.all(rows[[0, -1]] == 17)
+            assert np.all(rows[1:-1] < 2)
+
+
+@dem_chain_only
+def test_streaming_half_vector_rows_keep_bits_and_odd_tail():
+    from sdim import _backend
+
+    if _backend.native_isa() not in ("avx2", "avx512"):
+        pytest.skip("requires native vector stores")
+    width = 80
+    shots = ((1 << 25) // width + 3) | 1  # Cross the streaming threshold and end on an unpaired row.
+    mechs = [ErrorMechanism(0.13, [{i: 1, width: 1}]) for i in (0, 15, 16, 31, 32, 63, 64, 79)]
+    dem = DetectorErrorModel(2, width, 1, mechs)
+    buf = np.full(shots * width + 128, 17, dtype=np.uint8)
+    start = 64 - buf.ctypes.data % 32
+    det = buf[start:start + shots * width].reshape(shots, width)
+    obs = np.empty((shots, 1), dtype=np.uint8)
+    sampler = dem.compile_sampler(seed=37, dtype="auto")
+    sampler._chain().draw(sampler._stream, 0, det, obs, False, warm=True)
+    packed = dem.compile_sampler(seed=37, dtype="auto").sample(shots, bit_packed=True)
+    assert (buf[:start] == 17).all() and (buf[start + det.size:] == 17).all()
+    for values, reference in zip((det, obs), packed):
+        assert values.max() <= 1
+        np.testing.assert_array_equal(np.packbits(values, axis=1, bitorder="little"), reference)
 
 
 @pytest.mark.parametrize("q", [2, 5])
@@ -274,6 +369,7 @@ def test_models_with_nothing_to_draw():
     assert det.shape == (0, 4) and obs.shape == (0, 1)
 
 
+@dem_default_only
 def test_refusals():
     dem = _surface_like(2, n_mech=10)
     sampler = dem.compile_sampler(1, fast=True)
@@ -284,6 +380,28 @@ def test_refusals():
                  lambda: sampler.apply_fired(None)):
         with pytest.raises(ValueError, match="fast=True"):
             call()
+    with pytest.raises(ValueError, match="NaN"):
+        DetectorErrorModel(2, 1, 0, [ErrorMechanism(float("nan"), [{0: 1}])]).compile_sampler(fast=True)
+    with pytest.raises(ValueError, match="d = 2|dimension"):
+        _surface_like(3, n_mech=5).sample(3, bit_packed=True, fast=True)
+
+
+@dem_chain_only
+def test_refusals_on_the_chain():
+    dem = _surface_like(2, n_mech=10)
+    sampler = dem.compile_sampler(1, fast=True)
+    plain = dem.compile_sampler(1)
+    assert sampler.fast and not plain.fast
+    # A sampler with fast=True offers every call, with the rows of fast=False.
+    for name, call in (("fired", lambda s: s.sample(300, return_fired=True)),
+                       ("sparse", lambda s: s.sample_sparse(300)),
+                       ("iter", lambda s: list(s.iter_sample(300, chunk_size=100, return_fired=True)))):
+        a, b = call(sampler), call(plain)
+        if name == "sparse":
+            assert np.array_equal(a[0].to_dense(dem.num_detectors), b[0].to_dense(dem.num_detectors)), name
+        elif name == "fired":
+            assert np.array_equal(a[0], b[0]) and np.array_equal(a[2].mechanism_index, b[2].mechanism_index)
+    assert sampler.fault_count_distribution(3).probabilities.shape == (4,)
     with pytest.raises(ValueError, match="NaN"):
         DetectorErrorModel(2, 1, 0, [ErrorMechanism(float("nan"), [{0: 1}])]).compile_sampler(fast=True)
     with pytest.raises(ValueError, match="d = 2|dimension"):

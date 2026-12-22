@@ -23,9 +23,11 @@ how much. Compiling and decoding go like this:
    per distinct syndrome of a call, and a numba kernel (`_lift_pass`) then peels the matchings of all shots at once.
    At q = 2 the peeling gives every matched edge power 1, so where nothing rounds an edge weight
    to zero `decode_shots` asks PyMatching's `decode_batch` for the whole block instead, with the
-   same predictions (see `CompiledMatchingDecoder._decode_batch`). Shots whose matching is
-   provably unique are predicted without PyMatching (when the edges' observables are not a
-   coboundary, only those matched wholly to the boundary), the others are matched on a cheaper graph, and a certificate (`_certify.py`) proves per shot that the
+   same predictions (see `CompiledMatchingDecoder._decode_batch`). With sdim's native module
+   `decode_match` first solves each shot's matching itself, and predicts it unless corrections of
+   the same least weight move the observables differently. (Without the module `presolve` predicts
+   the shots whose matching is provably unique, and only those matched wholly to the boundary when
+   the edges' observables are not a coboundary.) The others are matched on a cheaper graph, and a certificate (`_certify.py`) proves per shot that the
    prediction is the one `_decode_batch` gives; the shots it cannot prove are decoded again by
    `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
@@ -92,7 +94,8 @@ from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
 from shepherd.decoders.edges import edge_sources
-from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, certify, coboundary, presolve, tables
+from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, _masks, certify, coboundary
+from shepherd.decoders._certify import integer_weights, presolve, tables
 from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges
 
 if TYPE_CHECKING:
@@ -202,6 +205,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # the first block that `_decode_certified` may decode once they pay (`_worth_building`):
         # None until then, False when it may not.
         self._certified = None
+        # `decode_match`'s tables, made with them, or None without sdim's native kernels.
+        self._near = None
         # Seconds per shot of the last blocks decoded by `_decode_certified` and by
         # `_decode_batch` alone, which `_certifies` weighs (None until measured), the blocks
         # seen, whether a block was decoded each way, the seconds `_decode_batch` took in all,
@@ -508,7 +513,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if self._certified is None:
             if not self._worth_building(remaining, first):
                 return False
-            self._certified = _masks_and_tables(self)
+            made = _masks_and_tables(self)
+            if made:
+                self._near = _match_tables(self, made[1])
+            self._certified = made
         if self._certified is False:
             return False
         certified, exact, blocks = self._costs[:3]
@@ -523,7 +531,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         Whether to make `_decode_certified`'s tables before the next block, which costs about
         `_BUILD_SECONDS` once per process (loading the kernels) and `_BUILD_SECONDS_PER_EDGE`
         per edge, or with sdim's native kernels (`_native_tables`) `_NATIVE_BUILD_SECONDS` per
-        decoder and `_NATIVE_BUILD_SECONDS_PER_EDGE` per edge, and saves some `_GAIN` of
+        decoder and `_NATIVE_BUILD_SECONDS_PER_EDGE` per edge, and saves some `_gain` of
         `_decode_batch`'s time per shot. They are made when
         the rest of this call saves that much, or, at the start of a call, when `_decode_batch`
         has already taken `_AMORTIZE` times as long and at least `_SHORT_RUN_SECONDS`. A first
@@ -545,7 +553,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
         def pays(cob: bool) -> bool:
             cost = self._build_cost(cob)
-            return remaining * per_shot * _GAIN[cob] >= cost or (
+            return remaining * per_shot * _gain(cob) >= cost or (
                 first and costs[5] >= max(_AMORTIZE * cost, _SHORT_RUN_SECONDS))
 
         if not pays(True):
@@ -586,7 +594,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             return step
         if costs[4]:
             bound = costs[7]
-            if bound is None or remaining * bound * _GAIN[True] < self._build_cost(True):
+            if bound is None or remaining * bound * _gain(True) < self._build_cost(True):
                 return step
         elif not math.isfinite(self._build_cost(True)):
             return step
@@ -620,14 +628,16 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     def _decode_certified(self, block: np.ndarray, buffer: np.ndarray, out: np.ndarray):
         """
-        The predictions of `_decode_batch`, without PyMatching for the shots whose matching
-        `_certify.presolve` proves to be the only one of least weight, and read off PyMatching's
+        The predictions of `_decode_batch`, without PyMatching for the shots where sdim's native
+        `decode_match` finds that every correction of least weight moves the same observables
+        (without it, those whose matching `_certify.presolve` proves to be the only one of least
+        weight), and read off PyMatching's
         64-bit observable masks for the shots that `_certify.certify` proves they equal on. The
         other shots are decoded again by `_decode_batch`'s graph.
 
         The graph with only the observables as fault ids finds the same matchings, and refuses
         the same shots, as `_decode_batch`'s graph (the fault ids do not change the matching),
-        and `presolve` leaves every shot that could be refused to it: a block with such a shot
+        and both kernels leave every shot that could be refused to it: a block with such a shot
         returns False, as there.
 
         Args:
@@ -669,8 +679,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
             src = fired.base.view(np.uint64)
         predicted = np.zeros((shots, no), dtype=np.int64)
         rest = np.empty(shots, dtype=np.int64)
-        native = _native_presolve()
-        if native is not None:
+        match, native = _native_match(), _native_presolve()
+        if match is not None and self._near is not None:
+            left = match(self._near, np.ascontiguousarray(src), keep, packed, predicted, rest, _NO_WEIGHTS)
+        elif native is not None:
             left = native(src, keep, packed, wide, shift, ball_ptr, ball_node, ball_dist, radius, int(cycle),
                           p, to_boundary, predicted, rest, stats)
         else:
@@ -1254,6 +1266,34 @@ def _sdim_native():
     return _native()
 
 
+def _gain(cob: bool) -> float:
+    """The share of `_decode_batch`'s time that `_decode_certified` is taken to save (`_worth_building`)."""
+    return (_GAIN if _native_match() is None else _MATCH_GAIN)[cob]
+
+
+def _native_match():
+    """
+    `decode_match` in sdim's native module (native/src/decode_match.cpp), or None. It solves a
+    shot's matching exactly and predicts it when every correction of minimum weight, in
+    PyMatching's integers, moves the same observables. It takes the place of `presolve`, which
+    proves fewer shots.
+    """
+    return getattr(_sdim_native(), "decode_match", None)
+
+
+def _match_tables(decoder: CompiledMatchingDecoder, found: tuple):
+    """The tables of `decode_match` from `_certify.tables`' `found`, or None without sdim's native kernels."""
+    make = getattr(_sdim_native(), "match_tables", None)
+    if make is None:
+        return None
+    n, _, _, wide, _, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary, _ = found
+    made = make(n, wide, ball_ptr, ball_node, ball_dist, radius, int(cycle), p, to_boundary,
+                integer_weights(decoder.edge_weight)[0],
+                _masks(decoder.edge_obs, len(decoder._edge_u), decoder.num_observables),
+                decoder._adj_start, decoder._adj_other, decoder._adj_edge)
+    return made if made.usable else None
+
+
 def _native_presolve():
     """
     `_certify.presolve` in sdim's native module (`decode_presolve`, which takes the same
@@ -1342,7 +1382,7 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
          "_inv_v", "_obs")
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
-_DERIVED = ("_batch", "_matching", "_certified", "_costs", "_num_nodes", "_matchable") + _LIFT
+_DERIVED = ("_batch", "_matching", "_certified", "_near", "_costs", "_num_nodes", "_matchable") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
 # block where `_decode_certified` decoded more than this fraction of the shots again.
@@ -1363,6 +1403,8 @@ _BUILD_SECONDS_PER_EDGE = (1.4e-5, 2.5e-6)
 _NATIVE_BUILD_SECONDS = 5e-4
 _NATIVE_BUILD_SECONDS_PER_EDGE = (1.2e-5, 2e-6)
 _GAIN = (0.12, 0.25)
+# The same share with `decode_match`: 0.6 to 0.8 on the circuits of benchmarks/bench_decoder_stages.py.
+_MATCH_GAIN = (0.5, 0.5)
 _AMORTIZE = 3
 # Many small calls make the tables only once `_decode_batch` has taken this long in all.
 _SHORT_RUN_SECONDS = 0.05
@@ -1375,6 +1417,7 @@ _LOADED = False
 _BLOCK_ENTRIES = 1 << 20
 
 _NO_PAIRS = np.zeros((0, 2), dtype=np.int64)
+_NO_WEIGHTS = np.zeros(0, dtype=np.int64)
 
 # Status codes of _lift_pass.
 _OK, _NO_EDGE, _NOT_INVERTIBLE = 0, 1, 2

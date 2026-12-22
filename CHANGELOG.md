@@ -970,9 +970,46 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ## Unreleased
 
+### Added
+
+- Two experimental sampler streams, both off by default. Each has the exact law of the default
+  stream, and the rows for a seed differ when it is on. With both off, every seeded output is that of
+  2.0.0. A later release may remove the switches or make a stream the default. The
+  switches are environment variables that sdim reads when it loads. Native and numba kernels give
+  the same bytes on every instruction set.
+  - `SDIM_FRAME_CHAIN=1` turns on the chain stream of the frame samplers (`sdim.frame_chain`):
+    `Program.sample_detectors` and `iter_detectors`, `sample_measurements` and `iter_measurements`,
+    and the frame shots of `simulate`. Each block of frame shots draws from generators keyed by the
+    stream's seed and the block, one set for each group of equal noise, so the detector samplers walk
+    only the groups that reach a detector or an observable. A one-qudit `pauli_probs` table is split
+    into independent mechanisms where it has such a split. `NoiseModel.table_probs` holds the
+    probabilities this needs. The native runners are `ChainRunner` (q = 2) and `ChainRunnerQ` (q > 2).
+  - `SDIM_DEM_CHAIN=1` turns on the chain walk of the DEM samplers (`sdim.dem_chain`):
+    `DetectorErrorModel.sample`, `CompiledDemSampler` and `sample_detectors` and `iter_detectors`
+    with `method="dem"`. Mechanisms of one kind, number of generators and probability form a chain,
+    and one geometric skip walks all mechanisms of a chain and all shots of a block. The first 256
+    shots of a stream come in blocks of 1, 1, 2, 4, ..., 128 shots, so a small first call walks only
+    its own shots. `fast=True` then draws the same rows as `fast=False` and offers every call.
+    `sdim.magic.MagicSampler` keeps its stream. `sdim.attempts`, `sdim.port` and the samplers of
+    magic decisions draw their faults with a `CompiledDemSampler`, so their rows follow the switch.
+- `benchmarks/fingerprints.py --chains` turns both streams on. The 670 keys whose values they change
+  are in `benchmarks/fingerprints-chains.json`, and `--check --chains` checks them and that every
+  other key keeps its value.
+- Add `method="phase_space"` to `Program.sample_measurements`, at every odd q below 2^31, prime or composite. Each noisy shot follows one point of phase space instead of a tableau, so it costs a few additions per gate, whatever q and the number of qudits are. The records have exactly the law of `method="tableau"`, but the values for a seed differ. `measurement_results` and `stabilizer_tableau` are those of the last shot, and run one shot on the tableau when they are first read. At composite q the shot must start from |0...0>. Even q is refused. One noiseless shot of a distance-21 surface code at q = 3 takes 0.5 ms, against 160 ms with `method="tableau"`. The method and its references are in `sdim/tableau/PHASE_SPACE.md`
+- Add `reference="phase_space"` to `sample_measurements`, `sample_detectors`, `iter_measurements` and `iter_detectors`, at the same q. The frame simulator's noiseless reference shot then comes from this method. The detector values stay the same under the same NumPy seed, and the raw outcomes for a seed differ. The default, `reference="tableau"`, keeps its draws and values
+
 ### Changed
 
 - `sdim.magic.MagicSampler.sample` is faster at q = 2 with the C++ extension on a CPU with AVX-512 or AVX2. With AVX-512 the memory, magic state and cultivation circuits of `benchmarks/xtim_compare.py` take 0.4 to 0.9 times as long, once the sampler has drawn 100 shots per mechanism. The rows of a seed do not change
 - `sdim.magic.MagicSampler.sample(shots, postselect=mask)` stops the work on a shot as soon as its faults alone set a masked detector that no T gate can change. At q = 2 with the C++ extension it is about 10 times faster on xtim's `cultivation_d5` and `color5_cultivation` with every detector masked, 0.065 and 0.053 us per attempted shot on one core. The compiled Python walk is 1.2 to 2.8 times faster at q = 2, 3, 7 and 2147483629. The kept rows of a seed do not change
 - `sdim.magic` merges T gates about one axis faster, and the gain grows with the circuit. On a qudit checked 512 times, with a pair of T gates that cancel in every check, building the model takes about 110 ms at q = 2 (250 ms before) and 115 ms at q = 3 (340 ms before). A mirror of 400 nested T gates takes 150 ms at q = 2 (740 ms before). With 64 checks it takes 6 ms (8 ms before). Results do not change
+- The numba kernels of the frame samplers load only when a draw needs them.
+- `Circuit` keeps the calls of `add_gate` and `add_gates` in flat arrays and makes the instruction objects when `Circuit.operations` is first read. Nothing changes in use. With the C++ extension a surface code memory circuit of distance 3 with 5,000 rounds builds in 150 ms instead of 346 ms and takes 19 MB instead of 65 MB. Without the extension the build takes as long as before
 - The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first
+- shepherd: the default `pymatching` decoder is faster at q = 2 with sdim's native module, and predicts the same as before. A new kernel, `sdim._native.decode_match`, solves the minimum-weight matching of a shot's fired detectors exactly, blossoms included, in PyMatching's integer weights. It predicts a shot only when every correction of least weight moves the same observables. Any other shot is decoded by PyMatching as before. It also takes shots of more than 256 fired detectors and circuits whose observables are not a coboundary (biased noise), which the old solver left to PyMatching. On the rotated surface code, per shot and against PyMatching on bit-packed rows on the same core: d = 5 with 1,000 rounds 41 us against 150 (194 before), d = 3 with 5,000 rounds 52 against 240 (297 before), d = 11 with biased noise 2.7 against 6.5 (8.0 before), d = 11 at p = 0.01 52 against 129 (134 before) and d = 21 20 against 53 (41 before). Without the native module nothing changes. Tests are in `shepherd/tests/test_match_kernel.py`, and `benchmarks/bench_decoder_stages.py` gives the timings
+- shepherd: the `union_find` decoder is about 3 times faster with sdim's native module where every edge touches at most two detectors, as generator edges on surface and repetition codes do, and predicts the same as before. A new kernel, `sdim._native.decode_growth`, grows the same clusters in the same order, but tests and solves each one on its spanning forest instead of eliminating a matrix mod q. On the rotated surface code at p = 0.001 and d = 11 a shot takes 7.0 us at q = 3 (23.4 before), 10.1 us at q = 7 (34.4) and 10.5 us at q = 2147483629 (31.8), and the differences between the q follow the number of fired detectors. At p = 0.01, where most shots have a cluster above `max_cluster_cells`, it takes 318 us at q = 3 and d = 11 (1,920 before). `last_sparse_rows` and the `sparse_path_shots` of the results keep their values, and `last_sparse_fill` and `last_dense_fallbacks` are worked out when they are read. Edges on three or more detectors, `decode_shots_with_lines` and clusters above `DENSE_FALLBACK_MAX_CELLS` still use the numba kernel, as does everything without the native module. Tests are in `shepherd/tests/test_growth_kernel.py`, and `benchmarks/bench_union_find_kernels.py` gives the timings
+
+### Fixed
+
+- `sdim.stim_io.to_stim` and `sdim.magic.canonical_report` of a `Circuit` leave NumPy's global generator alone. Both build the circuit with one sample of noise that nobody reads, drawn from a private generator. An `N2` gate with `prob` draws its four exponents again when all are 0 (1 time in q**4), and that second draw came from the global generator, so a program's later seeded draws could shift. `DetectorErrorModel.from_circuit` and the builds of `sdim.magic` leave such gates out, and could reach the draw only for a circuit with a noise gate that they then refuse. Draws from the global generator itself, as in `Program.simulate`, are unchanged.
+- shepherd: a task whose circuit has no T gates no longer fails with an AttributeError while another thread imports `sdim.magic`. `is_magic_model` read the model class from the module before the import had defined it.

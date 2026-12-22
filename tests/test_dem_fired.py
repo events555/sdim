@@ -23,6 +23,7 @@ import sdim.fault_count as fc
 
 from . import _law as law
 from .test_dem_generator_lines import _surface_code_circuit
+from tests._streams import DEM_CHAIN, dem_chain_only, dem_default_only
 
 SMALL_PRIMES = [2, 3, 5]
 LARGE_PRIMES = [65537, 1000003, 2147483629]
@@ -480,6 +481,50 @@ RECORDED = {
     '2147483629/tab/5/int64': '775ee32fcdd2978f',
 }
 
+if DEM_CHAIN:
+    RECORDED = {
+        '2/mixed/0/auto': 'ab7a0640556c76af',
+        '2/mixed/0/int64': 'f941ac4da21c1b2f',
+        '2/mixed/5/auto': 'c4421131d370b7d9',
+        '2/mixed/5/int64': 'a45ed706f416d238',
+        '3/mixed/0/auto': '57e517d411518c9b',
+        '3/mixed/0/int64': 'f78c892395543774',
+        '3/mixed/5/auto': '13f4a825688f06bb',
+        '3/mixed/5/int64': '3fa56bf6103bda9a',
+        '3/sub/0/auto': 'c4abfdd5009c97bf',
+        '3/sub/0/int64': '7546f23606db9e00',
+        '3/sub/5/auto': 'f2ed3729bf8f07fd',
+        '3/sub/5/int64': '2c50942e438549a0',
+        '3/tab/0/auto': 'c1bd80c8d7b7cddd',
+        '3/tab/0/int64': '678bf7678ef319b7',
+        '3/tab/5/auto': '6c06fe0370d9553e',
+        '3/tab/5/int64': 'e15ab568b2005d56',
+        '5/mixed/0/auto': '6a27d39a46d11cb8',
+        '5/mixed/0/int64': '0b8f155a86eb05e5',
+        '5/mixed/5/auto': '0866c88edfe411b8',
+        '5/mixed/5/int64': '74b49cc57ca3cbe1',
+        '65537/mixed/0/auto': '3041daacf9830a4c',
+        '65537/mixed/0/int64': '0e7b835053ecf550',
+        '65537/mixed/5/auto': '8a185d5c8209cde1',
+        '65537/mixed/5/int64': '241f893eb2ff1e0b',
+        '1000003/mixed/0/auto': '39e2bca68b5955f9',
+        '1000003/mixed/0/int64': '5d136fce9113b9d8',
+        '1000003/mixed/5/auto': '85d6583471f37f79',
+        '1000003/mixed/5/int64': 'e49e0aa5ac0146a7',
+        '2147483629/mixed/0/auto': '81fb4f5fdf403eaa',
+        '2147483629/mixed/0/int64': '23f8012d44d212f7',
+        '2147483629/mixed/5/auto': '6c65e3db4cf65e32',
+        '2147483629/mixed/5/int64': 'fc34aea94573b7ea',
+        '2147483629/sub/0/auto': 'db2a0e249c4154a4',
+        '2147483629/sub/0/int64': '4d3d56391fcadd88',
+        '2147483629/sub/5/auto': 'b15dc7b0bc31d59f',
+        '2147483629/sub/5/int64': 'e69e84504ad0533b',
+        '2147483629/tab/0/auto': '82ed648fba304f59',
+        '2147483629/tab/0/int64': '253461ba37f17730',
+        '2147483629/tab/5/auto': 'fc89e83ef37abf88',
+        '2147483629/tab/5/int64': 'ea021bc9fc7bd8e5',
+    }
+
 
 @pytest.mark.parametrize("key", sorted(RECORDED))
 def test_default_output_is_byte_for_byte_what_it_was(key):
@@ -537,6 +582,7 @@ def test_calls_split_anywhere_give_the_lists_of_one_call(d):
             assert row == total
 
 
+@dem_default_only
 def test_lists_of_a_block_left_by_a_plain_call_are_drawn_again(monkeypatch):
     dem = model_of(5, "mixed")
     det, obs, fired = dem.compile_sampler(seed=4).sample(600, return_fired=True)
@@ -557,6 +603,32 @@ def test_lists_of_a_block_left_by_a_plain_call_are_drawn_again(monkeypatch):
     assert lists_of(a) + lists_of(b) == whole[300:450] and lists_of(c) == whole[470:512]
     _, _, e = sampler.sample(88, return_fired=True)
     assert calls == [(1, 256), (2, 256)]
+    assert lists_of(e) == whole[512:600]
+
+
+@dem_chain_only
+def test_lists_of_a_block_left_by_a_plain_call_are_drawn_again_on_the_chain(monkeypatch):
+    dem = model_of(5, "mixed")
+    det, obs, fired = dem.compile_sampler(seed=4).sample(600, return_fired=True)
+    whole = lists_of(fired)
+    sampler = dem.compile_sampler(seed=4)
+    sampler.sample(300)                       # ends inside block 9 (shots 256 .. 511), kept without lists
+    calls = []
+    from sdim.dem_chain import ChainWalk
+    real = ChainWalk.draw_fired
+    monkeypatch.setattr(ChainWalk, "draw_fired",
+                        lambda self, stream, first, det, *rest: calls.append((first, len(det)))
+                        or real(self, stream, first, det, *rest))
+    _, _, a = sampler.sample(100, return_fired=True)
+    assert calls == [(9, 256)], "block 9 again, nothing else"
+    _, _, b = sampler.sample(50, return_fired=True)
+    assert calls == [(9, 256)], "its lists are kept with it"
+    sampler.sample(20)
+    _, _, c = sampler.sample(42, return_fired=True)
+    assert calls == [(9, 256)]
+    assert lists_of(a) + lists_of(b) == whole[300:450] and lists_of(c) == whole[470:512]
+    _, _, e = sampler.sample(88, return_fired=True)
+    assert calls == [(9, 256), (10, 256)]
     assert lists_of(e) == whole[512:600]
 
 
@@ -797,3 +869,24 @@ def test_size_of_the_lists_follows_what_fired_and_not_d_or_the_detectors():
     mean = 5000 * (200 * 0.6 * 0.01 + 200 * 0.39 * 0.05 + 2)
     for n_fired, n_coef in sizes.values():
         assert 0.5 * mean < n_fired < 2 * mean and n_fired <= n_coef <= 3 * n_fired
+
+
+@dem_chain_only
+@pytest.mark.parametrize("d", [2, 3, 1000003])
+@pytest.mark.parametrize("kind", ["mixed", "tab", "sub"])
+def test_native_lists_are_the_numba_lists(d, kind):
+    """The native walk with lists gives the rows and lists of the numba walk, byte for byte, over split calls."""
+    from sdim import _backend
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    dem = model_of(d, kind)
+    native, plain = dem.compile_sampler(seed=6, dtype="auto"), dem.compile_sampler(seed=6, dtype="auto")
+    for n in (1, 2, 300, 700, 41):
+        a = native.sample(n, return_fired=True)
+        with _backend._without_native():
+            b = plain.sample(n, return_fired=True)
+        assert a[0].dtype == b[0].dtype
+        assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+        for x, y in zip(a[2], b[2]):
+            assert x.dtype == y.dtype == np.int64 and np.array_equal(x, y)
+    assert native._chain()._fired_plan() is not None

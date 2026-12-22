@@ -28,6 +28,7 @@
 #include "compile.hpp"
 #include "cpu.hpp"
 #include "dem_walk.hpp"
+#include "dem_chain.hpp"
 #include "frame_events.hpp"
 
 namespace nb = nanobind;
@@ -1101,6 +1102,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_prep(m);
     sdim_native::bind_first_call(m);
     sdim_native::bind_circuit_append(m);
+    sdim_native::bind_circuit_store(m);
     sdim_native::bind_dem_fused(m);
     sdim_native::bind_dem_sampler(m);
     sdim_native::bind_frame_fused(m);
@@ -1111,8 +1113,11 @@ NB_MODULE(_native, m) {
     sdim_native::bind_store_checks(m);
     sdim_native::bind_dem_edges(m);
     sdim_native::bind_frame_first(m);
+    sdim_native::bind_decode_growth(m);
+    sdim_native::bind_decode_match(m);
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
+    sdim_native::bind_phase_space(m);
     sdim_native::bind_output_pool(m);
 
     sdim_native::bind_frame_events(m);
@@ -1122,6 +1127,7 @@ NB_MODULE(_native, m) {
     bind_dense_rows<uint32_t>(m);
     bind_dense_rows<int64_t>(m);
     register_dem_walk(m);
+    register_dem_chain(m);
 
     m.def("best_isa", [] { return std::string(sdim_native::isa_name(sdim_native::best_isa())); },
           "The instruction set the kernels use by default on this CPU.");

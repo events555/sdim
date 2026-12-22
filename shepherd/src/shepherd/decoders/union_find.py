@@ -50,8 +50,8 @@ produce) contributes no correction; `decode_correction` reports it as incomplete
 Growth is uniform: edge probabilities are not used. Every compiled structure is fixed after
 compilation, and equal syndromes always give equal predictions.
 
-Two implementations
--------------------
+Three implementations
+---------------------
 The reference is the Python code of `CompiledUnionFind.decode_correction`, with
 `min_weight_solution` and `gf_q.solve_with_kernel`. It builds dicts and lists for every syndrome.
 `CompiledUnionFind.decode_shots_reference` runs it over a batch.
@@ -80,6 +80,17 @@ in the order the reference does:
 The reduced row echelon form of [H_c | s_c] is unique, so the row order does not matter. The
 kernel does not store the kernel basis K. Row k of K is 1 on the k-th free column f and
 -R[i, f] on the i-th pivot column, where R is the reduced form, and the kernel reads it from R.
+
+Where sdim's native module is built and every edge touches one or two detectors, which generator
+edges on a surface or repetition code do, `decode_shots` runs a third implementation first
+(`decode_growth` in native/src/decode_growth.cpp). It visits everything in the same order and
+returns the same predictions. The cluster is then a graph with a gain on each edge, so its
+validity is a sum over its detectors and the solution comes from a spanning forest, and no matrix
+is eliminated. It leaves two kinds of shot to `_decode_batch`: one with a cluster above
+`DENSE_FALLBACK_MAX_CELLS`, which may raise the error below, and one whose solution needs a loop
+with gain other than 1. It marks the shots with a cluster above `max_cluster_cells` in
+`last_sparse_rows`, as `_decode_batch` does, although it eliminates nothing there. What the sparse
+elimination would have held (`last_sparse_fill`) is worked out only when it is read.
 
 Cost
 ----
@@ -169,7 +180,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from shepherd import gf_q
-from shepherd.decoders._jit import _kernel
+from shepherd.decoders._jit import _kernel, sdim_native
 from shepherd.decoder import CompiledDecoder, Decoder
 from shepherd.decoders.edges import check_edges, edge_model, has_tables
 from shepherd.decoders.edges import edge_sources
@@ -948,7 +959,7 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
                   info, record=None, record_count=None):
     """
     Union-find decoding of a batch, with the predictions of `decode_correction` (see the module
-    docstring, "Two implementations").
+    docstring, "Three implementations").
 
     Args:
         shot_ptr, defect_det, defect_val: The syndromes in CSR form. The defects of shot r are
@@ -1214,6 +1225,15 @@ def _decode_batch(shot_ptr, defect_det, defect_val, nd, q, det_ptr, det_edge, ed
     return -1
 
 
+def _take_shots(rows, shot_ptr, defect_det, defect_val) -> tuple:
+    """The shots `rows` of a batch in the CSR form of `_dense_to_sparse`, in the same form."""
+    counts = shot_ptr[rows + 1] - shot_ptr[rows]
+    ptr = np.zeros(rows.size + 1, dtype=np.int64)
+    np.cumsum(counts, out=ptr[1:])
+    at = np.repeat(shot_ptr[rows] - ptr[:-1], counts) + np.arange(ptr[-1])
+    return ptr, defect_det[at], defect_val[at]
+
+
 class CompiledUnionFind(CompiledDecoder):
     """
     Edge e touches detectors edge_dets[e] with coefficients edge_coefs[e] (both tuples), and shifts
@@ -1265,9 +1285,12 @@ class CompiledUnionFind(CompiledDecoder):
         # max_cluster_cells and went through the sparse elimination. None before any decode.
         self.last_sparse_rows = None
         # (nodes of E, entries of R): the largest held by one sparse elimination in the last batch.
-        self.last_sparse_fill = (0, 0)
-        # Sparse eliminations of the last batch that gave up and were redone densely.
-        self.last_dense_fallbacks = 0
+        # Sparse eliminations of the last batch that gave up and were redone densely:
+        # `last_dense_fallbacks`. Both are read through properties: `_last_info` holds what the
+        # numba kernel counted, and `_uncounted` the shots with such clusters that the native
+        # kernel solved without an elimination, which are counted when one of the two is read.
+        self._last_info = (0, 0, 0)
+        self._uncounted = None
         det_edges: list[list[int]] = [[] for _ in range(self.num_detectors)]
         for e, dets in enumerate(self.edge_dets):
             for t in dets:
@@ -1286,9 +1309,35 @@ class CompiledUnionFind(CompiledDecoder):
             np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_dets),
                                                              self.num_observables)
             % self.dimension)
+        # The tables of sdim's native kernel, made on the first decode (`_native_growth`).
+        self._growth = False
 
     _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
-                "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks")
+                "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks",
+                "_last_info", "_uncounted", "_growth")
+
+    def _counted(self) -> tuple:
+        """
+        (nodes, entries, dense fallbacks) of the last batch. The native kernel eliminates nothing,
+        so its shots with clusters above max_cluster_cells go through the numba kernel here, once.
+        """
+        if self._uncounted is not None:
+            batch, settings = self._uncounted
+            shots, info = batch[0].size - 1, np.zeros(3, dtype=np.int64)
+            self._run_kernel(*batch, np.zeros((shots, self.num_observables), dtype=np.int64),
+                             np.zeros(shots, dtype=np.bool_), info, settings=settings)
+            nodes, entries, fallbacks = self._last_info
+            self._last_info = (max(nodes, int(info[0])), max(entries, int(info[1])), fallbacks + int(info[2]))
+            self._uncounted = None
+        return self._last_info
+
+    @property
+    def last_sparse_fill(self) -> tuple:
+        return self._counted()[:2]
+
+    @property
+    def last_dense_fallbacks(self) -> int:
+        return self._counted()[2]
 
     def __getstate__(self) -> dict:
         # The pickle carries the edges' lines, not the model they are read from.
@@ -1363,8 +1412,7 @@ class CompiledUnionFind(CompiledDecoder):
                 the run: `collect` raises it, and the rows already written to the results
                 file stay.
         """
-        det = self._as_detections(detections)
-        return self._decode_sparse(*_dense_to_sparse(det, self.dimension))
+        return self._decode_sparse(*self._fired(detections))
 
     def decode_shots_sparse(self, shot_ptr: np.ndarray, detectors: np.ndarray,
                             values: np.ndarray) -> np.ndarray:
@@ -1446,8 +1494,8 @@ class CompiledUnionFind(CompiledDecoder):
         if self.edge_line is None:
             raise ValueError("this decoder does not know the lines behind its edges: compile it with "
                              "compile_decoder_for_dem")
-        det = self._as_detections(detections)
-        shot_ptr, defect_det, defect_val = _dense_to_sparse(det, self.dimension)
+        shot_ptr, defect_det, defect_val = self._fired(detections)
+        shots = shot_ptr.size - 1
         capacity = 2 * defect_det.size + 16
         while True:
             record = np.zeros((capacity, 3), dtype=np.int64)
@@ -1457,8 +1505,8 @@ class CompiledUnionFind(CompiledDecoder):
                 break
             capacity = int(count[0])
         record = record[:count[0]]
-        ptr = np.zeros(det.shape[0] + 1, dtype=np.int64)
-        np.cumsum(np.bincount(record[:, 0], minlength=det.shape[0]), out=ptr[1:])
+        ptr = np.zeros(shots + 1, dtype=np.int64)
+        np.cumsum(np.bincount(record[:, 0], minlength=shots), out=ptr[1:])
         edge = record[:, 1]
         line = np.asarray(self.edge_line, dtype=np.int64)[edge]
         power = record[:, 2] % self.dimension * np.asarray(self.edge_line_scale, dtype=np.int64)[edge]
@@ -1470,14 +1518,30 @@ class CompiledUnionFind(CompiledDecoder):
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         sparse_rows = np.zeros(shots, dtype=np.bool_)
         info = np.zeros(3, dtype=np.int64)
-        failed = _decode_batch(
-            shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
-            self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
-            ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES, out,
-            sparse_rows, info, *record)
+        settings = (ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES)
+        uncounted = None
+        growth = None if record else self._native_growth()
+        if growth is None:
+            failed = self._run_kernel(shot_ptr, defect_det, defect_val, out, sparse_rows, info, record)
+        else:
+            failed = -1
+            rest = np.empty(shots, dtype=np.int64)
+            left = sdim_native().decode_growth(growth, shot_ptr, defect_det, defect_val,
+                                               self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, ENUM_CAP,
+                                               out, rest, sparse_rows)
+            large = np.flatnonzero(sparse_rows)
+            if large.size:
+                uncounted = _take_shots(large, shot_ptr, defect_det, defect_val), settings
+            if left:
+                rows = rest[:left]
+                part, part_sparse = np.zeros((left, out.shape[1]), dtype=np.int64), np.zeros(left, dtype=np.bool_)
+                failed = self._run_kernel(*_take_shots(rows, shot_ptr, defect_det, defect_val), part,
+                                          part_sparse, info)
+                out[rows], sparse_rows[rows] = part, part_sparse
+                failed = failed if failed < 0 else int(rows[failed])
         self.last_sparse_rows = sparse_rows
-        self.last_sparse_fill = (int(info[0]), int(info[1]))
-        self.last_dense_fallbacks = int(info[2])
+        self._last_info = tuple(info.tolist())
+        self._uncounted = uncounted
         if failed >= 0:
             raise ValueError(
                 f"row {failed} of the detections passed to decode_shots: the sparse elimination "
@@ -1486,6 +1550,39 @@ class CompiledUnionFind(CompiledDecoder):
                 f"dense matrix is also above the {DENSE_FALLBACK_MAX_CELLS} cells that the "
                 f"decoder falls back to. Decode at a lower error rate or a smaller distance.")
         return out
+
+    def _run_kernel(self, shot_ptr, defect_det, defect_val, out, sparse_rows, info, record=(),
+                    settings=None) -> int:
+        """`_decode_batch` with this decoder's tables and settings, or with the `settings` of a batch."""
+        if settings is None:
+            settings = ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES
+        return _decode_batch(
+            shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
+            self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
+            *settings, out, sparse_rows, info, *record)
+
+    def _native_growth(self):
+        """
+        The tables of `decode_growth` in sdim's native module (native/src/decode_growth.cpp), or
+        None: no native module, or an edge on more than two detectors. That kernel takes a batch
+        in place of `_decode_batch`, with the same predictions, and lists the shots it leaves.
+        """
+        native = sdim_native()
+        if native is None or not hasattr(native, "decode_growth"):
+            return None
+        if self._growth is False:
+            self._growth = native.growth_tables(self.dimension, self._det_ptr, self._det_edge, self._edge_ptr,
+                                                self._edge_det, self._edge_coef, self._edge_obs)
+        return self._growth
+
+    def _fired(self, detections: np.ndarray) -> tuple:
+        """`_dense_to_sparse` of a batch, after the shape check of `decode_shots`."""
+        fired = getattr(sdim_native(), "fired_detectors", None)
+        if fired is not None:
+            det = np.asarray(detections)
+            if det.dtype.kind in "biu" and det.dtype.isnative and det.shape[1:] == (self.num_detectors,):
+                return fired(np.ascontiguousarray(det), self.dimension)
+        return _dense_to_sparse(self._as_detections(detections), self.dimension)
 
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
         """

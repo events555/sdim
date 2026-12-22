@@ -197,16 +197,25 @@ class TurnCache {
     };
     std::vector<Place> places;
     std::vector<uint32_t> seen;  // hashes of rotations that came up once
+    int looks = 0, hits = 0;
+    bool off = false;
 
 public:
     // The rotation, or null when the shot has to work it out.
     const Turn* find(const sdim_magic::Axes& axes, const EntryView& v, uint64_t hash) {
+        if (off) return nullptr;
+        // Where fewer than a third of the shots find their rotation, the search costs more than it saves.
+        if (++looks == 16384) {
+            off = hits < looks / 3;
+            looks = hits = 0;
+        }
         if (places.empty()) {
             places.resize(kPlaces);
             seen.resize(kSeen);
         }
         Place& at = places[hash % kPlaces];
         if (at.turn.is(v)) {
+            ++hits;
             at.credit = std::min(at.credit + 1, 3);
             return at.fits ? &at.turn : nullptr;
         }

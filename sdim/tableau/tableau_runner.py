@@ -362,7 +362,7 @@ class TableauRunner:
                 # Keep only the compiled blocks, not a back edge to the store caching this runner
                 # (which would also retain any list later made by Circuit.operations).
                 blocks = len(arrays[0])
-                instructions = _OperationStore(operations.blocks[:blocks])
+                instructions = operations.prefix(blocks)
                 instructions._cache = (blocks, arrays)
                 runner = _construct(cls, instructions, *program.T, measured, d, n, program, has_noise)
                 operations._derived[cache_key] = (arrays, tables, runner)

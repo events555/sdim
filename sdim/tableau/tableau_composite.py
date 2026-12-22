@@ -22,13 +22,13 @@ Conventions (checked against an exact statevector simulator):
 A stabilizer group of n qudits can need up to 2n generators when q is composite, so the number
 of columns of the blocks varies between n and 2n.
 """
-import random
 from dataclasses import dataclass
 from math import gcd
 from typing import List, Optional, Tuple
 
 import numpy as np
 
+from sdim.tableau._draws import outcome_generator
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
 
 # A generator while measuring: (phase as a Python int mod q, vector [z..., x...] mod the order).
@@ -129,7 +129,7 @@ class WeylTableau(Tableau):
         if eta == 0 or eta == dimension:
             return kappa % dimension
         else:
-            distribution = (eta * random.randint(0, dimension - 1))
+            distribution = (eta * outcome_generator().randint(0, dimension - 1))
             return (kappa + distribution) % dimension
         
     @staticmethod

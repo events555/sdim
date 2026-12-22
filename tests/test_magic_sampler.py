@@ -32,6 +32,7 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 from . import _law
 from . import _statevector as sv
+from ._streams import DEM_CHAIN
 from .test_magic_analysis import memory_circuit, random_circuit
 from .test_magic_model import add_noise, gate_paulis, noisy, noisy_memory, oracle_circuits, points
 
@@ -55,6 +56,21 @@ def rows_dem(model) -> DetectorErrorModel:
         mechanisms.append(ErrorMechanism(float(model.probability[m]), gens, model.source(m), table))
     return DetectorErrorModel(an.dimension, an.num_detectors, an.num_observables, mechanisms,
                               an.detector_labels, an.observable_labels)
+
+
+def compiled_rows(dem, seed, shots, dtype=np.int64) -> tuple:
+    """
+    The rows that a MagicSampler gives when no fault rotates an axis: those of `compile_sampler` of
+    the model on the default stream. With SDIM_DEM_CHAIN=1 that sampler has another stream and
+    MagicSampler keeps the default one, so they are the rows of the default walk itself.
+    """
+    if not DEM_CHAIN:
+        return dem.compile_sampler(seed=seed, dtype=dtype).sample(shots)
+    dtype = dem_module._sample_dtype(dtype, dem.dimension)
+    det = np.zeros((shots, dem.num_detectors), dtype=dtype)
+    obs = np.zeros((shots, dem.num_observables), dtype=dtype)
+    dem_module._draw_blocks(dem_module._sampler_arrays(dem), dem_module._BlockStream(seed), 0, det, obs)
+    return det, obs
 
 
 def live_tau_entries(sampler) -> int:
@@ -189,14 +205,14 @@ def test_t_free_circuits_give_the_rows_of_sdim_dem(d):
         except ValueError:
             continue
         for dtype in (np.int64, "auto"):
-            expect = dem.compile_sampler(seed=seed, dtype=dtype).sample(700)
+            expect = compiled_rows(dem, seed, 700, dtype)
             got = magic.compile_sampler(circuit, seed=seed, dtype=dtype).sample(700)
             assert got[0].dtype == expect[0].dtype
             assert np.array_equal(got[0], expect[0]) and np.array_equal(got[1], expect[1]), circ.name
         count += 1
     assert count >= 10
     circuit = noisy_memory(d, 5, 4, magic_layer=False)
-    expect = DetectorErrorModel.from_circuit(circuit).compile_sampler(seed=3).sample(5000)
+    expect = compiled_rows(DetectorErrorModel.from_circuit(circuit), 3, 5000)
     got = magic.compile_sampler(circuit, seed=3).sample(5000)
     assert np.array_equal(got[0], expect[0]) and np.array_equal(got[1], expect[1])
     assert expect[0].any()
@@ -237,7 +253,7 @@ def test_without_rotating_faults_the_rows_are_those_of_sdim_dem(d, where):
     sampler = magic.compile_sampler(model, seed=11)
     assert model.analysis.num_axes == 10 and live_tau_entries(sampler) == 0
     dem = rows_dem(model)
-    expect = dem.compile_sampler(seed=11).sample(3000)
+    expect = compiled_rows(dem, 11, 3000)
     parts = [sampler.sample(k) for k in (1, 255, 300, 2444)]
     got = tuple(np.concatenate([p[i] for p in parts]) for i in range(2))
     assert np.array_equal(got[0], expect[0]) and np.array_equal(got[1], expect[1])

@@ -90,6 +90,9 @@ jobs:
       # be the same on every Python and platform (wheels.yml checks Windows and macOS).
       - if: matrix.deps == 'newest'
         run: pip install -e "./shepherd[mwpm]" && python benchmarks/fingerprints.py --check --all-modes
+      # The same with the optional sampler streams on, against fingerprints-chains.json.
+      - if: matrix.deps == 'newest'
+        run: python benchmarks/fingerprints.py --check --chains --all-modes
       # Inside publish.yml the event and refs are those of its run: a push to main or a pull
       # request into main.
       - if: >-

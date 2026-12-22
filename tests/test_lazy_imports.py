@@ -361,6 +361,13 @@ if _backend.native_available():
     for n in (1, 16):
         rows, _ = program.sample_detectors(n, dtype='auto')
         assert rows.shape == (n, 8)
+    assert 'sdim._frame_packed_kernel' not in sys.modules
+    from sdim import frame_events
+    assert '_event_run' not in vars(frame_events)
+    assert 'sdim._frame_event_kernel' not in sys.modules
+    from sdim import frame_chain
+    assert 'packed_run' not in vars(frame_chain)
+    assert 'sdim._frame_chain_kernel' not in sys.modules
     # Noisy tableau shots use fallback kernels. Use a native-eligible circuit here.
     clean = sdim.Circuit(3, 2)
     for _ in range(8):

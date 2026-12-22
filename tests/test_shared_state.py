@@ -74,6 +74,25 @@ def test_the_build_with_sampled_noise_draws_from_the_generator_it_is_given():
     assert _random.unread_draws() is _random.unread_draws()
 
 
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_redrawn_two_qudit_error_comes_from_the_generator_it_is_given(q):
+    """N2 draws its four exponents again when all are 0, 1 time in q**4. The second draw once came from NumPy's global generator."""
+    c = Circuit(2, q)
+    c.add_gate("N2", 0, 1, prob=1.0)
+    first = np.random.RandomState(11).randint(0, q, size=(1000, 4), dtype=np.int64)
+    assert (~first.any(axis=1)).any(), "no row to draw again"
+    saved = np.random.get_state()
+    try:
+        np.random.seed(11)
+        default = Program._build_ir([c], 1000)[1]
+        np.random.seed(12)
+        given = Program._build_ir([c], 1000, rng=np.random.RandomState(11))[1]
+        assert np.array_equal(given, default)
+        assert np.random.random() == np.random.RandomState(12).random_sample()
+    finally:
+        np.random.set_state(saved)
+
+
 def test_two_threads_may_empty_the_cache_of_detector_sources_at_once(monkeypatch):
     """Both list the same oldest entries, and the second one finds them gone."""
 

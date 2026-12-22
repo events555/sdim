@@ -132,7 +132,9 @@ detectors, observables = sampler.sample(10_000)
 The faults of a shot come from the walk of `sdim.dem.CompiledDemSampler`, with its seeding and
 threads. A shot adds the rows f and tau of its faults, and for each axis with a non-zero total
 T_g it draws the coins of the gauge columns of kappa_g and adds the rotation term. On a circuit
-whose faults rotate no axis the rows are those of `CompiledDemSampler` for the same seed.
+whose faults rotate no axis the rows are those of `CompiledDemSampler` for the same seed. This
+holds on the default stream: SDIM_DEM_CHAIN=1 changes the rows of `CompiledDemSampler` and not
+those of the sampler here.
 
 ## Export and the decoder model
 
@@ -4855,10 +4857,11 @@ class MagicSampler:
             # `magic_walk` stays faster for a small model with one or two bins and more than one candidate per shot.
             fits = len(bin_pmax) > 2 or self._model.num_mechanisms > 64 or candidates <= 1
             if isa == "avx2":
-                # And here also for models without axes, and where its tables of at most 128 chain positions apply
-                # unless candidates are rare.
-                fits = (fits and len(bin_pmax) <= 8 and not self._axis_free
-                        and (candidates < 0.5 or len(self._arrays.axes[3]) > 128))
+                # And here also for small models without axes, and wherever candidates are neither rare nor so
+                # many that most of the time goes to the rotations.
+                large = self._model.num_mechanisms > 64 if self._axis_free else (
+                    candidates > 2 and self._model.num_mechanisms > 1000)
+                fits = fits and (large or (candidates < 0.5 and len(bin_pmax) <= 8 and not self._axis_free))
             elif isa != "avx512":
                 fits = False
             plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None

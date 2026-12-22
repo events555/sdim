@@ -44,6 +44,13 @@ def certify_at_once(monkeypatch):
     monkeypatch.setattr(_decoders, "_BUILD_SCALE", 0)
 
 
+@pytest.fixture
+def without_match(monkeypatch):
+    """The shots go to `presolve`, as with a native module that has no `decode_match` (test_match_kernel.py
+    has the tests of that kernel)."""
+    monkeypatch.setattr(_decoders, "_native_match", lambda: None)
+
+
 def with_repeats(detections: np.ndarray, seed: int) -> np.ndarray:
     """`detections` with each row repeated a random number of times (0 to 3), shuffled."""
     rng = np.random.default_rng(seed)
@@ -384,7 +391,7 @@ def test_decode_shots_matches_the_per_shot_path_under_several_noise_models(q, fa
             assert coboundary == (noise == "dep" or family == "repetition"), noise
 
 
-def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_prediction():
+def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_prediction(without_match):
     """
     The rotated d = 5 code has 120 detectors, so C-contiguous byte arrays are read as 64-bit
     words in place; strided and wider arrays go through `_fired_mod2`. At p = 0.006 many shots
@@ -410,7 +417,7 @@ def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_predictio
 
 @pytest.mark.parametrize("rotated, L, p, share", [(True, 17, 0.001, 0.5), (True, 11, 0.004, 0.1),
                                                   (False, 11, 0.002, 0.3), (False, 17, 0.001, 0.5)])
-def test_presolve_on_large_codes_gives_the_default_predictions(rotated, L, p, share):
+def test_presolve_on_large_codes_gives_the_default_predictions(without_match, rotated, L, p, share):
     """
     At d = 11 and 17 shots have tens of events: `presolve` matches clusters of them exactly or
     greedily, solves the shares' constraints, and widens an event's list to its whole ball when
@@ -518,7 +525,7 @@ def numba_kernels():
     """`_certify` and the decoder with numba's kernels alone, as without sdim's native module."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(_certify, "_native", lambda name: None)
-        for name in ("_native_presolve", "_native_certify", "_native_inverses", "_native_lift"):
+        for name in ("_native_match", "_native_presolve", "_native_certify", "_native_inverses", "_native_lift"):
             patch.setattr(_decoders, name, lambda: None)
         yield
 

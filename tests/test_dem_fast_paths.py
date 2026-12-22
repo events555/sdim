@@ -17,7 +17,7 @@ import time
 import numpy as np
 import pytest
 
-from ._timing import cpu_clock
+from ._timing import cpu_clock, growth_exponent
 
 import sdim.dem as dem_module
 from sdim.circuit import Circuit
@@ -473,24 +473,21 @@ def test_symbolic_forms_take_time_linear_in_the_expression():
     # Windows process_time advances in steps of about 15.6 ms, longer than these calls.
     clock = time.perf_counter if sys.platform == "win32" else time.process_time
 
-    def best(n):
-        fn = _compile_detector(" + ".join(f"{j % 5 + 1}*rec[{j}]" for j in range(n)) + " - rec[0]", 3)
-        times = []
-        for _ in range(3):
-            t = clock()
-            form = dem_module._symbolic_coefficients(fn, n, 3, {})
-            times.append(clock() - t)
-        assert form[:4] == (0, 0, 2, 0)
-        return min(times)
+    sizes = (250, 500, 1000, 2000)
+    compiled = {n: _compile_detector(" + ".join(f"{j % 5 + 1}*rec[{j}]" for j in range(n)) + " - rec[0]", 3)
+                for n in sizes + (50,)}
 
-    best(50)
-    # A busy machine can stall either size, so measure up to three times before failing.
-    for _ in range(3):
-        small, large = best(250), best(2000)
-        if large / small < 20:
-            break
-    # Linear work gives a ratio near 8; it was about 45.
-    assert large / small < 20, (small, large)
+    def seconds(n):
+        t = clock()
+        form = dem_module._symbolic_coefficients(compiled[n], n, 3, {})
+        elapsed = clock() - t
+        assert form[:4] == (0, 0, 2, 0)
+        return elapsed
+
+    seconds(50)
+    # Linear work gives an exponent near 1; the ratio of 2000 records to 250 was about 45.
+    exponent, best = growth_exponent(seconds, sizes, 1.35)
+    assert exponent < 1.35, (exponent, best)
 
 
 # --------------------------------------------------------------------------
