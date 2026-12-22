@@ -218,7 +218,10 @@ else
 fi
 echo "old work branches to delete: $(( ${#todo[@]} - before )) of 51"
 
-if [ "$MODE" != --delete ]; then echo "Nothing was changed. Run again with --delete to delete them."; exit 0; fi
+if [ "$MODE" != --delete ]; then
+  for item in ${todo[@]+"${todo[@]}"}; do echo "  $item"; done
+  echo "Nothing was changed. Run again with --delete to delete the ${#todo[@]} branches above."; exit 0
+fi
 for ((i = 0; i < ${#todo[@]}; i += 20)); do
   args=(); refs=()
   for item in "${todo[@]:i:20}"; do
