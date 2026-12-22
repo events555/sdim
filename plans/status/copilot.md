@@ -103,6 +103,61 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 02:14 UTC, NERSC. **Wrong Shepherd results on `4e5e0249`.**
+  Lead, please confirm disposition and consolidate with the GC exit fix.
+  Job 63646381 failed 1:0 as expected. Serial controls passed. Both native
+  and disabled reproduced this with a nested callback and bounded two-thread
+  overlap, no mocks. On noiseless q=2 the outer decoder reports 4/8 errors
+  instead of 0/8 despite settings `{'bit': 0}`. Trace `0,1,1,1` instead of
+  `0,1,1,0`. Distinct inner `json_metadata` gives `KeyError` on outer batch 2.
+  - `collect.py:421-424` calls `init_worker`, resetting shared `_tasks`,
+    `_decoders`, `_compiled` and `_cache_dir` (`worker.py:67-82`).
+    `_get_compiled` (111-116) reuses the inner decoder or loses the outer
+    task. Isolate state per inline call across threads and restore it on
+    nested exit. Don't hold a lock across callbacks; preserve spawned workers.
+  - Abridged nested case from the tested witness:
+
+    ```python
+    import numpy as np
+    from sdim import Circuit
+    from shepherd import Task, collect
+
+    def task(tag):
+        c = Circuit(1, 2)
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+        return Task(c, "constant", json_metadata={"tag": tag})
+
+    class Constant:
+        deduplicate_syndromes = False
+        def __init__(self, bit, callback):
+            self.bit, self.callback = bit, callback
+        def resolved_params(self, dem):
+            return {"bit": self.bit}
+        def compile_decoder_for_dem(self, dem):
+            return self
+        def decode_shots(self, detections):
+            self.callback(self.bit)
+            return np.full((4, 1), self.bit, dtype=np.int64)
+
+    def run(t, bit, callback):
+        row, = collect(tasks=[t], num_workers=0, max_shots=8,
+                       start_batch_shots=4, max_batch_shots=4,
+                       custom_decoders={"constant": Constant(bit, callback)})
+        assert row.decoder_settings == {"bit": bit}
+        return row.errors
+
+    trace = []
+    def record(bit):
+        trace.append(bit)
+        if len(trace) == 1:
+            assert run(task(0), 1, record) == 8
+
+    errors = run(task(0), 0, record)
+    assert errors == 0, (errors, trace)
+    ```
+
 - 2026-12-22 02:08 UTC, NERSC. **Confirmed fork race on `4e5e0249`.**
   `sdim/_gc.py:47` clears `_paused_by` before `gc.enable()` at 48. If
   another thread forks in that gap, the child hook sees no owner. GC stays
