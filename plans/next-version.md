@@ -2,7 +2,7 @@
 
 Last updated 2026-12-21 23:05 UTC. q is the qudit dimension, d the code distance.
 
-2.0.0 ships commit `8c218d9c` (PR #6). This page holds everything left for later. Rules, correctness
+2.0.0 ships commit `af2fd979` (PR #6). This page holds everything left for later. Rules, correctness
 gates and commit rules are those of `plans/release-2.0.md`.
 
 ## Where 2.0.0 stands
@@ -109,6 +109,6 @@ Each item needs a failing benchmark gate first, the law checked exactly, native 
     `CH` at once, where one can be enough (11 of 1,450 refused frames in the reviewer's fuzz at q = 2).
     Name the axes and not the instructions in `across` (`sdim/_magic_merge.py`), and choose the merge
     per frame. These refusals are safe, and no served law is wrong.
-15. **Wording for the `genie` decoder.** `README.md:168`, `shepherd/README.md:16-22` and
-    `shepherd/src/shepherd/decoder.py:119-121` say or suggest that it never fails. That holds on Clifford
-    tasks only. With T gates it can fail on a lossy readout, as `docs/shepherd.md:104` says.
+15. **Tidy the repository.** `benchmarks/` holds hundreds of files of internal records, with paths of one
+    NERSC account and names of old builds. Decide with the owner what stays, and move the rest out of
+    `main`. Add `CONTRIBUTING.md` and `SECURITY.md`. None of this is in the package on PyPI.
