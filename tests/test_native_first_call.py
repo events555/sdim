@@ -332,9 +332,13 @@ def test_fused_table_rows_and_chain_probabilities_match_listed_gates(q, mixed):
     listed = circuit()
     listed.operations  # Materialize instructions for the independent Python build.
     expected = program_module._program_ir._build_ir([listed], 1, sample_noise=False)[3]
-    for field in ("table_offset", "table_size", "table_cdf", "table_exponents", "table_probs"):
-        np.testing.assert_array_equal(getattr(fused[3], field), getattr(expected, field), strict=True)
-    np.testing.assert_array_equal(fused[5][-1]["table_probs"], expected.table_probs, strict=True)
+    # The strict option of assert_array_equal needs NumPy 1.24, and sdim supports 1.23.
+    pairs = [(getattr(fused[3], field), getattr(expected, field))
+             for field in ("table_offset", "table_size", "table_cdf", "table_exponents", "table_probs")]
+    pairs.append((fused[5][-1]["table_probs"], expected.table_probs))
+    for got, want in pairs:
+        assert (got.dtype, got.shape) == (want.dtype, want.shape)
+        np.testing.assert_array_equal(got, want)
 
 
 def _detector_program(groups, rows, q):
