@@ -102,6 +102,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | H5 done, local | session 13, d57870c3 | Every shot of cultivation_d5 2.25 to 3.0 times faster than 2.0.0, post-selected 10.7 to 14.7 times. Full suites open |
 | Dec 22 | Forward frames, small circuits | `forward-frame-start` 2906202c | First shot still loses to Stim at d = 3 (2.9 to 3.2 times), d = 5 (1.7 to 2.0), repetition d = 9 (2.2 to 2.3) and in the grid at d = 21 (1.1). Wins at repetition d = 81 and d = 5 with 1,000 rounds. Full suites are running |
 | Dec 22 | Test tree | `merged-upgrades`, local in session 4 | The session may push only to its own branch and asks the owner about the new one. It merges and tests locally meanwhile |
+| Dec 22 | H8 done, H4 settled, local | session 13 | Frames that one merge choice refused get their own model through the new `DecisionModel.for_frame`. 0 of 384 frames with a condition are refused wrongly at q = 2 (16 before). H4 has nothing to gain on the files we have, since sdim keeps no state vector for them. The d = 7 circuit comes with the new competitors. Full suites open |
+| Dec 22 | CI of `upgrades-2.1` | 750c0bfe | All 10 test jobs passed, wheels 9 of 10 with one running, canary tests passed. Only the advisory speed job fails, as known |
 
 ## Decisions
 

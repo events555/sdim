@@ -4,7 +4,7 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 23:48 UTC.
+Last updated 2026-12-22 23:58 UTC.
 
 ## State
 
@@ -88,7 +88,6 @@ messages and read the difference.
 | Result | Commit | State |
 |---|---|---|
 | Timing table, 28 cases, by Codex | 6540d537 against 94f9e23d | done |
-| Six repeated timings, by Codex | 35539f49 against 750c0bfe | waits for a compute allocation |
 | Suites on the merge, by Codex | 3931681f | done, but child processes may have used the source tree |
 | Original full run with `PYTHONSAFEPATH=1`, by Codex, passed / failed / skipped | bdfe4c9d | native 11,082 / 3 / 180, without 9,876 / 3 / 1,386. The 3 failures per mode are in `tests/test_grid.py` |
 | The grid file with the setting, on the base | 750c0bfe | 10 passed and the same 3 failed per mode |
@@ -97,7 +96,7 @@ messages and read the difference.
 | Combined count, the rest of the full run plus the rerun without the setting. Not one single run | bdfe4c9d | native 11,085 / 0 / 180, without 9,879 / 0 / 1,386, 11,265 tests each |
 | Fingerprints, by Codex | bdfe4c9d | 2,120 equal in each mode |
 | `test_matching_sparse.py` and `test_matching_rows.py`, by the planner | bdfe4c9d, numba route | 48 passed |
-| Four of the six repeated timings, by Codex | 35539f49 | done. q = 3, d = 11, p = 0.005, 1,024 shots gives 1.004 and 0.980, so no clear change |
+| Six repeated timings, by Codex | 35539f49 against 750c0bfe | done, table below |
 | 104,544 predictions against the release, by Codex | bdfe4c9d | equal, native and not |
 | Points 2 and 3, by the review session | bdfe4c9d | closed, both scripts were run |
 | Verdict, suites, sanitizers and timing of the review session | bdfe4c9d | timing done, the rest runs |
@@ -122,6 +121,22 @@ Two remarks for later, neither blocks the branch.
    d = 11, p = 0.001, 65,536 shots). A later task can choose the route by q, model and batch size.
 2. With batches of about 1,000 shots a new decoder builds its solver tables on the third sparse call and not on the
    first. Until then the sparse route takes up to 2.2 times as long (d = 21, p = 0.005).
+
+### Six repeated timings by Codex, 23:26 UTC
+
+35539f49 against 750c0bfe, old time divided by new time, sampling through error counting, one pinned core, other jobs
+on other cores. The planner recomputed all twelve ratios.
+
+| q | d | p | shots | first order | reverse order |
+|---|---|---|---|---|---|
+| 3 | 11 | 0.005 | 1,024 | 1.004 | 0.980 |
+| 3 | 11 | 0.005 | 65,536 | 1.060 | 1.025 |
+| 2 | 21 | 0.001 | 65,536 | 2.867 | 2.889 |
+| 2 | 21 | 0.005 | 65,536 | 1.151 | 1.052 |
+| 2 | 3 | 0.001 | 65,536 | 27.5 | 28.2 |
+| 3 | 5 | 0.005 | 65,536 | 1.787 | 1.829 |
+
+Four of six clear 1.03 in both orders. No gain is claimed at q = 3, d = 11. The dense default stays.
 
 ## The two failed benchmark tests
 
