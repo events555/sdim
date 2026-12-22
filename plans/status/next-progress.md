@@ -20,6 +20,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | C2, C7, C3 | `single-shot-odd-q`, not pushed yet | Engine for every odd q, options `sample_measurements(method="phase_space")` and `reference="phase_space"`. First rough time, q = 9, d = 7: 0.042 ms against 789 ms on the Weyl tableau. Suites running |
 | Dec 22 | J1b | `faster-dense-decoding` f07c0f41 | Exact native matching. Predictions equal 2.0.0, checked again by the planner on 546,000 shots (`plans/prototypes/next/decoder_compare.py`). All nine cells beat PyMatching, r = 1,000 194 to 41.5 us, p = 0.01 134 to 51.7. Set-up at d = 21 maybe 5 percent slower, to be checked |
 | Dec 22 | G2 | `stim-text-reader-writer` 06457719 | Native writers. DEM text at d = 21 164 to 44.5 ms, Stim takes 107. Circuit text 907 to 40.6 ms. `.chp` comes last |
+| Dec 22 | B5, spans | `poisson-sampler-tables` | One source for each mechanism wins or ties large batches too, d = 21 2,460 to 1,763 ns per shot, about 5 times faster than 2.0.0's numba path. Set-up at d = 21 78 to 82 ms, 94 to 96 before. The same session goes on with B4 and B12 |
 
 ## Decisions
 
@@ -28,4 +29,4 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 - Point engine. An option, the default keeps its seeded values. It covers every odd q.
 - Dense decoding. Default predictions stay the same, so shots with a tie between different predictions go to PyMatching.
 - `optional-chain-streams` is squashed into two commits when it is merged, since an old merge message names a release branch.
-- Event sources. One source for each mechanism instead of merged single effects, if large batches lose at most 5 percent. At d = 21 that is 54,182 sources instead of 407,574 before merging (`plans/prototypes/next/event_sources_count.py`). A rule that draws the first shots with today's sampler is put aside.
+- Event sources. One source for each mechanism instead of merged single effects. Measured, it is also faster in large batches. At d = 21 that is 54,182 sources instead of 407,574 before merging (`plans/prototypes/next/event_sources_count.py`). A rule that draws the first shots with today's sampler is put aside.

@@ -259,7 +259,7 @@ exact tests of section 7.
 - [ ] B2 `[O]` Poisson counts and alias tables in integers, with no math library, so every platform gets
       the same bytes. The prototype cuts its thresholds to about 22 bits, which is not enough. Gate:
       error of every probability below 2^-60, same table bytes on four platforms.
-- [ ] B3 `[O]` The seed and stream rules: one stream per tile of shots, the same rows for any thread
+- [x] B3 `[O]` The seed and stream rules: one stream per tile of shots, the same rows for any thread
       count, chunk size or instruction set. Written down before any kernel. Gate: review by K1.
 - [ ] B4 `[O]` The native kernel at q = 2 with blocks by symptom length and by detector region, in plain
       C++, AVX2, AVX-512 and NEON. Gate: same bytes from all, and the prototype's speed.
@@ -521,10 +521,10 @@ they don't show on the main repository. Each is deleted after its merge. Names s
 |---|---|---|---|---|
 | 0 Stream lines | Opus 5.6 | A8 | after A1 | `frame_*.py`, `dem.py`, `native/src/frame_*`, `dem_*` |
 | 1 Grid and gates | Sonnet 5.6 | A2 to A6 | after A1 | `benchmarks/` |
-| 2 Poisson law and tables | Opus 5.6 | B1, B2, B3, B5 | after A1 | new `sdim/_poisson*.py`, `native/src/poisson*` |
-| 3 Poisson kernel, q = 2 | Opus 5.6 | B4, B6, B7, B11, B13 | after B3 | `poisson*`, sampler routes in `dem.py`, `frame_events.py` |
+| 2 Poisson law, tables and native kernel | Opus 5.6 | B1 to B5, B12 | after A1 | new `sdim/_poisson*.py`, `native/src/poisson*` |
+| 3 Poisson sampler routes | Opus 5.6 | B6, B7, B11, B13 | after B4 | `poisson*`, sampler routes in `dem.py`, `frame_events.py` |
 | 4 Poisson kernel, q > 2 | Opus 5.6 | B8 | after B3 | `poisson_q*` |
-| 5 Small calls and sparse rows | Sonnet 5.6 | B9, B10, B12, G5 | after B6 | sampler entry points |
+| 5 Small calls and sparse rows | Sonnet 5.6 | B9, B10, G5 | after B6 | sampler entry points |
 | 6 Point engine at odd q | Opus 5.6 | C1 to C4, C7 | after A1 | new `sdim/_point.py`, `native/src/point*` |
 | 7 Frame direction | Opus 5.6 | D1 to D5 | after A8 | `frame_packed.cpp`, `frame_events.cpp` |
 | 8 Loops | Opus 5.6 | E1 to E4, E6, F5 | after G3 is agreed | `circuit.py`, `dem_core.cpp` |
