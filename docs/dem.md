@@ -208,6 +208,22 @@ np.random.seed(1)
 outcomes = Program(circuit).sample_measurements(1, method='tableau') # Shape (1, 6): circuit order (0, 1, 2, 0, 1, 2), not grouped by qudit as in simulate(shots=1)
 ```
 
+At odd q, prime or composite, `sample_measurements(shots, method='phase_space')` returns noisy shots with the same law as `method='tableau'`, at the cost of a few additions per gate. The values under one seed are others than the tableau's. `sample_measurements`, `sample_detectors` and their iterators also take `reference='phase_space'`, which makes the frame simulator's reference shot in the same way. The detector values stay the same under the same NumPy seed, and the raw outcomes do not. See [PHASE_SPACE.md](../sdim/tableau/PHASE_SPACE.md):
+
+```python
+import random
+import numpy as np
+from sdim import Circuit, Program
+circuit = Circuit(2, 3)
+circuit.add_gate('H', 0)
+circuit.add_gate('CNOT', 0, 1)
+circuit.add_gate('M', [0, 1])
+random.seed(1)
+np.random.seed(1)
+outcomes = Program(circuit).sample_measurements(1000, method='phase_space')
+assert (outcomes[:, 0] == outcomes[:, 1]).all()
+```
+
 ## Threads, forks and iterators
 Threads sharing a `Program` take turns running it and reading its results or tableau. Each read sees the last completed state, not necessarily the reading thread's own shot. Calls to `Circuit.add_gate` and `add_gates` on a program's circuits can run between simulations, not midway through a run. Programs using the same circuit also take turns. For parallel simulations use separate circuits and programs. Python and NumPy still use their process-wide random streams: thread scheduling determines draw order, so serialize calls and seeding for reproducibility.
 

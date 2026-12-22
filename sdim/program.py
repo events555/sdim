@@ -4669,6 +4669,15 @@ class _PendingReference:
         self.tableau = tableau            # whether stabilizer_tableau still waits for it
 
 
+def _check_reference(reference, method: str) -> None:
+    """The array samplers' argument `reference`: the frame simulator's reference shot."""
+    if not isinstance(reference, str) or reference not in ("tableau", "phase_space"):
+        raise ValueError(f'reference must be "tableau" or "phase_space", not {reference!r}.')
+    if reference != "tableau" and method != "frame":
+        raise ValueError(f'reference={reference!r} is for method="frame", since method={method!r} runs no '
+                         'reference shot.')
+
+
 # The detector samplers' values of `method`: the Pauli frame simulator, or the detector error model.
 _DETECTOR_METHODS = ("frame", "dem")
 
@@ -5031,7 +5040,7 @@ class Program:
         for name in ("stabilizer_tableau", "measurement_results"):
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
-        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache"):
+        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache"):
             state.pop(name, None)
         return state
 
@@ -5073,6 +5082,9 @@ class Program:
         pending = self._pending_reference
         self._pending_reference = None
         cache = pending.cache
+        # A shot of the phase space engine (sdim._phase_shots.PendingShot) gives the values itself.
+        # The flags and the X and Z blocks come from the shot below, with any draws.
+        point_shot = None if type(pending) is _PendingReference else pending
         helper = object.__new__(Program)
         helper._lock = self._lock
         helper.__dict__.update(_pending_reference=None, _frame_cache=None, _frame_signature=None, _dem_cache=None,
@@ -5081,11 +5093,14 @@ class Program:
         helper._stabilizer_tableau = cache.initial[0]
         # The shot draws from a generator of its own in the saved state, so the module's generator
         # is neither read nor set (another thread may be drawing from it).
-        rng = random.Random()
-        rng.setstate(pending.state)
+        rng = random.Random(0 if point_shot is not None else None)
+        if point_shot is None:
+            rng.setstate(pending.state)
         with _circuit_locks(self.circuits), private_draws(rng):
             helper.circuits = self.circuits if cache.same_circuits(self.circuits) else cache.frozen_circuits()
             helper._simulate_tableau(SimulationOptions(shots=1))
+        if point_shot is not None:
+            point_shot.settle(helper)
         if pending.results:
             self._measurement_results = helper._measurement_results
         if pending.tableau:
@@ -5221,7 +5236,8 @@ class Program:
             return self._simulate_tableau(options)
 
     def sample_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
-                         bit_packed: bool = False, method: str = "frame") -> tuple[np.ndarray, np.ndarray]:
+                         bit_packed: bool = False, method: str = "frame",
+                         reference: str = "tableau") -> tuple[np.ndarray, np.ndarray]:
         """
         Samples detector and observable values with the Pauli frame simulator, as arrays.
 
@@ -5315,6 +5331,11 @@ class Program:
                 but not used.  False by default.
             method (str, optional): "frame" (the default) samples with the Pauli frame
                 simulator, and "dem" samples the program's detector error model (see above).
+            reference (str, optional): "tableau" (the default) runs the reference shot on the
+                tableau.  "phase_space" makes it with the phase space engine, at odd q
+                only.  The detector and observable values are the same under the same NumPy
+                seed.  The draws from `random`, `measurement_results` and `stabilizer_tableau`
+                differ (see sample_measurements).
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors)
@@ -5338,11 +5359,11 @@ class Program:
             IndexError: If a gate acts on a qudit outside the program.
         """
         with self._lock, _circuit_locks(self.circuits):
-            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method)
+            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
             return sampler.take(sampler.shots)
 
     def iter_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
-                       bit_packed: bool = False, method: str = "frame"):
+                       bit_packed: bool = False, method: str = "frame", reference: str = "tableau"):
         """
         Samples detector and observable values like `sample_detectors`, one chunk at a time.
 
@@ -5384,6 +5405,9 @@ class Program:
             method (str, optional): "frame" (the default) samples with the Pauli frame
                 simulator, and "dem" samples the program's detector error model, as in
                 `sample_detectors`.
+            reference (str, optional): "tableau" (the default) runs the reference shot on the
+                tableau.  "phase_space" makes it with the phase space engine, at odd q
+                only, as in `sample_detectors`.
 
         Returns:
             Iterator[tuple[np.ndarray, np.ndarray]]: For each chunk of n shots, detector values
@@ -5401,11 +5425,12 @@ class Program:
             IndexError: If a gate acts on a qudit outside the program.
         """
         with self._lock, _circuit_locks(self.circuits):
-            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method)
+            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
         return sampler.chunks(sampler.chunk_size)
 
     def sample_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
-                            bit_packed: bool = False, method: str = "frame") -> np.ndarray:
+                            bit_packed: bool = False, method: str = "frame",
+                            reference: str = "tableau") -> np.ndarray:
         """
         Samples measurement outcomes with the Pauli frame simulator, as one array.
 
@@ -5474,6 +5499,25 @@ class Program:
         `simulate`.  There is no reference shot and no frame simulator, and chunk_size is
         checked but not used.  With shots = 0 nothing runs.
 
+        With method="phase_space", at odd q only, prime or not, every shot follows one point of
+        phase space (see sdim/tableau/PHASE_SPACE.md).  The rows are independent noisy shots with
+        exactly the law of method="tableau", but other values under the same seeds.  A shot costs a
+        few additions per gate, whatever q and the number of qudits are.  Any initial
+        ExtendedTableau works, and at composite q the start must be |0...0>.  The call makes one
+        draw from `random` and one from NumPy's global generator, which seed all its shots, so the
+        last rows depend on `shots`.  chunk_size is checked but not used.  Afterwards
+        `measurement_results` and `stabilizer_tableau` are those of the last shot.  Both run one
+        shot on the tableau when they are first read, for the `deterministic` flags and the X and Z
+        blocks.  The destabilizers' phases, which no outcome depends on, are not those of the shot.
+        With shots = 0 nothing runs.
+
+        With reference="phase_space", at odd q only, the frame simulator's reference shot
+        comes from the same engine, which saves the tableau shot at the first call.  It makes one
+        64-bit draw from `random` instead of one draw per random measurement, so its outcomes are
+        others under the same seeds, with the same law.  The draw from NumPy's generator and the
+        frame shifts stay the same.  `measurement_results` and `stabilizer_tableau` hold the
+        reference shot and run the tableau when they are read, as above.
+
         Args:
             shots (int): Number of noisy shots, a Python or NumPy integer.
             chunk_size (int, optional): Most shots simulated at a time, a Python or NumPy
@@ -5491,8 +5535,12 @@ class Program:
                 past the last column 0.  For qubits (dimension 2) only.  dtype is still checked
                 but not used.  False by default.
             method (str, optional): "frame" (the default) samples with the Pauli frame
-                simulator after a reference shot, and "tableau" runs each shot on the tableau
-                as `simulate(shots=1)` does (see above).
+                simulator after a reference shot, "tableau" runs each shot on the tableau
+                as `simulate(shots=1)` does, and "phase_space" follows one point of phase space
+                per shot (see above).
+            reference (str, optional): "tableau" (the default) runs the reference shot on the
+                tableau.  "phase_space" makes it with the phase space engine, at odd q
+                only (see above).
 
         Returns:
             np.ndarray: The outcomes with shape (shots, number of M, M_X and RESET gates), as
@@ -5503,17 +5551,24 @@ class Program:
             TypeError: If shots or chunk_size is not an integer.
             ValueError: If shots is negative, chunk_size is below 1, dtype is not "auto" or an
                 integer dtype that holds q - 1, bit_packed is true for a dimension other than 2,
-                method is not "frame" or "tableau", or the program has a problem that `simulate`
+                method or reference is not one of the names above, "phase_space" is asked for at an
+                even dimension or a start it does not take, or the program has a problem that `simulate`
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.  With
                 method="tableau", what `simulate(shots=1)` raises.
         """
         with self._lock, _circuit_locks(self.circuits):
+            if reference != "tableau":
+                _check_reference(reference, method)
             if method == "tableau":
                 return self._tableau_measurements(shots, chunk_size, dtype, bool(bit_packed))
+            if method == "phase_space":
+                return _sdim_module("_phase_shots").sample_measurements(self, shots, chunk_size, dtype,
+                                                                        bool(bit_packed))
             if method != "frame":
-                raise ValueError(f'method must be "frame" or "tableau", not {method!r}.')
-            sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed))
+                raise ValueError(f'method must be "frame", "tableau" or "phase_space", not {method!r}.')
+            sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
+                                          reference=reference)
             return sampler.take(sampler.shots)[0]
 
     def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool) -> np.ndarray:
@@ -5630,7 +5685,7 @@ class Program:
         return values
 
     def iter_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
-                          bit_packed: bool = False):
+                          bit_packed: bool = False, reference: str = "tableau"):
         """
         Samples measurement outcomes like `sample_measurements`, one chunk at a time.
 
@@ -5661,6 +5716,9 @@ class Program:
                 column c in bit c % 8 (least significant first) of byte c // 8 and the bits
                 past the last column 0.  For qubits (dimension 2) only.  dtype is still checked
                 but not used.  False by default.
+            reference (str, optional): "tableau" (the default) runs the reference shot on the
+                tableau.  "phase_space" makes it with the phase space engine, at odd q
+                only, as in `sample_measurements`.
 
         Returns:
             Iterator[np.ndarray]: For each chunk of n shots, the outcomes with shape
@@ -5676,16 +5734,19 @@ class Program:
                 that refers to a measurement record that does not exist.
         """
         with self._lock, _circuit_locks(self.circuits):
-            sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed))
+            sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
+                                          reference=reference)
         return sampler.chunks(sampler.chunk_size)
 
-    def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method) -> _ArraySampler:
+    def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method, reference) -> _ArraySampler:
         """The _ArraySampler of sample_detectors and iter_detectors with `method` (see _DETECTOR_METHODS)."""
         if not (isinstance(method, str) and method in _DETECTOR_METHODS):
             raise ValueError(f'method must be "frame" or "dem", not {method!r}.')
+        _check_reference(reference, method)
         if method == "dem":
             return self._dem_array_sampler(shots, chunk_size, dtype, bit_packed)
-        return self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bit_packed)
+        return self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bit_packed,
+                                   reference=reference)
 
     def _dem_array_sampler(self, shots, chunk_size, dtype, bit_packed: bool) -> _ArraySampler:
         """
@@ -5774,20 +5835,23 @@ class Program:
             self._dem_cache = cache
         return cache
 
-    def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False) -> _ArraySampler:
+    def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False,
+                       reference: str = "tableau") -> _ArraySampler:
+        _check_reference(reference, "frame")
         # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
         with _backend.shared_instruction_fields():
             shots = operator.index(shots)
             if shots < _BEYOND_INT64 or _native_seeded_int64:
-                return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed)
+                return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
+                                                 engine=reference)
             # Without an earlier signed specialisation (or with the JIT off), numba can
             # accept an unsigned count and fail later. Let the fallback decide where and how.
             with _backend._without_native():
                 return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
-                                                 _FallbackArraySampler)
+                                                 _FallbackArraySampler, engine=reference)
 
     def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool,
-                             sampler_type=_ArraySampler) -> _ArraySampler:
+                             sampler_type=_ArraySampler, engine: str = "tableau") -> _ArraySampler:
         """
         Checks the arguments of the array samplers, runs the reference shot and prepares the
         noisy shots, with the random draws of `simulate(shots=shots + 1)` up to its frame run.
@@ -5801,12 +5865,15 @@ class Program:
         # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):
         # the program's own, or the one kept for its circuit.  Its first use checks the reference
         # shot's draws (see _FrameCache.draws_hold).
-        cache = self._frame_cache
-        if cache is None:
-            cache = _shared_frame_cache(self.circuits)
-        if cache is not None and not (cache.matches(self) and cache.draws_hold()):
-            cache = None
-        self._frame_cache = cache
+        # A reference shot of the phase space engine keeps a cache of its own (see sdim._phase_shots).
+        cache = None
+        if engine == "tableau":
+            cache = self._frame_cache
+            if cache is None:
+                cache = _shared_frame_cache(self.circuits)
+            if cache is not None and not (cache.matches(self) and cache.draws_hold()):
+                cache = None
+            self._frame_cache = cache
         # Every mode checks the detector record references up front, before simulating anything.
         # The cached call checked them on the same circuits.
         if cache is None:
@@ -5815,14 +5882,18 @@ class Program:
         dtype = _sample_dtype(dtype, dimension)
         if bit_packed:
             _check_bit_packed(dimension)
-        if cache is not None:
-            source, detector_info = self._cached_frame_shots(cache, shots, detectors)
+        if engine != "tableau":
+            source, detector_info, kept = _sdim_module("_phase_shots").frame_shots(self, shots)
         else:
-            source, detector_info = (self._frame_shots(shots) if self._starts_in_basis_state()
-                                     else self._tableau_shots(shots))
+            if cache is not None:
+                source, detector_info = self._cached_frame_shots(cache, shots, detectors)
+            else:
+                source, detector_info = (self._frame_shots(shots) if self._starts_in_basis_state()
+                                         else self._tableau_shots(shots))
+            kept = self._frame_cache
         program = None
         if detectors:
-            cache = self._frame_cache
+            cache = kept
             program = None if cache is None else cache.detector_program
             if program is None:
                 program = _DetectorProgram(detector_info, source.measurement_rows, source.dimension)
@@ -5841,7 +5912,7 @@ class Program:
                   and source.dimension in _PACKED_DIMENSIONS
                   and (program is None or not (program.other[False] or program.other[True])))
         native_packed = None
-        cache = self._frame_cache
+        cache = kept
         if packed and _NATIVE_PACKED_SETUP and (cache is None or cache.packed_layout is None):
             frame_packed = _sdim_module("frame_packed")
             native_packed = frame_packed.native_setup(source.stream, source.reference, program, widths)
@@ -5856,7 +5927,7 @@ class Program:
         elif native_packed:
             source, compute = self._packed_compute(*native_packed, source, widths, bit_packed)
         elif packed:
-            source, compute = self._packed_frame(source, program, widths, bit_packed, self._frame_cache)
+            source, compute = self._packed_frame(source, program, widths, bit_packed, kept)
         elif detectors:
             def compute(records, outs):
                 program.fill(records, *outs)
