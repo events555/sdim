@@ -182,7 +182,7 @@ class _LineTable:
     __slots__ = ("_p", "_ptr", "_idx", "_special", "_unmade")
 
     def __init__(self, p: np.ndarray, ptr: np.ndarray, idx: np.ndarray, special: dict):
-        self._p, self._ptr, self._idx, self._special = p, ptr, idx, special
+        self._p, self._ptr, self._idx, self._special, self._unmade = p, ptr, idx, special, None
 
     @classmethod
     def _deferred(cls, p, ptr, idx, make) -> "_LineTable":
@@ -536,7 +536,7 @@ class XdemModel:
     @property
     def num_rotating(self) -> int:
         """The lines with a rotation."""
-        if (found := self._as_read("xdem_rotating")) is not None:
+        if "_flat" in self.__dict__ and (found := self._as_read("xdem_rotating")) is not None:
             count, flat = found
             return 0 if flat[3] is None else count(flat[3])
         lines = self._line_view()
@@ -649,7 +649,8 @@ class XdemModel:
         detector indices), the acceptance and the observables given acceptance, as xtim's
         `XdemSampler.law` returns them.
         """
-        if postselect is None and type(lines) is list and (found := self._as_read("xdem_law")) is not None:
+        if ("_flat" in self.__dict__ and postselect is None and type(lines) is list
+                and (found := self._as_read("xdem_law")) is not None):
             law, flat = found
             if (answer := law(lines, *flat)) is not None:
                 off, coins, marginals, all_zero = answer
@@ -895,7 +896,7 @@ class XdemModel:
                 and a third item, a dict with `attempts`, `passed` and `discarded`.
         """
         if (type(shots) is int and shots == 1 and type(seed) is int and 0 <= seed < 2 ** 64 and postselect is None
-                and threads is None and (found := self._as_read("xdem_one")) is not None):
+                and threads is None and "_flat" in self.__dict__ and (found := self._as_read("xdem_one")) is not None):
             draw, flat = found
             nd, no = flat[5], flat[6]
             if bit_packed:
