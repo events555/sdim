@@ -353,7 +353,7 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 - [ ] G1 `[S]` A native reader for Stim circuit text, `REPEAT` kept. Reading 1,000 rounds takes 1,157 ms
       today. Gate: no slower than Stim on every file, and the same errors as today for bad input.
 - [x] G2 `[S]` A native writer for circuit text and DEM text. Gate: byte-equal to today's output.
-- [ ] G3 `[O]` Circuits stored as flat arrays, with instruction objects made on demand. Gate: build wins
+- [x] G3 `[O]` Circuits stored as flat arrays, with instruction objects made on demand. Gate: build wins
       at repetition d = 9, r = 1,000 and r = 5,000.
 - [ ] G4 `[S]` First calls. They cost 33 to 90 ms on some routes. No numba import when the compiled part
       is there. Gate: first call of every route under 5 ms after import.

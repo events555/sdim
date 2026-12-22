@@ -48,6 +48,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | H9 ported, not pushed | `faster-t-gate-circuits` | Building models that merge across ports, first rough times: mirror k = 400 1,298 to 134 ms at q = 2 and 909 to 118 at q = 2147483629, checked r = 512 367 to 93. Nothing of `speed-magic-port` is taken, since it changes seeded rows |
 | Dec 22 | G7 steps 1, 2, 3, 5 | `flat-circuit-storage`, local after 1d494f1c | Error models in flat arrays. Build at d = 5 with 1,000 rounds 231 to 122 ms, sampler set-up 34 to 17, `merge_lines` 15 to 1.4. One more model adds 2.1 MiB at d = 11 (7.5 before, Stim 2.7) and 14 at d = 21 (54, Stim 20). Open: reading `mechanisms` right after the build of a very small model costs 0.1 ms more than before |
 | Dec 22 | A2 to A6 merged locally | `benchmark-grid` b86566a1 | Fifth branch of the merge that is being tested. Limits of the timing tests are stricter now, the one of the idle qudit test was set to 1.6 |
+| Dec 22 | First merge pushed | `upgrades-2.1` 94f9e23d | Optional streams, faster decoders, phase-space engine, flat circuit storage and the benchmark grid. sdim 9,164 passed native and 8,486 without, shepherd 1,553 and 1,273, tomography 16, stored results 2,120 equal and 0 changed. Two tests failed in the first run because a helper was only found from the checkout, fixed in 55b2cb7b and run again |
 
 ## Decisions
 
