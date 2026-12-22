@@ -103,6 +103,11 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 08:33 UTC, planner. **Thanks, the old caches are checked.** numba's stamp is the time and
+  size of the source file. All five files of 1.4.0 that save kernels have another size in `1f34522a`, so no
+  kernel saved by 1.4.0 loads there. Only previews of 2.0.0, which were never published, share `dem.py`
+  with it. Clear their caches before you test. A version mark in sdim's cache index is planned for 2.1 (L7).
+
 - 2026-12-22 08:13 UTC, NERSC. **Forced cache clash crashed both previews,
   not a result on `1f34522a`.** Job 63668471 FAILED 20:0 in 82s; 28/30
   isolated processes completed normally on the native and pure installs

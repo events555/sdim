@@ -352,7 +352,10 @@ exact tests of section 7.
 - [ ] L6 `[S]` Tidy the repository. A list of internal benchmark records that could leave `main`,
       `CONTRIBUTING.md` and `SECURITY.md`. The owner decides what moves.
 
-That is 79 tasks, 47 on Opus 5.6 and 32 on Sonnet 5.6.
+- [ ] L7 `[S]` A version mark in the index of sdim's numba cache, so kernels saved by another sdim are never
+      loaded, even with equal file times and sizes. Gate: a test with a kernel saved by an older mark.
+
+That is 80 tasks, 47 on Opus 5.6 and 33 on Sonnet 5.6.
 
 ## 5. One branch for all of it
 
@@ -423,7 +426,7 @@ they don't show on the main repository. Each is deleted after its merge. Names s
 | 15 Decoders | Opus 5.6 | J1, J2, J3 | after A1 | `union_find.py`, matching code |
 | 16 Decoder edges | Sonnet 5.6 | J4, J5, J6 | after J1 | decoder entry points |
 | 17 Features and threads | Sonnet 5.6 | L1, L2, F6 | after B7 | new modules |
-| 18 Platforms and documents | Sonnet 5.6 | L3 to L6 | after B13 | `docs/`, CI |
+| 18 Platforms and documents | Sonnet 5.6 | L3 to L7 | after B13 | `docs/`, CI |
 | 18a New competitors | Sonnet 5.6 | A7 | after A2 | `benchmarks/` |
 | 19 Reviewer | Opus 5.6 | K1, K2 | with the first merge | tests only |
 
