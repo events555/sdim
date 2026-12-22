@@ -59,9 +59,9 @@ branch and the planning branch.
 3. B2a: integer Poisson thresholds with error bounds. B2b: alias tables. B2c: same bytes on four platforms.
 4. B5a: numba kernel for one tile. B5b: many tiles and threads. B5c: law tests and timing.
 
-### Session 6, one point at odd q (C1 to C4, Opus 5.6)
-1. C1a: gate maps with sdim's phases. C1b: measurement, reset, noise, feedback. C1c: check with matrices.
-2. C2a: numba engine. C2b: native engine with equal bytes. C2c: law on 1,000 random circuits.
+### Session 6, one point at odd q (C1 to C5, Opus 5.6)
+1. Done, `f81f9c83`. C1a: gate maps with sdim's phases. C1b: measurement, reset, noise, feedback. C1c: check with matrices.
+2. C2a: numba engine. C2b: native engine with equal bytes. C2c: law on 1,000 random circuits. C5: the same at odd composite q.
 3. C3a: reference shot from the engine. C3b: tableau made on demand.
 4. C4a: many shots side by side. C4b: raw records from it, and timing against lagsim.
 
