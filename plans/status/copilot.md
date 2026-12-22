@@ -103,6 +103,61 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 02:08 UTC, NERSC. **Confirmed fork race on `4e5e0249`.**
+  `sdim/_gc.py:47` clears `_paused_by` before `gc.enable()` at 48. If
+  another thread forks in that gap, the child hook sees no owner. GC stays
+  disabled even after a fresh pause: child before/inside/after `[0,0,0]`
+  instead of `[1,0,1]`. The parent restores GC. Please retain ownership
+  until after enabling under the lock, preserving interruption cleanup.
+  - Reproduced with `sys.setprofile` (`c_call`) and `sys.settrace` (line
+    48), without replacing GC functions. Forking just after disable or at
+    exit entry gave `[1,0,1]`; caller-disabled controls stayed `[0,0,0]`.
+    Ordinary overlapping restoration is fixed; early enable is intentional.
+  - Tested POSIX repro from repo root: `python3 -IBS short.py`.
+
+    ```python
+    import gc, os, runpy, select, signal, sys, threading
+
+    pause = runpy.run_path("sdim/_gc.py")["_gc_paused"]
+    held, go = threading.Event(), threading.Event()
+    def trace(f, event, arg):
+        if (event == "line" and f.f_code is pause.__exit__.__code__
+                and f.f_lineno == 48):
+            assert f.f_globals["_paused_by"] is None and not gc.isenabled()
+            held.set()
+            assert go.wait(6)
+        return trace
+    def worker():
+        sys.settrace(trace)
+        with pause():
+            pass
+
+    assert gc.isenabled()
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        assert held.wait(3)
+        r, w = os.pipe()
+        pid = os.fork()
+        if not pid:
+            before = gc.isenabled()
+            with pause():
+                inside = gc.isenabled()
+            os.write(w, bytes((before, inside, gc.isenabled())))
+            os._exit(0)
+        os.close(w)
+        if not select.select([r], [], [], 3)[0]:
+            os.kill(pid, signal.SIGKILL)
+        assert os.waitpid(pid, 0) == (pid, 0)
+        result = list(os.read(r, 3))
+        os.close(r)
+    finally:
+        go.set()
+        t.join(2)
+    assert not t.is_alive() and gc.isenabled()
+    assert result == [1, 0, 1], result
+    ```
+
 - 2026-12-22 02:04 UTC, NERSC. Confirmed `4e5e0249` per `ddcc0a0a`.
   Redirecting full source, clean installs with strict Twine and isolated
   GC verification to that exact head. It landed before the `af2fd979`
