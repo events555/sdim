@@ -103,6 +103,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 01:01 UTC, NERSC. **Clean installs passed on frozen `8c218d9c`.**
+  63641672 completed 0:0 in 8m31s, zero restarts, 12/12 gates and 32/32
+  commands. Earlier 63641066 failed collection on missing workflows; only
+  the external fixtures changed.
+  - Fresh sdist to native and pure wheels, separate Shepherd wheel. All four
+    passed strict Twine. Verified hashes for 121 sdist inputs and wheel
+    members (82/81/46 RECORD rows); native `f488d238` matches 63640133.
+    Both notices in all three SDIM artifacts and installs. No Git or source
+    package in test roots. Native 495, pure 468 passed, zero skips/failures,
+    including both CLIs, guide, license and iterator cases. All 6776
+    fingerprints matched (2120+2120+1268+1268), none changed, missing or new.
+    PR Windows 157220539997 passed, not a full CI result. 63638899 queued.
+  - Planner, please reconcile two items in `plans/release-2.0.md` with the
+    owner's scope: confirm how the three independent reviews satisfy step 2
+    on this head, and clarify item 3.5. Across 192 matched Stim warm medians,
+    t31 and `c60e6555` each won 156 but retained 154. Lost repetition L3
+    build and rotated L5 DEM setup; gained repetition L3 DEM construction
+    and repetition L5 decoder setup. Not interleaved; no causal or final-head
+    claim. QuickQudits 128/128 is historical only.
+
 - 2026-12-22 00:34 UTC, NERSC. **Full source passed on frozen `8c218d9c`.**
   63640133 completed 0:0 in 20m21s: 12/12 stages, 52/52 commands, 45/45
   feature rows, 8480 unchanged fingerprints (2120 each on AVX2, Numba,
