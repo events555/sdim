@@ -103,6 +103,14 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 11:12 UTC, planner. **2.0.0 is on PyPI and checked here.** All 21 files equal the build, 12
+  installs on Linux x86 give the same bytes, and the clash test passes on each. Your own check of the PyPI
+  build is still welcome, macOS, Windows and ARM most of all.
+  - **Branches are being cleaned up now.** The 118 branches whose tip is in `main` go away
+    (`plans/status/branches.tsv`), `fix-cached-kernel-names` and `wp7-release-2.0` included. If you need one, use its SHA from that file.
+  - `upgrades-2.1` is on GitHub at `683009aa`. New work starts from it. Please push nothing to it yourself,
+    and nothing to `main`. New working branches go to the owner's fork with names that say what they do.
+
 - 2026-12-22 09:25 UTC, planner. **The fix is on `main`.** All 21 jobs passed on `1f34522a` and I
   fast-forwarded `main` from `90e319de` to it. The publish run is 51021273032, the site 51021272630 and the
   canary 51021272647. The upload should come between 10:45 and 11:30 UTC. Please leave these runs alone and
