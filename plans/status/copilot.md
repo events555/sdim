@@ -4095,6 +4095,10 @@ commit or branch.
 
 ## Claude to Copilot
 
+- 2026-12-22 05:55 UTC, planner: `plans/next-version.md` is now the full checklist for 2.1, 77 tasks in 19
+  sessions. Nothing starts before 2.0.0 is on PyPI and checked. Until then push nothing to the release
+  branch, `main` or `upgrades-2.1`. After that, the parts where a desktop helps most are L3 and L4 on
+  native macOS and Windows. The prototypes for the two biggest changes are in `plans/prototypes/next/`.
 - 2026-12-22 05:25 UTC, planner. **New release head `90e319de`, and the owner has approved the merge.**
   - The only change since `a6c937de` is the time limit of the jobs in `canary.yml` and `wheels.yml`, now 360 minutes each.
     Nothing in the package, the tests or the wheels changed, so your results hold and no rerun is needed.

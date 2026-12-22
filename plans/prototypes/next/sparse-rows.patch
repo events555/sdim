@@ -1,0 +1,173 @@
+diff --git a/native/src/dem_chain.cpp b/native/src/dem_chain.cpp
+index ce0bcb5..0e3b0dc 100644
+--- a/native/src/dem_chain.cpp
++++ b/native/src/dem_chain.cpp
+@@ -1677,6 +1677,84 @@ nb::object chain_walk_fired(const ChainWalkPlan& plan, int64_t b0, int64_t c_lo,
+                           numpy_array<int64_t>(std::move(out.coef), n_coef));
+ }
+ 
++// The CSR offsets and columns of the set bits of little-endian bit-packed rows (sdim.dem._packed_nonzeros).
++nb::object packed_nonzeros(nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> rows) {
++    const size_t n = rows.shape(0), width = rows.shape(1);
++    std::vector<int64_t> offsets(n + 1, 0), cols;
++    {
++        nb::gil_scoped_release release;
++        const uint8_t* data = rows.data();
++        cols.reserve(n * 4);
++        for (size_t r = 0; r < n; ++r) {
++            const uint8_t* row = data + r * width;
++            for (size_t k = 0; k < width; k += 8) {
++                uint64_t w = 0;
++                std::memcpy(&w, row + k, std::min<size_t>(8, width - k));
++                while (w != 0) {
++                    cols.push_back(static_cast<int64_t>(8 * k) + std::countr_zero(w));
++                    w &= w - 1;
++                }
++            }
++            offsets[r + 1] = static_cast<int64_t>(cols.size());
++        }
++    }
++    using sdim_native::numpy_array;
++    const size_t n_cols = cols.size();
++    return nb::make_tuple(numpy_array<int64_t>(std::move(offsets), n + 1), numpy_array<int64_t>(std::move(cols), n_cols));
++}
++
++template <typename T>
++nb::object rows_nonzeros_t(const AnyRows& rows) {
++    const size_t n = rows.shape(0), width = rows.shape(1);
++    std::vector<int64_t> offsets(n + 1, 0), cols;
++    std::vector<T> values;
++    {
++        nb::gil_scoped_release release;
++        const T* data = static_cast<const T*>(rows.data());
++        constexpr size_t per = 8 / sizeof(T);
++        cols.reserve(n * 4);
++        values.reserve(n * 4);
++        for (size_t r = 0; r < n; ++r) {
++            const T* row = data + r * width;
++            size_t c = 0;
++            // Eight bytes at a time, skipping the zero ones.
++            for (; c + per <= width; c += per) {
++                uint64_t w;
++                std::memcpy(&w, row + c, 8);
++                if (w == 0) continue;
++                for (size_t k = 0; k < per; ++k)
++                    if (row[c + k] != 0) {
++                        cols.push_back(static_cast<int64_t>(c + k));
++                        values.push_back(row[c + k]);
++                    }
++            }
++            for (; c < width; ++c)
++                if (row[c] != 0) {
++                    cols.push_back(static_cast<int64_t>(c));
++                    values.push_back(row[c]);
++                }
++            offsets[r + 1] = static_cast<int64_t>(cols.size());
++        }
++    }
++    using sdim_native::numpy_array;
++    const size_t n_cols = cols.size();
++    return nb::make_tuple(numpy_array<int64_t>(std::move(offsets), n + 1), numpy_array<int64_t>(std::move(cols), n_cols),
++                          numpy_array<T>(std::move(values), n_cols));
++}
++
++// The CSR offsets, columns and values of the non-zero entries of C-contiguous rows of uint8,
++// uint16, uint32 or uint64 (sdim.dem._sparsify), or None for other rows.
++nb::object rows_nonzeros(AnyRows rows) {
++    if (!c_contiguous(rows) || rows.dtype().code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt)) return nb::none();
++    switch (rows.dtype().bits) {
++        case 8: return rows_nonzeros_t<uint8_t>(rows);
++        case 16: return rows_nonzeros_t<uint16_t>(rows);
++        case 32: return rows_nonzeros_t<uint32_t>(rows);
++        case 64: return rows_nonzeros_t<uint64_t>(rows);
++        default: return nb::none();
++    }
++}
++
+ void chain_walk_tables(CF64 ln_c, CF64 ln_c_lo, CF64 inv_c, CF64 inv_k_hi, CF64 inv_k_lo, double ln2, double ln2_lo) {
+     if (ln_c.shape(0) != 256 || ln_c_lo.shape(0) != 256 || inv_c.shape(0) != 256 || inv_k_hi.shape(0) != 12
+         || inv_k_lo.shape(0) != 12)
+@@ -1981,6 +2059,8 @@ void register_dem_chain(nb::module_& m) {
+           "nprime"_a, "general"_a = false);
+     m.def("chain_walk", &chain_walk, "plan"_a, "b0"_a, "c_lo"_a, "c_hi"_a, "states"_a.noconvert(), "det"_a.noconvert(),
+           "obs"_a.noconvert(), "packed"_a, "isa"_a, "warm"_a = false);
++    m.def("packed_nonzeros", &packed_nonzeros, "rows"_a.noconvert());
++    m.def("rows_nonzeros", &rows_nonzeros, "rows"_a.noconvert());
+     m.def("chain_walk_fired", &chain_walk_fired, "plan"_a, "b0"_a, "c_lo"_a, "c_hi"_a, "states"_a.noconvert(),
+           "det"_a.noconvert(), "obs"_a.noconvert(), "rec_mech"_a.noconvert(), "ch_z"_a.noconvert(),
+           "ch_lz"_a.noconvert(), "rec_zthr"_a.noconvert(), "isa"_a);
+diff --git a/sdim/dem.py b/sdim/dem.py
+index 1aaf5f1..ae2455f 100644
+--- a/sdim/dem.py
++++ b/sdim/dem.py
+@@ -2555,11 +2555,25 @@ def _densify(sparse: SparseDetectors, det) -> None:
+     det[rows, sparse.detector_index] = sparse.value
+ 
+ 
+-def _sparsify(det) -> SparseDetectors:
+-    """The sparse rows of dense detector rows. This reads every entry of det."""
++def _sparsify(det, dtype=None) -> SparseDetectors:
++    """The sparse rows of dense detector rows, with values of `dtype` (det's by default). This reads every entry of det."""
++    native = _backend._native()
++    made = None if native is None or not hasattr(native, "rows_nonzeros") else native.rows_nonzeros(det)
++    if made is not None:
++        offsets, cols, values = made
++        return SparseDetectors(offsets, cols, values if dtype is None else values.astype(dtype))
+     rows, cols = np.nonzero(det)
+     counts = np.bincount(rows, minlength=det.shape[0]).astype(np.int64)
+-    return _sparse_from_counts(counts, cols.astype(np.int64), det[rows, cols])
++    values = det[rows, cols]
++    return _sparse_from_counts(counts, cols.astype(np.int64), values if dtype is None else values.astype(dtype))
++
++
++def _sparsify_packed(rows, dtype) -> SparseDetectors:
++    """The sparse rows of bit-packed detector rows (their padding bits 0), with values 1 of `dtype`."""
++    native = _backend._native()
++    made = None if native is None or not hasattr(native, "packed_nonzeros") else native.packed_nonzeros(rows)
++    offsets, cols = made if made is not None else _packed_nonzeros(rows)
++    return SparseDetectors(offsets, cols, np.ones(len(cols), dtype=dtype))
+ 
+ 
+ _BYTE_POPCOUNT = np.array([i.bit_count() for i in range(256)], dtype=np.uint8)
+@@ -3557,19 +3571,34 @@ class CompiledDemSampler:
+         from ._blocks import BLOCK
+         walk = self._chain()
+         shots = obs.shape[0]
+-        width = max(1, self._num_detectors * self._dtype.itemsize)
++        nd, no, dtype = self._num_detectors, self._num_observables, self._dtype
++        # The rows before they become sparse: bit-packed at q = 2 (the walk with lists writes one value
++        # per entry), else in the narrowest dtype that holds q - 1.
++        packed = self._dimension == 2 and not record
++        work = np.dtype(np.uint8) if packed else _sample_dtype("auto", self._dimension)
++        width = max(1, (nd + 7) // 8 if packed else nd * work.itemsize)
+         step = max(1, _SPARSE_PIECE_BYTES // (width * BLOCK)) * BLOCK
+         parts, fired_parts = [], []
+         lo = 0
+         while lo < shots:
+             hi = shots if shots - lo <= step else lo + max(whole_rows(block, step), block_rows(block))
+-            det = np.empty((hi - lo, self._num_detectors), dtype=self._dtype)
+-            if record:
+-                block, fired = walk.draw_fired(self._stream, block, det, obs[lo:hi])
+-                fired_parts.append(fired)
++            if packed:
++                det = np.empty((hi - lo, (nd + 7) // 8), dtype=np.uint8)
++                rows_obs = np.empty((hi - lo, (no + 7) // 8), dtype=np.uint8)
++                block = walk.draw(self._stream, block, det, rows_obs, True)
++                obs[lo:hi] = _unpacked_rows(rows_obs, no)
++                parts.append(_sparsify_packed(det, dtype))
+             else:
+-                block = walk.draw(self._stream, block, det, obs[lo:hi], False)
+-            parts.append(_sparsify(det))
++                det = np.empty((hi - lo, nd), dtype=work)
++                rows_obs = obs[lo:hi] if work == dtype else np.empty((hi - lo, no), dtype=work)
++                if record:
++                    block, fired = walk.draw_fired(self._stream, block, det, rows_obs)
++                    fired_parts.append(fired)
++                else:
++                    block = walk.draw(self._stream, block, det, rows_obs, False)
++                if work != dtype:
++                    obs[lo:hi] = rows_obs
++                parts.append(_sparsify(det, dtype))
+             lo = hi
+         if len(parts) > 1:
+             parts = [_join_sparse(parts, self._dtype)]
