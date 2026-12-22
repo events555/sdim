@@ -277,6 +277,10 @@ class TaskStats:
     fault_count: FaultCountStats | None = None
 
     def __add__(self, other: TaskStats | AnonTaskStats) -> TaskStats:
+        return self._plus(other, known_settings_without_effect(self.decoder))
+
+    def _plus(self, other: TaskStats | AnonTaskStats, known: tuple[str, ...] | None) -> TaskStats:
+        """The sum, for a decoder whose settings `known` change no prediction (None: not known)."""
         if isinstance(other, TaskStats) and other.strong_id != self.strong_id:
             raise ValueError(f"cannot add stats of different tasks ({self.strong_id[:12]}... and "
                              f"{other.strong_id[:12]}...)")
@@ -285,7 +289,6 @@ class TaskStats:
         # The names a row carries only stand in for a decoder this process does not know. When
         # it knows the decoder, its class decides, so a row cannot excuse a setting (say
         # `edges`) by naming it.
-        known = known_settings_without_effect(self.decoder)
         ignore = set(known) if known is not None else set(self.settings_without_effect) | set(their_names)
         if self.decoder_settings and theirs and not same_settings(self.decoder_settings, theirs, ignore):
             raise ValueError(f"cannot add stats of task {self.strong_id[:12]}... decoded with different "
@@ -436,6 +439,14 @@ def read_stats_file(path: str | Path) -> dict[str, TaskStats]:
     A last line that does not parse is skipped: it is a row that was being written when a run was
     killed. A bad line anywhere else raises, since that means the file is damaged.
     """
+    return _read_rows(path, {})
+
+
+def _read_rows(path: str | Path, declared: dict[str, tuple[str, ...]]) -> dict[str, TaskStats]:
+    """
+    `read_stats_file`, given the settings that change no prediction for the decoders in `declared`
+    (by name). For the others, `known_settings_without_effect` says it.
+    """
     path = Path(path)
     if not path.exists():
         return {}
@@ -450,7 +461,13 @@ def read_stats_file(path: str | Path) -> dict[str, TaskStats]:
             if i == len(lines) - 1:
                 break
             raise ValueError(f"{path}:{i + 1}: bad results row: {e}") from None
-    return merge_stats(rows)
+    totals: dict[str, TaskStats] = {}
+    for s in rows:
+        if s.strong_id in totals:
+            known = declared[s.decoder] if s.decoder in declared else known_settings_without_effect(s.decoder)
+            s = totals[s.strong_id]._plus(s, known)
+        totals[s.strong_id] = s
+    return totals
 
 
 @dataclass

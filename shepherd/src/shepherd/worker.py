@@ -64,31 +64,41 @@ class _Compiled:
     rng: Any = None
 
 
-_tasks: dict[str, WorkerTask] = {}
-_decoders: dict[str, Any] = {}
-_compiled: OrderedDict[str, _Compiled] = OrderedDict()
-_cache_dir: Path | None = None
+class WorkerState:
+    """
+    The tasks and decoders one worker may be asked to run, and what it has compiled so far.
+
+    A worker process has one (see `init_worker`). A `collect` that runs its batches in the calling
+    process makes one for that call and hands it to each batch, so calls that nest (a decoder that
+    collects) or overlap in threads never see each other's tasks or decoders.
+    """
+
+    def __init__(self, tasks: dict[str, WorkerTask], custom_decoders: dict[str, Any],
+                 decoder_cache_dir: Path | None = None):
+        self.tasks = dict(tasks)
+        self.decoders = dict(custom_decoders)
+        self.compiled: OrderedDict[str, _Compiled] = OrderedDict()
+        self.cache_dir = decoder_cache_dir
+
+
+# The state of this worker process, for batches that are given none.
+_state = WorkerState({}, {})
 
 
 def init_worker(tasks: dict[str, WorkerTask], custom_decoders: dict[str, Any],
                 decoder_cache_dir: Path | None = None) -> None:
     """Process initializer: stores the tasks and decoders this worker may be asked to run."""
-    global _cache_dir
-    _tasks.clear()
-    _tasks.update(tasks)
-    _decoders.clear()
-    _decoders.update(custom_decoders)
-    _compiled.clear()
-    _cache_dir = decoder_cache_dir
+    global _state
+    _state = WorkerState(tasks, custom_decoders, decoder_cache_dir)
 
 
-def _resolve_decoder(name: str) -> Any:
-    if name in _decoders:
-        return _decoders[name]
+def _resolve_decoder(name: str, state: WorkerState) -> Any:
+    if name in state.decoders:
+        return state.decoders[name]
     # Imported here so a run with only custom decoders never imports the registry's modules.
     from shepherd.decoder import Decoder
     decoder = Decoder.lookup(name)()
-    _decoders[name] = decoder
+    state.decoders[name] = decoder
     return decoder
 
 
@@ -108,23 +118,22 @@ def sampler_dtype(compiled_decoder: Any) -> Any:
     return np.dtype(np.int64)
 
 
-def _get_compiled(strong_id: str) -> _Compiled:
-    if strong_id in _compiled:
-        _compiled.move_to_end(strong_id)
-        return _compiled[strong_id]
-    task = _tasks[strong_id]
-    decoder = _resolve_decoder(task.decoder)
+def _get_compiled(strong_id: str, state: WorkerState | None = None) -> _Compiled:
+    state = _state if state is None else state
+    if strong_id in state.compiled:
+        state.compiled.move_to_end(strong_id)
+        return state.compiled[strong_id]
+    task = state.tasks[strong_id]
+    decoder = _resolve_decoder(task.decoder, state)
     # A Clifford task's DEM is its own decoder model; a task with T gates gives first-order lines.
     model = task.decoder_model if task.decoder_model is not None else decoder_model(task.dem, decoder)
-    if _cache_dir is not None and decoder_cache.is_cacheable(decoder):
-        compiled_decoder = decoder_cache.load_or_compile(_cache_dir, decoder, model)
+    if state.cache_dir is not None and decoder_cache.is_cacheable(decoder):
+        compiled_decoder = decoder_cache.load_or_compile(state.cache_dir, decoder, model)
     else:
         compiled_decoder = decoder.compile_decoder_for_dem(model)
     if task.correction in ("r2b", "optimal"):
         compiled = _loop_compiled(task, compiled_decoder, model)
-        _compiled[strong_id] = compiled
-        while len(_compiled) > MAX_COMPILED_TASKS:
-            _compiled.popitem(last=False)
+        _keep_compiled(state, strong_id, compiled)
         return compiled
     corrector = None
     if task.correction == "exact" and not needs_fired(compiled_decoder):
@@ -140,10 +149,15 @@ def _get_compiled(strong_id: str) -> _Compiled:
         dimension=task.dimension,
         corrector=corrector,
     )
-    _compiled[strong_id] = compiled
-    while len(_compiled) > MAX_COMPILED_TASKS:
-        _compiled.popitem(last=False)
+    _keep_compiled(state, strong_id, compiled)
     return compiled
+
+
+def _keep_compiled(state: WorkerState, strong_id: str, compiled: _Compiled) -> None:
+    """Keeps a compiled task for later batches, dropping the oldest beyond MAX_COMPILED_TASKS."""
+    state.compiled[strong_id] = compiled
+    while len(state.compiled) > MAX_COMPILED_TASKS:
+        state.compiled.popitem(last=False)
 
 
 def _loop_compiled(task: WorkerTask, compiled_decoder: Any, model: Any) -> _Compiled:
@@ -220,9 +234,9 @@ def _exact_corrector(task: WorkerTask, compiled_decoder: Any, model: Any) -> Any
     return compile_corrector(task.dem, lines=model)
 
 
-def warm_decoder_cache(strong_id: str) -> None:
+def warm_decoder_cache(strong_id: str, state: WorkerState | None = None) -> None:
     """Compiles a task's decoder into the decoder cache, so other workers load it from there."""
-    _get_compiled(strong_id)
+    _get_compiled(strong_id, state)
 
 
 def decode_batch(decoder: Any, detections: np.ndarray, num_observables: int,
@@ -401,7 +415,7 @@ def _sparse_rows(detections: np.ndarray) -> _SparseRows:
     return _SparseRows(offsets, cols.astype(np.int64), detections[rows, cols])
 
 
-def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]]
+def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]], state: WorkerState | None = None
                           ) -> tuple[str, AnonTaskStats, list[tuple[int, int, int, int]]]:
     """
     Draws and decodes shots of a task with a fixed fault count, for each (k, shots) of `strata`.
@@ -425,10 +439,11 @@ def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]]
     Returns:
         The strong id, the totals of the batch, and (k, shots, errors, discards) per stratum.
     """
-    if is_magic_model(_tasks[strong_id].dem):
+    state = _state if state is None else state
+    if is_magic_model(state.tasks[strong_id].dem):
         raise ValueError("sampling='fault_count' is not supported for a circuit with T gates: its "
                          "task is sampled by sdim.magic, which draws no shots of a fixed fault count")
-    compiled = _get_compiled(strong_id)
+    compiled = _get_compiled(strong_id, state)
     start = time.perf_counter()
     chunk = fault_count_chunk_shots(compiled.sampler)
     per_k = []
@@ -475,12 +490,18 @@ def _fault_count_chunk(compiled: _Compiled, k: int, shots: int) -> tuple[int, in
     return errors, int(discards), int(sparse_path_shots)
 
 
-def run_batch(strong_id: str, shots: int) -> tuple[str, AnonTaskStats]:
-    """Samples `shots` shots of a task, decodes them, and counts errors and discards."""
-    compiled = _get_compiled(strong_id)
+def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> tuple[str, AnonTaskStats]:
+    """
+    Samples `shots` shots of a task, decodes them, and counts errors and discards.
+
+    `state` holds the task: that of the calling `collect` when it runs in one process, or None for
+    the state of this worker process.
+    """
+    state = _state if state is None else state
+    compiled = _get_compiled(strong_id, state)
     start = time.perf_counter()
     if compiled.loop is not None:
-        errors, discards = run_loop_batch(compiled, shots, _tasks[strong_id].correction)
+        errors, discards = run_loop_batch(compiled, shots, state.tasks[strong_id].correction)
         return strong_id, AnonTaskStats(shots=shots, errors=errors, discards=discards,
                                         seconds=time.perf_counter() - start)
     # The sampler drops the shots in which a post-selected detector is non-zero. `shots` counts the

@@ -42,10 +42,11 @@ from typing import Any, Iterable
 import numpy as np
 
 from shepherd.stats import (FaultCountStats, StatsWriter, TaskStats, note_settings_without_effect,
-                            read_stats_file, same_settings, settings_without_effect)
+                            _read_rows, same_settings, settings_without_effect)
 from shepherd.task import LOOP_CORRECTIONS, Task, decoder_model, is_magic_model
 from shepherd import decoder_cache
-from shepherd.worker import WorkerTask, init_worker, run_batch, run_fault_count_batch, warm_decoder_cache
+from shepherd.worker import (WorkerState, WorkerTask, init_worker, run_batch, run_fault_count_batch,
+                             warm_decoder_cache)
 
 
 @dataclass(frozen=True)
@@ -224,12 +225,19 @@ class FaultCountSampling:
 
 
 class _InlineExecutor(Executor):
-    """Runs each batch in this process as it is submitted (num_workers=0): easy to debug and profile."""
+    """
+    Runs each batch in this process as it is submitted (num_workers=0): easy to debug and profile.
+
+    The batches get the state of this one `collect`, not the state of the process.
+    """
+
+    def __init__(self, state: WorkerState):
+        self._state = state
 
     def submit(self, fn, /, *args, **kwargs) -> Future:
         future: Future = Future()
         try:
-            future.set_result(fn(*args, **kwargs))
+            future.set_result(fn(*args, state=self._state, **kwargs))
         except BaseException as e:
             future.set_exception(e)
         return future
@@ -329,14 +337,17 @@ def collect(
     _check_decoders(by_id.values(), custom_decoders, pickled=num_workers > 0)
     _check_t_gate_tasks(by_id.values(), custom_decoders, by_fault_count)
 
-    # Before the file is read: its rows are summed with the same rule as the guard below.
-    for name, decoder in custom_decoders.items():
-        note_settings_without_effect(
-            name, getattr(decoder, "settings_without_effect_on_predictions", ()))
-    previous = read_stats_file(save_resume_filepath) if save_resume_filepath is not None else {}
+    # The file's rows are summed with the same rule as the guard below. The names go with the call:
+    # an overlapping collect may note others for a decoder of the same name.
+    declared = {name: tuple(getattr(decoder, "settings_without_effect_on_predictions", ()))
+                for name, decoder in custom_decoders.items()}
+    for name, names in declared.items():
+        note_settings_without_effect(name, names)
+    previous = _read_rows(save_resume_filepath, declared) if save_resume_filepath is not None else {}
     settings = _resolved_settings(by_id, custom_decoders)
     # The settings that change no prediction, written into each row next to its settings.
-    no_effect = {i: settings_without_effect(t.decoder) if settings[i] else () for i, t in by_id.items()}
+    no_effect = {i: (declared[t.decoder] if t.decoder in declared else settings_without_effect(t.decoder))
+                 if settings[i] else () for i, t in by_id.items()}
     totals = {i: previous.get(i) or TaskStats(i, t.decoder, t.json_metadata) for i, t in by_id.items()}
     for i, s in totals.items():
         # Rows from before the key existed have no settings and are taken as they are. A
@@ -419,8 +430,7 @@ def collect(
     # A task with T gates sends its decoder model along, built once here (see decoder_model).
     payloads = {i: _worker_task(i, t, custom_decoders) for i, t in by_id.items()}
     if num_workers == 0:
-        init_worker(payloads, custom_decoders, cache_dir)
-        executor: Executor = _InlineExecutor()
+        executor: Executor = _InlineExecutor(WorkerState(payloads, custom_decoders, cache_dir))
         max_pending = 1
     else:
         executor = ProcessPoolExecutor(max_workers=num_workers,
