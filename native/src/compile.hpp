@@ -20,6 +20,13 @@ inline bool instruction_int64(PyObject* value, int64_t& out) {
         out = PyUnstable_Long_CompactValue(reinterpret_cast<PyLongObject*>(value));
         return true;
     }
+#else
+    // An int of at most one digit, whose size is its sign.
+    const Py_ssize_t size = Py_SIZE(value);
+    if (size >= -1 && size <= 1) {
+        out = size == 0 ? 0 : size * static_cast<int64_t>(reinterpret_cast<PyLongObject*>(value)->ob_digit[0]);
+        return true;
+    }
 #endif
     int overflow = 0;
     const long long v = PyLong_AsLongLongAndOverflow(value, &overflow);

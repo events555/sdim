@@ -265,6 +265,50 @@ def test_the_rows_of_both_versions_are_the_layout_of_the_note():
                 (19, "DETECTOR", "DETECTOR", ("expr",) if native else (), ())]
 
 
+def test_a_changed_gate_table_is_read_again():
+    """Each call takes the name that GateData.get_gate_name finds now, whatever the calls before it found."""
+    def first_name(circuit, name):
+        table = circuit.gate_data
+        return table.get_gate_name(table.gateMap[name].gate_id)
+
+    def same_id(gates):
+        gates["X"].gate_id = gates["CNOT"].gate_id
+
+    def new_dict(gates):
+        gates["X"].__dict__ = dict(gates["X"].__dict__, gate_id=gates["CNOT"].gate_id)
+
+    def new_gate(gates):
+        gates["X"] = copy.copy(gates["CNOT"])
+
+    def moved(gates):
+        same_id(gates)
+        gates["X"] = gates.pop("X")         # now after CNOT
+
+    def new_class(gates):
+        same_id(gates)
+        gates["X"].__class__ = type("Changed", (type(gates["X"]),), {"gate_id": property(lambda gate: 1)})
+        assert gates["X"].gate_id == 1
+
+    names = set()
+    for change in (same_id, new_dict, new_gate, moved, new_class):
+        for calls_before in (0, 1, 3):
+            circuit = Circuit(2, 3)
+            for _ in range(calls_before):
+                circuit.add_gate("CNOT", 0, 1)
+                circuit.add_gate("H", 0)
+            change(circuit.gate_data.gateMap)
+            want = first_name(circuit, "CNOT")
+            circuit.add_gate("CNOT", 0, 1)
+            circuit.add_gate("CNOT", 1, 0)
+            assert [op.name for op in circuit.operations[-2:]] == [want] * 2, (change.__name__, calls_before)
+            names.add(want)
+            # Another circuit's table is as it was.
+            other = Circuit(2, 3)
+            other.add_gate("CNOT", 0, 1)
+            assert other.operations[0].name == "CNOT"
+    assert names == {"X", "CNOT"}
+
+
 def test_equal_values_share_a_slot():
     if module._append_known is module._no_append_known:
         pytest.skip("the known calls run in Python")
@@ -275,6 +319,24 @@ def test_equal_values_share_a_slot():
         circuit.add_gate("TICK")
     store = operations_of(circuit)
     assert len(store.heads) == 3 and len(store.params) <= 4
+
+
+def test_calls_that_take_turns_between_values_share_their_slots():
+    if module._append_known is module._no_append_known:
+        pytest.skip("the known calls run in Python")
+    circuit = Circuit(3, 3)
+    for i in range(20):
+        # Each line of a round has its own value, and two parameters take one slot together.
+        circuit.add_gate("N1", [0, 1], prob=float("0.25"), noise_channel="d")
+        circuit.add_gate("H", 0)
+        circuit.add_gate("N1", 2, prob=float("0.125"), noise_channel="f")
+        circuit.add_gate("CNOT", 0, 1)
+        circuit.add_gate("N1", [0, 2], prob=float("0.25"), noise_channel="d")
+    store = operations_of(circuit)
+    assert len(store.heads) == 3 and len(store.params) == 2
+    again = [(op.name, op.params) for op in circuit.operations if op.name == "N1"]
+    assert [p for _, p in again[:4]] == [{"prob": 0.25, "noise_channel": "d"}] * 2 + [
+        {"prob": 0.125, "noise_channel": "f"}, {"prob": 0.25, "noise_channel": "d"}]
 
 
 # Loops.
