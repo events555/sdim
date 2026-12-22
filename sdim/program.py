@@ -5391,16 +5391,17 @@ class Program:
         `simulate`.  There is no reference shot and no frame simulator, and chunk_size is
         checked but not used.  With shots = 0 nothing runs.
 
-        With method="phase_space", at odd q only, prime or not, every shot follows one point of phase
-        space (see sdim/tableau/PHASE_SPACE.md).  The rows are independent noisy shots with
-        exactly the law of method="tableau", but other values under the same seeds.  A shot costs
-        a few additions per gate, whatever q and the number of qudits are.  Any initial
-        ExtendedTableau works, and at composite q the start must be |0...0>.  The call makes one draw from `random` and one from NumPy's global
-        generator, which seed all its shots, so the last rows depend on `shots`.  chunk_size is
-        checked but not used.  Afterwards `measurement_results` and `stabilizer_tableau` are those
-        of the last shot.  Both run one shot on the tableau when they are first read, for the
-        `deterministic` flags and the X and Z blocks.  The destabilizers' phases, which no outcome
-        depends on, are not those of the shot.  With shots = 0 nothing runs.
+        With method="phase_space", at odd q only, prime or not, every shot follows one point of
+        phase space (see sdim/tableau/PHASE_SPACE.md).  The rows are independent noisy shots with
+        exactly the law of method="tableau", but other values under the same seeds.  A shot costs a
+        few additions per gate, whatever q and the number of qudits are.  Any initial
+        ExtendedTableau works, and at composite q the start must be |0...0>.  The call makes one
+        draw from `random` and one from NumPy's global generator, which seed all its shots, so the
+        last rows depend on `shots`.  chunk_size is checked but not used.  Afterwards
+        `measurement_results` and `stabilizer_tableau` are those of the last shot.  Both run one
+        shot on the tableau when they are first read, for the `deterministic` flags and the X and Z
+        blocks.  The destabilizers' phases, which no outcome depends on, are not those of the shot.
+        With shots = 0 nothing runs.
 
         With reference="phase_space", at odd q only, the frame simulator's reference shot
         comes from the same engine, which saves the tableau shot at the first call.  It makes one
@@ -5609,8 +5610,7 @@ class Program:
                 but not used.  False by default.
             reference (str, optional): "tableau" (the default) runs the reference shot on the
                 tableau.  "phase_space" makes it with the phase space engine, at odd q
-                only, as in
-                `sample_measurements`.
+                only, as in `sample_measurements`.
 
         Returns:
             Iterator[np.ndarray]: For each chunk of n shots, the outcomes with shape
