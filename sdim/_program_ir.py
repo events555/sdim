@@ -508,7 +508,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                         noise[:] = _randint(0, dimension, size=(extra_shots, 4), rng=rng)
                         zero_rows = ~noise.any(axis=1)
                         while zero_rows.any():
-                            noise[zero_rows] = _randint(0, dimension, size=(int(zero_rows.sum()), 4))
+                            noise[zero_rows] = _randint(0, dimension, size=(int(zero_rows.sum()), 4), rng=rng)
                             zero_rows = ~noise.any(axis=1)
                         noise[rng.uniform(0.0, 1.0, size=extra_shots) >= probability] = 0
                     elif len(distribution) == (dimension ** 4):

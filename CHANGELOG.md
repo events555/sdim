@@ -973,3 +973,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 ### Changed
 
 - The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first
+
+### Fixed
+
+- `sdim.stim_io.to_stim` and `sdim.magic.canonical_report` of a `Circuit` leave NumPy's global generator alone. Both build the circuit with one sample of noise that nobody reads, drawn from a private generator. An `N2` gate with `prob` draws its four exponents again when all are 0 (1 time in q**4), and that second draw came from the global generator, so a program's later seeded draws could shift. `DetectorErrorModel.from_circuit` and the builds of `sdim.magic` leave such gates out, and could reach the draw only for a circuit with a noise gate that they then refuse. Draws from the global generator itself, as in `Program.simulate`, are unchanged.
