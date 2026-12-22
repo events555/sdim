@@ -400,6 +400,8 @@ keeps its values, and tables show both routes. Whether the default changes is a 
       and logical error rate equal to full decoding within error bars.
 - [ ] J4 `[S]` Decoder setup in small cells. Gate: wins repetition d = 9.
 - [ ] J5 `[S]` Decode straight from sparse rows, with no dense array between. Gate: faster end to end.
+      Owner: the Codex session at NERSC, `faster-matching-rows`, rules in `plans/status/sparse-matching-rows.md`.
+      No cloud session starts it.
 - [ ] J6 `[S]` A table of logical error rates against PyMatching at equal shots. Gate: no worse anywhere.
 
 ### K. Reviews
