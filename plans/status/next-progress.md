@@ -18,6 +18,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | I2 | `native-xdem-files`, not pushed yet | Axes and lines built at first use. 36 of 36 reads beat xtim 4.4.0, one run order. Reads followed by the first use still have to be compared |
 | Dec 22 | B5a | `poisson-sampler-tables` cd8a66d2, not pushed yet | Numba event kernel, faster than today's numba sampler in all 16 cells and both orders (d = 5 86 to 15 ns, d = 11 738 to 196, d = 21 8,466 to 2,527 per shot at q = 2). Set-up is too slow, d = 21 168 ms against 94 |
 | Dec 22 | C2, C7, C3 | `single-shot-odd-q`, not pushed yet | Engine for every odd q, options `sample_measurements(method="phase_space")` and `reference="phase_space"`. First rough time, q = 9, d = 7: 0.042 ms against 789 ms on the Weyl tableau. Suites running |
+| Dec 22 | J1b | `faster-dense-decoding` f07c0f41 | Exact native matching. Predictions equal 2.0.0, checked again by the planner on 546,000 shots (`plans/prototypes/next/decoder_compare.py`). All nine cells beat PyMatching, r = 1,000 194 to 41.5 us, p = 0.01 134 to 51.7. Set-up at d = 21 maybe 5 percent slower, to be checked |
+| Dec 22 | G2 | `stim-text-reader-writer` 06457719 | Native writers. DEM text at d = 21 164 to 44.5 ms, Stim takes 107. Circuit text 907 to 40.6 ms. `.chp` comes last |
 
 ## Decisions
 

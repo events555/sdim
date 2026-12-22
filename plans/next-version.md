@@ -348,7 +348,7 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 
 - [ ] G1 `[S]` A native reader for Stim circuit text, `REPEAT` kept. Reading 1,000 rounds takes 1,157 ms
       today. Gate: no slower than Stim on every file, and the same errors as today for bad input.
-- [ ] G2 `[S]` A native writer for circuit text and DEM text. Gate: byte-equal to today's output.
+- [x] G2 `[S]` A native writer for circuit text and DEM text. Gate: byte-equal to today's output.
 - [ ] G3 `[O]` Circuits stored as flat arrays, with instruction objects made on demand. Gate: build wins
       at repetition d = 9, r = 1,000 and r = 5,000.
 - [ ] G4 `[S]` First calls. They cost 33 to 90 ms on some routes. No numba import when the compiled part
@@ -384,7 +384,7 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 
 ### J. Decoders
 
-- [ ] J1 `[O]` Many fired detectors. Find why PyMatching wins at r = 1,000, r = 5,000, biased noise and
+- [x] J1 `[O]` Many fired detectors. Find why PyMatching wins at r = 1,000, r = 5,000, biased noise and
       p = 0.01, then fix it. Gate: wins those four cells and loses none.
 - [ ] J2 `[O]` q > 2 decoding, 39 times slower than q = 2 today. Gate: section 3.
 - [ ] J3 `[O]` Decoding in windows for long circuits. Needs E6. Gate: time per round flat to r = 100,000,
