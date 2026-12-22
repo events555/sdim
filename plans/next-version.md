@@ -7,7 +7,7 @@ gates and commit rules are those of `plans/release-2.0.md`.
 
 ## Where 2.0.0 stands
 
-Copilot's runs on one EPYC 7713 core, on `c60e6555` (the release differs from it by one test file).
+Copilot's runs on one EPYC 7713 core, on `c60e6555`. The release has later fixes and was not timed again on this grid.
 
 | Comparison | Won | What is lost |
 |---|---:|---|
