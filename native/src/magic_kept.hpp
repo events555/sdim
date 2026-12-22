@@ -10,6 +10,14 @@
 // is rotated in full and then tested on the whole mask.
 #pragma once
 
+// dem_walk.cpp has these already, so they add nothing inside the namespace.
+#include <algorithm>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+
 // The shots of a block (sdim.dem._SAMPLE_CHUNK).
 constexpr int64_t kKeptChunk = 256;
 
