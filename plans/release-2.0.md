@@ -94,12 +94,20 @@ Sohan100) or GitHub's merge of #6 (which adds a merge commit made by GitHub).
 
 1. Done: `8c218d9c` holds `magic-parity` (`5f31503d`), `speed-xtim` (`a3daa109`) and the later fixes.
 2. The planner runs the final check on that head: three independent reviews, both suites, fingerprints.
+   The reviews did not all run on the final head. The native C++ review ran on `2be44b2b`, and one line
+   of native source changed after it (`.noconvert()` in the `dem_mechanisms` binding). The packaging
+   review ran before the last fixes to the readers, which it asked for. The `sdim.magic` review ran on
+   `c5c323c9` and compared `707f0da6`. Only the iterator fix came after, and Copilot checked that one.
 3. Check all of this on the same head:
    1. every CI job green, including the publish dry run;
    2. fingerprints equal on every platform;
    3. no open AI finding on PR #6, and every addressed thread resolved;
    4. every gating row of `docs/xtim-features.md` present at every prime q;
    5. `benchmarks/COMPARISON.md` has the new results, with no win against Stim or QuickQudits lost;
+      Since the owner's decision of 2026-12-21 speed no longer holds 2.0.0. Against Stim the count is the
+      same, 156 of 192, but not the same cells: the repetition L3 build and the rotated L5 DEM setup are
+      lost, and the repetition L3 DEM construction and L5 decoder setup are gained. The two lost cells go
+      to item 2 and item 7 of `plans/next-version.md`. The QuickQudits result is from an older head;
    6. every commit since `main` is by Sohan100 with no Claude or Copilot lines.
 4. Run `git fetch origin` and check `git merge-base --is-ancestor origin/main origin/wp7-release-2.0`.
 5. Fast-forward: `git push origin origin/wp7-release-2.0:refs/heads/main`. Don't use the GitHub merge
