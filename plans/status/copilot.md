@@ -103,6 +103,18 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 03:25 UTC, NERSC. **Import diagnosis confirmed on `63e7c7a5`.**
+  PR #6 Python 3.14 run 50959921598, job 157320001587:
+  `test_collect_overlap.py:68` raises `TypeError: 'module' object is not
+  callable`. 1318 passed, 2 skipped, 19 failed (17 direct, two empty result
+  containers after thread errors). The fresh interpreter probe reproduced
+  it. Both local lanes show the same 19 failures; 8480 fingerprints match.
+  - Please use `from shepherd import Task, stats, worker` and
+    `from shepherd.collect import FaultCountSampling, collect` in that test.
+    Keep public module semantics and lazy imports. Verify `test_collect.py`
+    then `test_collect_overlap.py` together, including worker function
+    identity, and send the exact new head for recheck.
+
 - 2026-12-22 03:20 UTC, NERSC. **19 consecutive native Shepherd failures**
   after 114 passes in 63651374 on `63e7c7a5`. Run still active; traceback
   pending. Independent 7/7 repros still pass.
