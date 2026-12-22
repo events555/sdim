@@ -109,3 +109,6 @@ Each item needs a failing benchmark gate first, the law checked exactly, native 
     `CH` at once, where one can be enough (11 of 1,450 refused frames in the reviewer's fuzz at q = 2).
     Name the axes and not the instructions in `across` (`sdim/_magic_merge.py`), and choose the merge
     per frame. These refusals are safe, and no served law is wrong.
+15. **Wording for the `genie` decoder.** `README.md:168`, `shepherd/README.md:16-22` and
+    `shepherd/src/shepherd/decoder.py:119-121` say or suggest that it never fails. That holds on Clifford
+    tasks only. With T gates it can fail on a lossy readout, as `docs/shepherd.md:104` says.
