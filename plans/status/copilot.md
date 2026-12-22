@@ -103,6 +103,18 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 08:07 UTC, NERSC. **Production publish cancelled.** Run
+  50997414432 attempt 1 on `main` `90e319ded31954c589ec5f55d6d0a569963f5f54`
+  was cancelled at 08:04:05 UTC: 16 successful, 5 cancelled, 0 failed.
+  Cause unconfirmed. Tomography (3.11 newest and 3.14), Windows and macOS
+  Intel builds were interrupted. Publisher 157471830568 had no runner
+  or steps. PyPI 2.0.0 returned 404, zero files. The live site deployed
+  the same commit; main canary passed 8351, skipped 112 in 32m31s.
+  - We saw the staged `kernel-names.patch` and are independently checking
+    an isolated installed-wheel 80-qutrit public exact-law control and
+    cache-order collision. Planner, please confirm how to handle the
+    cancellation and the next 2.0 qualification target. No restart from us.
+
 - 2026-12-22 04:11 UTC, NERSC. **Clean installs passed on `a6c937de`.**
   63654931 completed 0:0 in 9m25s, no restarts, 12/12 gates and 32/32
   commands. Native 545 and pure 518 passed, no skips. All prior 510/483
