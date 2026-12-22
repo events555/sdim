@@ -19,7 +19,7 @@ import os
 import re
 from array import array
 from dataclasses import dataclass, field
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 from typing import NamedTuple
 
 import numpy as np
@@ -289,14 +289,13 @@ class XdemModel:
         if not isinstance(sampler_only, bool):
             raise TypeError(f"sampler_only must be a bool, got {type(sampler_only).__name__}")
         _check_threads(threads)
+        if isinstance(path, (str, bytes, os.PathLike)) and (read := _native_read()) is not None:
+            return _load_path(read, os.fspath(path), sampler_only)
         if not sampler_only and isinstance(path, (str, bytes, os.PathLike)):
             # A full path read needs no incremental decoder. Keep the text
             # wrapper for passed-in descriptors, which may be nonblocking.
             with open(path, "rb", buffering=0) as source:
-                text = source.read().decode("utf-8")
-                if "\r" in text:
-                    text = text.replace("\r\n", "\n").replace("\r", "\n")
-                return read_xdem(text)
+                return read_xdem(_decode(source.read()))
         with open(path, encoding="utf-8") as source:
             if not sampler_only:
                 return read_xdem(source.read())
@@ -1575,11 +1574,8 @@ class _Reader:
         return val
 
     def read_absorbed(self, raw: str) -> None:
-        if match := _ABSORBED.match(raw.strip()):
-            try:
-                self.absorbed = (int(match.group(1)), float(match.group(2)))
-            except ValueError as error:
-                raise XdemError(f"xdem: comment {raw.strip()[:80]!r}: {error}") from None
+        if (absorbed := _absorbed_comment(raw)) is not None:
+            self.absorbed = absorbed
 
     def start(self, no: int, body: str) -> None:
         self.ext = True
@@ -2131,6 +2127,110 @@ def _items(lines, reader: _Reader) -> list:
     return out
 
 
+# ------------------------------------------------------------------------------ the native reader
+def _absorbed_comment(raw: str):
+    """(N, mass) of a `# xdem absorbed` comment, or None for another comment."""
+    if match := _ABSORBED.match(raw.strip()):
+        try:
+            return int(match.group(1)), float(match.group(2))
+        except ValueError as error:
+            raise XdemError(f"xdem: comment {raw.strip()[:80]!r}: {error}") from None
+    return None
+
+
+# The native reader builds the objects of a model itself. It runs only while nothing that it
+# would pass by has been replaced: the classes, their hooks, the reader and `open`.
+_PLAIN = (XdemLine, XdemLine.__init__, XdemAxis, XdemAxis.__init__, XdemModel, XdemModel.__init__,
+          _LineTable, _Reader, _Reader.handle)
+
+
+def _native_read():
+    """sdim._native's xdem_read, or None when the Python reader must run."""
+    read = getattr(_native(), "xdem_read", None)
+    if (read is None or "open" in globals()
+            or (XdemLine, XdemLine.__init__, XdemAxis, XdemAxis.__init__, XdemModel, XdemModel.__init__,
+                _LineTable, _Reader, _Reader.handle) != _PLAIN
+            or XdemLine.__setattr__ is not object.__setattr__ or XdemLine.__new__ is not object.__new__
+            or XdemAxis.__getattribute__ is not object.__getattribute__
+            or XdemModel.__getattribute__ is not object.__getattribute__):
+        return None
+    return read
+
+
+def _from_bytes(read, data: bytes, sampler_only: bool):
+    """The model of a file that the native reader takes, or None for the Python reader."""
+    found = read(data, XdemAxis)
+    if found is None:
+        return None
+    (extended, nd, no, gauge, hidden, tc), axes, comments, p, ptr, idx, special, coords = found
+    absorbed = None
+    for raw in comments:
+        try:
+            absorbed = _absorbed_comment(raw) or absorbed
+        except XdemError:
+            return None   # the Python reader reports it, in its own order
+    native = _native()
+    if sampler_only and extended:
+        lines = _LineTable(p, ptr, idx, {} if special is None else
+                           native.xdem_lines(p, ptr, idx, special, XdemLine, False))
+    else:
+        from ._gc import _gc_paused
+
+        with _gc_paused():
+            lines = native.xdem_lines(p, ptr, idx, special, XdemLine, True)
+    model = object.__new__(XdemModel)
+    model.__dict__.update(num_detectors=nd, num_observables=no, num_gauge=gauge, num_hidden=hidden,
+                          tc=tc if extended else len(lines), axes=axes, lines=lines, extended=extended,
+                          absorbed=absorbed if extended else None, detector_coords=coords)
+    return model
+
+
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+# A `sampler_only` load of a larger file reads it in blocks, so its text is never held whole.
+_WHOLE_FILE = 1 << 25
+
+
+def _read_rest(fd: int, path: str, chunks: list) -> bytes:
+    """`chunks` and everything left in the file."""
+    try:
+        while chunk := os.read(fd, 1 << 16 if len(chunks) < 2 else 1 << 24):
+            chunks.append(chunk)
+    except IsADirectoryError as error:
+        raise IsADirectoryError(error.errno, error.strerror, path) from None
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def _decode(data: bytes) -> str:
+    """The text of a file as text mode reads it."""
+    text = data.decode("utf-8")
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text
+
+
+def _load_path(read, path: str, sampler_only: bool) -> XdemModel:
+    """`XdemModel.from_file` of a path with the native reader."""
+    fd = os.open(path, _OPEN_FLAGS)
+    try:
+        if not sampler_only:
+            data = _read_rest(fd, path, [])
+            model = _from_bytes(read, data, False)
+            return read_xdem(_decode(data)) if model is None else model
+        if os.fstat(fd).st_size <= _WHOLE_FILE:
+            data = _read_rest(fd, path, [])
+            model = _from_bytes(read, data, True)
+            if model is not None:
+                return model
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+            except OSError:   # a pipe: replay what was read
+                return _read_stream(StringIO(TextIOWrapper(BytesIO(data), encoding="utf-8").read()))
+        with open(fd, encoding="utf-8", closefd=False) as source:
+            return _read_stream(source if source.seekable() else StringIO(source.read()))
+    finally:
+        os.close(fd)
+
+
 def read_xdem(text) -> XdemModel:
     """
     Reads an xdem file, or a plain Stim DEM, into an `XdemModel`, by xtim's rules.
@@ -2159,6 +2259,10 @@ def read_xdem(text) -> XdemModel:
     if not isinstance(text, str):
         raise TypeError(f"read_xdem expects xdem or DEM text (str) or a stim.DetectorErrorModel, "
                         f"got {type(text).__name__}")
+    if type(text) is str and text.isascii() and (read := _native_read()) is not None:
+        model = _from_bytes(read, text.encode(), False)
+        if model is not None:
+            return model
     reader = _Reader()
     # Validate all targets before constructing lines. Comments can carry absorbed metadata.
     if type(text) is str and text.startswith("xdem 1 "):
