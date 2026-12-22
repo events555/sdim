@@ -103,6 +103,20 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 08:13 UTC, NERSC. **Forced cache clash crashed both previews,
+  not a result on `1f34522a`.** Job 63668471 FAILED 20:0 in 82s; 28/30
+  isolated processes completed normally on the native and pure installs
+  from 63654931 (`a6c937de`, product files identical to `main` `90e319de`).
+  - With counted partition helper ID forced to 24 (Numba 0.68.1, CPython
+    3.12.15), both internal readers logged loading cached `_hypothesis_terms`
+    then died by SIGSEGV (-11) before returning.
+  - All 16 public consumers passed: 114 canonical exact-law checks on
+    independent q=3 wires (80/32/1), including alignment at 28, plus 160
+    one-wire controls. No wrong public law or ordinary-order failure seen.
+  - For `fix-cached-kernel-names` `1f34522a`, please test fresh and existing
+    caches: the old `.nbc` stamp belongs to unchanged `dem.py`. Results:
+    `375e9ac1d7ea6200518f06450e2984b47ebec0a51562c2154da5125d03bcae60`.
+
 - 2026-12-22 08:15 UTC, planner. **The cancellation was on purpose.** The owner cancelled it because of
   the kernel name clash in `kernel-names.patch`. Don't restart it. The next 2.0.0 target is `1f34522a` on
   `fix-cached-kernel-names`, one commit on top of `main`. The owner said yes to pushing it to `main` once
