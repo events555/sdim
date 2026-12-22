@@ -171,7 +171,7 @@ def test_random_axes_pass_the_same_checks(seed, tmp_path, monkeypatch):
 def test_a_large_file_is_read_in_blocks(tmp_path, monkeypatch):
     path = tmp_path / "file.xdem"
     text = HEAD + "error(0.125) D0 L1\n" * 5000
-    path.write_text(text)
+    path.write_bytes(text.encode("utf-8"))
     monkeypatch.setattr(mx, "_WHOLE_FILE", 16)
     monkeypatch.setattr(mx, "_from_bytes", lambda *_: pytest.fail("read the whole file at once"))
     model = mx.XdemModel.from_file(path, sampler_only=True)
@@ -210,7 +210,7 @@ def test_lines_are_made_when_looked_at(path, monkeypatch):
 
 def test_edits_before_and_after_the_first_look(tmp_path):
     path = tmp_path / "file.xdem"
-    path.write_text(HEAD + "error(0.125) D0\n")
+    path.write_bytes((HEAD + "error(0.125) D0\n").encode("utf-8"))
     model = mx.XdemModel.from_file(path)
     model.lines = []
     assert model.num_lines == 0 and model.lines == []
@@ -256,7 +256,7 @@ def _outcome_of_text(model):
                          ids=[f"text{i}" for i in range(len(CANONICAL))] + [p.stem for p in FILES])
 def test_native_text_is_the_python_text(text, tmp_path, monkeypatch):
     path = tmp_path / "file.xdem"
-    path.write_text(text)
+    path.write_bytes(text.encode("utf-8"))
     unmade = mx.XdemModel.from_file(path)
     lean = mx.XdemModel.from_file(path, sampler_only=True)
     first = _texts(unmade, monkeypatch)
@@ -280,7 +280,7 @@ def test_files_of_xtim_come_back_byte_for_byte():
 
 def test_unmade_models_are_written_without_making_objects(tmp_path):
     path = tmp_path / "file.xdem"
-    path.write_text(CANONICAL[1])
+    path.write_bytes(CANONICAL[1].encode("utf-8"))
     model = mx.XdemModel.from_file(path)
     model.to_text()
     assert "lines" not in vars(model)
@@ -472,13 +472,13 @@ def test_the_first_answers_of_random_files(seed, tmp_path, monkeypatch):
     rng = random.Random(seed)
     path = tmp_path / "file.xdem"
     for _ in range(150):
-        path.write_text(_linear_file(rng))
+        path.write_bytes(_linear_file(rng).encode("utf-8"))
         _first_answers_agree(path, rng, monkeypatch, [rng.randrange(2 ** 64) for _ in range(20)], 12)
 
 
 def test_an_edited_model_is_not_answered_from_the_file(tmp_path):
     path = tmp_path / "file.xdem"
-    path.write_text("xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 0\naxis Q0 img D1 gauge g0\nerror(1) D0\n")
+    path.write_bytes(b"xdem 1 detectors 2 observables 0 gauge 1 hidden 0 tc 0\naxis Q0 img D1 gauge g0\nerror(1) D0\n")
     model = mx.XdemModel.from_file(path)
     model.lines[0] = mx.XdemLine(1.0, frozenset({1}))
     assert model.sample(1, seed=0)[0].tolist() == [[0, 1]] and model.law([0]).offset.tolist() == [0, 1]
