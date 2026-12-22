@@ -358,11 +358,11 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 - [ ] G7 `[O]` Models stored as flat arrays, with `mechanisms` made on demand. At d = 21 the objects take
       most of the time of a read and `_flatten` takes 17 of the 25 ms of the sampler's setup. Gate: build,
       read, write and sampler setup faster in every cell, reading at r = 1,000 faster than Stim.
+- [ ] G8 `[O]` shepherd's `matching_edges` and the set-up of union find read the flat model. After G7 and
+      the merge of J1 and J2. Gate: decoder set-up faster in every cell, and below PyMatching's.
 
 ### H. T gates and other non-Clifford circuits
 
-- [ ] G8 `[O]` shepherd's `matching_edges` and the set-up of union find read the flat model. After G7 and
-      the merge of J1 and J2. Gate: decoder set-up faster in every cell, and below PyMatching's.
 - [ ] H1 `[O]` Batches of small rotating circuits in one kernel. Gate: 126 of 126 sampling cells.
 - [ ] H2 `[O]` Native parse, sweep and compile. Gate: 136 of 136 cells against xtim.
 - [ ] H3 `[O]` Noise drawn with the Poisson engine. Needs B4. Gate: law, and no cell slower.
