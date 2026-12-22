@@ -70,7 +70,9 @@ def main():
                 names = ("H", "H_INV", "CNOT", "CNOT_INV", "M", "RESET")
                 ops = [(op.name, op.qudit_index, op.target_index) for op in circuit.operations if op.name in names]
                 assert {op.name for op in circuit.operations} <= {*names, "TICK", "DETECTOR", "LOGICAL_OBSERVABLE"}
-                program = Program(circuit)
+                # A new circuit: reading `operations` makes instruction objects, and then each call takes longer
+                # to check that they have not changed (1.5 ms against 0.07 ms in all at d = 11).
+                program = Program(surface(d, q))
                 zero = (program.sample_measurements(200, method="phase_space") == 0).all(axis=0).nonzero()[0]
                 for shots in (1, 1000):
                     data.write_bytes(pickle.dumps((circuit.num_qudits, q, ops, shots, zero)))
