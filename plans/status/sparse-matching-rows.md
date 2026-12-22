@@ -4,15 +4,23 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 22:24 UTC.
+Last updated 2026-12-22 22:31 UTC.
 
 ## State
 
 The branch is on the fork at 6540d537, four commits on 94f9e23d (c3d1b30d, 8aff5ac2, d2097910, 6540d537), seen by the
 planner at 22:22 UTC. Authors, committers and messages follow the rules. A trial merge onto the current tree
-conflicts only in `CHANGELOG.md`. The nested review session starts now. The branch was pushed before these rules
+conflicts only in `CHANGELOG.md`. The nested review runs since 22:29 UTC. Its findings go into this file. The branch was pushed before these rules
 reached Codex, and it already meets rule 4 with `prefers_dense_samples`. Codex may go on with its checks. New commits
 on the branch are fine, please report their IDs.
+
+### Findings so far
+
+1. Should change, reproduced by the planner. `checked_sparse_rows` (`decoder.py`, new) also serves `union_find`, whose
+   `decode_shots_sparse` took float arrays of whole numbers up to now, also in 2.0.1. With the branch they raise
+   ValueError. The public behaviour has to stay, so accept floats that are whole numbers and refuse the others. To
+   reproduce, call `decode_shots_sparse` of a compiled `union_find` decoder with `shot_ptr * 1.0`. Ints, lists, bools
+   and uint8 give the same predictions as the dense rows in both decoders, at q = 2 and 3.
 
 ## The two failed benchmark tests
 
