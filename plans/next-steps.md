@@ -90,6 +90,49 @@ G7d: writer, sampler setup and `to_dem` read them. G7e: old behaviour, tests and
 2. J2a: profile q = 3. J2b: the kernel for q = 3. J2c: larger q.
 3. J3a: window decoding as a prototype. J3b: logical error rate against full decoding.
 
+### Session 4, Poisson kernel at q > 2 (B8, Opus 5.6)
+Starts from the first commit of `poisson-sampler-tables` that is green on ARM, Mac and Windows.
+1. B8a: dense kernel for LINE and SPAN sources, one byte per value below q = 256, uint32 and int64 above.
+   The plain Python reference and its stored cases decide, then numba, then native.
+2. B8b: bit planes at q = 3, since that is the most used q. Keep them only if they win.
+3. B8c: AVX2, AVX-512 and NEON. B8d: `dtype="auto"`, int64 and small types written straight from the tile.
+4. B8e: cells q = 3, 5, 7, 257, 65537, 2147483629 at d = 5, 11, 21, batches 1 to 1,048,576, first shot too.
+
+### Session 7, frame direction (D1 to D5, Opus 5.6)
+Starts after the optional streams and the flat circuits are in `upgrades-2.1`. The analysis comes first, since it
+doesn't wait for the Poisson engine.
+1. D3a: where the time of the backward analysis goes at d = 5, 11, 21 and r = 1,000, part by part.
+2. D3b: read the flat arrays of `circuit_store.hpp`. D3c: join equal layers. D3d: one analysis for the DEM and
+   the frame sampler, so that the second one is free.
+3. D1a: a note on the draws. Events are drawn for each noise location in circuit order, also for those that reach
+   no detector, so a forward run and the compiled tables give the same rows for a seed. Then the choice of
+   direction can never change a result, and D2 is only about speed. Agree it with session 3 (B7) before any kernel.
+4. D1b: forward run at q = 2, 64 shots to a word. D1c: q = 3 in bit planes. D1d: other q.
+5. D2: the rule from circuit, q and shots. D4: meet in the middle, a prototype first. D5 only if D4 stays.
+
+### Session 10, tableau (F1, F2, M3, M5, F3, F4, Opus 5.6)
+Starts after the flat circuits are in `upgrades-2.1`.
+1. F1a: where the first shot at d = 5, 11 and 21 spends its time (38 ms at d = 21, a later one takes 3.6).
+2. F1b: the native run reads the flat arrays. F1c: `measurement_results` and `stabilizer_tableau` are made when
+   someone reads them, from the recorded outcomes.
+3. F2a: a note on the new state. Columns stay bit-packed and are never transposed, up to 64 collapses are applied
+   in one pass. One draw for each random measurement in circuit order, so records for a seed stay those of 2.0.0.
+   The generators that `stabilizer_tableau` shows also stay, by replaying the outcomes on today's tableau.
+4. F2b: numba or plain prototype. F2c: native. F2d: 100 to 30,000 qubits against Stim and ultsim.
+5. M3a: blocks of gates that stay in cache. M3b: 256 and 512 bits, NEON. M5: many measurements, skip the columns
+   a collapse leaves alone. F3: the same at q > 2. F4: sparse state, an experiment.
+
+### Session 13, T gates (H9, H6, H1 to H5, H7, H8, I3, Opus 5.6)
+Can start at any time from `upgrades-2.1`. `_magic_xdem.py` belongs to session 14 until it ends.
+1. H9a: list what `parity-accepted-class` and `speed-magic-port` have that `upgrades-2.1` lacks, with the files that
+   conflict. H9b: bring it over in commits of its own. H9c: merge benchmarks of the branch.
+2. H6a: which detectors decide early that a shot is rejected, from the program alone. H6b: numba. H6c: native.
+   H6d: law of the kept shots against the full run, and times against Clifft on the three files.
+3. H1a: today's losing cells of the 126 against xtim. H1b: one kernel for batches of small rotating circuits.
+4. I3a: the law in gauge space, from the check of the 17 files. I3b: native. I3c: the widest files, packed too.
+5. H2a: native parse. H2b: sweep. H2c: compile. 6. H5, then H4. 7. H8. 8. H7 at q = 3, 5 and 7.
+9. H3 when the Poisson engine is in.
+
 ### Session 18a, new competitors (A7, Sonnet 5.6)
 1. Clifft, Tsim and lagsim as grid tools, from `plans/prototypes/next/competitors/`.
 2. The d = 3 and d = 7 cultivation circuits of the Clifft paper, read by all tools.
