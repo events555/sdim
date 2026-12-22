@@ -72,6 +72,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | Python 3.11 with the oldest packages | e588e2ea and 750c0bfe | Base 9,218 passed, none failed. The T gate, xdem and store tests on the combined tree 1,213 passed |
 | Dec 22 | Sparse rows for the matching decoder (J5) | Codex session at NERSC, `faster-matching-rows`, not pushed yet | Its two failed benchmark tests came from missing package metadata, reproduced here. Rules in `plans/status/sparse-matching-rows.md`, review brief ready for a nested session |
 | Dec 22 | Text readers and native first calls | `stim-text-reader-writer` 1d0c9f2d | Suites in all modes, fingerprints in five modes and sanitizers passed there. First calls of `sample_measurements`, `simulate` and `method="tableau"` take 0.6 to 4 ms instead of 176 to 209, without numba, at q = 2 to 2147483629. The slowdown at q >= 5 is gone. Next to merge |
+| Dec 22 | Poisson sampler at q > 2 (B8a to B8e) | `poisson-sampler-qudits` a4fdf3fa, CI in the fork still queued | Reported by its session. Against 2.0.0, one core, worse of both run orders, 64 to 1,048,576 shots: 1.89 to 4.0 times faster at q = 3, 5, 7, 1.2 to 3.25 times at q = 257 to 2147483629. One shot per call 1.2 to 3.6 times (mean over 8,192 calls). Two gates missed: the first shot with set-up loses at d = 5 (0.89) and is level at d = 11, waiting for the flat models, and 2 times at q = 3 and 5 isn't reached in every cell. Open: DEM set-up at q = 2, d = 11 may be 3 to 10 % slower, ARM never timed, outputs over 2 GiB not measured |
 
 ## Decisions
 
