@@ -56,7 +56,7 @@ Copilot's runs on one EPYC 7713 core, on `c60e6555`, cover the parts this grid d
 
 ### Competitors that are new to us
 
-These are the authors' own numbers. Our own first runs are below the table.
+These are the authors' own numbers. Our own first runs are below the table, ultsim included.
 
 | Tool | What it claims | What it means for sdim |
 |---|---|---|
@@ -90,6 +90,32 @@ five runs of 400,000 shots for Clifft and sdim. The circuits are the three in `t
   Python, so the C tasks aim at our own prototype (0.14 ms) and not at lagsim.
 - The laws agree. sdim and Clifft match in all 8 outcomes of `ch_cultivation` at 6,000,000 shots each, and
   sdim and lagsim match on 12 random circuits at q = 3 and 5 (chi squared 2,369 on 2,454).
+
+**ultsim, first round.** Commit `bd94cf3b` of its repository, built here on 2026-12-22 on the owner's OK.
+Its own tests pass, without the Qiskit ones. Noiseless circuits, q = 2, one core each, median in ms. sdim
+uses `sample_measurements`, for one shot with `method="tableau"`. "First" is sdim's first call on a circuit,
+and its later calls reuse work, which ultsim's do not. The outputs were not compared yet (M1c).
+
+| Circuit | One shot: sdim first / again | Stim | ultsim | 1,000 shots: sdim first / again | Stim | ultsim |
+|---|---:|---:|---:|---:|---:|---:|
+| surface d = 5 | 0.95 / 0.040 | 0.061 | 0.022 | 36.7 / 0.89 | 0.56 | 0.12 |
+| surface d = 11 | 5.3 / 0.28 | 0.70 | 0.24 | 21.1 / 10.3 | 11.2 | 0.66 |
+| surface d = 21 | 38.2 / 3.6 | 5.7 | 1.9 | 154 / 45.2 | 53.9 | 4.6 |
+| repetition d = 100, r = 10 | 4.1 / 0.081 | 0.17 | 0.070 | 23.1 / 4.2 | 4.1 | 0.36 |
+| repetition d = 1,000, r = 10 | 42.1 / 2.3 | 2.9 | 1.6 | 192 / 47.6 | 67.9 | 3.8 |
+| random, 100 qubits, 20n gates | 0.95 / 0.24 | 0.21 | 0.14 | 11.8 / 0.43 | 0.74 | 0.31 |
+| random, 1,000 qubits | 48.5 / 49.2 | 29.5 | 13.7 | 63.3 / 5.6 | 37.9 | 23.2 |
+| random, 3,000 qubits | 837 / 807 | 539 | 194 | 771 / 895 | 448 | 142 |
+| scrambled, 300 qubits, 200n gates | 17.7 / 10.1 | 5.0 | 3.7 | 34.8 / 2.8 | 10.5 | 4.3 |
+| scrambled, 1,000 qubits | 225 / 245 | 42.8 | 36.0 | 307 / 18.7 | 67.5 | 39.9 |
+
+- sdim loses all ten one-shot rows to ultsim, by 1.2 to 6.8 times on repeated calls and by 3.5 to 59 times on
+  first ones. First calls matter as much as the kernel here (F1).
+- 100,000 shots, ms: surface d = 5, 10.5 against 13.8 for ultsim. d = 11, 173 against 106. d = 21, 948 against
+  764. repetition d = 100, 43 against 81, and d = 1,000, 570 against 1,094. sdim's output is packed and
+  ultsim's is not, so M7 repeats this with equal output.
+- For 1,000 noiseless shots the symbolic run (M6) is the big step. It is 7 to 16 times faster than our
+  repeated calls on the surface codes.
 
 ## 2. The six structural changes
 
@@ -372,8 +398,8 @@ these tasks work at every prime q, where ultsim has nothing. The sessions that w
 and never open ultsim's source.
 
 - [ ] M1 `[S]` ultsim in the grid, built from its GitHub source in its own environment, with all eleven
-      tables of its paper as cells, at sizes that fit the machine. Waits for the owner's OK, since it is not
-      on PyPI. Gate: its results agree with Stim, and its margins over Stim are near the paper's.
+      tables of its paper as cells, at sizes that fit the machine. The owner gave the OK on
+      2026-12-22, and a first round is in section 1. Gate: its results agree with Stim, and its margins over Stim are near the paper's.
 - [ ] M2 `[O]` One Pauli string through a circuit, as a loop over flat gates with no object per gate. Gate:
       faster than ultsim from 100 to 10,000,000 qubits, and equal cost at q = 3 and q = 65537.
 - [ ] M3 `[O]` Gates alone on the full state. Blocks of gates over rows that stay in cache, bit-packed
