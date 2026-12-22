@@ -17,8 +17,8 @@ struct StoreRow {
     std::int32_t gate;      // the gate id, kLoopGate for a loop, kNoGate where only the odd tuple has it
     std::int32_t head;      // index into heads (0 for a loop)
     std::int64_t end;       // end of the row's entries in qudits and targets; the start is the end before
-    std::int64_t param;     // >= 0: slot in params, kNoParams: none, <= -2: reserved (see the note); a
-                            // loop's number of repetitions
+    std::int64_t param;     // >= 0: slot in params, kNoParams: none, <= -2: block -2 - param of the
+                            // terms; a loop's number of repetitions
     std::int32_t kind;      // kHasQudits, ...
     std::int32_t body;      // a loop's number of rows in its body, nested loops included
 };
@@ -26,12 +26,13 @@ static_assert(sizeof(StoreRow) == 32 && alignof(StoreRow) == 8, "sdim.circuit._R
 
 constexpr std::int32_t kLoopGate = -1, kNoGate = -2;
 constexpr std::int64_t kNoParams = -1;
-constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4;   // 8 and 16 are reserved (see the note)
+constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kAbsoluteTerms = 16;    // 8 is reserved
 constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
 // The offsets of the store's slots, set by circuit_append_configure.
 struct StoreSlots {
-    Py_ssize_t rows = -1, qudits = -1, targets = -1, heads = -1, params = -1, odd = -1, pending = -1, folded = -1,
+    Py_ssize_t rows = -1, qudits = -1, targets = -1, heads = -1, params = -1, odd = -1, pending = -1, terms = -1,
+               term_ends = -1, folded = -1,
                open_loops = -1, item_size = -1, closed = -1, readers = -1;
 };
 extern StoreSlots store_slots;
@@ -64,6 +65,10 @@ struct StoreView {
     Operands qudits, targets;
     PyObject* heads = nullptr;      // lists, borrowed
     PyObject* params = nullptr;
+    // Block t of the terms is the pairs (record, coefficient) from term_ends[t - 1] to term_ends[t].
+    const std::int64_t* terms = nullptr;
+    const std::int64_t* term_ends = nullptr;
+    std::int64_t term_blocks = 0;
 
     // False with a Python error for something that is not a store.
     bool read(PyObject* store);
@@ -87,9 +92,10 @@ public:
 
     // The index of the head of a kind of call, added if it is new. id is the gate's id, an int in
     // [0, 2**31), name the gate table's name of it, given the gate name of the call, and keys a tuple of
-    // the names of its parameters, all interned. hint is an index tried first.
+    // the names of its parameters, all interned. hint is an index tried first. For terms_row and
+    // record_row, fixed is a tuple of the values of the parameters, None for the one made of the terms.
     std::int64_t head(PyObject* gate_data, PyObject* id, PyObject* name, PyObject* given, PyObject* keys,
-                      std::int64_t hint = -1);
+                      std::int64_t hint = -1, PyObject* fixed = nullptr);
 
     // A slot of params that holds value: the value itself for one parameter of exact type str, int or
     // float, else a tuple of the values in the order of the head's keys.
@@ -109,13 +115,18 @@ public:
     // that the circuit's Python code made, kept as it is.
     bool odd_row(PyObject* block);
 
-    // A DETECTOR or LOGICAL_OBSERVABLE, whose head has the one key "expr": the sum of
-    // coefs[i] * rec[records[i]]. records are lookbacks (negative), increasing, coefs in [1, q).
-    // records_before is the number of measurements before the row. The text has absolute record
-    // numbers, as sdim.stim_io writes it. How the store keeps the terms is not the caller's business.
-    // Not yet possible inside a loop, where the text differs between rounds: NotImplementedError.
+    // A DETECTOR or LOGICAL_OBSERVABLE: the sum of coefs[i] * rec[records[i]] mod q, in any order, with
+    // repeated records, zero sums and n = 0 allowed. Its head has the keys ("expr",) and fixed (None,).
+    // records are lookbacks (negative). records_before is the number of measurements (M and M_X) before
+    // the row, which is not read inside a loop. The params give the text that sdim.stim_io writes, with
+    // absolute record numbers, in every round of a loop its own.
     bool terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* coefs,
-                   std::int64_t n, std::int64_t records_before);
+                   std::int64_t n, std::int64_t q, std::int64_t records_before);
+
+    // A row with one record as a parameter, the None in the head's fixed: FEEDBACK or DECISION, with the
+    // operands of row. The params give the absolute record number, as sdim.stim_io does.
+    bool record_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
+                    std::int64_t n, std::int64_t record, std::int64_t records_before);
 
     // A loop around the rows appended between the two calls. Loops nest.
     bool open_loop(std::int64_t repetitions);
@@ -123,6 +134,8 @@ public:
 
 private:
     char* grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added);
+    std::int64_t block(const std::int64_t* pairs, std::int64_t n);
+    bool lookback(std::int64_t& record, std::int64_t records_before) const;
     bool put(const StoreRow& row, const std::int64_t* qudits, const std::int64_t* targets, std::int64_t n);
     PyObject* store_;
 };

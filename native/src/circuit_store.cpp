@@ -7,6 +7,7 @@
 #include <nanobind/stl/vector.h>
 #include <structmember.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -57,13 +58,27 @@ bool same_keys(PyObject* own, PyObject* keys) {
     return true;
 }
 
-bool same_head(PyObject* head, PyObject* gate_data, PyObject* id, PyObject* name, PyObject* given, PyObject* keys) {
+// Whether a head's fixed values are these (nullptr for none).
+bool same_fixed(PyObject* own, PyObject* fixed) {
+    if (!PyTuple_CheckExact(own)) return false;
+    const Py_ssize_t n = fixed == nullptr ? 0 : PyTuple_GET_SIZE(fixed);
+    if (PyTuple_GET_SIZE(own) != n) return false;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject *a = PyTuple_GET_ITEM(own, i), *b = PyTuple_GET_ITEM(fixed, i);
+        int64_t x, y;
+        if (a != b && !same_text(a, b) && !(instruction_int64(a, x) && instruction_int64(b, y) && x == y)) return false;
+    }
+    return true;
+}
+
+bool same_head(PyObject* head, PyObject* gate_data, PyObject* id, PyObject* name, PyObject* given, PyObject* keys,
+               PyObject* fixed) {
     if (!PyTuple_CheckExact(head) || PyTuple_GET_SIZE(head) != 6 || PyTuple_GET_ITEM(head, 0) != gate_data
         || PyTuple_GET_ITEM(head, 2) != name || !same_text(PyTuple_GET_ITEM(head, 3), given))
         return false;
     int64_t x, y;
     return instruction_int64(PyTuple_GET_ITEM(head, 1), x) && instruction_int64(id, y) && x == y
-           && same_keys(PyTuple_GET_ITEM(head, 4), keys);
+           && same_keys(PyTuple_GET_ITEM(head, 4), keys) && same_fixed(PyTuple_GET_ITEM(head, 5), fixed);
 }
 
 // Whether a slot that holds a can stand for the value b: the same object, or the same bits of a float.
@@ -85,6 +100,7 @@ bool configure_store(PyObject* type) {
     struct { Py_ssize_t StoreSlots::*field; const char* name; } names[] = {
         {&StoreSlots::rows, "rows"}, {&StoreSlots::qudits, "qudits"}, {&StoreSlots::targets, "targets"},
         {&StoreSlots::heads, "heads"}, {&StoreSlots::params, "params"}, {&StoreSlots::odd, "odd"}, {&StoreSlots::pending, "pending"},
+        {&StoreSlots::terms, "terms"}, {&StoreSlots::term_ends, "term_ends"},
         {&StoreSlots::folded, "folded"}, {&StoreSlots::open_loops, "open_loops"},
         {&StoreSlots::item_size, "item_size"}, {&StoreSlots::closed, "closed"}, {&StoreSlots::readers, "readers"},
     };
@@ -106,8 +122,11 @@ bool StoreView::read(PyObject* store) {
     PyObject* t = store_slot(store, store_slots.targets);
     heads = store_slot(store, store_slots.heads);
     params = store_slot(store, store_slots.params);
+    PyObject* pairs = store_slot(store, store_slots.terms);
+    PyObject* pair_ends = store_slot(store, store_slots.term_ends);
     int64_t item = 0;
-    if (r == nullptr || q == nullptr || t == nullptr || heads == nullptr || params == nullptr
+    if (pairs == nullptr || pair_ends == nullptr || !PyByteArray_CheckExact(pairs) || !PyByteArray_CheckExact(pair_ends)
+        || r == nullptr || q == nullptr || t == nullptr || heads == nullptr || params == nullptr
         || !PyByteArray_CheckExact(r) || !PyByteArray_CheckExact(q) || !PyByteArray_CheckExact(t)
         || !PyList_CheckExact(heads) || !PyList_CheckExact(params)
         || !instruction_int64(store_slot(store, store_slots.item_size), item) || item != 8) {
@@ -120,6 +139,13 @@ bool StoreView::read(PyObject* store) {
     targets = Operands(PyByteArray_AS_STRING(t), PyByteArray_GET_SIZE(t));
     if (count && (rows[count - 1].end > qudits.size() || rows[count - 1].end > targets.size())) {
         PyErr_SetString(PyExc_ValueError, "the rows of an _OperationStore end past its operands");
+        return false;
+    }
+    terms = reinterpret_cast<const std::int64_t*>(PyByteArray_AS_STRING(pairs));
+    term_ends = reinterpret_cast<const std::int64_t*>(PyByteArray_AS_STRING(pair_ends));
+    term_blocks = PyByteArray_GET_SIZE(pair_ends) / 8;
+    if (term_blocks && term_ends[term_blocks - 1] > PyByteArray_GET_SIZE(pairs) / 16) {
+        PyErr_SetString(PyExc_ValueError, "the terms of an _OperationStore end past their array");
         return false;
     }
     return true;
@@ -141,15 +167,15 @@ bool StoreWriter::ready() const {
 }
 
 std::int64_t StoreWriter::head(PyObject* gate_data, PyObject* id, PyObject* name, PyObject* given, PyObject* keys,
-                               std::int64_t hint) {
+                               std::int64_t hint, PyObject* fixed) {
     PyObject* heads = store_slot(store_, store_slots.heads);
     const Py_ssize_t size = PyList_GET_SIZE(heads);
-    if (hint >= 0 && hint < size && same_head(PyList_GET_ITEM(heads, hint), gate_data, id, name, given, keys)) return hint;
+    if (hint >= 0 && hint < size && same_head(PyList_GET_ITEM(heads, hint), gate_data, id, name, given, keys, fixed)) return hint;
     // A circuit has few heads. Past 64 only the last ones are looked at, and an equal head may be added again.
     for (Py_ssize_t i = size, tried = 0; i-- > 0 && tried < 64; ++tried)
-        if (same_head(PyList_GET_ITEM(heads, i), gate_data, id, name, given, keys)) return i;
-    nb::object none = nb::steal(PyTuple_New(0));
-    if (!none.is_valid()) return -1;
+        if (same_head(PyList_GET_ITEM(heads, i), gate_data, id, name, given, keys, fixed)) return i;
+    nb::object values = fixed == nullptr ? nb::steal(PyTuple_New(0)) : nb::borrow(fixed);
+    if (!values.is_valid()) return -1;
     nb::object names = nb::borrow(keys);
     if (PyDict_CheckExact(keys)) {
         names = nb::steal(PyDict_Keys(keys));
@@ -157,7 +183,7 @@ std::int64_t StoreWriter::head(PyObject* gate_data, PyObject* id, PyObject* name
         names = nb::steal(PyList_AsTuple(names.ptr()));
         if (!names.is_valid()) return -1;
     }
-    nb::object made = nb::steal(PyTuple_Pack(6, gate_data, id, name, given, names.ptr(), none.ptr()));
+    nb::object made = nb::steal(PyTuple_Pack(6, gate_data, id, name, given, names.ptr(), values.ptr()));
     if (!made.is_valid()) return -1;
     heads = store_slot(store_, store_slots.heads);
     if (PyList_GET_SIZE(heads) > std::numeric_limits<std::int32_t>::max() - 1) {
@@ -302,29 +328,76 @@ bool StoreWriter::odd_row(PyObject* block) {
     return put(StoreRow{kNoGate, 0, 0, kNoParams, kOddRow, 0}, nullptr, nullptr, 0);
 }
 
-bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records,
-                            const std::int64_t* coefs, std::int64_t n, std::int64_t records_before) {
-    if (PyList_GET_SIZE(store_slot(store_, store_slots.open_loops))) {
-        PyErr_SetString(PyExc_NotImplementedError, "a sum of records inside a loop");
+// The record as it is stored: a lookback inside a loop, where its absolute number differs between rounds,
+// else the absolute number. False for one that is not a lookback or does not exist.
+bool StoreWriter::lookback(std::int64_t& record, std::int64_t records_before) const {
+    const bool inside = PyList_GET_SIZE(store_slot(store_, store_slots.open_loops)) != 0;
+    if (record >= 0 || (!inside && records_before + record < 0)) {
+        PyErr_Format(PyExc_ValueError, "rec[%lld] is not one of the %lld records before it",
+                     static_cast<long long>(record), static_cast<long long>(records_before));
         return false;
     }
-    std::string text;
-    for (std::int64_t i = 0; i < n; ++i) {
-        const std::int64_t record = records_before + records[i];
-        if (records[i] >= 0 || record < 0) {
-            PyErr_Format(PyExc_ValueError, "rec[%lld] is not one of the %lld records before it",
-                         static_cast<long long>(records[i]), static_cast<long long>(records_before));
-            return false;
-        }
-        if (i) text += " + ";
-        if (coefs[i] != 1) text += std::to_string(coefs[i]) + "*";
-        text += "rec[" + std::to_string(record) + "]";
+    if (!inside) record += records_before;
+    return true;
+}
+
+// The param of a new block of n pairs, or 0 with an error.
+std::int64_t StoreWriter::block(const std::int64_t* pairs, std::int64_t n) {
+    PyObject* ends = store_slot(store_, store_slots.term_ends);
+    const Py_ssize_t blocks = PyByteArray_GET_SIZE(ends) / 8;
+    const std::int64_t start = blocks ? reinterpret_cast<const std::int64_t*>(PyByteArray_AS_STRING(ends))[blocks - 1] : 0;
+    const std::int64_t end = start + n;
+    if (n) {
+        char* at = grow(store_slots.terms, start * 16, n * 16);
+        if (at == nullptr) return 0;
+        std::memcpy(at, pairs, static_cast<std::size_t>(n) * 16);
     }
-    if (n == 0) text = "0";
-    nb::object expr = nb::steal(PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size())));
-    if (!expr.is_valid()) return false;
-    const std::int64_t slot = param(expr.ptr());
-    return slot >= 0 && row(head, gate, nullptr, nullptr, 1, slot);
+    char* at = grow(store_slots.term_ends, blocks * 8, 8);
+    if (at == nullptr) return 0;
+    std::memcpy(at, &end, 8);
+    return -2 - static_cast<std::int64_t>(blocks);
+}
+
+bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records,
+                            const std::int64_t* coefs, std::int64_t n, std::int64_t q, std::int64_t records_before) {
+    if (q < 1) {
+        PyErr_SetString(PyExc_ValueError, "the dimension of a sum of records is at least 1");
+        return false;
+    }
+    std::vector<std::pair<std::int64_t, std::int64_t>> sum(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) {
+        std::int64_t record = records[i], coef = coefs[i] % q;
+        if (!lookback(record, records_before)) return false;
+        sum[i] = {record, coef < 0 ? coef + q : coef};
+    }
+    std::sort(sum.begin(), sum.end());
+    std::vector<std::int64_t> pairs;
+    pairs.reserve(2 * sum.size());
+    for (std::size_t i = 0; i < sum.size();) {
+        const std::int64_t record = sum[i].first;
+        std::uint64_t coef = 0;
+        for (; i < sum.size() && sum[i].first == record; ++i)
+            coef = (coef + static_cast<std::uint64_t>(sum[i].second)) % static_cast<std::uint64_t>(q);
+        if (coef) {
+            pairs.push_back(record);
+            pairs.push_back(static_cast<std::int64_t>(coef));
+        }
+    }
+    const std::int64_t param = block(pairs.data(), static_cast<std::int64_t>(pairs.size() / 2));
+    return param != 0
+           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kAbsoluteTerms, 0}, nullptr, nullptr, 1);
+}
+
+bool StoreWriter::record_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits,
+                             const std::int64_t* targets, std::int64_t n, std::int64_t record,
+                             std::int64_t records_before) {
+    if (!lookback(record, records_before)) return false;
+    const std::int64_t pair[2] = {record, 1};
+    const std::int64_t param = block(pair, 1);
+    return param != 0
+           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param,
+                           kAbsoluteTerms | (qudits ? kHasQudits : 0) | (targets ? kHasTargets : 0), 0},
+                  qudits, targets, n);
 }
 
 bool StoreWriter::open_loop(std::int64_t repetitions) {
@@ -386,6 +459,37 @@ void check_store(nb::handle store) {
     }
 }
 
+// The dict of a row whose param is a block of terms: the head's fixed values, and in the place of None the
+// sum as text for "expr", the record's number for any other name. sdim.circuit._terms_params is the same.
+nb::object terms_dict(const StoreView& view, const StoreRow& row) {
+    const std::int64_t t = -2 - row.param;
+    if (t >= view.term_blocks || row.head >= PyList_GET_SIZE(view.heads)) throw nb::value_error("a row without its terms");
+    const std::int64_t start = t ? view.term_ends[t - 1] : 0, end = view.term_ends[t];
+    nb::object head = nb::borrow(PyList_GET_ITEM(view.heads, row.head));
+    PyObject *keys = PyTuple_GET_ITEM(head.ptr(), 4), *fixed = PyTuple_GET_ITEM(head.ptr(), 5);
+    if (PyTuple_GET_SIZE(keys) != PyTuple_GET_SIZE(fixed)) throw nb::value_error("a row without its terms");
+    std::string text;
+    for (std::int64_t i = start; i < end; ++i) {
+        if (i > start) text += " + ";
+        if (view.terms[2 * i + 1] != 1) text += std::to_string(view.terms[2 * i + 1]) + "*";
+        text += "rec[" + std::to_string(view.terms[2 * i]) + "]";
+    }
+    if (start == end) text = "0";
+    const std::int64_t record = start < end ? view.terms[2 * start] : 0;
+    nb::object made = nb::steal(PyDict_New());
+    if (!made.is_valid()) throw nb::python_error();
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(keys); ++i) {
+        PyObject* key = PyTuple_GET_ITEM(keys, i);
+        nb::object value = nb::borrow(PyTuple_GET_ITEM(fixed, i));
+        if (value.is_none())
+            value = nb::steal(PyUnicode_CompareWithASCIIString(key, "expr") == 0
+                                  ? PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()))
+                                  : PyLong_FromLongLong(record));
+        if (!value.is_valid() || PyDict_SetItem(made.ptr(), key, value.ptr()) < 0) throw nb::python_error();
+    }
+    return made;
+}
+
 // The params dict of row b, made and put in a slot of its own if nobody has been given it yet.
 nb::object row_params(PyObject* store, std::int64_t b) {
     StoreView view;
@@ -397,6 +501,8 @@ nb::object row_params(PyObject* store, std::int64_t b) {
     if (slot == kNoParams) {
         made = nb::steal(PyDict_New());
         if (!made.is_valid()) throw nb::python_error();
+    } else if (slot <= -2) {
+        made = terms_dict(view, view.rows[b]);
     } else {
         if (slot < 0 || slot >= PyList_GET_SIZE(view.params) || head_index >= PyList_GET_SIZE(view.heads))
             throw nb::value_error("a row without its parameters");
@@ -696,16 +802,35 @@ void store_close_loop(nb::handle store) {
 }
 
 void store_terms_row(nb::handle store, nb::handle gate_data, nb::handle id, nb::handle name, nb::handle given,
-                     nb::tuple keys, std::vector<int64_t> records, std::vector<int64_t> coefs, std::int64_t before) {
+                     std::vector<int64_t> records, std::vector<int64_t> coefs, std::int64_t q, std::int64_t before) {
     check_store(store);
     StoreWriter writer(store.ptr());
     int64_t gate;
     if (!writer.ready() || records.size() != coefs.size() || !instruction_int64(id.ptr(), gate) || gate < 0
         || gate > std::numeric_limits<std::int32_t>::max())
         throw nb::value_error("cannot append these terms");
-    const std::int64_t head = writer.head(gate_data.ptr(), id.ptr(), name.ptr(), given.ptr(), keys.ptr());
+    static PyObject* expr = PyUnicode_InternFromString("expr");
+    nb::object keys = nb::steal(PyTuple_Pack(1, expr)), fixed = nb::steal(PyTuple_Pack(1, Py_None));
+    if (!keys.is_valid() || !fixed.is_valid()) throw nb::python_error();
+    const std::int64_t head = writer.head(gate_data.ptr(), id.ptr(), name.ptr(), given.ptr(), keys.ptr(), -1, fixed.ptr());
     if (head < 0 || !writer.terms_row(head, static_cast<std::int32_t>(gate), records.data(), coefs.data(),
-                                      static_cast<std::int64_t>(records.size()), before))
+                                      static_cast<std::int64_t>(records.size()), q, before))
+        throw nb::python_error();
+}
+
+void store_record_row(nb::handle store, nb::handle gate_data, nb::handle id, nb::handle name, nb::handle given,
+                      nb::tuple keys, nb::tuple fixed, std::vector<int64_t> qudits, std::int64_t record,
+                      std::int64_t before) {
+    check_store(store);
+    StoreWriter writer(store.ptr());
+    int64_t gate;
+    if (!writer.ready() || keys.size() != fixed.size() || !instruction_int64(id.ptr(), gate) || gate < 0
+        || gate > std::numeric_limits<std::int32_t>::max())
+        throw nb::value_error("cannot append this record");
+    const std::int64_t head = writer.head(gate_data.ptr(), id.ptr(), name.ptr(), given.ptr(), keys.ptr(), -1, fixed.ptr());
+    if (head < 0 || !writer.record_row(head, static_cast<std::int32_t>(gate), qudits.empty() ? nullptr : qudits.data(),
+                                       nullptr, qudits.empty() ? 1 : static_cast<std::int64_t>(qudits.size()), record,
+                                       before))
         throw nb::python_error();
 }
 
@@ -722,8 +847,10 @@ void bind_circuit_store(nb::module_& m) {
     m.def("store_params", &store_params, "store"_a, "row"_a, "The params dict of a row, the same one every time.");
     m.def("store_open_loop", &store_open_loop, "store"_a, "repetitions"_a);
     m.def("store_close_loop", &store_close_loop, "store"_a);
-    m.def("store_terms_row", &store_terms_row, "store"_a, "gate_data"_a, "id"_a, "name"_a, "given"_a, "keys"_a,
-          "records"_a, "coefs"_a, "records_before"_a, "Appends a sum of records as sdim.stim_io writes it.");
+    m.def("store_terms_row", &store_terms_row, "store"_a, "gate_data"_a, "id"_a, "name"_a, "given"_a,
+          "records"_a, "coefs"_a, "q"_a, "records_before"_a, "StoreWriter::terms_row, for the tests.");
+    m.def("store_record_row", &store_record_row, "store"_a, "gate_data"_a, "id"_a, "name"_a, "given"_a, "keys"_a,
+          "fixed"_a, "qudits"_a, "record"_a, "records_before"_a, "StoreWriter::record_row, for the tests.");
 }
 
 }  // namespace sdim_native

@@ -4,10 +4,12 @@ native/circuit-store.md): the calls and instructions read from them are those of
 sdim._native and without it, and loops, odd calls and appends between reads keep them so.
 """
 import copy
+import glob
 import json
 import os
 import pickle
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -18,6 +20,8 @@ import pytest
 import sdim.circuit as module
 from sdim import Circuit, Program
 from sdim.circuit import CircuitInstruction, _OperationStore, operations_of
+from sdim.dem import DetectorErrorModel
+from sdim.stim_io import from_stim
 
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
 
@@ -291,9 +295,15 @@ def fill(circuit, tree):
     store = operations_of(circuit)
     for item in tree:
         if len(item) == 2:
-            store._open_loop(item[0])
-            fill(circuit, item[1])
-            store._close_loop()
+            native = module._NATIVE_STORE[0]
+            if native is not None and len(item[1]) % 2:
+                native.store_open_loop(store, item[0])
+                fill(circuit, item[1])
+                native.store_close_loop(store)
+            else:
+                store._open_loop(item[0])
+                fill(circuit, item[1])
+                store._close_loop()
         else:
             method, name, control, target, params = item
             getattr(circuit, method)(name, control, target, **params)
@@ -535,24 +545,250 @@ def test_pickle_and_copies_are_those_of_a_list():
     assert read_instructions(copy.deepcopy(build(7, calls)).operations) == read_instructions(listed.operations)
 
 
-def test_a_sum_of_records_is_written_as_text():
+# Sums of records kept as numbers, against the text that sdim.stim_io writes.
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FILES = sorted(glob.glob(os.path.join(ROOT, "tests", "testdata", "**", "*.stim"), recursive=True))
+
+
+def append_terms(circuit, name, records, coefs, before):
+    """A DETECTOR or LOGICAL_OBSERVABLE from numbers, in C++ or in Python."""
+    store, gate_data = operations_of(circuit), circuit.gate_data
+    head = (gate_data, gate_data.gateMap[name].gate_id, name, name)
     native = module._NATIVE_STORE[0]
-    if native is None:
-        Circuit(1, 3).add_gate("H", 0)
-        native = module._NATIVE_STORE[0]
+    if native is not None:
+        native.store_terms_row(store, *head, records, coefs, circuit.dimension, before)
+    else:
+        store._append_terms((*head, ("expr",), (None,)), None, records, coefs, circuit.dimension, before)
+
+
+def append_record(circuit, name, given, keys, fixed, qudits, record, before):
+    store, gate_data = operations_of(circuit), circuit.gate_data
+    head = (gate_data, gate_data.gateMap[name].gate_id, name, given, tuple(map(sys.intern, keys)), fixed)
+    native = module._NATIVE_STORE[0]
+    if native is not None:
+        native.store_record_row(store, *head, qudits or [], record, before)
+    else:
+        store._append_terms(head, qudits, [record], [1], circuit.dimension, before)
+
+
+def terms_of(text):
+    return [(int(c or 1), int(k)) for c, k in re.findall(r"(?:(\d+)\*)?rec\[(\d+)\]", text)]
+
+
+def from_numbers(circuit, seed=0):
+    """The circuit with every sum of absolute records appended again from shuffled, split terms."""
+    rng, q, before = random.Random(seed), circuit.dimension, 0
+    out = Circuit(circuit.num_qudits, q)
+    for block in operations_of(circuit)._tuples():
+        controls, targets, _, kind, params, _, name_upper, name = block
+        if name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+            records, coefs = [], []
+            for c, k in terms_of(params["expr"]):
+                part = rng.randrange(-3, 4)
+                records += [k - before, k - before]
+                coefs += [part, c - part + q * rng.randrange(-2, 3)]
+            if before:
+                records += [-1, -1, -before]        # terms that cancel mod q
+                coefs += [1, q - 1, 3 * q]
+            order = rng.sample(range(len(records)), len(records))
+            append_terms(out, name, [records[i] for i in order], [coefs[i] for i in order], before)
+        elif name in ("FEEDBACK", "DECISION"):
+            fixed = tuple(None if key == "rec" else value for key, value in params.items())
+            append_record(out, name, name_upper, tuple(params), fixed, controls if kind & 1 else None,
+                          params["rec"] - before, before)
+        else:
+            operations_of(out).append((controls, targets, block[2], kind, dict(params), out.gate_data, name_upper, name))
+        before += len(controls) if name in ("M", "M_X") else 0
+    return out
+
+
+def test_the_repository_has_stim_files():
+    assert len(FILES) >= 20
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: os.path.relpath(p, ROOT))
+def test_terms_give_the_text_of_the_reader(appends, path):
+    with open(path) as f:
+        text = f.read()
+    read = 0
+    for q in DIMENSIONS:
+        try:
+            circuit = from_stim(text, dimension=q)
+        except ValueError:
+            continue            # an instruction that the reader refuses at this dimension
+        read += 1
+        circuit = circuit[0] if isinstance(circuit, tuple) else circuit
+        want = [(b[4], b[6], b[7]) for b in operations_of(circuit)._tuples()]
+        made = from_numbers(circuit)
+        got = operations_of(made)._tuples()
+        assert [(b[4], b[6], b[7]) for b in got] == want
+        assert [list(b[4]) for b in got] == [list(w[0]) for w in want]
+        # The text stays as it is when circuits are joined or repeated.
+        one, two, three = (from_numbers(circuit, seed) for seed in range(3))
+        for a, b in ((one + two, circuit + circuit), (three * 3, circuit * 3)):
+            assert read_instructions(a.operations) == read_instructions(b.operations)
+    assert read
+
+
+def random_program(rng, q, depth=0, least=0):
+    """
+    A random program in measurements and sums of records: ("M", qudits), ("R", qudit), ("D", lookbacks),
+    ("F", lookback, qudit), ("O", index, lookbacks), ("K", lookback) and ("L", rounds, program).  Returns
+    it and a lower bound on the records at its end.
+    """
+    out = []
+    for _ in range(rng.randint(2, 6)):
+        kind = rng.choice("MMRDDDFKL")
+        if kind == "M":
+            qudits = rng.sample(range(5), rng.randint(1, 5))
+            out.append(("M", qudits))
+            least += len(qudits)
+        elif kind == "R":
+            out.append(("R", rng.randrange(5)))
+        elif kind == "D":
+            out.append(("D", [-rng.randint(1, least) for _ in range(rng.randint(0, 5))] if least else []))
+        elif kind in "FK" and least and q == 2:
+            out.append((kind, -rng.randint(1, least), rng.randrange(5)))
+        elif kind == "L" and depth < 3:
+            body, end = random_program(rng, q, depth + 1, least)
+            out.append(("L", rng.randint(1, 4), body))
+            least = end
+    return out, least
+
+
+def stim_text(program, indent=""):
+    lines = []
+    for item in program:
+        if item[0] == "M":
+            lines.append("M " + " ".join(map(str, item[1])))
+        elif item[0] == "R":
+            lines.append(f"R {item[1]}")
+        elif item[0] == "D":
+            lines.append("DETECTOR " + " ".join(f"rec[{k}]" for k in item[1]))
+        elif item[0] == "F":
+            lines.append(f"CZ rec[{item[1]}] {item[2]}")
+        elif item[0] == "K":
+            lines.append(f"DECISION({item[2]}) rec[{item[1]}]")
+        else:
+            lines += [f"REPEAT {item[1]} {{", *stim_text(item[2], indent + "    "), "}"]
+    return [indent + line for line in lines]
+
+
+def fill_program(circuit, program, templates, before=0):
+    """The same program into a store with its loops folded."""
+    for item in program:
+        if item[0] == "M":
+            for q in item[1]:
+                circuit.add_gate("M", q)
+        elif item[0] == "R":
+            circuit.add_gate("RESET", item[1])
+        elif item[0] == "D":
+            append_terms(circuit, "DETECTOR", item[1], [1] * len(item[1]), before)
+        elif item[0] in "FK":
+            name, given, params, qudits = templates[item[0]]
+            fixed = tuple(None if key == "rec" else item[2] if key == "index" else value for key, value in params)
+            append_record(circuit, name, given, tuple(key for key, _ in params), fixed,
+                          [item[2]] if qudits else None, item[1], before)
+        else:
+            store = operations_of(circuit)
+            store._open_loop(item[1])
+            after = fill_program(circuit, item[2], templates, before)
+            store._close_loop()
+            before += item[1] * (after - before)
+        before += len(item[1]) if item[0] == "M" else 0
+    return before
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_terms_in_loops_give_the_text_of_the_reader(appends, q):
+    rng = random.Random(q)
+    folded = detectors = 0
+    for _ in range(25):
+        program, _ = random_program(rng, q)
+        program.append(("M", [0, 1, 2, 3, 4]))          # the reader's circuits have five qudits
+        read = from_stim("\n".join(stim_text(program)), dimension=q)
+        read = read[0] if isinstance(read, tuple) else read
+        templates = {}
+        if q == 2:
+            sample = from_stim("M 0\nCZ rec[-1] 1\nDECISION(0) rec[-1]")
+            sample = sample[0] if isinstance(sample, tuple) else sample
+            for kind, name in (("F", "FEEDBACK"), ("K", "DECISION")):
+                block, = [b for b in operations_of(sample)._tuples() if b[7] == name]
+                templates[kind] = (name, block[6], tuple(block[4].items()), block[3] & 1)
+        circuit = Circuit(5, q)
+        fill_program(circuit, program, templates)
+        folded += operations_of(circuit).folded
+        assert read_instructions(operations_of(circuit).instructions()) == read_instructions(read.operations)
+        detectors += sum(x.name == "DETECTOR" for x in read.operations)
+        assert pickle.dumps([x.params for x in circuit.operations]) == pickle.dumps([x.params for x in read.operations])
+        again = Circuit(5, q)
+        fill_program(again, program, templates)
+        joined, want = Circuit(5, q) + again, Circuit(5, q) + read
+        assert read_instructions((joined + again).operations) == read_instructions((want + read).operations)
+        assert read_instructions((again * 2).operations) == read_instructions((read * 2).operations)
+    assert folded > 5 and detectors > 50
+
+
+def test_a_term_that_is_no_record_is_refused(appends):
+    circuit = Circuit(2, 5)
+    store = operations_of(circuit)
+    circuit.add_gate("M", [0, 1])
+    for records in ([-3], [0], [-1, 4]):
+        with pytest.raises(ValueError, match="is not one of the 2 records before it"):
+            append_terms(circuit, "DETECTOR", records, [1] * len(records), 2)
+    assert store._packed() == 1 and not store.term_ends
+    store._open_loop(3)
+    append_terms(circuit, "DETECTOR", [-3], [1], 2)
+    circuit.add_gate("M", 0)
+    store._close_loop()
+    rows = bytes(store.rows)
+    with pytest.raises(ValueError, match="past the first record"):
+        circuit.operations
+    assert bytes(store.rows) == rows and store.folded and not store.closed
+
+
+def test_terms_that_cancel_and_empty_sums(appends):
+    circuit = Circuit(1, 5)
+    circuit.add_gate("M", [0] * 10)
+    for records, coefs in (([-3, -1], [1, 4]), ([], []), ([-1, -1], [2, 3]), ([-2, -1, -2], [4, -1, 1]), ([-1], [2 ** 62])):
+        append_terms(circuit, "DETECTOR", records, coefs, 10)
+    assert [b[4]["expr"] for b in operations_of(circuit)._tuples()[1:]] == [
+        "rec[7] + 4*rec[9]", "0", "0", "4*rec[9]", f"{2 ** 62 % 5}*rec[9]"]
+
+
+def test_compiling_terms_gives_what_the_text_gives(appends):
+    text = ("REPEAT 5 {\nR 0 1\nH 0\nDEPOLARIZE1(0.125) 0 1\nCX 0 1\nM 0 1\nDETECTOR rec[-1] rec[-2]\n}\n"
+            "R 2\nDEPOLARIZE1(0.25) 2\nM 2\nDETECTOR rec[-1]\nDETECTOR")
+    for q in (2, 3, 5):
+        read = from_stim(text if q == 2 else text.replace("H 0\n", ""), dimension=q)
+        numbers = from_numbers(read)
+        model = str(DetectorErrorModel.from_circuit(numbers))
+        assert model == str(DetectorErrorModel.from_circuit(read)) and model.count("ERROR(") > 2
+
+
+def test_copies_and_pickles_of_terms(appends):
+    read = from_stim("M 0 1\nDETECTOR rec[-1] rec[-2]\nDETECTOR\nM 0\nDETECTOR rec[-1]", dimension=3)
+    want = read_instructions(from_stim("M 0 1\nDETECTOR rec[-1] rec[-2]\nDETECTOR\nM 0\nDETECTOR rec[-1]",
+                                       dimension=3).operations)
+    for duplicate in (copy.copy, copy.deepcopy, lambda c: pickle.loads(pickle.dumps(c)), lambda c: c * 1):
+        circuit = from_numbers(read)
+        other = duplicate(circuit)
+        assert read_instructions(other.operations) == want == read_instructions(circuit.operations)
+    assert pickle.dumps(from_numbers(read)) == pickle.dumps(from_numbers(read, seed=5))
+
+
+def test_the_c_functions_check_their_store():
+    Circuit(1, 3).add_gate("H", 0)
+    native = module._NATIVE_STORE[0]
     if native is None:
         pytest.skip("needs sdim._native")
     circuit = Circuit(1, 5)
+    for call in (lambda: native.store_append(circuit, ()), lambda: native.store_params(circuit, 0),
+                 lambda: native.store_arrays([]), lambda: native.store_open_loop({}, 1)):
+        with pytest.raises(TypeError):
+            call()
     store = operations_of(circuit)
-    head = (circuit.gate_data, 19, "DETECTOR", "DETECTOR", ("expr",))
-    native.store_terms_row(store, *head, [-3, -1], [1, 4], 10)
-    native.store_terms_row(store, *head, [], [], 10)
-    with pytest.raises(ValueError):
-        native.store_terms_row(store, *head, [-3], [1], 2)
-    native.store_open_loop(store, 2)
-    with pytest.raises(NotImplementedError):
-        native.store_terms_row(store, *head, [-1], [1], 10)
-    native.store_close_loop(store)
-    assert [b[4] for b in store._tuples()] == [{"expr": "rec[7] + 4*rec[9]"}, {"expr": "0"}]
-    with pytest.raises(TypeError):
-        native.store_append(circuit, ())
+    with pytest.raises(IndexError):
+        native.store_params(store, 0)

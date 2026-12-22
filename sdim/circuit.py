@@ -499,6 +499,7 @@ _ZEROS = [[0] * n for n in range(64)]
 _LOOP_GATE, _NO_GATE = -1, -2
 _NO_PARAMS = -1
 _ODD_ROW = 4
+_ABSOLUTE_TERMS = 16
 _MAX_ROWS = 2 ** 31 - 1
 _ONLY_INT = {int}
 
@@ -511,6 +512,24 @@ _PARAMS_LOCK = RLock()
 
 # The params of every call without any, in what the compile passes read (see _OperationStore._pass_params).
 _EMPTY = {}
+
+
+def _terms_params(head: tuple, pairs) -> dict:
+    """
+    The params of a call whose parameter is a sum of records, `pairs` listing record, coefficient,
+    ...: the head's fixed values, and in the place of None the sum as text for "expr" (as
+    sdim.stim_io writes it) or the record's number for any other name.
+    """
+    made = {}
+    for key, value in zip(head[4], head[5]):
+        if value is None:
+            if key == "expr":
+                value = " + ".join([f"rec[{k}]" if c == 1 else f"{c}*rec[{k}]"
+                                    for k, c in zip(pairs[::2], pairs[1::2])]) or "0"
+            else:
+                value = pairs[0]
+        made[key] = value
+    return made
 
 
 class _Blocks:
@@ -564,7 +583,9 @@ class _OperationStore:
 
     `rows` (32 bytes per row, _ROW), `qudits` and `targets` (int64 per operation) are bytearrays.
     `heads` lists what calls share, (gate_data, gate id, gate table's name, gate name, parameter names,
-    ()), and `params` the values of parameters, or the dict of a row once it has been handed out.
+    fixed values), and `params` the values of parameters, or the dict of a row once it has been handed out.
+    `terms` holds sums of measurement records as numbers, for calls made from a text rather than by
+    add_gate: pairs (record, coefficient) of int64, block t ending at pair term_ends[t].
     `odd` holds the tuple of each call that the arrays cannot hold (see _append_block).  Without
     sdim._native, appends go to the list `pending` as tuples, and _pack moves them to the arrays.
 
@@ -576,7 +597,7 @@ class _OperationStore:
     The compile passes read the operations as arrays (see block_arrays, made when first asked and
     kept until the next append), and read an instruction only where they need one (__getitem__).
     """
-    __slots__ = ("rows", "qudits", "targets", "heads", "params", "odd", "pending", "folded", "open_loops", "item_size",
+    __slots__ = ("rows", "qudits", "targets", "heads", "params", "odd", "pending", "terms", "term_ends", "folded", "open_loops", "item_size",
                  "lock", "readers", "closed", "made", "taken", "_cache", "_derived", "_known_heads")
 
     def __init__(self, blocks=()):
@@ -587,6 +608,8 @@ class _OperationStore:
         self.params = []
         self.odd = {}
         self.pending = []
+        self.terms = bytearray()
+        self.term_ends = bytearray()
         # Whether a row is a loop (see _unfold), and the rows of the loops that are not closed yet.
         self.folded = False
         self.open_loops = []
@@ -665,16 +688,8 @@ class _OperationStore:
             if columns is None:
                 columns = self._pack_each(blocks, first, end)
             rows, qudits, targets, params = columns
-            if len(self.qudits) != 8 * end or len(self.targets) != 8 * end:
-                # What an append that failed has left.
-                self.qudits, self.targets = self.qudits[:8 * end], self.targets[:8 * end]
-            for name, more in (("qudits", qudits), ("targets", targets)):
-                buffer = getattr(self, name)
-                try:
-                    buffer += more
-                except BufferError:
-                    # Something views the buffer, which then cannot grow: a copy takes its place.
-                    setattr(self, name, buffer + more)
+            self._extend("qudits", 8 * end, qudits)
+            self._extend("targets", 8 * end, targets)
             self.params += params
             rows = self.rows + rows
             # No other thread runs between these two, so that a fork copies all of it or nothing.
@@ -792,13 +807,57 @@ class _OperationStore:
             if count >= _MAX_ROWS:
                 raise OverflowError("a circuit holds at most 2**31 - 1 add_gate calls and loops")
             end = _ROW.unpack_from(self.rows, 32 * count - 32)[2] if count else 0
-            row = _ROW.pack(_LOOP_GATE, 0, end, repetitions, 0, 0)
-            try:
-                self.rows += row
-            except BufferError:
-                self.rows = self.rows + row
+            self._extend("rows", 32 * count, _ROW.pack(_LOOP_GATE, 0, end, repetitions, 0, 0))
             self.open_loops.append(count)
             self.folded = True
+
+    def _extend(self, name: str, size: int, more) -> None:
+        """
+        Adds `more` to the first `size` bytes of a buffer.  Bytes past them are what an append that failed
+        has left.  A buffer that something views cannot change its size: a copy takes its place.
+        """
+        buffer = getattr(self, name)
+        if len(buffer) != size:
+            buffer = buffer[:size]
+        try:
+            buffer += more
+        except BufferError:
+            buffer = buffer + more
+        setattr(self, name, buffer)
+
+    def _append_terms(self, head: tuple, qudits, records, coefs, q: int, before: int) -> None:
+        """
+        StoreWriter::terms_row (qudits None) and record_row of native/src/circuit_store.hpp: appends a
+        call whose parameter is the sum of coefs[i] * rec[records[i]] mod q, or one record.  The records
+        are lookbacks, and `before` is the number of records before the call, not read inside a loop.
+        """
+        with self.lock:
+            if self.pending:
+                self._pack()
+            inside = bool(self.open_loops)
+            sums = {}
+            for record, coef in zip(records, coefs):
+                if record >= 0 or not inside and before + record < 0:
+                    raise ValueError(f"rec[{record}] is not one of the {before} records before it")
+                record += 0 if inside else before
+                sums[record] = (sums.get(record, 0) + coef) % q
+            pairs = [x for record in sorted(sums) if sums[record] for x in (record, sums[record])]
+            count = len(self.rows) >> 5
+            if count >= _MAX_ROWS:
+                raise OverflowError("a circuit holds at most 2**31 - 1 add_gate calls and loops")
+            end = _ROW.unpack_from(self.rows, 32 * count - 32)[2] if count else 0
+            ends = len(self.term_ends) >> 3
+            last = _INT64.unpack_from(self.term_ends, 8 * ends - 8)[0] if ends else 0
+            if head not in self.heads:
+                self.heads.append(head)
+            values = [0] if qudits is None else qudits
+            values = array("q", values)
+            self._extend("terms", 16 * last, array("q", pairs))
+            self._extend("term_ends", 8 * ends, _INT64.pack(last + len(pairs) // 2))
+            self._extend("qudits", 8 * end, values)
+            self._extend("targets", 8 * end, bytes(8 * len(values)))
+            self._extend("rows", 32 * count, _ROW.pack(head[1], self.heads.index(head), end + len(values), -2 - ends,
+                                                       _ABSOLUTE_TERMS | (qudits is not None), 0))
 
     def _close_loop(self) -> None:
         with self.lock:
@@ -887,9 +946,42 @@ class _OperationStore:
                         slots[at] = len(params)
                         params.append(dict(params[slot]))
                     seen.add(slot)
+            terms, term_ends = self._absolute_terms(new, counts, odd)
+            self.terms, self.term_ends = terms, term_ends
             self.rows, self.qudits, self.targets = bytearray(new.tobytes()), qudits, targets
             self.params, self.odd, self.folded = params, odd, False
             self._cache, self._derived = None, {}
+
+    def _absolute_terms(self, rows, counts, odd):
+        """
+        (terms, term_ends) for the rows of loops written out: each row marked _ABSOLUTE_TERMS gets a block
+        of its own, with every lookback replaced by the number of the record it means there.
+        """
+        from ._tls import np
+        at = np.flatnonzero((rows["kind"] & _ABSOLUTE_TERMS != 0) & (rows["param"] <= -2) & (rows["kind"] & _ODD_ROW == 0))
+        if not len(at):
+            return self.terms, self.term_ends
+        # M and M_X leave one record per qudit, and no other gate does (RESET, which MR names, does not).
+        measured = np.where((rows["gate"] == 14) | (rows["gate"] == 15), counts, 0)
+        for row, block in odd.items():
+            measured[row] = len(block[0]) if block[2] in (14, 15) else 0
+        before = np.cumsum(measured)[at]
+        pairs = np.frombuffer(bytes(self.terms), dtype=np.int64).reshape(-1, 2)
+        ends = np.frombuffer(bytes(self.term_ends), dtype=np.int64)
+        blocks = -2 - rows["param"][at]
+        starts = np.concatenate(([0], ends[:-1]))[blocks]
+        sizes = ends[blocks] - starts
+        new_ends = np.cumsum(sizes)
+        entries = np.repeat(starts - (new_ends - sizes), sizes) + np.arange(new_ends[-1])
+        new = pairs[entries]
+        records = new[:, 0]
+        records += np.where(records < 0, np.repeat(before, sizes), 0)
+        if (records < 0).any():
+            raise ValueError("a sum of records in a loop looks back past the first record of the circuit")
+        # Blocks of rows without the mark stay in front.
+        rows["param"][at] = -2 - len(ends) - np.arange(len(at))
+        base = len(pairs)
+        return self.terms + new.tobytes(), self.term_ends + (new_ends + base).astype(np.int64).tobytes()
 
     def _params(self, row: int) -> dict:
         """The params dict of a plain row: made when first asked, and the same one from then on."""
@@ -900,6 +992,11 @@ class _OperationStore:
             gate, head, end, slot, kind, body = _ROW.unpack_from(self.rows, 32 * row)
             if slot == _NO_PARAMS:
                 made = {}
+            elif slot <= -2:
+                block = -2 - slot
+                start = _INT64.unpack_from(self.term_ends, 8 * block - 8)[0] if block else 0
+                stop, = _INT64.unpack_from(self.term_ends, 8 * block)
+                made = _terms_params(self.heads[head], array("q", self.terms[16 * start:16 * stop]))
             else:
                 made = self.params[slot]
                 if type(made) is dict:
@@ -941,7 +1038,7 @@ class _OperationStore:
                 gate_data, gate_id, name, gate_name, _, _ = self.heads[head]
                 made.append((array("q", self.qudits[8 * at:8 * end]).tolist() if kind & 1 else (None,),
                              array("q", self.targets[8 * at:8 * end]).tolist() if kind & 2 else None,
-                             gate_id, kind, self._params(row), gate_data, gate_name.upper(), name))
+                             gate_id, kind & 3, self._params(row), gate_data, gate_name.upper(), name))
             at = end
         return made
 
@@ -983,6 +1080,7 @@ class _OperationStore:
         end = _ROW.unpack_from(self.rows, 32 * count - 32)[2] if count else 0
         store.qudits, store.targets = self.qudits[:8 * end], self.targets[:8 * end]
         store.heads, store.params = self.heads[:], self.params[:]
+        store.terms, store.term_ends = self.terms[:], self.term_ends[:]
         store.odd = {row: block for row, block in self.odd.items() if row < count}
         return store
 
@@ -1049,7 +1147,7 @@ class _OperationStore:
             rows = np.frombuffer(bytes(self.rows[:32 * count]), dtype=_ROW_TYPE)
             ends = rows["end"].copy()
             size = int(ends[-1]) if count else 0
-            result = (ends, rows["gate"].astype(np.int64), rows["kind"].astype(np.int64),
+            result = (ends, rows["gate"].astype(np.int64), (rows["kind"] & 3).astype(np.int64),
                       self._pass_params(count), size,
                       np.frombuffer(self.qudits[:8 * size], dtype=np.int64).copy(),
                       np.frombuffer(self.targets[:8 * size], dtype=np.int64).copy(), ends.tolist())
@@ -1253,6 +1351,7 @@ class _OperationStore:
             store.rows = bytearray(rows.tobytes())
             store.qudits, store.targets = bytearray(qudits[keep].tobytes()), bytearray(targets[keep].tobytes())
             store.heads, store.params = self.heads[:], self.params[:]
+            store.terms, store.term_ends = self.terms[:], self.term_ends[:]
         # Its arrays, read off these ones.
         store._cache = (len(kept), (new_ends, gate_ids[kept], kinds[kept], [params[block] for block in kept.tolist()],
                                    int(new_ends[-1]) if len(kept) else 0, qudits[keep], targets[keep],
