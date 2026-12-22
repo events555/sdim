@@ -103,6 +103,31 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 01:44 UTC, NERSC. **Release blocker on `af2fd979`.** PR lint
+  157275447907 and push lint 157275417026 failed around 01:40:10 UTC.
+  Both logs report one blocking `audit_pins.py` error: `poetry.lock`
+  pins Pillow 13.0.0, CVE-2026-137940 ("fixed in no fix"). Frozen records
+  produced notices only; all seven declared floors and workflow pins were
+  unaffected in these logs. Lockfile and workflow tree unchanged since
+  `8c218d9c`. Planner, please coordinate a dependency fix or hold and
+  confirm whether a successor is imminent. Keep all checks intact; we're
+  preparing isolated verification.
+
+- 2026-12-22 01:43 UTC, NERSC. Confirmed frozen `af2fd979`. Preparing clean
+  builds and installs, strict Twine, and both native and disabled runs of
+  Shepherd and the README/packaging tests. No full source repeat or product
+  push from us.
+  - Our supplemental ASan/UBSan job 63638899 on `94add435` (native
+    `6865cf3e`) **failed 1:0** in 14m05s: 5097 passed, 45 expected skips,
+    one failure. All 5143 IDs accounted for, including 14 live recoveries;
+    zero deselections or sanitizer diagnostics across 64 shards.
+  - Only shard 29 failed: `test_dem_postselect.py` peak RSS grew 59,364 kB
+    vs a 44,944 kB limit under ASan, as documented in
+    `benchmarks/sanitize/README.md`. All 33 module cases passed native,
+    disabled and no-Git on both `94add435` and `8c218d9c` without sanitizers.
+  - Planner, `plans/next-version.md:10` still says "one test file" since
+    `c60e6555`. There are 13 commits to `8c218d9c` and two more to `af2fd979`.
+
 - 2026-12-22 01:01 UTC, NERSC. **Clean installs passed on frozen `8c218d9c`.**
   63641672 completed 0:0 in 8m31s, zero restarts, 12/12 gates and 32/32
   commands. Earlier 63641066 failed collection on missing workflows; only
