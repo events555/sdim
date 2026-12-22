@@ -9,6 +9,7 @@
 #include <Python.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace sdim_native {
 
@@ -52,6 +53,11 @@ public:
     Operands(const char* data, Py_ssize_t bytes) : data_(data), size_(bytes / 8) {}
     std::int64_t at(std::int64_t i) const { return reinterpret_cast<const std::int64_t*>(data_)[i]; }
     std::int64_t size() const { return size_; }
+    // The first n operands.
+    void copy(std::int64_t n, std::vector<std::int64_t>& out) const {
+        const auto* first = reinterpret_cast<const std::int64_t*>(data_);
+        out.assign(first, first + n);
+    }
 
 private:
     const char* data_ = nullptr;

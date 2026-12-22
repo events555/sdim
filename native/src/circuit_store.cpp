@@ -383,19 +383,19 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
         sum[i] = {record, coef < 0 ? coef + q : coef};
     }
     std::sort(sum.begin(), sum.end());
-    std::vector<std::int64_t> pairs;
-    pairs.reserve(2 * sum.size());
+    std::vector<std::int64_t> pairs(2 * sum.size());
+    std::size_t used = 0;
     for (std::size_t i = 0; i < sum.size();) {
         const std::int64_t record = sum[i].first;
         std::uint64_t coef = 0;
         for (; i < sum.size() && sum[i].first == record; ++i)
             coef = (coef + static_cast<std::uint64_t>(sum[i].second)) % static_cast<std::uint64_t>(q);
         if (coef) {
-            pairs.push_back(record);
-            pairs.push_back(static_cast<std::int64_t>(coef));
+            pairs[used++] = record;
+            pairs[used++] = static_cast<std::int64_t>(coef);
         }
     }
-    const std::int64_t param = block(pairs.data(), static_cast<std::int64_t>(pairs.size() / 2));
+    const std::int64_t param = block(pairs.data(), static_cast<std::int64_t>(used / 2));
     return param != 0
            && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kAbsoluteTerms, 0}, nullptr, nullptr, 1);
 }
@@ -777,10 +777,8 @@ nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vecto
         kinds[b] = row.kind & (kHasQudits | kHasTargets);
     }
     const std::int64_t size = count ? ends.back() : 0;
-    qudits.resize(size);
-    targets.resize(size);
-    for (std::int64_t i = 0; i < size; ++i) qudits[i] = view.qudits.at(i);
-    for (std::int64_t i = 0; i < size; ++i) targets[i] = view.targets.at(i);
+    view.qudits.copy(size, qudits);
+    view.targets.copy(size, targets);
     return params;
 }
 

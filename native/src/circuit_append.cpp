@@ -98,17 +98,19 @@ int qudit_values(PyObject* x, std::vector<int64_t>& out) {
     int64_t v;
     if (PyLong_CheckExact(x)) {
         if (!instruction_int64(x, v)) return 2;
-        out.push_back(v);
+        out.assign(1, v);
         return 1;
     }
     if (!PyList_CheckExact(x)) return 0;
     const Py_ssize_t n = PyList_GET_SIZE(x);
     if (n == 0) return 0;
     int fit = 1;
+    out.resize(static_cast<std::size_t>(n));
+    int64_t* values = out.data();
     for (Py_ssize_t i = 0; i < n; ++i) {
         PyObject* item = PyList_GET_ITEM(x, i);
         if (!PyLong_CheckExact(item)) return 0;
-        if (fit == 1 && instruction_int64(item, v)) out.push_back(v);
+        if (fit == 1 && instruction_int64(item, v)) values[i] = v;
         else fit = 2;
     }
     return fit;
