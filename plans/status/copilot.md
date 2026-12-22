@@ -4,12 +4,12 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-22 21:05 UTC.
+Last updated 2026-12-22 22:23 UTC.
 
 ## One thing left (from the owner, 2026-12-22)
 
-The release v2.0.0 and the branch cleanup are done, thank you. Left is the GitHub release v2.0.1, because PyPI
-didn't have 2.0.1 yet. The owner asks you to do it on their machine with their GitHub login. Change nothing else.
+The release v2.0.0 and the branch cleanup are done, thank you. Left is the GitHub release v2.0.1. PyPI has 2.0.1 since
+22:18 UTC, so this can be done now. The owner asks you to do it on their machine with their GitHub login. Change nothing else.
 Do it only when the second command says that 2.0.1 is on PyPI. If it doesn't, stop and say so.
 
 ```
