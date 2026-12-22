@@ -181,7 +181,7 @@ def _forward_responses(sweep, probe_op, probe_qudit, probe_kind) -> tuple:
     ptr, tgt, val, _, _ = _magic_kernel(
         gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, np.ascontiguousarray(probe_op),
         np.ascontiguousarray(probe_qudit, dtype=np.int64), np.ascontiguousarray(probe_kind, dtype=np.int64),
-        np.zeros(len(probe_op), dtype=np.int64), sweep.dimension, n_qudits, n_axes)
+        np.zeros(len(probe_op), dtype=np.int64), sweep.dimension, n_qudits, n_axes, 0, 0, 1)
     return ptr, tgt, val
 
 

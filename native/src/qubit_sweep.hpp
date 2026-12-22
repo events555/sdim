@@ -114,7 +114,7 @@ using Vec = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cp
 template <size_t Words>
 inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp, Vec rt, Vec rc,
                         Vec visit, Vec po, Vec pq, Vec pk, Vec dedupe, int64_t nq, int64_t nt,
-                        int64_t stop_probes, int64_t stop_target) try {
+                        int64_t stop_probes, int64_t stop_target, int64_t class_limit) try {
     constexpr bool sparse = Words == 0;
     using Row = std::conditional_t<sparse, SparseRow, Planes<Words>>;
     using Bits = typename Row::Bits;
@@ -178,6 +178,20 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     // The probes j < stop_probes are checks. The sweep ends at the first one that holds a target at
     // or above stop_target, and no later probe is read.
     bool stopped = false;
+    // A probe with dedupe c + 2 is in class c, and stores a target only at the class_limit largest ops
+    // at which probes of its class hold it.
+    int64_t classes = 0;
+    for (size_t k = 0; k < p; ++k) classes = std::max(classes, dedupe(k) - 1);
+    if (classes > 64) return nb::none();
+    std::vector<int64_t> class_op(static_cast<size_t>(classes * nt), -2), class_count(class_op.size());
+    auto class_keeps = [&](int64_t j, int64_t t) {
+        const auto at = static_cast<size_t>((dedupe(j) - 2) * nt + t);
+        if (class_op[at] != po(j) && class_count[at] < class_limit) {
+            class_op[at] = po(j);
+            ++class_count[at];
+        }
+        return class_op[at] == po(j);
+    };
     auto last_target = [](const Bits& bits) -> int64_t {
         if constexpr (sparse) {
             return bits.empty() ? -1 : bits.back();
@@ -200,12 +214,18 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
             Bits bits;
             if constexpr (sparse) {
                 bits = map.odd();
+                if (dedupe(j) >= 2) std::erase_if(bits, [&](uint16_t t) { return !class_keeps(j, t); });
                 entries += bits.size();
                 if (entries > 8192 * 256) return nb::none();
             } else {
                 bits = map.lo;
+                if (dedupe(j) >= 2)
+                    for (size_t k = 0; k < Words; ++k)
+                        for (auto mask = bits[k]; mask; mask &= mask - 1)
+                            if (!class_keeps(j, static_cast<int64_t>(64 * k + std::countr_zero(mask))))
+                                bits[k] &= ~(mask & -mask);
             }
-            if (dedupe(j) && bits != Bits{}) {
+            if (dedupe(j) == 1 && bits != Bits{}) {
                 auto [it, inserted] = seen.emplace(bits, j);
                 rep[j] = it->second;
                 if (!inserted) continue;
@@ -301,7 +321,7 @@ inline void bind_qubit_sweep(nb::module_& m) {
               "gid"_a.noconvert(), "qa"_a.noconvert(), "qb"_a.noconvert(), "a"_a.noconvert(), "inv"_a.noconvert(),
               "rec"_a.noconvert(), "rp"_a.noconvert(), "rt"_a.noconvert(), "rc"_a.noconvert(), "visit"_a.noconvert(),
               "po"_a.noconvert(), "pq"_a.noconvert(), "pk"_a.noconvert(), "dedupe"_a.noconvert(), "nq"_a, "nt"_a,
-              "stop_probes"_a = 0, "stop_target"_a = 0);
+              "stop_probes"_a = 0, "stop_target"_a = 0, "class_limit"_a = 1);
     };
     bind("qubit_sweep_small", &qubit_small::sweep<1>);
     bind("qubit_sweep_wide", &qubit_small::sweep<4>);
