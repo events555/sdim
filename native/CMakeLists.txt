@@ -86,7 +86,7 @@ endif()
 
 set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp src/compile.cpp src/dem_walk.cpp src/dem_edges.cpp
     src/frame_events.cpp src/frame_events_q.cpp src/frame_packed.cpp src/dem_build.cpp src/dem_core.cpp
-    src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp src/dem_fused.cpp src/dem_sampler.cpp
+    src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp src/circuit_store.cpp src/dem_fused.cpp src/dem_sampler.cpp
     src/frame_fused.cpp
     src/frame_detectors.cpp
     src/frame_packed_setup.cpp
@@ -139,7 +139,7 @@ target_compile_features(_native PRIVATE cxx_std_20)
 # CPython functions below are called by the sources but missing from that list; any other is an
 # "Undefined symbols" link error on macOS alone. tests/test_native.py checks the list.
 set(SDIM_DARWIN_UNDEFINED PyDict_AddWatcher PyDict_Unwatch PyDict_Watch PyFunction_GetGlobals
-    PyFunction_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New)
+    PyFunction_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New _PyByteArray_empty_string)
 if(APPLE)
   foreach(sdim_sym IN LISTS SDIM_DARWIN_UNDEFINED)
     target_link_options(_native PRIVATE "LINKER:-U,_${sdim_sym}")

@@ -3860,13 +3860,10 @@ def _all_plain(params: list) -> bool:
             and _PLAIN_TYPE_SET.issuperset(map(type, chain.from_iterable(map(dict.values, params)))))
 
 
-_BLOCK_PARAMS = operator.itemgetter(4)
-
-
 def _store_params_snapshot(store, count: int):
     """sdim._native's store_params_snapshot of the params of the store's first `count` blocks, or None."""
     snapshot = getattr(_backend._native(), "store_params_snapshot", None)
-    return None if snapshot is None else snapshot(store.blocks, count)
+    return None if snapshot is None else snapshot(store.params_list(count), count)
 
 
 def _listed_params(listed: list) -> list:
@@ -4078,7 +4075,7 @@ def _frame_cache_items(circuits) -> int:
     total = 0
     for circuit in circuits:
         store = _open_store(circuit)
-        total += len(store.blocks) if store is not None else len(circuit.operations)
+        total += store.count() if store is not None else len(circuit.operations)
     return total
 
 
@@ -4246,12 +4243,12 @@ class _FrameCache:
             store = _open_store(circuit)
             if store is not None:
                 # The store and its number of blocks (see the class docstring).
-                count = len(store.blocks)
+                count = store.count()
                 fields.append((store, count))
                 held = _store_params_snapshot(store, count) if listed else None
                 store_params.append(held)
                 if held is None:
-                    params = list(map(_BLOCK_PARAMS, store.blocks[:count]))
+                    params = store.params_list(count)
                     distinct.update(zip(map(id, params), params))
                 continue
             store_params.append(None)
@@ -4322,7 +4319,7 @@ class _FrameCache:
                 return False
             if type(fields) is _OperationStore:
                 # The store, still the circuit's, open and of the same size (see the class docstring).
-                if _open_store(circuit) is not fields or len(fields.blocks) != count:
+                if _open_store(circuit) is not fields or fields.count() != count:
                     return False
             elif _open_store(circuit) is not None or len(circuit.operations) != len(fields):
                 return False
@@ -4346,7 +4343,7 @@ class _FrameCache:
         if self.store_params:
             same = _backend._native().store_params_same
             for (fields, count), held in zip(self.fields, self.store_params):
-                if held is not None and not same(fields.blocks, count, held):
+                if held is not None and not same(fields.params_list(count), count, held):
                     return False
         return True
 
@@ -4362,9 +4359,9 @@ class _FrameCache:
                 # not copied with copy.copy, which would make its own instructions.
                 if held is not None:
                     blocks = [block[:4] + (params,) + block[5:]
-                              for block, params in zip(fields.blocks[:ids], _listed_params(held))]
+                              for block, params in zip(fields._tuples(0, ids), _listed_params(held))]
                 else:
-                    blocks = [block[:4] + (copies[id(block[4])],) + block[5:] for block in fields.blocks[:ids]]
+                    blocks = [block[:4] + (copies[id(block[4])],) + block[5:] for block in fields._tuples(0, ids)]
                 frozen = object.__new__(type(circuit))
                 frozen.__dict__.update(circuit.__dict__)
                 frozen.__dict__.update(num_qudits=num_qudits, dimension=dimension, gate_data=gate_data,
