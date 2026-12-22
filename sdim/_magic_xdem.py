@@ -525,7 +525,7 @@ class XdemModel:
         lines = self._line_view()
         raw = lines._fields() if type(lines) in (_LineTable, _FullView) else None
         if raw is not None:
-            return np.unique(raw[6] >> 1).tolist()
+            return np.flatnonzero(np.bincount(raw[6] >> 1)).tolist()
         return sorted({a for _, line in self._special_lines() for a in line.late})
 
     # -------------------------------------------------------------- the law
