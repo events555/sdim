@@ -538,6 +538,17 @@ class _Blocks:
         self.store._keep(self._index(index), block)
 
 
+class _Calls:
+    """The calls start to stop of a store, for _block_instructions: iterating gives their tuples."""
+    __slots__ = ("store", "start", "stop")
+
+    def __init__(self, store, start, stop):
+        self.store, self.start, self.stop = store, start, stop
+
+    def __iter__(self):
+        return iter(self.store._tuples(self.start, self.stop))
+
+
 class _OperationStore:
     """
     The operations of a circuit that add_gate and add_gates have built, held in a few arrays, with one
@@ -881,7 +892,7 @@ class _OperationStore:
             count = self.count()
             # No list yet when a fork left materialize unfinished: the next read makes it whole.
             if count > self.taken and self.made is not None:
-                self.made.extend(_block_instructions(self._tuples(self.taken, count)))
+                self.made.extend(_block_instructions(_Calls(self, self.taken, count)))
                 self.taken = count
 
     def materialize(self, fields: dict) -> list:
@@ -901,14 +912,14 @@ class _OperationStore:
                 except BaseException:
                     self.closed = False     # loops that cannot be written out
                     raise
-                made = _block_instructions(self._tuples(0, count))
+                made = _block_instructions(_Calls(self, 0, count))
                 self.made, self.taken = made, count
                 fields["operations"] = made
             return fields.get("operations")
 
     def instructions(self) -> list:
         """The CircuitInstructions, made as add_gate would have made them, sharing what it shares."""
-        return _block_instructions(self._tuples())
+        return _block_instructions(_Calls(self, 0, self.count()))
 
     def block_arrays(self):
         """
@@ -1093,7 +1104,7 @@ class _OperationStore:
             start = ends[block - 1] if block else 0
             last = at + ends[block] - 1 - start
             if index == start and last < count and positions[last] == ends[block] - 1:
-                made.extend(_block_instructions(self._tuples(block, block + 1)))
+                made.extend(_block_instructions(_Calls(self, block, block + 1)))
                 at = last + 1
             else:
                 made.append(self._instruction(index, block, ends))
@@ -1158,6 +1169,30 @@ class _OperationStore:
 
     def __str__(self):
         lines = []
+        count = self.count()
+        if not self.odd:
+            rows = list(_ROW.iter_unpack(bytes(self.rows[:32 * count])))
+            end = rows[-1][2] if rows else 0
+            qudits = array("q", bytes(self.qudits[:8 * end])).tolist()
+            targets = array("q", bytes(self.targets[:8 * end])).tolist()
+            start = 0
+            for row, (gate_id, _, end, _, kind, _) in enumerate(rows):
+                if gate_id >= 27:
+                    params = self._params(row)
+                    text = [_magic_instruction_text(gate_id, qudits[i] if kind & 1 else None,
+                                                    targets[i] if kind & 2 else None, params) for i in range(start, end)]
+                    if None not in text:
+                        lines.extend(text)
+                        start = end
+                        continue
+                if not kind & 1:
+                    lines.append(f"{gate_id} None None")
+                elif kind & 2:
+                    lines.extend([f"{gate_id} {c} {t}" for c, t in zip(qudits[start:end], targets[start:end])])
+                else:
+                    lines.extend([f"{gate_id} {c} None" for c in qudits[start:end]])
+                start = end
+            return "\n".join(lines)
         for controls, targets, gate_id, kind, params, *_ in self._tuples():
             if type(gate_id) is int and gate_id >= 27:
                 text = [_magic_instruction_text(gate_id, c, t, params)
@@ -1175,7 +1210,11 @@ class _OperationStore:
 
 
 def _block_instructions(blocks) -> list:
-    """The CircuitInstructions of calls, given as the tuples of an _OperationStore's `blocks`, in order."""
+    """The CircuitInstructions of calls, given as _Calls or as the tuples of a store's `blocks`, in order."""
+    if type(blocks) is _Calls and not blocks.store.odd and _NATIVE_STORE[0] is not None:
+        made = _NATIVE_STORE[0].store_instructions(blocks.store, CircuitInstruction, blocks.start, blocks.stop)
+        if made is not None:
+            return made
     made = []
     for controls, targets, gate_id, kind, params, gate_data, gate_name, name in blocks:
         made.extend(_new_instructions((gate_data, gate_id, name), gate_name, controls, targets, params))

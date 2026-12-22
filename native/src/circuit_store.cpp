@@ -539,6 +539,59 @@ nb::object store_tuples(nb::handle store, std::int64_t start, std::int64_t stop)
     return out;
 }
 
+// The instructions of the rows start to stop, as sdim.circuit._block_instructions makes them from the
+// tuples of the calls: new instances of cls, filled in the order of its __init__ as soon as each is
+// made, which keeps the class's shared attribute keys. None if a row is odd, before anything is made.
+nb::object store_instructions(nb::handle store, nb::handle cls, std::int64_t start, std::int64_t stop) {
+    check_store(store);
+    if (!PyType_Check(cls.ptr())) return nb::none();
+    auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
+    if (type->tp_new == nullptr) return nb::none();
+    static PyObject* names[7] = {nullptr};
+    if (names[6] == nullptr) {
+        const char* raw[7] = {"gate_data", "gate_name", "qudit_index", "target_index", "gate_id", "name", "params"};
+        for (int f = 0; f < 7; ++f)
+            if (names[f] == nullptr && (names[f] = PyUnicode_InternFromString(raw[f])) == nullptr) throw nb::python_error();
+    }
+    StoreView view;
+    if (!view.read(store.ptr())) throw nb::python_error();
+    if (start < 0 || start > stop || stop > view.count) throw nb::index_error("row out of range");
+    for (std::int64_t b = start; b < stop; ++b)
+        if (view.rows[b].gate < 0 || (view.rows[b].kind & kOddRow)) return nb::none();
+    nb::object empty = nb::steal(PyTuple_New(0)), out = nb::steal(PyList_New(0));
+    if (!empty.is_valid() || !out.is_valid()) throw nb::python_error();
+    // A class with a __setattr__ of its own runs Python code, so nothing is read from the store once the
+    // instances of a row are being made.
+    std::vector<int64_t> qudits, targets;
+    for (std::int64_t b = start; b < stop; ++b) {
+        nb::object params = row_params(store.ptr(), b);
+        if (!view.read(store.ptr())) throw nb::python_error();
+        if (b >= view.count || view.rows[b].gate < 0 || view.rows[b].head >= PyList_GET_SIZE(view.heads))
+            throw nb::value_error("the store changed");
+        const StoreRow row = view.rows[b];
+        nb::object head = nb::borrow(PyList_GET_ITEM(view.heads, row.head));
+        const std::int64_t from = view.start(b), n = row.end - from;
+        qudits.resize(n);
+        targets.resize(n);
+        for (std::int64_t i = 0; i < n; ++i) qudits[i] = view.qudits.at(from + i);
+        for (std::int64_t i = 0; i < n; ++i) targets[i] = view.targets.at(from + i);
+        nb::object upper = nb::steal(PyObject_CallMethod(PyTuple_GET_ITEM(head.ptr(), 3), "upper", nullptr));
+        if (!upper.is_valid()) throw nb::python_error();
+        for (std::int64_t i = 0; i < n; ++i) {
+            nb::object made = nb::steal(type->tp_new(type, empty.ptr(), nullptr));
+            nb::object q = row.kind & kHasQudits ? nb::steal(PyLong_FromLongLong(qudits[i])) : nb::none();
+            nb::object t = row.kind & kHasTargets ? nb::steal(PyLong_FromLongLong(targets[i])) : nb::none();
+            if (!made.is_valid() || !q.is_valid() || !t.is_valid()) throw nb::python_error();
+            PyObject* values[7] = {PyTuple_GET_ITEM(head.ptr(), 0), upper.ptr(), q.ptr(), t.ptr(),
+                                   PyTuple_GET_ITEM(head.ptr(), 1), PyTuple_GET_ITEM(head.ptr(), 2), params.ptr()};
+            for (int f = 0; f < 7; ++f)
+                if (PyObject_SetAttr(made.ptr(), names[f], values[f]) < 0) throw nb::python_error();
+            if (PyList_Append(out.ptr(), made.ptr()) < 0) throw nb::python_error();
+        }
+    }
+    return out;
+}
+
 nb::object store_params(nb::handle store, std::int64_t row) {
     check_store(store);
     return row_params(store.ptr(), row);
@@ -628,6 +681,7 @@ void bind_circuit_store(nb::module_& m) {
           "The arrays of _OperationStore.block_arrays for a store without odd rows and loops.");
     m.def("store_append", &store_append, "store"_a, "block"_a);
     m.def("store_tuples", &store_tuples, "store"_a, "start"_a, "stop"_a);
+    m.def("store_instructions", &store_instructions, "store"_a, "cls"_a, "start"_a, "stop"_a);
     m.def("store_params", &store_params, "store"_a, "row"_a, "The params dict of a row, the same one every time.");
     m.def("store_open_loop", &store_open_loop, "store"_a, "repetitions"_a);
     m.def("store_close_loop", &store_close_loop, "store"_a);
