@@ -1062,6 +1062,8 @@ class XdemModel:
                 unmade = getattr(lines, "_unmade", None)
                 special = lines._special if unmade is None else unmade.args[4]
                 lines = lines._p, lines._ptr, lines._idx, special
+            elif type(lines) is not list:
+                return None
         # A value of another kind, or a number outside 64 bits, is left to `_body`.
         return write(nd, axes, lines, _PLAIN[0], touched) if -2 ** 63 <= nd < 2 ** 63 else None
 

@@ -307,6 +307,7 @@ def test_unmade_models_are_written_without_making_objects(tmp_path):
     lambda m: setattr(m, "num_observables", -9),
     lambda m: setattr(m, "extended", False),
     lambda m: m.lines.append("not a line"),
+    lambda m: setattr(m, "lines", (m.lines * 2)[:4]),
 ])
 def test_edited_models_are_written_as_before(edit, monkeypatch):
     model = mx.read_xdem(CANONICAL[1])
