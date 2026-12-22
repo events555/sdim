@@ -246,6 +246,36 @@ per shot, whose wrapper reads PyMatching's `num_detectors` property twice (37% o
 d = 5), plus `np.array` and `nonzero` per shot. The `_fired_rows` and `_lift_pass` kernels are 12
 to 27% at q = 2. The stim side calls `decode_batch` once with bit-packed shots.
 
+### decode with many fired detectors
+
+`bench_decoder_stages.py` splits the default matching decoder's time at q = 2 and decodes the same shots with
+PyMatching on bit-packed rows. One core of a 4-core Xeon at 2.1 GHz, sdim 2.0.0, PyMatching 2.4.0, rotated
+surface code, p = 0.001 and r = d unless the name says otherwise. Times are in us per shot.
+
+| Cell | Fired, mean / most | sdim | PyMatching | Ratio | Solved by sdim | Solver | PyMatching's graph |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| d = 11 | 22.5 / 61 | 2.89 | 5.38 | 0.54 | 95% | 2.26 | 0.55 |
+| d = 21 | 167 / 255 | 41.5 | 55.7 | 0.74 | 75% | 24.6 | 19.1 |
+| d = 5, r = 1,000 | 378 / 502 | 194 | 168 | 1.16 | 0% | 17.8 | 174 |
+| d = 3, r = 5,000 | 552 / 680 | 297 | 239 | 1.24 | 0% | 37.3 | 260 |
+| d = 11, biased noise | 24.8 / 60 | 7.97 | 6.76 | 1.18 | 0% | 0.62 | 6.87 |
+| d = 11, p = 0.01 | 193 / 262 | 134 | 130 | 1.04 | 0% | 2.09 | 132 |
+
+sdim wins where its own solver (`_certify.presolve`) proves the prediction of a shot, and that solver gets
+nothing in the four lost cells. Every shot then goes to PyMatching, so the best possible result is a tie, and
+the time before and after that call makes it a loss. The solver fails for three different reasons:
+
+1. Long circuits. It takes shots of at most 256 fired detectors. Its 18 and 37 us there only pack the
+   detector bytes to bits, which PyMatching's input already is. The shot itself is easy, since far
+   apart faults do not interact.
+2. Biased noise. The observables are no longer the difference of a mask per detector, and the solver then
+   takes only shots that it matches wholly to the boundary. Almost every shot has a pair.
+3. p = 0.01. The fired detectors form large clusters. Above 8 events the solver guesses a matching
+   greedily and looks for shares without blossoms, which almost never proves a cluster of this size.
+
+It also asks for more than it needs. It leaves a shot with two best corrections to PyMatching even when both
+move the observables in the same way.
+
 ### First calls and imports
 
 `profile_imports.py` times each import alone in 5 fresh processes (median, min - max) and

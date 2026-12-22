@@ -105,6 +105,13 @@ python benchmarks/bench_decoder_setup.py sdim unrotated 17 7
 A pending collection can therefore fall inside the next decoder build on a fresh model.
 Use `DECSETUP_GC=trace` to see which calls include collection.
 
+`bench_decoder_stages.py` decodes the same shots with the default matching decoder and with PyMatching, in both
+run orders, and splits sdim's time by stage. It needs sdim, shepherd, stim and pymatching in one environment:
+
+```sh
+taskset -c 1 python benchmarks/bench_decoder_stages.py d11 r1000 r5000 biased p01
+```
+
 ## Native decoder kernels
 
 `compat/decode_tables_native.py` runs sdim's C++ decoder kernels (`sdim._native.decode_tables`,
