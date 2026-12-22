@@ -78,6 +78,9 @@ detectors and feedback as (record, coefficient) pairs of numbers. Session 11 sta
 2. Store appended gates in arrays. 3. Make instruction objects on demand.
 4. Move `Program` to the arrays. 5. Move the DEM build to the arrays. 6. Build timings.
 
+Then G7. G7a: layout note, reviewed first. G7b: the build and the reader fill the arrays. G7c: lines and merged lines.
+G7d: writer, sampler setup and `to_dem` read them. G7e: old behaviour, tests and timings.
+
 ### Session 14, xdem files (I1, I2, I4, Sonnet 5.6)
 1. I1a: tokens to flat arrays. I1b: all fields. I1c: the same errors as today.
 2. I2: lines made on demand. 3. I4: native writer. 4. The 36 reads against xtim.

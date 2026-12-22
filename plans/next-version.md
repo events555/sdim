@@ -354,7 +354,10 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 - [ ] G4 `[S]` First calls. They cost 33 to 90 ms on some routes. No numba import when the compiled part
       is there. Gate: first call of every route under 5 ms after import.
 - [ ] G5 `[S]` DEM sampler setup in small and repetition cells, where Stim is up to 3.4 times faster. Gate: wins all.
-- [ ] G6 `[S]` A native DEM text reader. Gate: faster than Stim at d = 21.
+- [x] G6 `[S]` A native DEM text reader. Gate: faster than Stim at d = 21.
+- [ ] G7 `[O]` Models stored as flat arrays, with `mechanisms` made on demand. At d = 21 the objects take
+      most of the time of a read and `_flatten` takes 17 of the 25 ms of the sampler's setup. Gate: build,
+      read, write and sampler setup faster in every cell, reading at r = 1,000 faster than Stim.
 
 ### H. T gates and other non-Clifford circuits
 
@@ -462,7 +465,7 @@ and never open ultsim's source.
       With it, one docs warning on Python 3.13: `GeneralizedTGateInverse` lives in `sdim/_circuit_io_cirq.py` but
       names `sdim.circuit_io` as its module.
 
-That is 96 tasks, 54 on Opus 5.6 and 42 on Sonnet 5.6.
+That is 97 tasks, 55 on Opus 5.6 and 42 on Sonnet 5.6.
 
 ## 5. One branch for all of it
 
@@ -531,7 +534,7 @@ they don't show on the main repository. Each is deleted after its merge. Names s
 | 9 Loop tests and periods | Sonnet 5.6 | E5, E7, C5, C6, D6 | after E2 and C2 | `tests/` |
 | 10 Tableau | Opus 5.6 | F1, F2, M3, M5, F3, F4 | after A1 | `tableau_run.cpp` |
 | 11 Readers and writers | Sonnet 5.6 | G1, G2, G4, G6 | after A1 | `stim_io.py`, new `native/src/text*` |
-| 12 Flat circuits | Opus 5.6 | G3 | after A1 | `circuit.py`, `circuit_append.cpp` |
+| 12 Flat circuits and models | Opus 5.6 | G3, G7 | after A1 | `circuit.py`, `circuit_append.cpp` |
 | 13 T gates | Opus 5.6 | H9, H6, H1 to H5, H7, H8, I3 | after A1 | `magic.py`, `_magic_*.py` |
 | 14 xdem files | Sonnet 5.6 | I1, I2, I4 | after A1 | `_magic_xdem.py` |
 | 15 Decoders | Opus 5.6 | J1, J2, J3 | after A1 | `union_find.py`, matching code |

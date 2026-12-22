@@ -24,6 +24,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | G3, steps 2 to 5 | `flat-circuit-storage` 3ac1aa6c | Build beats Stim and xtim in all three cells, r = 5,000 346 to 149 ms, Stim 196, xtim 303. Memory there 65 to 19 MB. Two slower rows of the error model and the suites are open |
 | Dec 22 | I2, I4 | `native-xdem-files` 5dffa736 | Reads win 36 of 36 against xtim 4.4.0 in both orders, the writer gives equal bytes. Read plus first use still loses: one shot wins 10 of 36, law 14, a batch 28. The set-up of the first sample is next. Eight batch cells wait for I3 |
 | Dec 22 | B4, first result | `poisson-sampler-tables`, after 8c1c146d | Native event kernel at q = 2, equal bytes in plain C++, AVX2 and AVX-512, NEON only in qemu so far. Against today's native sampler, ns per shot: d = 5 19 to 6.5, d = 11 276 to 89, d = 21 2,697 to 1,065, biased 707 to 79. Set-up still slower (B12). xtim and Stim not compared yet |
+| Dec 22 | G6 | `stim-text-reader-writer` 86e99ab1 | Native reader of model text, d = 21 442 to 64 to 67 ms, Stim 71 to 74. Still 10 percent behind at d = 5, r = 1,000, which G7 should fix. Suites pass |
 
 ## Decisions
 
