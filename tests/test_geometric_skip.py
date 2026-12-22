@@ -236,7 +236,9 @@ def test_skips_do_not_depend_on_the_jit_or_the_platform_log(tmp_path):
     env["NUMBA_DISABLE_JIT"] = "1"
     env["PYTHONPATH"] = os.pathsep.join(
         [_TESTS_DIR, os.path.dirname(_SDIM_DIR)] + [p for p in [env.get("PYTHONPATH")] if p])
+    # The checkout goes last on the path, for tests/_streams.py, so that an installed sdim is the one tested.
     script = ("import json, sys\n"
+              f"sys.path.append({os.path.dirname(_TESTS_DIR)!r})\n"
               "import test_geometric_skip as t\n"
               f"assert t._SDIM_DIR == {_SDIM_DIR!r}, t._SDIM_DIR\n"
               "plain = t._seeded_draws()\n"
