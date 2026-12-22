@@ -112,3 +112,6 @@ Each item needs a failing benchmark gate first, the law checked exactly, native 
 15. **Tidy the repository.** `benchmarks/` holds hundreds of files of internal records, with paths of one
     NERSC account and names of old builds. Decide with the owner what stays, and move the rest out of
     `main`. Add `CONTRIBUTING.md` and `SECURITY.md`. None of this is in the package on PyPI.
+16. **Raise the canary's time limit, first commit of the branch.** `timeout-minutes` in `.github/workflows/canary.yml` from 30 to
+    90. On a slow runner the tests need just over 30 minutes: on `a6c937de` two runs were stopped there, the second
+    at 8,424 of about 8,460 tests with no failure, and the third passed in 21. GitHub's own cap is 360.
