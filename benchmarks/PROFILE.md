@@ -246,6 +246,89 @@ per shot, whose wrapper reads PyMatching's `num_detectors` property twice (37% o
 d = 5), plus `np.array` and `nonzero` per shot. The `_fired_rows` and `_lift_pass` kernels are 12
 to 27% at q = 2. The stim side calls `decode_batch` once with bit-packed shots.
 
+### decode with many fired detectors
+
+`bench_decoder_stages.py` splits the default matching decoder's time at q = 2 and decodes the same shots with
+PyMatching on bit-packed rows. One core of a 4-core Xeon at 2.1 GHz, sdim 2.0.0, PyMatching 2.4.0, rotated
+surface code, p = 0.001 and r = d unless the name says otherwise. Times are in us per shot.
+
+| Cell | Fired, mean / most | sdim | PyMatching | Ratio | Solved by sdim | Solver | PyMatching's graph |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| d = 11 | 22.5 / 61 | 2.89 | 5.38 | 0.54 | 95% | 2.26 | 0.55 |
+| d = 21 | 167 / 255 | 41.5 | 55.7 | 0.74 | 75% | 24.6 | 19.1 |
+| d = 5, r = 1,000 | 378 / 502 | 194 | 168 | 1.16 | 0% | 17.8 | 174 |
+| d = 3, r = 5,000 | 552 / 680 | 297 | 239 | 1.24 | 0% | 37.3 | 260 |
+| d = 11, biased noise | 24.8 / 60 | 7.97 | 6.76 | 1.18 | 0% | 0.62 | 6.87 |
+| d = 11, p = 0.01 | 193 / 262 | 134 | 130 | 1.04 | 0% | 2.09 | 132 |
+
+sdim wins where its own solver (`_certify.presolve`) proves the prediction of a shot, and that solver gets
+nothing in the four lost cells. Every shot then goes to PyMatching, so the best possible result is a tie, and
+the time before and after that call makes it a loss. The solver fails for three different reasons:
+
+1. Long circuits. It takes shots of at most 256 fired detectors. Its 18 and 37 us there only pack the
+   detector bytes to bits, which PyMatching's input already is. The shot itself is easy, since far
+   apart faults do not interact.
+2. Biased noise. The observables are no longer the difference of a mask per detector, and the solver then
+   takes only shots that it matches wholly to the boundary. Almost every shot has a pair.
+3. p = 0.01. The fired detectors form large clusters. Above 8 events the solver guesses a matching
+   greedily and looks for shares without blossoms, which almost never proves a cluster of this size.
+
+It also asks for more than it needs. It leaves a shot with two best corrections to PyMatching even when both
+move the observables in the same way.
+
+`sdim._native.decode_match` replaces it. It solves the matching exactly, with blossoms and for any number of
+fired detectors, and leaves to PyMatching only the shots where corrections of the same least weight move the
+observables differently. On the same machine and shots:
+
+| Cell | sdim before | sdim | PyMatching | Ratio | Solved by sdim |
+|---|---:|---:|---:|---:|---:|
+| repetition, d = 9 | 0.059 | 0.033 | 0.131 | 0.25 | 100% |
+| d = 3 | 0.029 | 0.019 | 0.061 | 0.31 | 100% |
+| d = 5 | 0.19 | 0.148 | 0.410 | 0.36 | 100% |
+| d = 11 | 2.89 | 2.28 | 5.27 | 0.43 | 100% |
+| d = 21 | 41.5 | 20.0 | 53.2 | 0.38 | 100% |
+| d = 5, r = 1,000 | 194 | 41.5 | 150 | 0.28 | 100% |
+| d = 3, r = 5,000 | 297 | 51.8 | 240 | 0.22 | 100% |
+| d = 11, biased noise | 7.97 | 2.70 | 6.53 | 0.41 | 100% |
+| d = 11, p = 0.01 | 134 | 51.7 | 129 | 0.40 | 99.98% |
+
+### union find at q > 2
+
+`bench_union_find_kernels.py` decodes the same shots with the numba kernel and with sdim's native kernel
+(`sdim._native.decode_growth`), in both run orders. The decoder is `union_find` in every row. One core of a 4-core
+Xeon at 2.1 GHz, rotated surface code, p = 0.001 and r = d, median of 5 runs, us per shot:
+
+| q | d | Fired, mean | numba | native | Logical error rate |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 11 | 22.6 | 18.1 | 5.32 | 0 of 6,966 |
+| 3 | 3 | 0.3 | 0.35 | 0.11 | 0.00093 |
+| 3 | 5 | 2.1 | 2.16 | 0.66 | 0.00021 |
+| 3 | 11 | 26.6 | 23.4 | 6.96 | 0 of 7,417 |
+| 3 | 21 | 196.9 | 215 | 64.9 | 0 of 664 |
+| 5 | 11 | 30.2 | 28.2 | 9.17 | 0 of 6,033 |
+| 7 | 11 | 31.8 | 34.4 | 10.1 | 0 of 4,965 |
+| 65537 | 11 | 35.7 | 32.8 | 10.9 | 0 of 4,411 |
+| 2147483629 | 11 | 36.2 | 31.8 | 10.5 | 0 of 4,012 |
+
+At q = 3 and d = 11 the numba kernel spends about 4 us on the validity tests, 5 on the last elimination of each
+cluster and 7 on the choice among its solutions, and 3 more go to the scan for fired detectors. These are the
+differences when a stage runs twice, so they are rough. The first three work on a dense matrix, although an edge
+on two detectors has two entries in its column. The native kernel keeps one factor per detector instead. A
+cluster is then valid when a weighted sum of its values is 0, and a solution is read off a spanning tree.
+
+At higher noise most shots have a cluster above `max_cluster_cells`, which the numba kernel eliminates in sparse
+form and the native kernel treats like any other. d = 11, same machine:
+
+| q | p | Fired, mean | numba | native | Logical error rate |
+|---:|---:|---:|---:|---:|---:|
+| 3 | 0.005 | 123.8 | 370 | 78.2 | 0.0097 (411 shots) |
+| 5 | 0.005 | 141.3 | 529 | 110 | 0.017 (287 shots) |
+| 3 | 0.01 | 231.0 | 1,920 | 318 | 0.37 (200 shots) |
+| 5 | 0.01 | 262.1 | 2,890 | 504 | 0.47 (200 shots) |
+
+At p = 0.001 a larger q costs more mostly because more detectors fire: the native time per fired detector is 0.26 us at q = 3 and
+0.29 to 0.32 us from q = 5 on.
+
 ### First calls and imports
 
 `profile_imports.py` times each import alone in 5 fresh processes (median, min - max) and

@@ -22,6 +22,7 @@ from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.program import Program
 from sdim.tableau.tableau_optimized import JIT_ENABLED
+from tests._streams import DEM_CHAIN, dem_chain_only, dem_default_only
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _SDIM_DIR = os.path.dirname(os.path.abspath(sdim.__file__))
@@ -33,6 +34,14 @@ _SDIM_DIR = os.path.dirname(os.path.abspath(sdim.__file__))
 _P = 0.12948431274539846
 _SEED = 19100
 _U = float.fromhex("0x1.83fe0ac176d1cp-1")
+# The same on the chain stream: at q = 2 a mechanism of one generator fires with p' = p / 2, and the
+# first draw of the skip stream of block 3 of seed 1 (sdim.dem_chain; the block of shots 4 to 7)
+# gives u = _CHAIN_U, for which fl(ln u) / fl(ln(1 - p')) = 2 exactly, so the first of the
+# block's rows that the mechanism flips is row 6. With the next double above _CHAIN_P the
+# quotient is just below 2, and the first is row 5.
+_CHAIN_P = 0.6453984837119091
+_CHAIN_U = float.fromhex("0x1.d5bef91bb593dp-2")
+_CHAIN_SEED = 1
 
 # (u, p, skip), skip = floor(fl(ln u) / fl(ln(1 - p))) with both logarithms correctly rounded.
 _GOLDEN = [
@@ -52,6 +61,7 @@ _GOLDEN = [
     (1.0, 0.3, 0.0),
     (0.9, 0.1, 0.0),
     (0.3, 0.01, 119.0),
+    (_CHAIN_U, _CHAIN_P / 2, 2.0),
 ]
 
 
@@ -160,14 +170,30 @@ def _single_mechanism_rows(p, seed, shots=16):
     return np.diff(fired.offsets)
 
 
+@dem_default_only
 def test_constructed_example_fires_first_in_row_2():
     assert np.flatnonzero(_single_mechanism_rows(_P, _SEED))[0] == 2
+
+
+def _chain_example_rows(p):
+    """The rows of block 3 (shots 4 to 7) of the chain stream's example."""
+    dem = DetectorErrorModel(2, 1, 0, [ErrorMechanism(p, [{0: 1}])])
+    return dem.compile_sampler(seed=_CHAIN_SEED).sample(16)[0][4:8, 0].tolist()
+
+
+@dem_chain_only
+def test_constructed_example_of_the_chain_fires_first_in_row_6():
+    assert _chain_example_rows(_CHAIN_P) == [0, 0, 1, 0]
+    assert _chain_example_rows(np.nextafter(_CHAIN_P, 1.0)) == [0, 1, 0, 0]
 
 
 def _seeded_draws():
     """Seeded output of every sampler with geometric skips, and the golden skips, for the subprocess test."""
     out = {"golden": _golden_skips().tolist()}
-    out["example_first_row"] = int(np.flatnonzero(_single_mechanism_rows(_P, _SEED))[0])
+    if DEM_CHAIN:
+        out["chain_example_rows"] = _chain_example_rows(_CHAIN_P)
+    else:
+        out["example_first_row"] = int(np.flatnonzero(_single_mechanism_rows(_P, _SEED))[0])
     mechanisms = [ErrorMechanism(p, [{i % 5: 1 + i % 2}]) for i, p in
                   enumerate([_P, 0.01, 0.3, 1e-4, 0.9, 1.0, 0.5, 2e-3, 2e-3 * (1 + 2.0 ** -40)])]
     dem = DetectorErrorModel(3, 5, 0, mechanisms)
@@ -210,7 +236,9 @@ def test_skips_do_not_depend_on_the_jit_or_the_platform_log(tmp_path):
     env["NUMBA_DISABLE_JIT"] = "1"
     env["PYTHONPATH"] = os.pathsep.join(
         [_TESTS_DIR, os.path.dirname(_SDIM_DIR)] + [p for p in [env.get("PYTHONPATH")] if p])
+    # The checkout goes last on the path, for tests/_streams.py, so that an installed sdim is the one tested.
     script = ("import json, sys\n"
+              f"sys.path.append({os.path.dirname(_TESTS_DIR)!r})\n"
               "import test_geometric_skip as t\n"
               f"assert t._SDIM_DIR == {_SDIM_DIR!r}, t._SDIM_DIR\n"
               "plain = t._seeded_draws()\n"
@@ -221,7 +249,41 @@ def test_skips_do_not_depend_on_the_jit_or_the_platform_log(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     plain, perturbed = json.loads(out.read_text())
     expected = _seeded_draws()
-    assert expected["example_first_row"] == 2
+    if DEM_CHAIN:
+        assert expected["chain_example_rows"] == [0, 0, 1, 0]
+    else:
+        assert expected["example_first_row"] == 2
     for key, value in expected.items():
         assert plain[key] == value, key
         assert perturbed[key] == value, key
+
+
+def test_written_out_tables_are_their_exact_values():
+    """The tables written out as literals, so that importing sdim reads no fractions or decimal, are exact."""
+    from fractions import Fraction
+
+    from sdim import dem_fast
+    assert g._INV_K_HI.tolist() == [float(Fraction(1, k)) for k in range(1, 13)]
+    assert g._INV_K_LO.tolist() == [float(Fraction(1, k) - Fraction(float(Fraction(1, k)))) for k in range(1, 13)]
+    assert dem_fast._INV_C.tolist() == [float(Fraction(1, (513 + 2 * i) << 54)) for i in range(256)]
+
+
+def test_importing_the_dem_sampler_reads_no_fractions_or_decimal():
+    """
+    sdim.dem and the walk's modules import without fractions or decimal, and with the extension a
+    first compiled sampler draws without them too (numba, when it compiles, reads them itself).
+    """
+    script = ("import sys, sdim.dem, sdim.dem_chain\n"
+              "from sdim import _backend\n"
+              "from sdim.dem import DetectorErrorModel, ErrorMechanism\n"
+              "seen = [m for m in ('fractions', 'decimal') if m in sys.modules]\n"
+              "if _backend._native() is not None:\n"
+              "    s = DetectorErrorModel(2, 2, 0, [ErrorMechanism(0.1, [{0: 1}])]).compile_sampler(1)\n"
+              "    s.sample(10)\n"
+              "    seen += [m for m in ('fractions', 'decimal') if m in sys.modules]\n"
+              "print(sorted(set(seen)))\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(_SDIM_DIR)] + [p for p in [env.get("PYTHONPATH")] if p])
+    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"

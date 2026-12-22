@@ -33,6 +33,8 @@ _TRUE = {"1", "true", "yes", "on"}
 
 # The loaded extension, False when it is missing or switched off, None before the first lookup.
 _native_module = None
+# The extension whose chain walk has received the geometric tables.
+_chain_module = None
 # Why the extension is not used, once it has been looked up and is not.
 _native_error = None
 # The instruction set of `native_isa()`, read once from SDIM_NATIVE_ISA or the CPU.
@@ -41,6 +43,23 @@ _default_isa = None
 
 # Threads that run without the extension for now (see _without_native): thread id -> depth.
 _fallback_threads = {}
+
+
+def _native_chain():
+    """The native chain walk with its geometric tables installed, or None."""
+    global _chain_module
+    native = _native()
+    if native is None or native is _chain_module:
+        return native
+    if not hasattr(native, "chain_walk"):
+        return None
+    from . import _geometric
+    from .dem_fast import _INV_C, _LN2, _LN_C
+
+    native.chain_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
+                             float(_LN2), float(_geometric._LN2_LO))
+    _chain_module = native
+    return native
 
 
 def _native():

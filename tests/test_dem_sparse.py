@@ -16,6 +16,7 @@ import sdim.dem as dem_module
 import sdim.fault_count as fc
 
 from .test_dem_fired import RECORDED, SPLITS as FINGERPRINT_SPLITS, digest, lists_of, model_of
+from tests._streams import dem_chain_only, dem_default_only
 
 DIMENSIONS = [2, 3, 6, 65537, 1000003, 2147483629]
 SPLITS = (1, 7, 255, 256, 257, 513)
@@ -104,6 +105,7 @@ KINDS = ["dense", "dense_fired", "dense_post", "dense_fired_post", "sparse", "sp
          "sparse_fired_post"]
 
 
+@dem_default_only
 @pytest.mark.parametrize("d", DIMENSIONS)
 @pytest.mark.parametrize("kind", ["sub", "tab", "mixed"])
 def test_mixed_calls_split_anywhere_give_one_call(d, kind):
@@ -137,6 +139,39 @@ def test_mixed_calls_split_anywhere_give_one_call(d, kind):
     assert nd == sampler.num_detectors
 
 
+@dem_chain_only
+@pytest.mark.parametrize("d", DIMENSIONS)
+@pytest.mark.parametrize("kind", ["sub", "tab", "mixed"])
+def test_mixed_calls_split_anywhere_give_one_call_on_the_chain(d, kind):
+    dem = model_of(d, kind)
+    nd = dem.num_detectors
+    rng = np.random.default_rng(d % 1009)
+    mask = np.array([1, 5])
+    total = 3000
+    want_rows, want_obs, want_fired = dem.compile_sampler(seed=9).sample(total, True)
+    want_lists = lists_of(want_fired)
+    sampler = dem.compile_sampler(seed=9)
+    done = 0
+    while done < total:
+        n = min(total - done, int(rng.choice(SPLITS)))
+        k = KINDS[int(rng.integers(len(KINDS)))]
+        rows, obs, fired, discarded = call(sampler, k, n, mask)
+        part_rows, part_obs = want_rows[done:done + n], want_obs[done:done + n]
+        part_lists = want_lists[done:done + n]
+        if discarded is not None:
+            keep = ~part_rows[:, mask].any(axis=1)
+            assert discarded == n - int(keep.sum())
+            part_rows, part_obs = part_rows[keep], part_obs[keep]
+            part_lists = [x for x, k_ in zip(part_lists, keep) if k_]
+        assert np.array_equal(rows, part_rows) and np.array_equal(obs, part_obs)
+        if fired is not None:
+            assert lists_of(fired) == part_lists
+            replay_rows, replay_obs = sampler.apply_fired(fired)
+            assert np.array_equal(replay_rows, rows) and np.array_equal(replay_obs, obs)
+        done += n
+    assert nd == sampler.num_detectors
+
+
 @pytest.mark.parametrize("d", [3, 1000003])
 def test_fired_lists_of_a_sparse_call_replay_to_its_rows(d):
     dem = model_of(d, "mixed")
@@ -146,6 +181,7 @@ def test_fired_lists_of_a_sparse_call_replay_to_its_rows(d):
     assert np.array_equal(rows, sparse.to_dense(dem.num_detectors)) and np.array_equal(replay_obs, obs)
 
 
+@dem_default_only
 @pytest.mark.parametrize("threads", [1, 2, 3, 4])
 @pytest.mark.parametrize("d", [3, 2147483629])
 def test_sparse_rows_do_not_depend_on_the_thread_count(monkeypatch, threads, d):
@@ -164,6 +200,26 @@ def test_sparse_rows_do_not_depend_on_the_thread_count(monkeypatch, threads, d):
     assert np.array_equal(np.concatenate([g[1] for g in got]), want_obs)
     assert sum((lists_of(g[2]) for g in got), []) == lists_of(want_fired)
     assert 1 <= sampler._scratch.count <= threads
+
+
+@dem_chain_only
+@pytest.mark.parametrize("threads", [1, 2, 3, 4])
+@pytest.mark.parametrize("d", [3, 2147483629])
+def test_sparse_rows_do_not_depend_on_the_thread_count_on_the_chain(monkeypatch, threads, d):
+    dem = model_of(d, "mixed")
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 1)
+    want_rows, want_obs, want_fired = dem.compile_sampler(seed=2).sample(20_000, True)
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: threads)
+    monkeypatch.setattr(dem_module, "_SAMPLE_PARALLEL_WORK", 0)
+    monkeypatch.setattr(fc, "_SAMPLE_PARALLEL_WORK", 0)
+    sampler = dem.compile_sampler(seed=2)
+    got = []
+    for n in (300, 12_000, 7700):
+        got.append(sampler.sample_sparse(n, True))
+    rows = np.concatenate([g[0].to_dense(dem.num_detectors) for g in got])
+    assert np.array_equal(rows, want_rows)
+    assert np.array_equal(np.concatenate([g[1] for g in got]), want_obs)
+    assert sum((lists_of(g[2]) for g in got), []) == lists_of(want_fired)
 
 
 @pytest.mark.parametrize("chunk_size", [1, 100, 256, 1000, 5000])

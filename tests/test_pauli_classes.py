@@ -373,6 +373,7 @@ from sdim import magic  # noqa: E402
 from sdim.dem import CLASS_SPLIT_TOLERANCE, DetectorErrorModel  # noqa: E402
 
 from .test_magic_model import as_dem  # noqa: E402
+from tests._streams import dem_chain_only, dem_default_only
 
 
 def _class_key(mask, width):
@@ -654,6 +655,7 @@ def test_large_dimension_split_is_the_exact_law(q):
     assert time.perf_counter() - start < 10
 
 
+@dem_default_only
 @pytest.mark.parametrize("q", LARGE_DIMENSIONS)
 def test_large_dimension_dem_sample_has_the_class_frequencies(q):
     """
@@ -679,6 +681,46 @@ def test_large_dimension_dem_sample_has_the_class_frequencies(q):
     used = expected > 0
     statistic = float(((counts[used] - shots * expected[used]) ** 2 / (shots * expected[used])).sum())
     assert law.chi_square_survival(statistic, int(used.sum()) - 1) > 1e-6, counts
+    starred = detectors[detectors != 0].astype(np.int64)
+    bins = np.bincount((starred - 1) * 10 // (q - 1), minlength=10)
+    statistic = float(((bins - starred.size / 10) ** 2 / (starred.size / 10)).sum())
+    assert law.chi_square_survival(statistic, 9) > 1e-6, bins
+    assert time.perf_counter() - start < 10
+
+
+@dem_chain_only
+@pytest.mark.parametrize("q", LARGE_DIMENSIONS)
+def test_large_dimension_dem_sample_has_the_class_frequencies_on_the_chain(q):
+    """
+    The model's sampler, against the class probabilities of the table: at this q a sum of uniform
+    draws is 0 with probability about 1/q, so the support of a shot is its class.
+    """
+    rates = {0b1010: Fraction(5, 100), 0b0011: Fraction(2, 100), 0b1000: Fraction(1, 10), 0b0010: Fraction(1, 10),
+             0b1111: Fraction(2, 100)}
+    circuit = _bell_readout(q, "N2", _channel_from_rates(rates, q, 4))
+    stored = _stored(circuit)
+    dem = DetectorErrorModel.from_circuit(circuit)
+    shots = 400_000
+    start = time.perf_counter()
+    detectors, _ = dem.sample(shots, seed=13)
+    detectors = np.asarray(detectors)
+    patterns = (detectors != 0).astype(np.int64) @ np.array([1, 2, 4, 8])
+    counts = np.bincount(patterns, minlength=16)
+    expected = np.zeros(16)
+    expected[0] = 1.0 - math.fsum(stored.values())
+    for key, p in stored.items():
+        expected[sum(1 << j for j in range(4) if key[j] == STAR)] = p
+    assert (counts[expected == 0] == 0).all()
+    # The chi-square takes the cells expected 5 times or more. The others (supports that need a sum
+    # of uniform draws to vanish, about 1/q of the time) are pooled, and their count is checked
+    # against the Poisson tail of their total.
+    used = shots * expected >= 5
+    statistic = float(((counts[used] - shots * expected[used]) ** 2 / (shots * expected[used])).sum())
+    assert law.chi_square_survival(statistic, int(used.sum()) - 1) > 1e-6, counts
+    rare = shots * float(expected[~used & (expected > 0)].sum())
+    seen = int(counts[~used].sum())
+    below = math.fsum(math.exp(-rare) * rare ** i / math.factorial(i) for i in range(seen))
+    assert 1.0 - below > 1e-6, (seen, rare)
     starred = detectors[detectors != 0].astype(np.int64)
     bins = np.bincount((starred - 1) * 10 // (q - 1), minlength=10)
     statistic = float(((bins - starred.size / 10) ** 2 / (starred.size / 10)).sum())

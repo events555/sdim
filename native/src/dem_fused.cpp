@@ -238,12 +238,30 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                           to_numpy(std::move(out.tgt)), to_numpy(std::move(out.val)));
 }
 
-nb::object dem_from_blocks(nb::list blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+// flat_columns for a store whose params are all plain, as store_columns reads blocks with
+// plain_only: params lookup and table conversion can run user code, which a try must not. Else None.
+nb::object plain_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
+                         std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets) {
+    nb::object params = flat_columns(store, ends, ids, kinds, qudits, targets, true);
+    for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b) {
+        Py_ssize_t pos = 0;
+        PyObject *key, *value;
+        PyObject* p = PyList_GET_ITEM(params.ptr(), b);
+        while (PyDict_CheckExact(p) && PyDict_Next(p, &pos, &key, &value))
+            if (!PyUnicode_CheckExact(key) || !plain_value(value)) return nb::none();
+    }
+    return params;
+}
+
+// blocks is an _OperationStore without odd rows and loops, or a list of tuples of calls.
+nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                            int64_t n1_id, double den1, double den2, double den4, DemInt64 probe_count,
                            DemInt64 probe_qudit, DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
                            nb::handle cls, nb::handle names, bool merge, DemBool forbidden) {
     std::vector<int64_t> ends, ids, kinds, qudits, targets;
-    nb::object params = store_columns(blocks, PyList_GET_SIZE(blocks.ptr()), ends, ids, kinds, qudits, targets, true);
+    nb::object params = PyList_CheckExact(blocks.ptr())
+        ? store_columns(nb::borrow<nb::list>(blocks), PyList_GET_SIZE(blocks.ptr()), ends, ids, kinds, qudits, targets, true)
+        : plain_columns(blocks, ends, ids, kinds, qudits, targets);
     if (params.is_none()) return params;
     for (int64_t id : ids)
         if (static_cast<size_t>(id) >= forbidden.shape(0) || forbidden.data()[id]) return nb::none();

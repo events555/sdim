@@ -84,9 +84,9 @@ if(NOT nanobind_FOUND)
   return()
 endif()
 
-set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp src/compile.cpp src/dem_walk.cpp src/dem_edges.cpp
+set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp src/compile.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp
     src/frame_events.cpp src/frame_events_q.cpp src/frame_packed.cpp src/dem_build.cpp src/dem_core.cpp
-    src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp src/dem_fused.cpp src/dem_sampler.cpp
+    src/frame_prep.cpp src/first_call.cpp src/circuit_append.cpp src/circuit_store.cpp src/dem_fused.cpp src/dem_sampler.cpp
     src/frame_fused.cpp
     src/frame_detectors.cpp
     src/frame_packed_setup.cpp
@@ -94,10 +94,12 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/cache_checks.cpp
     src/store_checks.cpp
     src/frame_first.cpp
+    src/decode_growth.cpp
+    src/decode_match.cpp
     src/decode_presolve.cpp
     src/decode_tables.cpp
     src/output_pool.cpp
-    src/xdem_one.cpp src/xdem_read.cpp
+    src/phase_space.cpp src/xdem_one.cpp src/xdem_read.cpp
     src/xdem_write.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
@@ -141,7 +143,7 @@ target_compile_features(_native PRIVATE cxx_std_20)
 # CPython functions below are called by the sources but missing from that list; any other is an
 # "Undefined symbols" link error on macOS alone. tests/test_native.py checks the list.
 set(SDIM_DARWIN_UNDEFINED PyDict_AddWatcher PyDict_Unwatch PyDict_Watch PyFunction_GetGlobals
-    PyFunction_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New)
+    PyFunction_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New _PyByteArray_empty_string)
 if(APPLE)
   foreach(sdim_sym IN LISTS SDIM_DARWIN_UNDEFINED)
     target_link_options(_native PRIVATE "LINKER:-U,_${sdim_sym}")
@@ -150,9 +152,9 @@ endif()
 # The DEM walk, the frame sampler's geometric skips and the decoder's certificates must round every
 # binary64 operation on its own, as numba and sdim._geometric do: no fused multiply-add.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 elseif(MSVC)
-  set_source_files_properties(src/dem_walk.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+  set_source_files_properties(src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
 endif()
 # The decoder's exact solver and tables compute in int64 as numba does, where + and * wrap around
 # (APPEND keeps decode_tables.cpp's -ffp-contract=off above).

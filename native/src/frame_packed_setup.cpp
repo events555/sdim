@@ -123,15 +123,22 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
     // decide it as the rate would, else the string "rate", for a call with the rate.
     double lo = 0.0, hi = 0.0;
     if (bounded && !rate_bounds(modes, log_q, lo, hi)) return nb::str("rate");
+    if (kept == 0) return nb::make_tuple(false, nb::none(), nb::none(), nb::none());
+    auto is_fill_op = [&](size_t i, int64_t o) {
+        return o == 15 || ((o == 14 || o == 16) && (zf.data()[i] & z_a) != 0);
+    };
+    size_t noise_draws = 0;
+    int64_t num_slots = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const int64_t o = op.data()[i];
+        noise_draws += o == 17 || o == 18;
+        num_slots += is_fill_op(i, o);
+    }
     bool pays;
     if (kept >= 0) {
         pays = kept != 0;
     } else {
-        int64_t other = 0;
-        for (size_t i = 0; i < count; ++i) {
-            const int64_t o = op.data()[i];
-            other += (o != 17 && o != 18);
-        }
+        const size_t other = count - noise_draws;
         // Python's float * int: `other` converts exactly (it is below 2**53).
         const double limit = events_per_op * static_cast<double>(other);
         if (!bounded) {
@@ -147,12 +154,7 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
     if (!pays) return nb::make_tuple(false, nb::none(), nb::none(), nb::none());
     // The sizes first, from a count of the fill slots: a call whose bounds of the rate do not
     // decide the super-block asks for the rate before it makes anything.
-    int64_t num_slots = 0;
     for (size_t i = 0; i < z_live0.shape(0); ++i) num_slots += z_live0.data()[i] ? 1 : 0;
-    for (size_t i = 0; i < count; ++i) {
-        const int64_t o = op.data()[i];
-        num_slots += (o == 15 || ((o == 14 || o == 16) && (zf.data()[i] & z_a) != 0)) ? 1 : 0;
-    }
     const int64_t planes = q == 2 ? 1 : 2;
     const int64_t bits = planes * (2 * n_qudits + num_slots);
     int64_t shots_fit = super_block_bytes * 8 / (bits > 1 ? bits : 1);
@@ -199,16 +201,8 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
         if (z_live0.data()[i]) live.push_back(static_cast<int64_t>(i));
     const int64_t num_live = static_cast<int64_t>(live.size());
     int64_t slot = num_live;
-    size_t drawn = live.size();
-    for (size_t i = 0; i < count; ++i) {
-        const int64_t o = op.data()[i];
-        if (o == 15 || ((o == 14 || o == 16) && (zf.data()[i] & z_a) != 0)) {
-            fill_slot[i] = slot++;
-            ++drawn;
-        } else if (o == 17 || o == 18) {
-            ++drawn;
-        }
-    }
+    const size_t drawn = static_cast<size_t>(num_slots) + noise_draws;
+    if (num_live > num_slots) return nb::none();
     auto* fill = static_cast<bool*>(allocate(drawn, false));
     nb::capsule fill_owner(fill, [](void* p) noexcept { std::free(p); });
     draw_arg.reserve(drawn);
@@ -222,12 +216,16 @@ nb::object packed_frame_setup(PartsInt64 op, PartsInt64 zf, PartsBool z_live0, P
     size_t k = live.size();
     for (size_t i = 0; i < count; ++i) {
         const int64_t o = op.data()[i];
-        const bool is_fill = fill_slot[i] >= 0;
+        const bool is_fill = is_fill_op(i, o);
         if (!is_fill && o != 17 && o != 18) continue;
+        // Target conversion can run Python between counting and emission.
+        if (k >= drawn) return nb::none();
+        if (is_fill) fill_slot[i] = slot++;
         fill[k++] = is_fill;
         draw_arg.push_back(is_fill ? fill_slot[i] : pa.data()[i]);
         draw_op.push_back(static_cast<int64_t>(i));
     }
+    if (k != drawn || slot != num_slots) return nb::none();
     nb::object draw_fill = numpy_wrap<bool>(fill, drawn, 0, fill_owner);
     nb::object layout = nb::make_tuple(ints(std::move(live)), ints(std::move(live_slots)), ints(std::move(fill_slot)),
                                        draw_fill, ints(std::move(draw_arg)), ints(std::move(draw_op)),

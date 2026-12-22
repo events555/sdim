@@ -173,7 +173,7 @@ def _add(dst, src, scale, q, minus_one):
 
 def _blocks(ops, reverse=False):
     if type(ops) is _OperationStore:
-        for controls, targets, _, kind, params, _, _, name in reversed(ops.blocks) if reverse else ops.blocks:
+        for controls, targets, _, kind, params, _, _, name in reversed(ops._tuples()) if reverse else ops._tuples():
             yield name, params, controls, targets if kind & 2 else None
     else:
         for op in reversed(ops) if reverse else ops:

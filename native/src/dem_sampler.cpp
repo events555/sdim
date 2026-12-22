@@ -5,6 +5,7 @@
 #include "seed_mixer.hpp"
 #include "compile.hpp"
 #include "dem_walk.hpp"
+#include "dem_chain.hpp"
 #include "numpy_out.hpp"
 
 #include <nanobind/ndarray.h>
@@ -157,10 +158,34 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
     // Mechanism i's record of `pack`, at raw[rec_off[i] .. rec_off[i + 1]): its number of
     // generators, then for each generator its number of entries and its (target, value) pairs,
     // each as T (as the pack holds them).
-    std::vector<size_t> rec_off(n_mech + 1);
-    Buf<T> raw(0, 12 * n_mech + 64);
+    Buf<size_t> offsets(n_mech + 1);
+    size_t* rec_off = offsets.data();
+    // Typical two-qudit noise has up to four generators with one or two entries each.
+    Buf<T> raw(0, 16 * n_mech + 64);
     size_t pos = 0;
     const bool odd = d % 2 == 1;
+    const nb::int_ one(1);
+    const T unit = static_cast<T>((odd ? (int64_t{1} << 32) : 1) % d);
+    // Most generators are single targets or pairs with coefficient one.
+    auto write_entry = [&](PyObject* gen, Py_ssize_t& it, T* w) {
+        PyObject *key, *value;
+        int64_t t, v;
+        if (!PyDict_Next(gen, &it, &key, &value) || !exact_int(key, t) || t < 0 || t >= n_targets)
+            return false;
+        w[0] = static_cast<T>(t);
+        if (value == one.ptr()) {
+            w[1] = unit;
+            return true;
+        }
+        if (!exact_int(value, v)) return false;
+        if (v < 0 || v >= d) {
+            v %= d;
+            if (v < 0) v += d;
+        }
+        if (odd) v = (v << 32) % d;
+        w[1] = static_cast<T>(v);
+        return true;
+    };
     for (size_t i = 0; i < n_mech; ++i) {
         // mechanism_type is the caller's: reading a field can run Python code (a property or
         // __getattribute__) that changes the list, so read it again for each mechanism and hold it.
@@ -196,40 +221,33 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
         const auto k = static_cast<size_t>(PyList_GET_SIZE(gens));
         n_gens[i] = static_cast<int64_t>(k);
         rec_off[i] = pos;
-        raw.room(pos, 1);
+        // Reserve a length and two pairs per generator for one- and two-qudit noise.
+        // Large arbitrary lists still grow incrementally as their entries are checked.
+        const size_t stride = k <= 4 ? 5 : 0;
+        raw.room(pos, 1 + stride * k);
         raw.data()[pos++] = static_cast<T>(k);
         for (size_t g = 0; g < k; ++g) {
             PyObject* gen = PyList_GET_ITEM(gens, static_cast<Py_ssize_t>(g));
             if (!PyDict_CheckExact(gen)) return false;
             const auto cap = static_cast<size_t>(PyDict_GET_SIZE(gen));
-            raw.room(pos, 1 + 2 * cap);
+            if (1 + 2 * cap > stride) raw.room(pos, 1 + 2 * cap + stride * (k - g - 1));
             T* w = raw.data() + pos;
             Py_ssize_t it = 0;
-            PyObject *key, *value;
-            size_t size = 0;
-            while (PyDict_Next(gen, &it, &key, &value)) {
-                int64_t t, v;
-                if (size == cap || !exact_int(key, t) || !exact_int(value, v) || t < 0 || t >= n_targets)
-                    return false;
-                if (v < 0 || v >= d) {
-                    v %= d;
-                    if (v < 0) v += d;
-                }
-                if (odd) v = (v << 32) % d;
-                w[1 + 2 * size] = static_cast<T>(t);
-                w[2 + 2 * size] = static_cast<T>(v);
-                ++size;
+            // No Python calls while reading exact integer pairs, so the size stays fixed.
+            if (cap == 2) {
+                if (!write_entry(gen, it, w + 1) || !write_entry(gen, it, w + 3)) return false;
+            } else {
+                for (size_t j = 0; j < cap; ++j)
+                    if (!write_entry(gen, it, w + 1 + 2 * j)) return false;
             }
-            w[0] = static_cast<T>(size);
-            pos += 1 + 2 * size;
+            w[0] = static_cast<T>(cap);
+            pos += 1 + 2 * cap;
         }
         has_entries[i] = pos > rec_off[i] + 1 + k;
     }
     rec_off[n_mech] = pos;
     // The record copies below read as many values past the last record as they may write.
     raw.room(pos, kCopySpill<T>);
-    for (size_t i = 0; i < n_mech; ++i)
-        if (prob[i] != prob[i]) return false;
 
     auto bits = [&](int64_t i) {
         int64_t b;
@@ -237,11 +255,15 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
         return b;
     };
     // live, then always from the back: n_mech slots hold both.
-    std::vector<int64_t> live_always(n_mech), never;
-    std::vector<double> terms(n_mech);
+    std::vector<int64_t> never;
+    Buf<int64_t> indices(n_mech);
+    int64_t* live_always = indices.data();
+    Buf<double> costs(n_mech);
+    double* terms = costs.data();
     size_t n_live = 0, n_always = 0, total = 0;
     int64_t always_work = 0;
     for (size_t i = 0; i < n_mech; ++i) {
+        if (prob[i] != prob[i]) return false;
         const auto len = static_cast<int64_t>(rec_off[i + 1] - rec_off[i]);
         const int64_t ents = (len - 1 - n_gens[i]) / 2;
         if (ents <= 0) continue;
@@ -258,10 +280,10 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
             never.push_back(static_cast<int64_t>(i));
         }
     }
-    const double cost = static_cast<double>(always_work) + (n_live ? pairwise_sum(terms.data(), n_live) : 0.0);
+    const double cost = static_cast<double>(always_work) + (n_live ? pairwise_sum(terms, n_live) : 0.0);
     // A stable sort of live by bin key, then always in turn. The key of a probability in (0, 1)
     // is below 2**14.
-    const int64_t* live = live_always.data();
+    const int64_t* live = live_always;
     std::vector<int64_t> order(n_live + n_always);
     int64_t key_lo = INT64_MAX, key_hi = -1;
     for (size_t j = 0; j < n_live; ++j) {
@@ -294,6 +316,11 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
     pack = Buf<T>(total, kCopySpill<T>);
     std::vector<int64_t> info(2 * n_live), always_off(n_always), bin_ptr;
     std::vector<double> bin_pmax;
+    if (n_live) {
+        const size_t bins = std::min<size_t>(key_hi - key_lo + 1, 8);
+        bin_ptr.reserve(bins + 1);
+        bin_pmax.reserve(bins);
+    }
     T* w = pack.data();
     const T* r0 = raw.data();
     size_t at = 0;
@@ -395,24 +422,26 @@ nb::object block_states(uint64_t base, uint64_t gamma, size_t count) {
 
 // The bins' log(1 - pmax) of sdim.dem._cached_log_keep: a lookup in its dict `cache`, and on a
 // miss log_keep(p) stored there, the dict cleared first when it holds 4096 or more.
+double bin_keep(double pmax, nb::handle cache, nb::handle log_keep) {
+    nb::object key = nb::steal(PyFloat_FromDouble(pmax));
+    if (!key.is_valid()) throw nb::python_error();
+    PyObject* value = PyDict_GetItemWithError(cache.ptr(), key.ptr());
+    nb::object held;
+    if (value == nullptr) {
+        if (PyErr_Occurred()) throw nb::python_error();
+        if (PyDict_Size(cache.ptr()) >= 4096) PyDict_Clear(cache.ptr());
+        held = log_keep(key);
+        if (PyDict_SetItem(cache.ptr(), key.ptr(), held.ptr()) != 0) throw nb::python_error();
+        value = held.ptr();
+    }
+    const double v = PyFloat_AsDouble(value);
+    if (v == -1.0 && PyErr_Occurred()) throw nb::python_error();
+    return v;
+}
+
 std::vector<double> bins_keep(const double* pmax, size_t n_bins, nb::handle cache, nb::handle log_keep) {
     std::vector<double> keep(n_bins);
-    for (size_t b = 0; b < n_bins; ++b) {
-        nb::object key = nb::steal(PyFloat_FromDouble(pmax[b]));
-        if (!key.is_valid()) throw nb::python_error();
-        PyObject* value = PyDict_GetItemWithError(cache.ptr(), key.ptr());
-        nb::object held;
-        if (value == nullptr) {
-            if (PyErr_Occurred()) throw nb::python_error();
-            if (PyDict_Size(cache.ptr()) >= 4096) PyDict_Clear(cache.ptr());
-            held = log_keep(key);
-            if (PyDict_SetItem(cache.ptr(), key.ptr(), held.ptr()) != 0) throw nb::python_error();
-            value = held.ptr();
-        }
-        const double v = PyFloat_AsDouble(value);
-        if (v == -1.0 && PyErr_Occurred()) throw nb::python_error();
-        keep[b] = v;
-    }
+    for (size_t b = 0; b < n_bins; ++b) keep[b] = bin_keep(pmax[b], cache, log_keep);
     return keep;
 }
 
@@ -573,16 +602,23 @@ nb::object xdem_coin_bits(nb::ndarray<const uint32_t, nb::ndim<1>, nb::c_contig,
 struct DemSamplerCore {
     PlanParts p;
     std::vector<double> keep;
+    bool keep_made = false;
+    nb::object cache, log_keep;
     int64_t d = 0, n_det = 0, n_obs = 0, chunk = 0;
     uint64_t thresh = 0, nprime = 0;
     double cost = 0.0;
     nb::object constants, no_tables, no_loose;
+    // The DemWalkPlan of the default walk and the views it reads, None in a core of the chain walk.
     nb::object walk_plan;
     sdim_walk::I64_1 v_bin_ptr, v_always, v_tab_alias;
     sdim_walk::F64_1 v_pmax, v_keep;
     sdim_walk::Pack v_pack;
     sdim_walk::I64_2 v_info, v_tab_info;
     sdim_walk::U64_1 v_tab_keep, v_tab_coef;
+    // The ChainWalkPlan of the model's chains (sdim.dem_chain.ChainPlan), None in a core of the default
+    // walk and when the chain walk
+    // does not take the model, and the chain arrays as NumPy arrays once asked for.
+    nb::object chain_plan, chain_made;
     bool has_key = false;
     uint64_t start = 0, gamma = 0;
     nb::object arrays_made, flat_made;
@@ -603,6 +639,10 @@ struct DemSamplerCore {
     nb::object arrays() {
         if (arrays_made.is_valid()) return arrays_made;
         const size_t n_bins = p.bin_pmax.size(), n_live = p.n_live;
+        if (!keep_made) {
+            keep = bins_keep(p.bin_pmax.data(), n_bins, cache, log_keep);
+            keep_made = true;
+        }
         nb::object info = numpy_copy<int64_t>(p.info.data(), n_live, 2);
         nb::object info_p = nb::steal(PyObject_CallMethod(info.ptr(), "view", "O", numpy_out_detail::numpy().f64));
         if (!info_p.is_valid()) throw nb::python_error();
@@ -704,6 +744,66 @@ struct DemSamplerCore {
         if (!walk(sdim_walk::rows_of(det_v), sdim_walk::rows_of(obs_v), states, 1, -1, isa)) return nb::none();
         return nb::make_tuple(det, obs);
     }
+
+    // The ChainWalkPlan of the model, or None.
+    nb::object chain() const { return chain_plan; }
+
+    // The chain walk of block b of the core's stream into det and obs (sdim_chain::walk_blocks):
+    // whether it drew.
+    bool draw_block(int64_t b, nb::handle det, nb::handle obs, bool packed, const std::string& isa) const {
+        return has_key && !chain_plan.is_none()
+               && sdim_chain::walk_blocks(chain_plan, b, 1, start, gamma, det, obs, packed, isa);
+    }
+
+    // The dense rows of the next `shots` shots of the core's stream from block b, as new arrays of
+    // `dtype`, when they are whole blocks among the first 256 shots: (det, obs, the next block),
+    // else None.
+    nb::object draw_first(int64_t b, int64_t shots, nb::handle dtype, const std::string& isa) const {
+        if (!has_key || chain_plan.is_none() || b < 0 || b >= 9 || shots < 1 || shots > 256) return nb::none();
+        int64_t n = 0, covered = 0;
+        while (covered < shots && b + n < 9) covered += sdim_chain::first_block_shots(b + n++);
+        if (covered != shots) return nb::none();
+        auto& np = numpy_out_detail::numpy();
+        // A NumPy dtype: its type is an instance of the metaclass of NumPy's dtype classes.
+        if (!np.ok() || PyObject_IsInstance(reinterpret_cast<PyObject*>(Py_TYPE(dtype.ptr())),
+                                            reinterpret_cast<PyObject*>(Py_TYPE(Py_TYPE(np.i64)))) != 1) {
+            PyErr_Clear();
+            return nb::none();
+        }
+        void* d = nullptr;
+        void* o = nullptr;
+        nb::object det = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(n_det), d));
+        if (!det.is_valid()) throw nb::python_error();
+        nb::object obs = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(n_obs), o));
+        if (!obs.is_valid()) throw nb::python_error();
+        // The checked NumPy constructor already gave us the two fresh, contiguous uint8 buffers.
+        if (b == 0 && shots == 1 && this->d == 2 && dtype.ptr() == np.u8 && np.new_from_descr) {
+            if (!sdim_chain::walk_first_u8(chain_plan, start, gamma, n_det, n_obs, d, o, isa)) return nb::none();
+        } else if (!sdim_chain::walk_blocks(chain_plan, b, n, start, gamma, det, obs, false, isa)) {
+            return nb::none();
+        }
+        return nb::make_tuple(det, obs, b + n);
+    }
+
+    // build_chains of the model into out (full or not, as build_chains): whether the chain walk takes it.
+    bool chain_build(sdim_chain::ChainArrays& out, bool full = true, nb::handle chain_log = {}) const;
+
+    // The chain arrays (ch_first, ch_n, ch_kind, ch_rank, ch_p, ch_lk, ch_binned, rec_off, rec_mech,
+    // rec_thr) of sdim.dem_chain.ChainPlan, made once, or None without a chain plan.
+    nb::object chain_arrays() {
+        if (chain_made.is_valid()) return chain_made;
+        if (chain_plan.is_none()) return nb::none();
+        // Made again: the walk plan keeps what it reads, and the sampler nothing else of them.
+        sdim_chain::ChainArrays c;
+        if (!chain_build(c)) return nb::none();
+        auto i64 = [](const std::vector<int64_t>& v) { return numpy_copy<int64_t>(v.data(), v.size()); };
+        auto f64 = [](const std::vector<double>& v) { return numpy_copy<double>(v.data(), v.size()); };
+        nb::object made = nb::make_tuple(i64(c.ch_first), i64(c.ch_n), i64(c.ch_kind), i64(c.ch_rank), f64(c.ch_p),
+                                         f64(c.ch_lk), i64(c.ch_binned), i64(c.rec_off), i64(c.rec_mech),
+                                         i64(c.rec_thr));
+        if (!chain_made.is_valid()) chain_made = made;
+        return chain_made;
+    }
 };
 
 template <typename T>
@@ -713,18 +813,37 @@ const T* data_or_zero(const std::vector<T>& v) {
 }
 
 template <typename T>
+const T* data_or_zero(const Buf<T>& v);
+
+bool DemSamplerCore::chain_build(sdim_chain::ChainArrays& out, bool full, nb::handle chain_log) const {
+    const void* pack = p.int32_pack ? static_cast<const void*>(data_or_zero(p.pack32))
+                                    : static_cast<const void*>(data_or_zero(p.pack64));
+    const size_t pack_len = p.int32_pack ? p.pack32.size() : p.pack64.size();
+    auto lk = [&](double x) {
+        if (!chain_log.is_valid()) return bin_keep(x, cache, log_keep);
+        const double value = PyFloat_AsDouble(chain_log(x).ptr());
+        if (value == -1.0 && PyErr_Occurred()) throw nb::python_error();
+        return value;
+    };
+    return sdim_chain::build_chains(d, data_or_zero(p.info), p.n_live, data_or_zero(p.always_off),
+                                    p.always_off.size(), data_or_zero(p.order), pack, p.int32_pack, pack_len, lk, out,
+                                    full);
+}
+
+template <typename T>
 const T* data_or_zero(const Buf<T>& v) {
     alignas(64) static const T zero[8] = {};
     return v.size() == 0 ? zero : v.data();
 }
 
 // A DemSamplerCore of a model that dem_sampler_setup packs (arguments as there, n_targets being
-// num_detectors + num_observables), with the key of `seed` when it is an int in [0, 2**64), or None
+// num_detectors + num_observables), with the plan of the default walk or, with `chain`, of the chain
+// walk, and with the key of `seed` when it is an int in [0, 2**64), or None
 // as dem_sampler_setup is.
 std::unique_ptr<DemSamplerCore> make_core(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_det,
                                           int64_t n_obs, bool int32_pack, nb::handle cache, nb::handle log_keep,
                                           int64_t chunk, nb::handle constants, nb::handle no_tables,
-                                          nb::handle no_loose, nb::handle seed) {
+                                          nb::handle no_loose, nb::handle seed, bool chain, nb::handle prepare_walk = {}) {
     if (!PyDict_CheckExact(cache.ptr()) || chunk < 1 || !PyTuple_CheckExact(constants.ptr())
         || PyTuple_GET_SIZE(constants.ptr()) != 2 || !PyTuple_CheckExact(no_tables.ptr())
         || PyTuple_GET_SIZE(no_tables.ptr()) != 4 || n_det < 0 || n_obs < 0
@@ -745,7 +864,8 @@ std::unique_ptr<DemSamplerCore> make_core(nb::handle mechanisms, nb::handle mech
     if (!build_parts(mechanisms, mechanism_type, d, n_det + n_obs, int32_pack, core->p)) return nullptr;
     PlanParts& p = core->p;
     const size_t n_bins = p.bin_pmax.size();
-    core->keep = bins_keep(p.bin_pmax.data(), n_bins, cache, log_keep);
+    core->cache = nb::borrow(cache);
+    core->log_keep = nb::borrow(log_keep);
     core->d = d;
     core->n_det = n_det;
     core->n_obs = n_obs;
@@ -756,27 +876,53 @@ std::unique_ptr<DemSamplerCore> make_core(nb::handle mechanisms, nb::handle mech
     core->constants = nb::borrow(constants);
     core->no_tables = nb::borrow(no_tables);
     core->no_loose = nb::borrow(no_loose);
-    core->v_bin_ptr = {data_or_zero(p.bin_ptr), {p.bin_ptr.size()}};
-    core->v_pmax = {data_or_zero(p.bin_pmax), {n_bins}};
-    core->v_keep = {data_or_zero(core->keep), {n_bins}};
-    core->v_always = {data_or_zero(p.always_off), {p.always_off.size()}};
-    core->v_info = {data_or_zero(p.info), {p.n_live, 2}};
-    if (p.int32_pack) {
-        core->v_pack.ptr = data_or_zero(p.pack32);
-        core->v_pack.dims[0] = p.pack32.size();
-        core->v_pack.dt = nb::dtype<int32_t>();
-    } else {
-        core->v_pack.ptr = data_or_zero(p.pack64);
-        core->v_pack.dims[0] = p.pack64.size();
-        core->v_pack.dt = nb::dtype<int64_t>();
+    core->walk_plan = nb::none();
+    core->chain_plan = nb::none();
+    nb::object chain_log;
+    if (!chain) {
+        core->keep = bins_keep(p.bin_pmax.data(), n_bins, cache, log_keep);
+        core->keep_made = true;
+        core->v_bin_ptr = {data_or_zero(p.bin_ptr), {p.bin_ptr.size()}};
+        core->v_pmax = {data_or_zero(p.bin_pmax), {n_bins}};
+        core->v_keep = {data_or_zero(core->keep), {n_bins}};
+        core->v_always = {data_or_zero(p.always_off), {p.always_off.size()}};
+        core->v_info = {data_or_zero(p.info), {p.n_live, 2}};
+        if (p.int32_pack) {
+            core->v_pack.ptr = data_or_zero(p.pack32);
+            core->v_pack.dims[0] = p.pack32.size();
+            core->v_pack.dt = nb::dtype<int32_t>();
+        } else {
+            core->v_pack.ptr = data_or_zero(p.pack64);
+            core->v_pack.dims[0] = p.pack64.size();
+            core->v_pack.dt = nb::dtype<int64_t>();
+        }
+        static const std::vector<int64_t> no_i64;
+        static const std::vector<uint64_t> no_u64;
+        core->v_tab_info = {data_or_zero(no_i64), {0, 5}};
+        core->v_tab_keep = {data_or_zero(no_u64), {0}};
+        core->v_tab_alias = {data_or_zero(no_i64), {0}};
+        core->v_tab_coef = {data_or_zero(no_u64), {0}};
+        core->walk_plan = sdim_walk::plan(core->v_info, core->v_pack, core->v_tab_info, core->v_always, core->v_bin_ptr, d);
     }
-    static const std::vector<int64_t> no_i64;
-    static const std::vector<uint64_t> no_u64;
-    core->v_tab_info = {data_or_zero(no_i64), {0, 5}};
-    core->v_tab_keep = {data_or_zero(no_u64), {0}};
-    core->v_tab_alias = {data_or_zero(no_i64), {0}};
-    core->v_tab_coef = {data_or_zero(no_u64), {0}};
-    core->walk_plan = sdim_walk::plan(core->v_info, core->v_pack, core->v_tab_info, core->v_always, core->v_bin_ptr, d);
+    if (prepare_walk.is_valid()) {
+        // Direct draws log the bins before ChainPlan multiplies p by its keep factor.
+        // The smallest nonzero factor is 1/2. Bins are ordered by the high bits of p,
+        // so the first bin alone detects every possible NumPy underflow at that step.
+        core->keep = bins_keep(p.bin_pmax.data(), n_bins, cache, log_keep);
+        core->keep_made = true;
+        if (n_bins && p.bin_pmax.front() < 0x1p-1021) return core;
+        chain_log = prepare_walk();
+        if (chain_log.is_none()) return core;
+    }
+    if (chain) {
+        const void* pack = p.int32_pack ? static_cast<const void*>(data_or_zero(p.pack32))
+                                        : static_cast<const void*>(data_or_zero(p.pack64));
+        const size_t pack_len = p.int32_pack ? p.pack32.size() : p.pack64.size();
+        sdim_chain::ChainArrays chains;
+        if (core->chain_build(chains, false, chain_log))
+            core->chain_plan = sdim_chain::walk_plan_of(d, n_det, n_obs, chains, pack, p.int32_pack, pack_len,
+                                                        consts[1]);
+    }
     if (!seed.is_none()) {
         uint64_t start, gamma;
         if (stream_key(seed.ptr(), start, gamma)) core->set_key(start, gamma);
@@ -786,9 +932,18 @@ std::unique_ptr<DemSamplerCore> make_core(nb::handle mechanisms, nb::handle mech
 
 nb::object dem_sampler_core(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_det, int64_t n_obs,
                             bool int32_pack, nb::handle cache, nb::handle log_keep, int64_t chunk, nb::handle constants,
-                            nb::handle no_tables, nb::handle no_loose, nb::handle seed) {
+                            nb::handle no_tables, nb::handle no_loose, nb::handle seed, bool chain) {
     auto core = make_core(mechanisms, mechanism_type, d, n_det, n_obs, int32_pack, cache, log_keep, chunk, constants,
-                          no_tables, no_loose, seed);
+                          no_tables, no_loose, seed, chain);
+    if (!core) return nb::none();
+    return nb::cast(core.release(), nb::rv_policy::take_ownership);
+}
+
+nb::object dem_sampler_direct(nb::handle mechanisms, nb::handle mechanism_type, int64_t d, int64_t n_det, int64_t n_obs,
+                              bool int32_pack, nb::handle cache, nb::handle log_keep, int64_t chunk, nb::handle constants,
+                              nb::handle no_tables, nb::handle no_loose, nb::handle prepare_walk) {
+    auto core = make_core(mechanisms, mechanism_type, d, n_det, n_obs, int32_pack, cache, log_keep, chunk, constants,
+                          no_tables, no_loose, nb::none(), true, prepare_walk);
     if (!core) return nb::none();
     return nb::cast(core.release(), nb::rv_policy::take_ownership);
 }
@@ -802,7 +957,7 @@ nb::object dem_sampler_core(nb::handle mechanisms, nb::handle mechanism_type, in
 // log_keep, the chunk, _NO_TABLES, _NO_LOOSE, threading.Lock, the sampler's attribute names, the
 // stream's, the stream's `ahead`).
 nb::object dem_sampler_new(nb::handle ctx, nb::handle mechanisms, int64_t d, int64_t n_det, int64_t n_obs,
-                           bool int32_pack, nb::handle constants, nb::handle seed, nb::handle dtype) {
+                           bool int32_pack, nb::handle constants, nb::handle seed, nb::handle dtype, bool chain) {
     PyObject* c = ctx.ptr();
     if (!PyTuple_CheckExact(c) || PyTuple_GET_SIZE(c) != 13) return nb::none();
     auto item = [&](Py_ssize_t k) { return nb::handle(PyTuple_GET_ITEM(c, k)); };
@@ -821,7 +976,7 @@ nb::object dem_sampler_new(nb::handle ctx, nb::handle mechanisms, int64_t d, int
     const int64_t chunk = PyLong_AsLongLong(item(6).ptr());
     if (chunk == -1 && PyErr_Occurred()) throw nb::python_error();
     auto core = make_core(mechanisms, item(3), d, n_det, n_obs, int32_pack, item(4), item(5), chunk, constants,
-                          item(7), item(8), seed);
+                          item(7), item(8), seed, chain);
     if (!core) return nb::none();
     if (!core->has_key) return nb::none();
     const uint64_t start = core->start, gamma = core->gamma;
@@ -876,12 +1031,19 @@ void bind_dem_sampler(nb::module_& m) {
         .def("flat", &DemSamplerCore::flat)
         .def("draw", &DemSamplerCore::draw, "det"_a.noconvert(), "obs"_a.noconvert(), "states"_a.noconvert(),
              "n_chunks"_a, "bits_nd"_a, "isa"_a)
-        .def("sample_small", &DemSamplerCore::sample_small, "shots"_a, "dtype"_a, "block"_a, "isa"_a);
+        .def("sample_small", &DemSamplerCore::sample_small, "shots"_a, "dtype"_a, "block"_a, "isa"_a)
+        .def("chain", &DemSamplerCore::chain)
+        .def("draw_block", &DemSamplerCore::draw_block, "b"_a, "det"_a, "obs"_a, "packed"_a, "isa"_a)
+        .def("draw_first", &DemSamplerCore::draw_first, "b"_a, "shots"_a, "dtype"_a, "isa"_a)
+        .def("chain_arrays", &DemSamplerCore::chain_arrays);
     m.def("dem_sampler_core", &dem_sampler_core, "mechanisms"_a, "mechanism_type"_a, "d"_a, "num_detectors"_a,
           "num_observables"_a, "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a, "constants"_a, "no_tables"_a,
-          "no_loose"_a, "seed"_a.none());
+          "no_loose"_a, "seed"_a.none(), "chain"_a = false);
+    m.def("dem_sampler_direct", &dem_sampler_direct, "mechanisms"_a, "mechanism_type"_a, "d"_a, "num_detectors"_a,
+          "num_observables"_a, "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a, "constants"_a, "no_tables"_a,
+          "no_loose"_a, "prepare_walk"_a);
     m.def("dem_sampler_new", &dem_sampler_new, "ctx"_a, "mechanisms"_a, "d"_a, "num_detectors"_a, "num_observables"_a,
-          "int32_pack"_a, "constants"_a, "seed"_a, "dtype"_a);
+          "int32_pack"_a, "constants"_a, "seed"_a, "dtype"_a, "chain"_a = false);
     m.def("dem_sampler_plan", &dem_sampler_plan, "mechanisms"_a, "mechanism_type"_a, "d"_a, "n_targets"_a, "int32_pack"_a);
     m.def("block_states", &block_states, "base"_a, "gamma"_a, "count"_a);
     m.def("numpy_sum", [](nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> x) {

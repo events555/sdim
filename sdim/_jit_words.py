@@ -6,7 +6,8 @@ from numba.extending import intrinsic, overload, register_jitable
 from .dem_fast import _clz64, _load8, _store8
 from ._geometric import _add_dd, _ln1p_dd, _mul_dd
 
-# Type the rare exact-log arithmetic once instead of expanding it at every geometric skip.
+# Compile these arithmetic helpers into the calling kernel's cache entry
+# without expanding their bodies at every use in Numba's type inference.
 register_jitable(_mul_dd)
 register_jitable(_add_dd)
 register_jitable(_ln1p_dd)

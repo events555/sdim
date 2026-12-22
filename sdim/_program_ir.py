@@ -133,6 +133,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
     noise_rows_by_params = {}
     cdf_parts = []
     cdf_offsets_by_distribution = {}
+    cdf_offsets_by_content = {}
     cdf_size = 0
 
     # pauli_probs tables.  Each table object seen in this build is checked once and turned into
@@ -144,6 +145,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
     table_offsets_by_content = {}
     table_cdf_parts = []
     table_exponent_parts = []
+    table_prob_parts = []
     table_entries = 0
     # Gates usually carry equal tables in separate dicts.  A dict whose items (keys and
     # values, with their types and reprs, in order) match one checked before gets that one's
@@ -179,6 +181,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                 exponents[:, :sampler.exponents.shape[1]] = sampler.exponents
                 table_cdf_parts.append(sampler.conditional)
                 table_exponent_parts.append(exponents)
+                table_prob_parts.append(sampler.probabilities)
                 table_entries += len(sampler)
             entry[2] = offset
         return entry[2]
@@ -490,10 +493,15 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                     else:
                         offset = cdf_offsets_by_distribution.get(id(distribution))
                         if offset is None:
-                            cdf = _prob_dist_cdf(distribution, dimension)
-                            offset = cdf_size
-                            cdf_parts.append(cdf)
-                            cdf_size += cdf.shape[0]
+                            # The chain stream groups by offset. Equal tables must share one
+                            # even if a circuit file round trip changes their object identities.
+                            content = _prob_dist_cdf(distribution, dimension).tobytes()
+                            offset = cdf_offsets_by_content.get(content)
+                            if offset is None:
+                                offset = cdf_offsets_by_content[content] = cdf_size
+                                cdf = np.frombuffer(content, dtype=np.float64)
+                                cdf_parts.append(cdf)
+                                cdf_size += cdf.size
                             cdf_offsets_by_distribution[id(distribution)] = offset
                         noise_rows.append((_NOISE_N2_DIST, _NOISE_PER_SHOT, 0.0, offset, -1, 0))
 
@@ -508,7 +516,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                         noise[:] = _randint(0, dimension, size=(extra_shots, 4), rng=rng)
                         zero_rows = ~noise.any(axis=1)
                         while zero_rows.any():
-                            noise[zero_rows] = _randint(0, dimension, size=(int(zero_rows.sum()), 4))
+                            noise[zero_rows] = _randint(0, dimension, size=(int(zero_rows.sum()), 4), rng=rng)
                             zero_rows = ~noise.any(axis=1)
                         noise[rng.uniform(0.0, 1.0, size=extra_shots) >= probability] = 0
                     elif len(distribution) == (dimension ** 4):
@@ -606,6 +614,8 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                        else np.zeros(0, dtype=np.float64)),
             table_exponents=(np.concatenate(table_exponent_parts) if table_exponent_parts
                              else np.zeros((0, 4), dtype=np.int64)),
+            table_probs=(np.concatenate(table_prob_parts) if table_prob_parts
+                         else np.zeros(0, dtype=np.float64)),
         )
         return ir_array, None, detection_info, noise_model
 
