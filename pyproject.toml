@@ -3,6 +3,7 @@ name = "sdim"
 version = "2.0.0"
 description = "A fast stabilizer simulator for qudits, with Pauli frame sampling and detector error models"
 authors = [
+    { name = "Sohan Ghosh", email = "57604769+Sohan100@users.noreply.github.com" },
     { name = "Steven Nguyen", email = "steven.n.nguyen@rutgers.edu" },
     { name = "Adeeb Kabir", email = "ask171@rutgers.edu" },
 ]
