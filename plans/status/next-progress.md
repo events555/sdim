@@ -42,9 +42,12 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | J1, J2 finished | `faster-dense-decoding` 8e5685b2 | Checked by the planner: 436 models (surface codes, biased noise, random graphs, q = 2 to 2147483629) give the predictions and statistics of 2.0.0, 2 to 7 times faster (`plans/prototypes/next/union_find_compare.py`). The session is closed, the branch waits for the merge |
 | Dec 22 | A8 finished, C1 to C4 and C7 finished | `optional-chain-streams` b2813233, `single-shot-odd-q` 80cc22c4 | Both merged locally together with the decoders, pushed when every suite passes. The first run of the suites on the merge used the source folder, which has no native module, so its native part proved nothing (849 skipped where 70 are expected). It was stopped. `plans/tools/runsuites.sh` now uses `--import-mode=append` and `sdim_guard.py` stops a run that tests the wrong copy |
 | Dec 22 | G3 finished | `flat-circuit-storage` 1d494f1c | Merged locally on top of the three branches before it (727961c1 in the planner's worktree). One full run of the suites on this tree decides about the push of all four. `_store_params_snapshot` keeps the native function of the streams branch and reads the params from `params_list`. The session goes on with G7 |
+| Dec 22 | B3 proof | `poisson-sampler-tables`, local after 2caafb46 | The margin of the quick count is proven for every rounding mode and raised from 1e-11 to 1e-10. A use after free in calls on several threads was found and fixed before any push |
+| Dec 22 | G1, first version | `stim-text-reader-writer` fce1b7a2 | Reads d = 5 with 1,000 rounds in 0.23 to 0.33 ms with REPEAT (1,150 before, Stim 0.09) and in 33 to 38 without (Stim 10 to 12). 25 to 120 times faster, still 2 to 4 times behind Stim, so the gate is open |
 
 ## Decisions
 
+- A row of the circuit store may hold a whole source line. A `kind` bit says that each operation gets its own params dict, so instructions stay as separate as they were.
 - Poisson sampler. Each block draws its own count. One extra generator for all counts was measured and lost by 40 to 50 percent at d = 3, p = 1e-5, so it was dropped. Fired lists come from a second draw that also adds the zero events, so rows are the same with and without `return_fired`. Block sizes may change until B13.
 - Circuit storage. int64 operands with a recorded item size, detectors and feedback as numbers, loops as rows. `circuit * n` keeps sharing its instructions.
 - Point engine. An option, the default keeps its seeded values. It covers every odd q.
