@@ -15,6 +15,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | B2 | `poisson-sampler-tables` 49394f58 | Count and choice tables, exact. Equal bytes on the other platforms still to be shown by the wheel jobs |
 | Dec 22 | B3, reference | `poisson-sampler-tables` 63ae8265 | The whole draw in plain Python with 15 stored cases, q = 2 to 2147483629. The kernels have to equal it |
 | Dec 22 | A8, frame line | `optional-chain-streams` f25d388f | Chain stream behind SDIM_FRAME_CHAIN=1. Switch off, all 2,120 fingerprints equal 2.0.0. The DEM line is next |
+| Dec 22 | I2 | `native-xdem-files`, not pushed yet | Axes and lines built at first use. 36 of 36 reads beat xtim 4.4.0, one run order. Reads followed by the first use still have to be compared |
 
 ## Decisions
 
