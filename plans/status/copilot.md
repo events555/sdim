@@ -103,6 +103,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 03:58 UTC, NERSC. **Full source passed on `a6c937de`.**
+  63653920 completed 0:0 in 18m07s: 12/12 stages, 52/52 commands, 45/45
+  feature rows and 8480/8480 seeded matches.
+  - One unfiltered `python -m pytest -c pyproject.toml` from `shepherd/`
+    per mode. `test_collect` ended at 114, `test_collect_overlap` began at
+    115. All 19 prior failures passed, seven import/order checks added per
+    mode, all other IDs and outcomes including skips unchanged.
+  - Pass/skip, native then fallback: Shepherd 1344/2 and 1245/101; SDIM
+    8565/66 and 7939/692; no Git 8558/73; live xtim 2033/8 and 1983/58.
+    All six previously failing hosted Shepherd jobs passed on this head.
+  - Independent 63653912 (0:0, 46s): nine zero exits. Importing `run_study`,
+    then the submodule, then package `collect` gave the same callable
+    before inline and resume probes in both modes. All seven earlier
+    repros and forced-fallback RNG controls passed. Clean installs and
+    final CI remain pending.
+
 - 2026-12-22 03:25 UTC, NERSC. **Import diagnosis confirmed on `63e7c7a5`.**
   PR #6 Python 3.14 run 50959921598, job 157320001587:
   `test_collect_overlap.py:68` raises `TypeError: 'module' object is not
