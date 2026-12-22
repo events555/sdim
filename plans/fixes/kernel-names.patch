@@ -1,4 +1,4 @@
-From 7dbe792dc18e6c73393b4b496f1ede4bfcb1181b Mon Sep 17 00:00:00 2001
+From 1f34522a3257e42f2f9756ef9c8bcc5504f451c4 Mon Sep 17 00:00:00 2001
 From: Sohan100 <57604769+Sohan100@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 07:42:33 +0000
 Subject: [PATCH] Give every compiled kernel symbol names that no other process
@@ -12,11 +12,24 @@ loaded it, and then return wrong values without an error.
 Function ids are now random, and a kernel that links a helper compiled
 before sdim is not saved.
 ---
+ CHANGELOG.md                      |   1 +
  sdim/_jit.py                      |  60 ++++++++++++++++
  tests/test_kernel_symbol_names.py | 109 ++++++++++++++++++++++++++++++
- 2 files changed, 169 insertions(+)
+ 3 files changed, 170 insertions(+)
  create mode 100644 tests/test_kernel_symbol_names.py
 
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4cd8be1f..cb80f515 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -938,6 +938,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
+ - shepherd: the error for a qudit dimension that is not prime says `got q = ...`, not `got d = ...`, since q is the qudit dimension and d the code distance.
+ 
+ ### Fixed
++- A kernel loaded from numba's cache no longer runs the helper of another function. numba names the helpers of `np.sort` and `np.argsort` alike up to an id that it counts from 1 in every process, so a saved kernel that sorts could use the helper of an `np.argsort` compiled in the process that loaded it, and return wrong values or crash. sdim's import of numba now makes these ids random, and a kernel that links a helper compiled before it is not saved, so it compiles again in such a process
+ - A `DETECTOR` or `LOGICAL_OBSERVABLE` expression that cannot be evaluated, such as `rec[0]/0`, raises a ValueError that names the detector when a detector error model is built, not a bare `ZeroDivisionError` or `IndexError`
+ - `cirq_statevector_from_circuit` simulates in complex128 and rounds the final state to complex64 once, so it still returns a complex64 state vector, as before. cirq-core 1.8 no longer renormalizes the final state, so in complex64 the total probability of a qutrit circuit of a thousand gates drifted by up to 1.1e-5, and `tests/test_tomography.py` failed in about one run in seven; now it is within 2e-7 (the rounding of complex64; 1.8e-7 at most over 1500 such circuits).
+ - Draw random Pauli exponents with an explicit int64 dtype (`sdim._random.randint`). NumPy's legacy `np.random.randint` draws a C long without a dtype: 64 bits on Linux and macOS, 32 bits on Windows. So on Windows the frame sampler and `Program` raised "high is out of bounds for int32" for every dimension from 46341 on, and at smaller dimensions drew another stream than Linux and macOS. The draws on Linux and macOS do not change. Seeded results on Windows change once and now equal those of Linux and macOS.
 diff --git a/sdim/_jit.py b/sdim/_jit.py
 index 8b8356a9..fbfb8e62 100644
 --- a/sdim/_jit.py
