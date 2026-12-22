@@ -238,16 +238,16 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                           to_numpy(std::move(out.tgt)), to_numpy(std::move(out.val)));
 }
 
-// flat_columns for a small store whose params are all plain, as store_columns reads blocks with
+// flat_columns for a store whose params are all plain, as store_columns reads blocks with
 // plain_only: params lookup and table conversion can run user code, which a try must not. Else None.
 nb::object plain_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
                          std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets) {
-    nb::object params = flat_columns(store, ends, ids, kinds, qudits, targets);
-    if (qudits.size() > 256) return nb::none();
+    nb::object params = flat_columns(store, ends, ids, kinds, qudits, targets, true);
     for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b) {
         Py_ssize_t pos = 0;
         PyObject *key, *value;
-        while (PyDict_Next(PyList_GET_ITEM(params.ptr(), b), &pos, &key, &value))
+        PyObject* p = PyList_GET_ITEM(params.ptr(), b);
+        while (PyDict_CheckExact(p) && PyDict_Next(p, &pos, &key, &value))
             if (!PyUnicode_CheckExact(key) || !plain_value(value)) return nb::none();
     }
     return params;

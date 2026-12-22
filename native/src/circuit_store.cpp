@@ -471,6 +471,23 @@ void check_store(nb::handle store) {
     }
 }
 
+// The sum of the block of terms of a row, as text.
+nb::object terms_text(const StoreView& view, const StoreRow& row) {
+    const std::int64_t t = -2 - row.param;
+    if (t >= view.term_blocks) throw nb::value_error("a row without its terms");
+    const std::int64_t start = t ? view.term_ends[t - 1] : 0, end = view.term_ends[t];
+    std::string text;
+    for (std::int64_t i = start; i < end; ++i) {
+        if (i > start) text += " + ";
+        if (view.terms[2 * i + 1] != 1) text += std::to_string(view.terms[2 * i + 1]) + "*";
+        text += "rec[" + std::to_string(view.terms[2 * i]) + "]";
+    }
+    if (start == end) text = "0";
+    nb::object made = nb::steal(PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size())));
+    if (!made.is_valid()) throw nb::python_error();
+    return made;
+}
+
 // The dict of a row whose param is a block of terms: the head's fixed values, and in the place of None the
 // sum as text for "expr", the record's number for any other name. sdim.circuit._terms_params is the same.
 nb::object terms_dict(const StoreView& view, const StoreRow& row) {
@@ -480,25 +497,34 @@ nb::object terms_dict(const StoreView& view, const StoreRow& row) {
     nb::object head = nb::borrow(PyList_GET_ITEM(view.heads, row.head));
     PyObject *keys = PyTuple_GET_ITEM(head.ptr(), 4), *fixed = PyTuple_GET_ITEM(head.ptr(), 5);
     if (PyTuple_GET_SIZE(keys) != PyTuple_GET_SIZE(fixed)) throw nb::value_error("a row without its terms");
-    std::string text;
-    for (std::int64_t i = start; i < end; ++i) {
-        if (i > start) text += " + ";
-        if (view.terms[2 * i + 1] != 1) text += std::to_string(view.terms[2 * i + 1]) + "*";
-        text += "rec[" + std::to_string(view.terms[2 * i]) + "]";
-    }
-    if (start == end) text = "0";
     const std::int64_t record = start < end ? view.terms[2 * start] : 0;
+    nb::object text = terms_text(view, row);
     nb::object made = nb::steal(PyDict_New());
     if (!made.is_valid()) throw nb::python_error();
     for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(keys); ++i) {
         PyObject* key = PyTuple_GET_ITEM(keys, i);
         nb::object value = nb::borrow(PyTuple_GET_ITEM(fixed, i));
         if (value.is_none())
-            value = nb::steal(PyUnicode_CompareWithASCIIString(key, "expr") == 0
-                                  ? PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()))
-                                  : PyLong_FromLongLong(record));
+            value = PyUnicode_CompareWithASCIIString(key, "expr") == 0 ? text : nb::steal(PyLong_FromLongLong(record));
         if (!value.is_valid() || PyDict_SetItem(made.ptr(), key, value.ptr()) < 0) throw nb::python_error();
     }
+    return made;
+}
+
+// The dict of a row whose slot holds its value or a tuple of its values.
+nb::object slot_dict(const StoreView& view, const StoreRow& row, nb::handle value) {
+    if (row.head >= PyList_GET_SIZE(view.heads)) throw nb::value_error("a row without its parameters");
+    nb::object head = nb::borrow(PyList_GET_ITEM(view.heads, row.head));
+    PyObject* keys = PyTuple_GET_ITEM(head.ptr(), 4);
+    const Py_ssize_t n = PyTuple_GET_SIZE(keys);
+    const bool several = PyTuple_CheckExact(value.ptr());
+    if (n != (several ? PyTuple_GET_SIZE(value.ptr()) : 1)) throw nb::value_error("a row without its parameters");
+    nb::object made = nb::steal(PyDict_New());
+    if (!made.is_valid()) throw nb::python_error();
+    for (Py_ssize_t i = 0; i < n; ++i)
+        if (PyDict_SetItem(made.ptr(), PyTuple_GET_ITEM(keys, i),
+                           several ? PyTuple_GET_ITEM(value.ptr(), i) : value.ptr()) < 0)
+            throw nb::python_error();
     return made;
 }
 
@@ -508,7 +534,6 @@ nb::object row_params(PyObject* store, std::int64_t b) {
     if (!view.read(store)) throw nb::python_error();
     if (b < 0 || b >= view.count) throw nb::index_error("row out of range");
     const std::int64_t slot = view.rows[b].param;
-    const std::int32_t head_index = view.rows[b].head;
     nb::object made;
     if (slot == kNoParams) {
         made = nb::steal(PyDict_New());
@@ -516,21 +541,11 @@ nb::object row_params(PyObject* store, std::int64_t b) {
     } else if (slot <= -2) {
         made = terms_dict(view, view.rows[b]);
     } else {
-        if (slot < 0 || slot >= PyList_GET_SIZE(view.params) || head_index >= PyList_GET_SIZE(view.heads))
+        if (slot < 0 || slot >= PyList_GET_SIZE(view.params))
             throw nb::value_error("a row without its parameters");
         nb::object value = nb::borrow(PyList_GET_ITEM(view.params, slot));
         if (PyDict_CheckExact(value.ptr())) return value;
-        nb::object head = nb::borrow(PyList_GET_ITEM(view.heads, head_index));
-        PyObject* keys = PyTuple_GET_ITEM(head.ptr(), 4);
-        const Py_ssize_t n = PyTuple_GET_SIZE(keys);
-        const bool several = PyTuple_CheckExact(value.ptr());
-        if (n != (several ? PyTuple_GET_SIZE(value.ptr()) : 1)) throw nb::value_error("a row without its parameters");
-        made = nb::steal(PyDict_New());
-        if (!made.is_valid()) throw nb::python_error();
-        for (Py_ssize_t i = 0; i < n; ++i)
-            if (PyDict_SetItem(made.ptr(), PyTuple_GET_ITEM(keys, i),
-                               several ? PyTuple_GET_ITEM(value.ptr(), i) : value.ptr()) < 0)
-                throw nb::python_error();
+        made = slot_dict(view, view.rows[b], value);
     }
     // Making the dict can run a collection, and that Python code: read the store again.
     PyObject* rows = store_slot(store, store_slots.rows);
@@ -750,20 +765,65 @@ void store_configure(nb::dict empty) {
     Py_XSETREF(empty_params, Py_NewRef(empty.ptr()));
 }
 
+// Whether a row is a detector or observable whose only parameter is its text.
+bool only_text(const StoreView& view, const StoreRow& row) {
+    static PyObject* expr = PyUnicode_InternFromString("expr");
+    if ((row.gate != 19 && row.gate != 20) || row.head >= PyList_GET_SIZE(view.heads)) return false;
+    PyObject* keys = PyTuple_GET_ITEM(PyList_GET_ITEM(view.heads, row.head), 4);
+    return PyTuple_GET_SIZE(keys) == 1 && PyTuple_GET_ITEM(keys, 0) == expr;
+}
+
 }  // namespace
 
-nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
-                        std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets) {
+// The params of every row for a pass that keeps none of them and stores nothing: the text itself for a
+// detector or observable with no other parameter, and one dict for the rows that share a slot.
+static nb::object texts_and_params(nb::handle store) {
     check_store(store);
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     const std::int64_t count = view.count;
     nb::object params = nb::steal(PyList_New(0));
     if (!params.is_valid()) throw nb::python_error();
+    // Per slot 1 + the last row that has made a dict of it.
+    std::vector<std::int64_t> made_by(static_cast<std::size_t>(PyList_GET_SIZE(view.params)));
     for (std::int64_t b = 0; b < count; ++b) {
-        nb::object p = pass_params(store.ptr(), view, b);
-        if (PyList_Append(params.ptr(), p.ptr()) < 0) throw nb::python_error();
+        // Making an object can run a collection, and that Python code: read the store again.
+        if (!view.read(store.ptr())) throw nb::python_error();
+        if (view.count < count) throw nb::value_error("the store changed");
+        const StoreRow row = view.rows[b];
+        nb::object p;
+        if (row.param == kNoParams) {
+            p = empty_params != nullptr ? nb::borrow(empty_params) : nb::steal(PyDict_New());
+        } else if (row.param <= -2) {
+            p = only_text(view, row) ? terms_text(view, row) : terms_dict(view, row);
+        } else {
+            if (row.param >= PyList_GET_SIZE(view.params)) throw nb::value_error("a row without its parameters");
+            nb::object value = nb::borrow(PyList_GET_ITEM(view.params, row.param));
+            const std::size_t slot = static_cast<std::size_t>(row.param);
+            const std::int64_t before = slot < made_by.size() ? made_by[slot] : 0;
+            if (PyDict_CheckExact(value.ptr()) || (PyUnicode_CheckExact(value.ptr()) && only_text(view, row))) {
+                p = value;
+            } else if (before && view.rows[before - 1].head == row.head) {
+                p = nb::borrow(PyList_GET_ITEM(params.ptr(), before - 1));
+            } else {
+                p = slot_dict(view, row, value);
+                if (slot < made_by.size()) made_by[slot] = b + 1;
+            }
+        }
+        if (!p.is_valid() || PyList_Append(params.ptr(), p.ptr()) < 0) throw nb::python_error();
     }
+    return params;
+}
+
+nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
+                        std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
+                        bool texts) {
+    check_store(store);
+    StoreView view;
+    if (!view.read(store.ptr())) throw nb::python_error();
+    const std::int64_t count = view.count;
+    nb::object params = texts ? texts_and_params(store) : store_params_list(store, count);
+    if (PyList_GET_SIZE(params.ptr()) != count) throw nb::value_error("the store changed");
     if (!view.read(store.ptr())) throw nb::python_error();
     if (view.count < count) throw nb::value_error("the store changed");
     ends.resize(count);

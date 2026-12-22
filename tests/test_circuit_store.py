@@ -792,3 +792,34 @@ def test_the_c_functions_check_their_store():
     store = operations_of(circuit)
     with pytest.raises(IndexError):
         native.store_params(store, 0)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_a_first_error_model_makes_no_dict_for_a_detector(appends, q):
+    def make():
+        circuit = Circuit(3, q)
+        for k in range(4):
+            circuit.add_gate("RESET", [0, 1, 2])
+            circuit.add_gate("N1", [0, 1], prob=0.125, noise_channel="f")
+            circuit.add_gate("N1", 2, prob=0.125, noise_channel="f")
+            circuit.add_gate("N1", 1, prob=0.25, noise_channel="p")
+            circuit.add_gate("N2", 0, 1, prob=0.125)
+            circuit.add_gate("M", [0, 1, 2])
+            circuit.add_gate("DETECTOR", expr=f"rec[{3 * k}] + rec[{3 * k + 1}]")
+            circuit.add_gate("DETECTOR", expr=f"rec[{3 * k + 2}]", label=f"last {k}")
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[0]")
+        return circuit
+
+    want = make()
+    want.operations                                     # its model is made from the instructions
+    circuit = make()
+    store = operations_of(circuit)
+    store._packed()
+    rows, params = bytes(store.rows), store.params[:]
+    model = DetectorErrorModel.from_circuit(circuit)
+    if module._NATIVE_STORE[0] is not None:
+        assert bytes(store.rows) == rows and store.params == params
+    listed = DetectorErrorModel.from_circuit(want)
+    assert str(model) == str(listed) and str(model).count("ERROR(") > 4
+    assert model.detector_labels == listed.detector_labels and "last 3" in model.detector_labels
+    assert read_instructions(circuit.operations) == read_instructions(want.operations)
