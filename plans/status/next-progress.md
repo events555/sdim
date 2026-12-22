@@ -10,3 +10,11 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | A2a | `benchmark-grid` 7ec4d1fa | Circuits, batches and steps of the grid as data |
 | Dec 22 | J1a | `faster-dense-decoding` b5a335fe | In the four lost cells every shot goes to PyMatching. Decides on J1b after the share of ties is known |
 | Dec 22 | G3, step 1 | `flat-circuit-storage` | Array layout approved |
+| Dec 22 | B3, rules | `poisson-sampler-tables` | Tiles, blocks, streams and tables approved with changes. Own checks in `plans/prototypes/next/event_tables_check.py` and `event_streams_check.py` |
+
+## Decisions
+
+- Poisson sampler. Counts of all blocks of a tile come from one extra generator if that isn't slower anywhere. Fired lists come from a second draw that also adds the zero events, so rows are the same with and without `return_fired`. Block sizes may change until B13.
+- Circuit storage. int64 operands with a recorded item size, detectors and feedback as numbers, loops as rows. `circuit * n` keeps sharing its instructions.
+- Point engine. An option, the default keeps its seeded values. It covers every odd q.
+- Dense decoding. Default predictions stay the same, so shots with a tie between different predictions go to PyMatching.
