@@ -50,8 +50,9 @@ Usage:
 names each one. With `--q`, only the keys of those dimensions are compared.
 
 At q=65537 the exact `to_lines` output contains up to 5,308,494 merged mechanisms per circuit.
-It is the full public model, not the dimension-independent generator approximation. Allow several
-GiB and run the checks serially; the comparison circuits at this dimension run in fresh processes.
+It is the full public model, not the dimension-independent generator approximation. It is hashed a
+batch of lines at a time (`to_lines_model`), and the comparison circuits at this dimension run in
+fresh processes, so a check needs under 2 GiB.
 
 `--all-modes` runs the check in one process per mode: with the C++ extension at its default
 instruction set (when it is built), with numba alone (SDIM_NO_NATIVE=1), and with every other
@@ -72,6 +73,7 @@ import random
 import subprocess
 import sys
 import time
+import zlib
 
 import numpy as np
 
@@ -201,6 +203,53 @@ def line_model(model) -> tuple:
             repr(None if line_mechanism is None else [int(i) for i in line_mechanism]))
 
 
+class _Packed(_ListRepr):
+    """The repr of a long list, taken a piece at a time and held compressed."""
+
+    def __init__(self):
+        self.pieces = []
+
+    def extend(self, values) -> None:
+        text = ", ".join(map(repr, values))
+        if text:
+            self.pieces.append(zlib.compress(text.encode(), 1))
+
+    def chunks(self):
+        yield "["
+        for i, piece in enumerate(self.pieces):
+            yield (", " if i else "") + zlib.decompress(piece).decode()
+        yield "]"
+
+
+def to_lines_model(dem) -> tuple:
+    """
+    `line_model(dem.to_lines(approximate=True))` without holding every line at once.
+
+    At q = 65537 a small circuit has over five million lines, and as objects they take gigabytes.
+    `to_lines` builds them a batch at a time from flat arrays (`_unpack_line_batches`), so this
+    takes its batches one by one, keeps their parts and lets the objects go. The parts, and so
+    the digest, are those of the whole model. A model of one batch goes through `to_lines`.
+    """
+    from sdim import dem as sdim_dem
+
+    d, has_tables, mechs, pls = dem._line_inputs(10 ** 6, True)
+    expanded = sdim_dem._expanded_lines(mechs, d)
+    group = None if expanded is None else sdim_dem._line_groups(*expanded[1:])
+    if group is None or len(group) <= sdim_dem._LINE_BATCH:
+        return line_model(dem.to_lines(approximate=True))
+    batches = sdim_dem._pack_line_batches(group, expanded[0], *expanded[1:])
+    del expanded, group
+    probabilities, generators, sources = [], _Packed(), _Packed()
+    batches.reverse()
+    while batches:
+        lines = sdim_dem._unpack_line_batches([batches.pop()], mechs, pls)
+        probabilities.append(np.fromiter((m.probability for m in lines), dtype=np.float64, count=len(lines)))
+        generators.extend([sorted((int(t), int(v)) for t, v in g.items()) for g in m.generators] for m in lines)
+        sources.extend(m.source for m in lines)
+    return (np.concatenate(probabilities), generators, sources,
+            repr(bool(dem.approximate) or has_tables), repr(None))
+
+
 def _reason(error: BaseException) -> str:
     if isinstance(error, MemoryError):
         raise error  # resource exhaustion is not a fingerprint of a product refusal
@@ -296,7 +345,7 @@ def circuit_fingerprints(circuit, out: dict, prefix: str, *, decode_shots: int =
     if circuit.dimension == 2:
         put("dem/sample_bit_packed", lambda: dem.sample(DEM_SHOTS, seed=SEED, bit_packed=True))
         put("dem/sample_fast_bit_packed", lambda: dem.sample(DEM_SHOTS, seed=SEED, fast=True, bit_packed=True))
-    put("dem/to_lines", lambda: line_model(dem.to_lines(approximate=True)))
+    put("dem/to_lines", lambda: to_lines_model(dem))
     put("dem/to_generator_lines", lambda: line_model(dem.to_generator_lines(approximate=True)))
 
     # Decoders and task ids.
@@ -338,10 +387,11 @@ def shepherd_fingerprints(q: int, out: dict) -> None:
             continue
         record(out, f"{prefix}/circuit_text", str(points[0].task.circuit))
         record(out, f"{prefix}/dem/text", str(points[0].task.dem()))
-        for key, lines in (("to_lines", lambda dem: dem.to_lines(approximate=True)),
-                           ("to_generator_lines", lambda dem: dem.to_generator_lines(approximate=True))):
+        for key, parts in (("to_lines", to_lines_model),
+                           ("to_generator_lines",
+                            lambda dem: line_model(dem.to_generator_lines(approximate=True)))):
             try:
-                record(out, f"{prefix}/dem/{key}", line_model(lines(points[0].task.dem())))
+                record(out, f"{prefix}/dem/{key}", parts(points[0].task.dem()))
             except Exception as error:
                 out[f"{prefix}/dem/{key}"] = _reason(error)
         for pt in points:
