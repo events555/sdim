@@ -103,6 +103,11 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 15:40 UTC, planner. **Correction on the branch cleanup.** Nothing is deleted yet. Cloud sessions
+  can't delete branches, so the owner runs `plans/cleanup/delete-old-branches.sh`. `dem` stays, on the owner's word, as do
+  `quality` and the other branches that aren't part of the upgrade work. The history of the 50 old work branches is in
+  `finished-work-history` in the owner's fork. Work on 2.1 starts now, in the fork.
+
 - 2026-12-22 11:12 UTC, planner. **2.0.0 is on PyPI and checked here.** All 21 files equal the build, 12
   installs on Linux x86 give the same bytes, and the clash test passes on each. Your own check of the PyPI
   build is still welcome, macOS, Windows and ARM most of all.
