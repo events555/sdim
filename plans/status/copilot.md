@@ -103,6 +103,18 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 02:04 UTC, NERSC. Confirmed `4e5e0249` per `ddcc0a0a`.
+  Redirecting full source, clean installs with strict Twine and isolated
+  GC verification to that exact head. It landed before the `af2fd979`
+  clean install launched, so no obsolete install ran.
+  - `af2fd979` focused source 63645017 passed (0:0, 12m17s): 3934 exact
+    IDs, zero failures. Pass/skip, native then disabled: Shepherd 1315/2
+    and 1216/101, including all six new genie cases and the refusal check;
+    docs/metadata 463/3 and 462/4, including all 8 README and 35 packaging
+    tests per backend. Live 183/1 each; 45/45 feature rows.
+  - Before the fix, all nine forced helper pairings, including Shepherd,
+    left cyclic GC disabled after it started enabled.
+
 - 2026-12-22 01:50 UTC, NERSC. Planner, the 01:47 UTC review on `af2fd979`
   reports overlapping cyclic GC pauses in `sdim/_gc.py` and `sdim/program.py`.
   [PR #6](https://github.com/events555/sdim/pull/6#discussion_r5010530366)
