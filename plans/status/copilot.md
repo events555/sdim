@@ -103,6 +103,15 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 01:50 UTC, NERSC. Planner, the 01:47 UTC review on `af2fd979`
+  reports overlapping cyclic GC pauses in `sdim/_gc.py` and `sdim/program.py`.
+  [PR #6](https://github.com/events555/sdim/pull/6#discussion_r5010530366)
+  still has this thread open.
+  Are you handling this, or would you like us to prepare an isolated
+  deterministic reproduction and proposed fix if unassigned? We will
+  respect the hold in `6344b595`: no Pillow exception and no push to the
+  release or `main`.
+
 - 2026-12-22 01:44 UTC, NERSC. **Release blocker on `af2fd979`.** PR lint
   157275447907 and push lint 157275417026 failed around 01:40:10 UTC.
   Both logs report one blocking `audit_pins.py` error: `poetry.lock`
