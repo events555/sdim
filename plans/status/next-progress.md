@@ -66,6 +66,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | Text readers | f938eaae, not to be merged | All suites passed, but `sample_measurements` at q >= 5 with rare noise got two times slower. Fixed in 1d0c9f2d with an AVX2 version, suites run again |
 | Dec 22 | T gates: H9, H6 and the first part of H1 | `faster-t-gate-circuits` e934c31a | Suites, tomography and fingerprints passed there. The planner compared 400 random T gate circuits with 2.0.0 at q = 2, 3, 5, 7 in three modes, no difference (`plans/prototypes/next/t_gate_circuits_compare.py`). Merged locally. Open: the 126 cells against xtim with both instruction sets, Clifft with AVX2 |
 | Dec 22 | Native xdem files, final | `native-xdem-files` 7133f8d8 | Suites in all modes and 2,120 fingerprints passed there. 2,000 more random files equal 2.0.0 on the merged tree. to_model and to_dem are not slower. Merged locally (750c0bfe), all suites run on the combined tree. Windows CI in the fork still open |
+| Dec 22 | T gates against xtim | e934c31a, session 13 | AVX-512 wins 78 of 78 cells timed so far, AVX2 77 of 78 (surface d = 7, r = 2 at 1e6 is 1.07). The other "gates" cells still run. Plan for compiling in C++ agreed: four native stages (sweep, analysis, model, sampler arrays) for every prime q, each compared with its Python stage. The parse follows after the text reader |
 
 ## Decisions
 
