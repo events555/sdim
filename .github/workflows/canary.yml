@@ -22,7 +22,8 @@ jobs:
   canary:
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 30
+    # The longest GitHub allows. The tests take 20 to 35 minutes, by the speed of the runner.
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
