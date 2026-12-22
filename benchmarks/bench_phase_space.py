@@ -3,12 +3,15 @@ Shots of the phase space engine (sdim/_phase_space.py) against the tableau, on r
 
     taskset -c 1 python benchmarks/bench_phase_space.py [--quick]
 
-It prints four tables:
+It prints five tables:
 
 1. One noiseless shot, engine and tableau, at each q and distance.
 2. Raw records of many noisy shots, engine and Program.sample_measurements.
 3. The cost of a shot against the number of rounds, which should be linear.
 4. The time to compile the circuit.
+5. The same shots through Program, which also checks that the circuit has not changed: the first call
+   of a new Program and the later ones, of method="phase_space" and of reference="phase_space",
+   against the defaults.
 
 Each number is the median of five runs, in both run orders (the first engine first, then the other
 way round).  Pin the process to one core.
@@ -108,6 +111,23 @@ def main():
         ir, _, _, model = Program._build_ir([circuit], 1, sample_noise=False)
         t = median(lambda: _phase_space.compile_ir(ir, circuit.num_qudits, 3, model))
         print(f"| d={d} {noise} | {t * 1e3:.2f} |")
+
+    print("\n| Program, one noiseless shot | first call ms | later calls ms |\n|---|---|---|")
+    for d in (5,) if quick else (11, 21):
+        for q in (3, 65537):
+            circuit = surface(d, q)
+            for options in ({"method": "phase_space"}, {"method": "tableau"}, {"reference": "phase_space"}, {}):
+                times = []
+                for _ in range(5):
+                    fresh = surface(d, q)       # a new circuit, so that no cache of the last one is used
+                    start = time.perf_counter()
+                    Program(fresh).sample_measurements(1, **options)
+                    times.append(time.perf_counter() - start)
+                program = Program(circuit)
+                program.sample_measurements(1, **options)
+                later = median(lambda: program.sample_measurements(1, **options))
+                name = " ".join(f"{k}={v}" for k, v in options.items()) or "default"
+                print(f"| d={d} q={q} {name} | {statistics.median(times) * 1e3:.2f} | {later * 1e3:.3f} |", flush=True)
 
 
 if __name__ == "__main__":

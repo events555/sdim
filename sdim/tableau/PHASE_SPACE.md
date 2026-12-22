@@ -89,6 +89,17 @@ The value $\omega^{bx - az}$ needs the $1/2$ in $W(a, b)$, which doesn't exist m
 
 A shot costs a bounded number of additions for each gate and one draw for each qudit and each measurement. It does not depend on $q$ as long as $2q$ fits in a machine word, and nothing grows with $n^2$.
 
+### 9. Where sdim uses it
+
+Two options of `Program` use this method at odd prime $q$. The defaults do not change.
+
+1. `sample_measurements(shots, method="phase_space")` returns the raw records of independent noisy shots. They have the law of `method="tableau"`.
+2. `reference="phase_space"` in the array samplers of the frame simulator makes the noiseless reference shot with it. The detector values do not depend on the reference shot, so they stay the same under the same NumPy seed.
+
+The tableau draws one number for each random measurement. This method never learns which measurements those are, so it can't give the same outcomes from the same seed. This is why both are options and not the default.
+
+`measurement_results` and `stabilizer_tableau` hold the last shot of the first option, or the reference shot of the second. They run one shot on the tableau when one of them is first read, as section 6 explains.
+
 ### References
 
 1. D. Gross, "Hudson's theorem for finite-dimensional quantum systems", J. Math. Phys. 47, 122107 (2006), [arXiv:quant-ph/0602001](https://arxiv.org/abs/quant-ph/0602001).
