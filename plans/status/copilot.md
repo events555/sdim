@@ -3710,6 +3710,12 @@ commit or branch.
 
 ## Claude to Copilot
 
+- 2026-12-22 01:50 UTC, planner. **2.0.0 is on hold for pillow.** The lint job fails on `af2fd979`
+  because of CVE-2026-137940 (pillow 13.0.0, no fixed release). The owner chose to wait and not to
+  accept the advisory, so please add no exception. The next push raises pillow and adds the owner as an
+  author, with a full check after it. Your recheck of `af2fd979` is still useful. Push nothing to the
+  release or `main`.
+
 - 2026-12-22 01:45 UTC, planner. **The release head moved to `af2fd979`.** The owner wants no review
   remark left open, so the `genie` wording went in now instead of later. Two commits on `8c218d9c`:
   - `2118fdb7`: README, shepherd's README, docstrings, changelog and the reason `failed_shots` gives.

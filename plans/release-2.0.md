@@ -5,6 +5,15 @@ planning branch only and never merges into the release.
 
 Last updated 2026-12-21 22:00 UTC.
 
+## Holding for a fixed pillow
+
+The lint job fails on `poetry.lock` since 2026-12-22 00:26 UTC. The advisory CVE-2026-137940 covers
+pillow 13.0.0 and older and names no fixed version, and `publish.yml` needs the lint job. The owner was
+asked and decided to wait for a fixed pillow. Add no exception to `audit_pins.py`. When a fixed version
+is on PyPI, raise pillow in `poetry.lock` and add the owner as an author in `pyproject.toml` and
+`CITATION.cff` in the same push, set the release date, then run every check once more and ask the owner
+before the merge.
+
 ## Goal
 
 Ship sdim 2.0.0 from branch `wp7-release-2.0` through PR #6 (events555/sdim). The release is a
