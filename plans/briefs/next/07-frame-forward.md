@@ -6,7 +6,7 @@ Read `plans/briefs/next-common.md` on the planning branch first. All its rules h
 
 ## Tasks
 
-The small steps and their order are under "Session 7" in `plans/next-steps.md`. D3 comes first.
+The small steps and their order are under "Session 7" in `plans/next-steps.md`. D1 comes first.
 
 - D1. A native forward frame run with no analysis, 64 shots to a word at q = 2, bit planes at q = 3, integers above. Gate: d = 21 ready for the first shot in under 1.0 ms.
 - D2. The rule that picks the route, from the circuit, q and shots alone. Gate: a test that the rows of a call do not depend on what was called before.

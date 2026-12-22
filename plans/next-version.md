@@ -224,6 +224,8 @@ out of the table. ultsim is timed by us on the same machine, and its paper is on
 | Error search, regions, flows, diagrams | yes | in part | no | L2, N1 |
 | Threads, memory, import time | one thread | one thread | threads | L1, L9, M10, N2 |
 
+The lost cells of the first grid run, by cause, are in `plans/status/losses-first-run.md`. That run replaces section 1.
+
 ## 4. The checklist
 
 Every task has an id, a model, what it delivers, and the gate that closes it. "Law" as a gate means the

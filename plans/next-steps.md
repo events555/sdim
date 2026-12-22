@@ -99,16 +99,17 @@ Starts from the first commit of `poisson-sampler-tables` that is green on ARM, M
 4. B8e: cells q = 3, 5, 7, 257, 65537, 2147483629 at d = 5, 11, 21, batches 1 to 1,048,576, first shot too.
 
 ### Session 7, frame direction (D1 to D5, Opus 5.6)
-Starts after the optional streams and the flat circuits are in `upgrades-2.1`. The analysis comes first, since it
-doesn't wait for the Poisson engine.
-1. D3a: where the time of the backward analysis goes at d = 5, 11, 21 and r = 1,000, part by part.
-2. D3b: read the flat arrays of `circuit_store.hpp`. D3c: join equal layers. D3d: one analysis for the DEM and
-   the frame sampler, so that the second one is free.
-3. D1a: a note on the draws. Events are drawn for each noise location in circuit order, also for those that reach
+Set-up of the frame sampler loses all nine cells to Stim, by 12 to 30 times (`plans/status/losses-first-run.md`), so
+D1 comes first. Starts after the optional streams and the flat circuits are in `upgrades-2.1`, and merges
+`poisson-sampler-tables` for its event tables.
+1. D1a: a note on the draws. Events are drawn for each noise location in circuit order, also for those that reach
    no detector, so a forward run and the compiled tables give the same rows for a seed. Then the choice of
-   direction can never change a result, and D2 is only about speed. Agree it with session 3 (B7) before any kernel.
-4. D1b: forward run at q = 2, 64 shots to a word. D1c: q = 3 in bit planes. D1d: other q.
-5. D2: the rule from circuit, q and shots. D4: meet in the middle, a prototype first. D5 only if D4 stays.
+   direction can never change a result, and D2 is only about speed. Agree it with the planner before any kernel.
+2. D1b: forward run at q = 2, 64 shots to a word, straight from the flat arrays. D1c: q = 3 in bit planes. D1d: other q.
+3. D2: the rule from circuit, q and shots.
+4. D3a: where the backward analysis spends its time at d = 5, 11, 21 and r = 1,000. D3b: it reads the flat arrays.
+   D3c: join equal layers. D3d: one analysis for the DEM and the frame sampler, so that the second one is free.
+5. D4: meet in the middle, a prototype first. D5 only if D4 stays.
 
 ### Session 10, tableau (F1, F2, M3, M5, F3, F4, Opus 5.6)
 Starts after the flat circuits are in `upgrades-2.1`.
