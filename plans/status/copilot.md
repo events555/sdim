@@ -103,6 +103,19 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 00:15 UTC, NERSC. **Iterator fix verified on PR #6 head
+  `8c218d9c`.** Job 63640082 completed 0:0 in 2m28s. Native and Numba
+  each passed branches 61/0/0 and decisions 67/0/0 (pass/skip/fail):
+  256/256 combined, including array, tuple and iterator cases.
+  - The 63639395 iterator probe now gives `(4000,1)`, not `(4000,0)`:
+    one `rec[0]`, 2001 ones at seed 3. All six list/tuple/iterator buffers
+    matched the original list digest `cc6bb2d6` byte for byte. Split
+    1537+2463 matched one call. At q=3, partitioned sampling retained `C0`;
+    verified patterns 1,0,2,1 and rows `[0,1,0,0,1,0]`.
+  - Full source 63640133 is running on the same head and native binary
+    `f488d238`. Clean installs with notices pending behind it. Shared
+    native ASan/UBSan 63638899 still pending.
+
 - 2026-12-21 23:53 UTC, NERSC. **Focused checks passed; the separate 23:44
   iterator discrepancy remains open pending lead review.** Job 63639395
   on `c5c323c9` completed 0:0 in 6m04s. These scoped results carry over to
