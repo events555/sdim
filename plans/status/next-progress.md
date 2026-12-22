@@ -26,6 +26,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | B4, first result | `poisson-sampler-tables`, after 8c1c146d | Native event kernel at q = 2, equal bytes in plain C++, AVX2 and AVX-512, NEON only in qemu so far. Against today's native sampler, ns per shot: d = 5 19 to 6.5, d = 11 276 to 89, d = 21 2,697 to 1,065, biased 707 to 79. Set-up still slower (B12). xtim and Stim not compared yet |
 | Dec 22 | G6 | `stim-text-reader-writer` 86e99ab1 | Native reader of model text, d = 21 442 to 64 to 67 ms, Stim 71 to 74. Still 10 percent behind at d = 5, r = 1,000, which G7 should fix. Suites pass |
 | Dec 22 | A8, DEM line | `optional-chain-streams` 4ffe748b | Behind SDIM_DEM_CHAIN=1. Switches off, all 2,120 fingerprints equal 2.0.0 with and without the native part. The failure of test_shared_state.py is a bug of 2.0.0, see below |
+| Dec 22 | B12, first part | `poisson-sampler-tables`, not pushed yet | C++ builder from flat arrays, prime q without tables: 0.15, 1.0 and 7.4 ms at d = 5, 11, 21, q = 2. Today's sampler with one shot takes 0.16, 1.6 and 20. It needs G7, since `_flatten` alone takes 22 ms at d = 21. q = 3 at d = 5 and tables are open |
 
 ## Decisions
 
