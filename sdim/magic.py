@@ -230,7 +230,7 @@ from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES
 from ._magic_feedback import read as _feedback_ops
 from ._magic_feedback import splice as _splice_feedback
 from ._magic_feedback import insert_ops as _insert_ops
-from .dem import _fired_rows, _join_fired, _native_magic_walk, _no_fired
+from .dem import _fired_rows, _join_fired, _native_magic_walk, _native_walk_plan, _no_fired
 from ._sampling import _bit_packed_rows
 from .program import Program
 
@@ -253,6 +253,8 @@ GAUGE_START, GAUGE_RESET, GAUGE_RECORD = 0, 1, 2
 _GAUGE_NAMES = ("start", "reset", "record")
 # The determinism test expands at most about this many (detector, column, column) terms at once.
 _PAIR_CHUNK = 1 << 22
+# A sampler makes its plan for whole blocks once it has drawn this many shots per mechanism.
+_LANE_SHOTS = 100
 _MAX_DIMENSION = 2 ** 31 - 1
 
 
@@ -550,7 +552,9 @@ class _Sweep:
     target n_real + g is axis g.
     """
 
-    def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset(), across=frozenset()):
+    @staticmethod
+    def _parse(circuit: Circuit) -> tuple:
+        """The op list of the circuit as written, its T gates, its noise gates and its targets."""
         if not isinstance(circuit, Circuit):
             raise TypeError(f"sdim.magic.analyze needs a Circuit, not {type(circuit).__name__}")
         d = _plain_int(circuit.dimension)
@@ -669,6 +673,17 @@ class _Sweep:
         if feedback:
             gid, qa, qb, mul_a, mul_inv, instruction = _splice_feedback(gid, qa, qb, mul_a, mul_inv, instruction,
                                                                         feedback, d)
+        return (d, n_qudits, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, t_parent,
+                noise, dets, obs, det_labels, obs_labels)
+
+    def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset(), across=frozenset(),
+                 written: tuple | None = None):
+        # `written` is the `_parse` of the circuit, when the caller has it: the retry with merging
+        # starts from the op list of the sweep as written.
+        self.written = written if written is not None else self._parse(circuit)
+        (d, n_qudits, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, t_parent, noise,
+         dets, obs, det_labels, obs_labels) = self.written
+        n_axes = len(t_sign)
         self.merge_report = None
         if merge:
             # Runs of T gates about one axis whose net weight is Clifford become that Clifford gate
@@ -741,7 +756,8 @@ class _Sweep:
         # the identity, which is the IR index of sdim.dem) of every noise gate, in circuit order.
         self.noise = noise
 
-    def run(self, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chains: bool = False):
+    def run(self, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chains: bool = False, stop_probes: int = 0,
+            stop_target: int = 0):
         """
         Sweeps backward and reads the probes.
 
@@ -757,6 +773,9 @@ class _Sweep:
         With `probe_dedupe` (one flag per probe) a flagged probe is stored only if its response
         is not a scalar multiple of the response of a flagged probe read before it. Probes are
         read from the end of the circuit to its start, in the given order within one op.
+
+        The probes k < stop_probes are checks: the sweep ends at the first one whose response holds
+        a target t >= stop_target, as in `_magic_kernel`.
 
         Returns:
             tuple: (ptr, tgt, val, phase, rep). Probe k has the entries ptr[k]:ptr[k + 1] of tgt
@@ -775,12 +794,12 @@ class _Sweep:
                              np.ascontiguousarray(probe_qudit, dtype=np.int64),
                              np.ascontiguousarray(probe_kind, dtype=np.int64),
                              np.ascontiguousarray(probe_dedupe, dtype=np.int64), self.dimension, self.num_qudits,
-                             n_targets)
+                             n_targets, stop_probes, stop_target, 1)
 
 
 @_kernel(nogil=True)
 def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit,
-                  probe_kind, probe_dedupe, d, n_qudits, n_targets):
+                  probe_kind, probe_dedupe, d, n_qudits, n_targets, stop_probes=0, stop_target=0, class_limit=1):
     """
     One backward sweep over a Clifford+T circuit: the responses of the probes and the phases.
 
@@ -835,6 +854,15 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     entry by cross multiplication. On a memory circuit almost all gauge columns are multiples of
     a few, and this keeps the output at the size of the distinct ones.
 
+    A probe with probe_dedupe = c + 2 (c >= 0) is in class c, and stores only the targets that
+    probes of class c have read at fewer than class_limit later ops: for every target, the probes
+    of the class that hold it at its class_limit largest ops. The merge pass reads its latest
+    anticommuting gates and latest faults this way (section 17.6 of `MAGIC.md`).
+
+    The probes k < stop_probes are checks: the sweep ends right after it reads a check whose
+    response holds a target t >= stop_target, and the probes it has not read by then have empty
+    responses. With stop_probes = 0 the sweep runs over the whole circuit.
+
     Returns:
         tuple: (ptr, tgt, val, phase, rep). Probe k's response is the entries ptr[k]:ptr[k + 1]
             of tgt (targets, in increasing order) and val (non-zero values mod q). phase[t] is
@@ -875,14 +903,23 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
     w = 0
     # Up to two merges per op: (destination map, source map or -1 - record, multiplier).
     act = np.empty((2, 3), dtype=np.int64)
+    # first_op[c, t]: the op of the last probe of class c (flag c + 2) that stored target t, or -2,
+    # and class_count[c, t] the number of ops at which probes of class c stored it.
+    n_classes = 1
+    for k in range(n_probes):
+        if probe_dedupe[k] - 1 > n_classes:
+            n_classes = probe_dedupe[k] - 1
+    first_op = np.full((n_classes, n_targets), -2, dtype=np.int64)
+    class_count = np.zeros((n_classes, n_targets), dtype=np.int64)
     v = 0
+    stopped = False
     op = n_ops - 1
     while True:
         while v < n_probes and probe_op[visit[v]] >= op:
             pr = visit[v]
             m = 2 * probe_qudit[pr] + probe_kind[pr]
             n = mlen[m]
-            if probe_dedupe[pr] != 0:
+            if probe_dedupe[pr] == 1:
                 if n == 0:
                     v += 1
                     continue
@@ -949,14 +986,37 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
                 out_t = grown_t
                 out_v = grown_v
             s = mstart[m]
-            for i in range(n):
-                out_t[w + i] = pool_t[s + i]
-                out_v[w + i] = pool_v[s + i]
+            if probe_dedupe[pr] >= 2:
+                # Only the targets that probes of the class have read at fewer than
+                # class_limit later ops.
+                c = probe_dedupe[pr] - 2
+                p = probe_op[pr]
+                kept = 0
+                for i in range(n):
+                    t = pool_t[s + i]
+                    if first_op[c, t] != p and class_count[c, t] < class_limit:
+                        first_op[c, t] = p
+                        class_count[c, t] += 1
+                    if first_op[c, t] == p:
+                        out_t[w + kept] = t
+                        out_v[w + kept] = pool_v[s + i]
+                        kept += 1
+                n = kept
+            else:
+                for i in range(n):
+                    out_t[w + i] = pool_t[s + i]
+                    out_v[w + i] = pool_v[s + i]
             res_start[pr] = w
             res_len[pr] = n
             w += n
             v += 1
-        if op < 0:
+            if pr < stop_probes:
+                for i in range(w - n, w):
+                    if out_t[i] >= stop_target:
+                        stopped = True
+                if stopped:
+                    break
+        if op < 0 or stopped:
             break
         g = gid[op]
         n_act = 0
@@ -1799,7 +1859,7 @@ def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int,
 
 
 def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
-             merge: bool | None = False, fires=frozenset(), across=frozenset()):
+             merge: bool | None = False, fires=frozenset(), across=frozenset(), written: tuple | None = None):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -1813,12 +1873,13 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
 
     A circuit whose gates as written fail the commutation test is analyzed again with
     `merge=True`: the runs of gates about one axis whose net weight is Clifford become that
-    Clifford gate first (section 17 of the note). With `merge=None` it is refused as written, as
-    before merging existed, for tests that compare with reference code that does not merge. `fires`
-    holds the instruction indices of noise gates that keep two gates apart whatever their probability.
-    The T gates at the instructions `across` merge across them all the same (section 24.8).
+    Clifford gate first (section 17 of the note). The retry starts from `written`, the op list that
+    the sweep as written parsed. With `merge=None` it is refused as written, as before merging
+    existed, for tests that compare with reference code that does not merge. `fires` holds the
+    instruction indices of noise gates that keep two gates apart whatever their probability. The T
+    gates at the instructions `across` merge across them all the same (section 24.8).
     """
-    sweep = _Sweep(circuit, merge=bool(merge), fires=fires, across=across)
+    sweep = _Sweep(circuit, merge=bool(merge), fires=fires, across=across, written=written)
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -1847,19 +1908,23 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
         probe_qudit = np.concatenate((probe_qudit, parsed.probe_qudit))
         probe_kind = np.concatenate((probe_kind, parsed.probe_kind))
         probe_dedupe = np.concatenate((probe_dedupe, np.zeros(len(parsed.probe_op), dtype=np.int64)))
+    # As written, the first clash is all that the merge retry needs: the sweep ends there.
+    stop = n_axes if merge is False else 0
     if d == 2:
         # Labels lifted to Z_4 and phases mod 4 (section 19.2 of the note).
         ptr, tgt, val, phase, rep = _magic_qubit.run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe,
-                                                           chains=chains)
+                                                           chains=chains, stop_probes=stop, stop_target=n_real)
     else:
-        ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe, chains=chains)
+        ptr, tgt, val, phase, rep = sweep.run(probe_op, probe_qudit, probe_kind, probe_dedupe, chains=chains,
+                                              stop_probes=stop, stop_target=n_real)
 
     # Commutation: no later axis has an X component on the qudit of an earlier T gate.
     end = int(ptr[n_axes])
     clash = np.flatnonzero(tgt[:end] >= n_real)
     if len(clash):
         if merge is False:
-            return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires, across=across)
+            return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires, across=across,
+                            written=sweep.written)
         _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, n_axes, int(clash[0]))
     img_ptr = ptr[:n_axes + 1].copy()
     img_tgt = tgt[:end].copy()
@@ -4364,6 +4429,10 @@ class MagicSampler:
         # its plan kept here.
         self._axis_free = not bool((self._arrays.row_tgt >= self._arrays.axes[0]).any())
         self._walk_plan = [None]
+        # (mask, MagicKeptPlan or None) of the last post-selected call, and the plan of the calls without a mask:
+        # None before the first try, False when there is none.
+        self._kept = None
+        self._lanes = None
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -4377,7 +4446,7 @@ class MagicSampler:
         self._model = model
         self._fired_layout = None
         self._counters = {"shots": 0, "fired_shots": 0, "postselected": 0, "discarded": 0}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # `_draw_kept` holds it over its calls of `_draw`
 
     @staticmethod
     def _keep_rows(model):
@@ -4457,10 +4526,10 @@ class MagicSampler:
         `shots` counts the attempted shots: the kept rows are the rows of `sample(shots)` on the
         same stream, without the discarded ones and in the same order, and the stream moves on
         by `shots`, as in a call without the mask. So a seed gives the same kept rows however
-        the shots are split between calls. The filter runs after the shots are drawn and is the
-        one of `sdim.dem`: it reads the masked detectors of a shot in increasing order and stops
-        at the first non-zero one, so it costs at most the masked detectors per shot, whatever
-        q is. The kept rows move up in place and the arrays then shrink to them.
+        the shots are split between calls. A shot with a non-zero masked detector that
+        no axis touches is rejected before its gauge coins are used, and its row is not made
+        (section 26 of `MAGIC.md`). The other shots are drawn in full and then tested on the mask.
+        A call that also returns fired mechanisms, coins or counts draws every shot in full.
 
         With `return_fired` the call also returns, for each shot, the mechanisms that fired and
         what each drew, as a `sdim.dem.FiredMechanisms`. A subgroup mechanism lists one
@@ -4531,7 +4600,8 @@ class MagicSampler:
         if not (return_fired or counts or threads is not None or bit_packed or return_coins or append_observables):
             if postselect is not None:
                 mask = _postselect_indices(postselect, self._num_detectors)
-                return _postselected(self.sample(shots), mask)
+                kept = self._draw_kept(shots, mask, None)
+                return _postselected(self.sample(shots), mask) if kept is None else kept
             return self._draw(shots, False, None)
         from ._magic_sample import check_threads
         threads = check_threads(threads)
@@ -4544,7 +4614,8 @@ class MagicSampler:
         packed = (bit_packed and not fired and mask is None and not append_observables
                   and threads is None and shots >= _SAMPLE_CHUNK
                   and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None)
-        result = self._draw(shots, fired, threads, packed)
+        kept = None if fired or mask is None else self._draw_kept(shots, mask, threads)
+        result = self._draw(shots, fired, threads, packed) if kept is None else kept
         coins = None
         if len(result) == 4:
             coins = result[3]
@@ -4560,10 +4631,11 @@ class MagicSampler:
                 rejected = np.flatnonzero((np.asarray(result[0])[:, mask] != 0).any(axis=1))
                 tally = {"attempts": shots, "passed": shots - len(rejected), "discarded": len(rejected),
                          "early": self._early(result[2], rejected, mask)}
-        if not return_fired and len(result) == 3:
+        if not return_fired and len(result) == 3 and kept is None:
             result = result[:2]
         if mask is not None:
-            result = _postselected(result, mask)
+            if kept is None:
+                result = _postselected(result, mask)
             if tally is not None:
                 result = result[:-1] + (tally,)
         elif tally is not None:
@@ -4688,13 +4760,17 @@ class MagicSampler:
 
     def _draw(self, shots: int, fired: bool, threads, packed=False):
         """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
-        from ._magic_sample import coin_rows, coins_of, draw, fired_lists, join_coins, no_coins
+        from ._magic_sample import coin_rows, coins_of, draw, draw_lanes, fired_lists, join_coins, no_coins
+        rows = np.zeros
+        if not fired and self._has_mechanisms and self._lane_plan(self._next_block * _SAMPLE_CHUNK + shots) is not None:
+            # The plan clears the rows of its blocks, and the others are written whole. A plan once made is kept.
+            from ._backend import output_empty as rows
         if packed:
-            det = np.zeros((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
-            obs = np.zeros((shots, (self._num_observables + 7) // 8), dtype=np.uint8)
+            det = rows((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
+            obs = rows((shots, (self._num_observables + 7) // 8), dtype=np.uint8)
         else:
-            det = np.zeros((shots, self._num_detectors), dtype=self._dtype)
-            obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
+            det = rows((shots, self._num_detectors), dtype=self._dtype)
+            obs = rows((shots, self._num_observables), dtype=self._dtype)
         if not self._has_mechanisms or shots == 0:
             if fired:
                 return det, obs, _no_fired(shots), no_coins(shots)
@@ -4707,6 +4783,13 @@ class MagicSampler:
             return _fired_rows(lists[0], lo, hi), coin_rows(lists[1], lo, hi)
 
         def blocks(first, rows_det, rows_obs, bit_packed=False):
+            if not fired:
+                plan = self._lane_plan(first * _SAMPLE_CHUNK + len(rows_det))
+                if plan is not None:
+                    n = len(rows_det) // _SAMPLE_CHUNK
+                    draw_lanes(plan, a.cost, self._stream.states(first, n), rows_det, rows_obs, threads,
+                               self._num_detectors if bit_packed else -1)
+                    return first + n, None
             if fired:
                 block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
                 return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
@@ -4762,6 +4845,122 @@ class MagicSampler:
         if fired:
             return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
         return det, obs
+
+    def _lane_plan(self, shots: int):
+        """
+        The `MagicKeptPlan` that draws whole blocks without a mask, or None.
+
+        The plan costs about what 100 shots per mechanism save, so it is made once the stream has come to that
+        many `shots`.
+        """
+        if self._lanes is None and shots >= max(_LANE_SHOTS * self._model.num_mechanisms, 16 * _SAMPLE_CHUNK):
+            from ._backend import native_isa
+            isa = native_isa()
+            bin_ptr, bin_pmax = self._arrays.bins[:2]
+            candidates = float(np.dot(bin_pmax, np.diff(bin_ptr)))  # per shot
+            # `magic_walk` stays faster for a small model with one or two bins and more than one candidate per shot.
+            fits = len(bin_pmax) > 2 or self._model.num_mechanisms > 64 or candidates <= 1
+            if isa == "avx2":
+                # Eight lanes take two registers here, so a block costs more per candidate. The plan pays when
+                # candidates are rare, when most of the time goes to the rotations, and where `magic_walk` has no
+                # table (more than 128 chain positions, or a large model without axes).
+                mechanisms, few = self._model.num_mechanisms, len(bin_pmax) <= 8
+                if self._axis_free:
+                    fits = fits and mechanisms > 64
+                else:
+                    fits = fits and ((few and (candidates < 0.7 or len(self._arrays.axes[3]) > 128))
+                                     or (candidates > 2 and mechanisms > 1000))
+            elif isa != "avx512":
+                fits = False
+            plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None
+            self._lanes = False if plan is None else plan
+        return self._lanes or None
+
+    def _make_kept_plan(self, mask):
+        """The `MagicKeptPlan` of these masked detectors, or None when the extension does not draw the model."""
+        a = self._arrays
+        native = _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4])
+        if native is None or not self._has_mechanisms or not hasattr(native, "magic_kept_plan"):
+            return None
+        bin_ptr, bin_pmax, bin_log_keep, info, _, always_off = a.bins
+        walk = _native_walk_plan(native, info, a.walk[0], a.walk[4], always_off, bin_ptr, a.walk[1], True)
+        if walk is None:
+            return None
+        return native.magic_kept_plan(walk, bin_ptr, bin_pmax, bin_log_keep, always_off, a.axes, mask)
+
+    def _kept_plan(self, mask):
+        """
+        How to draw the kept shots of these masked detectors, kept for the next call with this mask.
+
+        It is a `MagicKeptPlan`, or, when the extension does not draw the model's shots, the masked
+        detectors that no axis touches, or None when neither saves work.
+        """
+        key = mask.tobytes()
+        if self._kept is not None and self._kept[0] == key:
+            return self._kept[1]
+        a = self._arrays
+        native = _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4])
+        plan = None
+        if native is not None:
+            plan = self._make_kept_plan(mask)
+        elif self._has_mechanisms and not self._axis_free:
+            img_tgt = a.axes[12]  # the targets of the rows img of the runs
+            fixed = np.setdiff1d(mask, img_tgt)
+            plan = fixed.astype(np.int64) if len(fixed) else None
+        self._kept = (key, plan)
+        return plan
+
+    def _draw_kept(self, shots: int, mask, threads):
+        """
+        `_postselected(self._draw(shots, False, threads), mask)`, with the rejected shots of whole blocks not made.
+
+        Returns None, with the stream where it was, when `_kept_plan` is None or there is no whole block
+        to draw.
+        """
+        from ._backend import _native
+        from ._magic_sample import draw_kept, draw_kept_rows
+        with self._lock:
+            used = self._rest[2] if self._rest is not None else _SAMPLE_CHUNK
+            whole = (shots - (_SAMPLE_CHUNK - used)) // _SAMPLE_CHUNK
+            if whole < 1 or not len(mask):
+                return None
+            plan = self._kept_plan(mask)
+            if plan is None:
+                return None
+            before = self._next_block, self._rest, self._rest_fired
+            try:
+                head = self._draw(_SAMPLE_CHUNK - used, False, threads) if used < _SAMPLE_CHUNK else None
+                first = self._next_block
+                if isinstance(plan, np.ndarray):
+                    middle = draw_kept_rows(self._arrays, self._stream, first, plan, mask.astype(np.int64),
+                                            (whole, self._num_detectors, self._num_observables), self._dtype, threads)
+                    inner = len(middle[0])
+                else:
+                    middle = None
+                    inner, at, rows = draw_kept(plan, self._arrays.cost, self._stream.states(first, whole), whole,
+                                                threads)
+                self._next_block = first + whole
+                left = shots - whole * _SAMPLE_CHUNK - (_SAMPLE_CHUNK - used)
+                tail = self._draw(left, False, threads) if left else None
+            except BaseException:
+                self._next_block, self._rest, self._rest_fired = before
+                raise
+        ends = [None if part is None else _postselected(part, mask) for part in (head, tail)]
+        n_head, n_tail = (0 if part is None else len(part[0]) for part in ends)
+        kept = n_head + inner + n_tail
+        if middle is not None:
+            parts = [part[:2] for part in (ends[0], middle, ends[1]) if part is not None]
+            det, obs = parts[0] if len(parts) == 1 else (np.concatenate(rows) for rows in zip(*parts))
+            return det, obs, shots - kept
+        det = np.zeros((kept, self._num_detectors), dtype=self._dtype)
+        obs = np.zeros((kept, self._num_observables), dtype=self._dtype)
+        for part, lo in ((ends[0], 0), (ends[1], kept - n_tail)):
+            if part is not None:
+                det[lo:lo + len(part[0])] = part[0]
+                obs[lo:lo + len(part[1])] = part[1]
+        if not _native().magic_kept_rows(at + n_head, rows, det, obs):
+            raise RuntimeError("the kept rows do not fit the sampler's arrays")
+        return det, obs, shots - kept
 
     def _fault_rows(self, faults) -> tuple:
         """The rows and coefficients of fault pairs (mechanism, coefficients), as `MagicModel.fault` reads them."""

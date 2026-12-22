@@ -177,12 +177,90 @@ Image correction_of(const Axis* const* terms, int n) {
     return image;
 }
 
-inline Image correction(const Axis* const* terms, int n) {
+// The same for at most 64 terms, from the other side: eliminate the rows of K for a basis of ker(K^T), which has few
+// vectors for most shots, then its radical, and reduce that.
+inline Image correction_of_few(const Axis* const* terms, int n) {
+    uint64_t row[64], made[64], null[64];
+    uint8_t of[64];
+    uint64_t pivots = 0;
+    int size = 0;
+    for (int i = 0; i < n; ++i) {
+        uint64_t v = terms[i]->gauge, c = uint64_t{1} << i;
+        while (v) {
+            const int p = std::countr_zero(v);
+            if (!((pivots >> p) & 1)) {
+                pivots |= uint64_t{1} << p;
+                of[p] = static_cast<uint8_t>(i);
+                row[i] = v;
+                made[i] = c;
+                break;
+            }
+            v ^= row[of[p]];
+            c ^= made[of[p]];
+        }
+        if (!v) null[size++] = c;
+    }
+    Image image;
+    if (size < 2) {
+        // One vector is its own radical when its weight is even.
+        if (size && (std::popcount(null[0]) & 3) == 2) image = terms[std::countr_zero(null[0])]->img;
+        return image;
+    }
+    // The vectors of the basis whose products with all others are 0, by elimination of the products.
+    uint64_t radical[64];
+    int count = 0;
+    pivots = 0;
+    for (int i = 0; i < size; ++i) {
+        uint64_t v = 0, c = null[i];
+        for (int j = 0; j < size; ++j) v |= uint64_t(std::popcount(null[i] & null[j]) & 1) << j;
+        while (v) {
+            const int p = std::countr_zero(v);
+            if (!((pivots >> p) & 1)) {
+                pivots |= uint64_t{1} << p;
+                of[p] = static_cast<uint8_t>(i);
+                row[i] = v;
+                made[i] = c;
+                break;
+            }
+            v ^= row[of[p]];
+            c ^= made[of[p]];
+        }
+        if (v) continue;
+        for (int j = 0; j < count; ++j)
+            if (c & radical[j] & -radical[j]) c ^= radical[j];
+        for (int j = 0; j < count; ++j)
+            if (radical[j] & c & -c) radical[j] ^= c;
+        radical[count++] = c;
+    }
+    for (int j = 0; j < count; ++j)
+        if (std::popcount(radical[j]) & 2) image ^= terms[std::countr_zero(radical[j])]->img;
+    return image;
+}
+
+// Changes the terms. The answer needs only those that are not 0 in every vector of the radical: a term with a gauge
+// column of its own is 0 in ker(K^T), and one without a gauge column in im(K). They are left out, again and again.
+// The reduced basis of the radical has a 0 there, so its other entries stay as they are.
+inline Image correction(const Axis** terms, int n) {
+    while (n > 2) {
+        uint64_t seen = 0, shared = 0;
+        for (int i = 0; i < n; ++i) {
+            shared |= seen & terms[i]->gauge;
+            seen |= terms[i]->gauge;
+        }
+        const uint64_t own = seen & ~shared;
+        int left = 0;
+        for (int i = 0; i < n; ++i) {
+            terms[left] = terms[i];
+            left += terms[i]->gauge && !(terms[i]->gauge & own);
+        }
+        if (left == n) break;
+        n = left;
+    }
     if (n < 2) return {};
     if (n == 2)
         return terms[0]->gauge && terms[0]->gauge == terms[1]->gauge ? terms[0]->img : Image{};
     // Only the actual odd terms, not the full gauge span, need a bit each.
-    return n <= 64 ? correction_of<64>(terms, n) : correction_of<256>(terms, n);
+    return n <= 64 ? correction_of_few(terms, n) : correction_of<256>(terms, n);
 }
 
 struct Shot {
@@ -208,6 +286,13 @@ struct Shot {
 
     template <typename Draw>
     void rotate(const Axes& axes, Draw draw) {
+        rotate(axes, [&](int) { return draw(); }, [](const Axis&) {});
+    }
+
+    // draw(c): the coin of gauge column c, in the top bit. term(a): called for every term that the coins of its
+    // gauge columns turn, after those are drawn.
+    template <typename Draw, typename Term>
+    void rotate(const Axes& axes, Draw draw, Term term) {
         uint64_t seen = 0, coins = 0;
         // Each term covers at least one distinct position of the validated chain.
         const Axis* odd[256];
@@ -243,9 +328,12 @@ struct Shot {
                     span = a.span_end;
                 }
                 odd[count++] = &a;
-                for (uint64_t v = a.gauge & ~seen; v; v &= v - 1)
-                    coins |= (draw() >> 63) << std::countr_zero(v);
+                for (uint64_t v = a.gauge & ~seen; v; v &= v - 1) {
+                    const int c = std::countr_zero(v);
+                    coins |= (draw(c) >> 63) << c;
+                }
                 seen |= a.gauge;
+                term(a);
                 if (((eta >> 1) ^ a.phase ^ std::popcount(coins & a.gauge)) & 1) image ^= a.img;
             }
         }
@@ -253,8 +341,8 @@ struct Shot {
     }
 };
 
-// For fixed touches the image is affine in the ordered gauge coins. Obtain
-// the constant and columns with zero and unit inputs, never the live stream.
+// For fixed touches the image is affine in the ordered gauge coins: a coin adds the image of every term with its
+// gauge column. One rotation with all coins 0 gives the constant and the columns, never the live stream.
 template <int MaxDraws, typename Output = uint64_t>
 struct Affine {
     int first, end, draws;
@@ -273,18 +361,24 @@ struct Affine {
             const int last = w * 64 + 63 - std::countl_zero(touched);
             end = axes.at[axes.at[last].chain_end - 1].span_end;
         }
-        Shot zero = effect;
+        for (auto& f : flip) f = {};
         draws = 0;
-        zero.rotate(axes, [&]() { ++draws; return uint64_t{0}; });
+        int place[64];
+        Shot zero = effect;
+        zero.rotate(
+            axes,
+            [&](int c) {
+                place[c] = draws++;
+                return uint64_t{0};
+            },
+            [&](const Axis& a) {
+                for (uint64_t v = a.gauge; v; v &= v - 1) {
+                    const int at = place[std::countr_zero(v)];
+                    if (at < MaxDraws) flip[at] ^= extract(a.img);
+                }
+            });
         if (draws > MaxDraws) return false;
         base = extract(zero.image);
-        for (int i = 0; i < draws; ++i) {
-            Shot unit = effect;
-            int j = 0;
-            unit.rotate(axes, [&]() { return uint64_t(j++ == i) << 63; });
-            flip[i] = extract(unit.image);
-            flip[i] ^= base;
-        }
         return true;
     }
 };

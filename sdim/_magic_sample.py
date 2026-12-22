@@ -16,9 +16,13 @@ import numpy as np
 
 from ._lazy_jit import thread_count
 from .dem import (_SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD, FiredMechanisms,
-                  _fired_in_index_order, _run_tasks, _sample_chunks_magic, _sample_chunks_magic_fired)
+                  _fired_in_index_order, _run_tasks, _sample_chunks_magic, _sample_chunks_magic_fired,
+                  _sample_chunks_magic_kept)
 
 __all__ = ["MagicCoins"]
+
+# The most blocks whose rows `draw_kept_rows` holds at once in a task, before it drops the rejected ones.
+_KEPT_BLOCKS = 64
 
 
 class MagicCoins(NamedTuple):
@@ -257,3 +261,117 @@ def fired_hypothesis(model, fired: FiredMechanisms):
     ptr = np.zeros(shots + 1, dtype=np.int64)
     np.cumsum(np.bincount(own, minlength=shots), out=ptr[1:])
     return Hypothesis(ptr, row, c)
+
+
+def _lane_tasks(n_blocks: int, cost: float, threads) -> tuple:
+    """(bounds, n_threads): the first block of every task, and the number of blocks after the last."""
+    n_threads = 1
+    if n_blocks > 1 and n_blocks * _SAMPLE_CHUNK * cost > _SAMPLE_PARALLEL_WORK:
+        n_threads = thread_count() if threads is None else threads
+    n_tasks = min(n_blocks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    return [n_blocks * i // n_tasks for i in range(n_tasks + 1)], n_threads
+
+
+def draw_lanes(plan, cost: float, states, det, obs, threads, bits: int = -1) -> None:
+    """
+    Fills det and obs, arrays of whole blocks that may hold anything, with the shots of the blocks with these random states.
+
+    Args:
+        plan: The `MagicKeptPlan` of the sampler with no masked detector.
+        cost (float): The work of a shot, as `sdim.dem._draw_blocks` counts it.
+        states (np.ndarray): The random states of the blocks, uint64, shape (blocks, 4).
+        det, obs (np.ndarray): 256 rows per block, dense or bit-packed.
+        threads (int | None): The number of threads, or None for numba's thread count.
+        bits (int): The number of detectors when the rows are bit-packed, else -1.
+    """
+    from . import _backend
+    native, isa = _backend._native(), _backend.native_isa()
+    bounds, n_threads = _lane_tasks(len(states), cost, threads)
+
+    def task(i):
+        if not native.magic_lane_rows(plan, states, bounds[i], bounds[i + 1], det, obs, isa, bits):
+            raise RuntimeError("the rows do not fit the sampler's arrays")
+
+    _run_tasks(task, len(bounds) - 1, n_threads)
+
+
+def draw_kept(plan, cost: float, states, n_blocks: int, threads):
+    """
+    The kept shots of `n_blocks` whole blocks with the random states `states`, from a `MagicKeptPlan`.
+
+    Args:
+        plan: The `MagicKeptPlan` of the sampler and the masked detectors.
+        cost (float): The work of a shot, as `sdim.dem._draw_blocks` counts it.
+        states (np.ndarray): The random states of the blocks, uint64, shape (n_blocks, 4).
+        n_blocks (int): The number of blocks.
+        threads (int | None): The number of threads, or None for numba's thread count.
+
+    Returns:
+        tuple: (kept, at, rows): the number of kept shots, then those with a row that is not zero, in
+            order: their places among the kept shots (int64) and their rows (uint64, two words each, bit t
+            of a row is target t).
+    """
+    from . import _backend
+    native, isa = _backend._native(), _backend.native_isa()
+    bounds, n_threads = _lane_tasks(n_blocks, cost, threads)
+    n_tasks = len(bounds) - 1
+    if n_tasks == 1:
+        return native.magic_kept_draw(plan, states, 0, n_blocks, isa)
+    parts = [None] * n_tasks
+
+    def task(i):
+        parts[i] = native.magic_kept_draw(plan, states, bounds[i], bounds[i + 1], isa)
+
+    _run_tasks(task, n_tasks, n_threads)
+    starts = np.cumsum([0] + [part[0] for part in parts])
+    return (int(starts[-1]), np.concatenate([part[1] + lo for part, lo in zip(parts, starts.tolist())]),
+            np.concatenate([part[2] for part in parts]))
+
+
+def draw_kept_rows(arrays, stream, first: int, fixed, mask, shape: tuple, dtype, threads):
+    """
+    `draw_kept` with the compiled Python walk, for any q.
+
+    Args:
+        arrays: The `sdim.magic._SamplerArrays` of the sampler.
+        stream: Its `_BlockStream`.
+        first (int): The first block.
+        fixed (np.ndarray): The masked detectors that no axis touches, int64.
+        mask (np.ndarray): The masked detectors, int64.
+        shape (tuple): (whole blocks, detectors, observables).
+        dtype: The dtype of the rows.
+        threads (int | None): The number of threads, or None for numba's thread count.
+
+    Returns:
+        tuple: (det, obs), the rows of the kept shots.
+    """
+    n_blocks, nd, no = shape
+    n_threads = 1
+    if n_blocks > 1 and n_blocks * _SAMPLE_CHUNK * arrays.cost > _SAMPLE_PARALLEL_WORK:
+        n_threads = thread_count() if threads is None else threads
+    # A task makes its rows in arrays of its own, so the rejected ones are gone before the next task starts.
+    n_tasks = max(min(n_blocks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1,
+                  -(-n_blocks // _KEPT_BLOCKS))
+    bounds = [n_blocks * i // n_tasks for i in range(n_tasks + 1)]
+    states = stream.states(first, n_blocks)
+    args = arrays.bins + arrays.walk + arrays.axes
+    parts = [None] * n_tasks
+    moving = np.setdiff1d(mask, fixed)
+    weight = np.zeros(nd, dtype=np.int64)
+    weight[fixed] = 1
+    weight[moving] = 1 << 32
+
+    def task(i):
+        n = bounds[i + 1] - bounds[i]
+        det = np.zeros((n * _SAMPLE_CHUNK, nd), dtype=dtype)
+        obs = np.zeros((n * _SAMPLE_CHUNK, no), dtype=dtype)
+        keep = np.zeros(n * _SAMPLE_CHUNK, dtype=np.uint8)
+        _sample_chunks_magic_kept(0, n, det, obs, _SAMPLE_CHUNK, states[bounds[i]:bounds[i + 1]], *args, weight,
+                                  moving, keep)
+        at = np.flatnonzero(keep)
+        parts[i] = det[at], obs[at]
+
+    _run_tasks(task, n_tasks, n_threads)
+    if n_tasks == 1:
+        return parts[0]
+    return tuple(np.concatenate(rows) for rows in zip(*parts))
