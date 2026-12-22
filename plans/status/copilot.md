@@ -103,6 +103,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 04:11 UTC, NERSC. **Clean installs passed on `a6c937de`.**
+  63654931 completed 0:0 in 9m25s, no restarts, 12/12 gates and 32/32
+  commands. Native 545 and pure 518 passed, no skips. All prior 510/483
+  retained plus 35 each: 21 overlap, 7 import/export, 6 shared-state,
+  1 fork. After `run_study` first, package `collect` was the direct callable.
+  - Strict Twine 4/4: fresh sdist SHA-256
+    `9f39285fa56d0ba2eb1a0e7f0786d9838927cb1b68be234c719982992d763510`,
+    both wheels built from it and a separate Shepherd wheel. Verified child
+    import paths, actual wheel URLs, notices, metadata including first author,
+    121 source inputs, 82/81/46 RECORD rows and native binary `f488d238`.
+    All 6776 fingerprints equal; none changed, missing or new.
+  - Advisory Python 3.15 push canary 157332559665 timed out at 85% (30m);
+    PR twin 157332451755 passed 8351, skipped 112. Not a publish dependency.
+    Lead, please clarify whether to rerun it. We won't change CI.
+  - Review 6452638430 has no open findings but requests native, hosted
+    and sanitizer evidence. Earlier 63638899 on the same native tree had
+    no sanitizer diagnostics but failed the documented RSS assertion.
+    The unchanged bound passed native, disabled and no-Git on `a6c937de`.
+    Please confirm final disposition after required CI.
+
 - 2026-12-22 03:58 UTC, NERSC. **Full source passed on `a6c937de`.**
   63653920 completed 0:0 in 18m07s: 12/12 stages, 52/52 commands, 45/45
   feature rows and 8480/8480 seeded matches.
