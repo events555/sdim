@@ -3297,8 +3297,12 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
     }
     auto kept = std::make_unique<KeptPlan>();
     int width = 0;
-    if (axes.size() != 18 || !nb::try_cast(axes[0], width, false) || !kept->axes.read(axes, width) ||
-        plan.max_target >= width + kept->axes.size)
+    ConstI64_1 positions;
+    if (axes.size() != 18 || !nb::try_cast(axes[0], width, false) || width < 0 || width > 128 ||
+        !nb::try_cast(axes[3], positions, false))
+        return nb::none();
+    kept->axes.size = 0;  // a model without axes
+    if ((positions.shape(0) && !kept->axes.read(axes, width)) || plan.max_target >= width + kept->axes.size)
         return nb::none();
     if (!lane_bins(plan, bin_ptr.data(), bin_pmax.data(), bin_log_keep.data(), n_bins,
                    static_cast<int64_t>(always_off.shape(0)), kKeptChunk, kept->bins))
@@ -3343,7 +3347,8 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
             kept->info[k] = uint64_t{kept->offsets[k]} << 32 | coin << 16 | cls << 8 | ((1u << (meta & kMetaSlow)) - 1);
         }
     }
-    kept->store.resize(total * static_cast<size_t>(4 + 2 * words) + 8);
+    kept->store.resize(total * static_cast<size_t>(4 * words) + 8);
+    std::vector<sdim_magic::Shot> turning;
     uint64_t* to = kept->store.data();
     while (reinterpret_cast<uintptr_t>(to) % 64) ++to;
     kept->words = to;
@@ -3355,12 +3360,27 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
             uint64_t chains = 0;
             for (int i = 0; i < kept->axes.size; ++i)
                 if ((shot.touched[i >> 6] >> (i & 63)) & 1) chains |= chain_of[i];
-            to = std::copy(shot.image.word, shot.image.word + 2, to);
-            to = std::copy(shot.value, shot.value + words, to);
-            to = std::copy(shot.touched, shot.touched + words, to);
-            *to++ = coin_columns(kept->axes, shot.value, shot.touched, words);
-            *to++ = chains;
+            const uint64_t seen = coin_columns(kept->axes, shot.value, shot.touched, words);
+            const uint64_t first[8] = {shot.image.word[0], shot.image.word[1], shot.value[0], shot.value[1],
+                                       shot.touched[0],    shot.touched[1],    seen,          chains};
+            to = std::copy(first, first + 8, to);
+            if (words == 4) {
+                const uint64_t second[8] = {shot.value[2], shot.value[3], 0, 0, shot.touched[2], shot.touched[3], 0, 0};
+                to = std::copy(second, second + 8, to);
+            }
+            if (chains) turning.push_back(shot);
         }
+    }
+    size_t places = 1;
+    while (places < 2 * turning.size() + 2) places *= 2;
+    kept->turns.resize(places);
+    for (auto& shot : turning) {
+        EntryView v;
+        std::copy(shot.value, shot.value + 4, v.value);
+        std::copy(shot.touched, shot.touched + 4, v.touched);
+        Turn& t = const_cast<Turn&>(kept->turn(v, Turn::hash(v)));
+        // One with too many coins leaves its place free again.
+        if (t.free() && !t.make(kept->axes, v)) t = Turn{};
     }
     return nb::cast(kept.release(), nb::rv_policy::take_ownership);
 }
@@ -3380,10 +3400,10 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
     int64_t kept = 0;
     {
         nb::gil_scoped_release release;
+        const TurnLease lease(plan);
         std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
         std::vector<KeptBlock> blocks(static_cast<size_t>(n));
-        if (plan.pos_words == 2) walk_kept<2>(plan, kKeptChunk, st, n, rows, blocks.data(), level);
-        else walk_kept<4>(plan, kKeptChunk, st, n, rows, blocks.data(), level);
+        walk_kept(plan, st, n, KeptOut{rows, blocks.data(), lease.cache.get()}, level);
         size_t total = 0;
         for (const auto& r : rows) total += r.size();
         at.reserve(total);
@@ -3401,6 +3421,37 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
     const size_t total = at.size();
     return nb::make_tuple(kept, sdim_native::numpy_array<int64_t>(std::move(at)),
                           sdim_native::numpy_array<uint64_t>(std::move(images), total, 2));
+}
+
+// Writes the shots of whole blocks with these random states into zero arrays, rows 256 * c onwards for block c:
+// integers of any size, or bit-packed rows with nd = bits_nd detectors when that is not negative. Returns False, with
+// nothing written, when the arrays do not fit.
+bool magic_lane_rows(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi,
+                     nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> det,
+                     nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> obs, const std::string& isa, int bits_nd) {
+    if (!g_tables_set.load()) throw nb::value_error("magic_lane_rows: call dem_walk_tables first");
+    const int64_t rows = static_cast<int64_t>(det.shape(0)), dc = static_cast<int64_t>(det.shape(1));
+    const int64_t oc = static_cast<int64_t>(obs.shape(1));
+    const bool packed = bits_nd >= 0;
+    const int64_t nd = packed ? bits_nd : dc;
+    if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<int64_t>(states.shape(0)) < c_hi ||
+        rows < c_hi * kKeptChunk || static_cast<int64_t>(obs.shape(0)) != rows || det.dtype() != obs.dtype() ||
+        nd > plan.width || (packed ? dc != (nd + 7) / 8 || oc != (plan.width - nd + 7) / 8 : dc + oc != plan.width))
+        return false;
+    const auto type = det.dtype();
+    if ((type.code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt) &&
+         type.code != static_cast<uint8_t>(nb::dlpack::dtype_code::Int)) || (packed && type.bits != 8))
+        return false;
+    const int item = type.bits / 8;
+    const TurnLease lease(plan);
+    RowsOut out{static_cast<uint8_t*>(det.data()), static_cast<uint8_t*>(obs.data()), static_cast<int>(nd), plan.width,
+                packed ? 0 : item, dc * item, oc * item, lease.cache.get()};
+    out.det += c_lo * kKeptChunk * out.ds;
+    out.obs += c_lo * kKeptChunk * out.os;
+    const int level = walk_level(isa);
+    nb::gil_scoped_release release;
+    walk_kept(plan, states.data() + 4 * c_lo, c_hi - c_lo, out, level);
+    return true;
 }
 
 // Writes the rows of magic_kept_draw into zero arrays of an integer dtype.
@@ -3496,6 +3547,9 @@ void register_dem_walk(nb::module_& m) {
     m.def("magic_kept_draw", &magic_kept_draw, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "isa"_a,
           "The shots of magic_walk on whole blocks of 256 shots in which every masked detector is 0: (their number, "
           "the places among them of the rows that are not zero, those rows, two words each).");
+    m.def("magic_lane_rows", &magic_lane_rows, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "det"_a.noconvert(),
+          "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1,
+          "Write the shots of magic_walk on whole blocks of 256 shots into zero arrays, or return False.");
     m.def("magic_kept_rows", &magic_kept_rows, "at"_a.noconvert(), "rows"_a.noconvert(), "det"_a.noconvert(), "obs"_a.noconvert(),
           "Write the rows of magic_kept_draw into zero arrays of detectors and observables.");
     m.def("dem_walk", &dem_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(), "chunk"_a,

@@ -2794,6 +2794,18 @@ Step 2 is there for the stream. The coins of a shot come before the candidates o
 
 The test of this section is `tests/test_magic_postselect.py`. It compares the kept rows with the filtered full call at $q = 2, 3, 5, 7, 65537$ and $2147483629$, for several masks, split calls, thread counts and instruction sets, and the law of the kept shots with the state vector at $q = 2, 3, 5, 7$.
 
+### 27. Many blocks at a time
+
+At $q = 2$ a sampler with the C++ extension draws eight or sixteen blocks of 256 shots at the same time, for calls with and without a mask (`native/src/magic_kept.hpp`). Each block reads its own random stream in the order of section 26, so the rows of a seed do not change. A sampler makes the plan for this once it has drawn 100 shots per mechanism, since a shorter run does not earn it back.
+
+Most of the time of a large circuit goes to the rotation of its shots. Two facts make it cheaper.
+
+**The image is affine in the coins.** Fix the positions that the faults of a shot touch and the values there. This fixes the odd terms $g_1, \dots, g_n$ of the shot. Term $i$ adds $\mathrm{img}_{g_i}$ when $c_i + \kappa_{g_i} \cdot r$ is odd, with $r$ the coins of the gauge columns and $c_i$ a constant. The correction term of section 19.8 depends on the terms alone. So the image is $b + \sum_j r_j F_j$, where $F_j$ is the sum of $\mathrm{img}_{g_i}$ over the terms with $\kappa_{g_i, j} = 1$. One rotation with every coin at 0 gives $b$ and all $F_j$. The plan holds this map for every single fault, and each thread keeps the maps of 4096 combinations of faults that came up lately. The number of coins and their order are those of the rotation, so a stored map changes the time of a shot and nothing else.
+
+**The correction needs few of the terms.** Let $K$ be the matrix with the rows $\kappa_{g_i}$. The correction reads a basis of $\mathrm{im}\,K \cap \ker K^T$ in reduced form. A term with a gauge column that no other term has is 0 in every vector of $\ker K^T$, and a term without a gauge column is 0 in every vector of $\mathrm{im}\,K$. We leave both kinds out until none is left. The reduced basis has a 0 at each of them, so its other entries stay as they are. We then eliminate the rows of $K$ for a basis of $\ker K^T$. Its vectors that are orthogonal to all of $\ker K^T$ are the ones we want, since $(\ker K^T)^\perp = \mathrm{im}\,K$.
+
+The test of this section is `tests/test_magic_blocks.py`. It compares the rows with those of the compiled Python walk for three instruction sets, dense and bit-packed, with one and three threads, on circuits with one, two and four words of chain positions and with rows of one and two words.
+
 ### References
 
 1. I. H. Kim, "Extended detector error model", arXiv 2612.09313.

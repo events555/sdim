@@ -251,6 +251,8 @@ GAUGE_START, GAUGE_RESET, GAUGE_RECORD = 0, 1, 2
 _GAUGE_NAMES = ("start", "reset", "record")
 # The determinism test expands at most about this many (detector, column, column) terms at once.
 _PAIR_CHUNK = 1 << 22
+# A sampler makes its plan for whole blocks once it has drawn this many shots per mechanism.
+_LANE_SHOTS = 100
 _MAX_DIMENSION = 2 ** 31 - 1
 
 
@@ -4425,8 +4427,10 @@ class MagicSampler:
         # its plan kept here.
         self._axis_free = not bool((self._arrays.row_tgt >= self._arrays.axes[0]).any())
         self._walk_plan = [None]
-        # (mask, MagicKeptPlan or None) of the last post-selected call.
+        # (mask, MagicKeptPlan or None) of the last post-selected call, and the plan of the calls without a mask:
+        # None before the first try, False when there is none.
         self._kept = None
+        self._lanes = None
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -4754,7 +4758,7 @@ class MagicSampler:
 
     def _draw(self, shots: int, fired: bool, threads, packed=False):
         """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
-        from ._magic_sample import coin_rows, coins_of, draw, fired_lists, join_coins, no_coins
+        from ._magic_sample import coin_rows, coins_of, draw, draw_lanes, fired_lists, join_coins, no_coins
         if packed:
             det = np.zeros((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
             obs = np.zeros((shots, (self._num_observables + 7) // 8), dtype=np.uint8)
@@ -4773,6 +4777,13 @@ class MagicSampler:
             return _fired_rows(lists[0], lo, hi), coin_rows(lists[1], lo, hi)
 
         def blocks(first, rows_det, rows_obs, bit_packed=False):
+            if not fired:
+                plan = self._lane_plan(first * _SAMPLE_CHUNK + len(rows_det))
+                if plan is not None:
+                    n = len(rows_det) // _SAMPLE_CHUNK
+                    draw_lanes(plan, a.cost, self._stream.states(first, n), rows_det, rows_obs, threads,
+                               self._num_detectors if bit_packed else -1)
+                    return first + n, None
             if fired:
                 block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
                 return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
@@ -4829,6 +4840,43 @@ class MagicSampler:
             return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
         return det, obs
 
+    def _lane_plan(self, shots: int):
+        """
+        The `MagicKeptPlan` that draws whole blocks without a mask, or None.
+
+        The plan costs about what 100 shots per mechanism save, so it is made once the stream has come to that
+        many `shots`.
+        """
+        if self._lanes is None and shots >= max(_LANE_SHOTS * self._model.num_mechanisms, 16 * _SAMPLE_CHUNK):
+            from ._backend import native_isa
+            isa = native_isa()
+            bin_ptr, bin_pmax = self._arrays.bins[:2]
+            candidates = float(np.dot(bin_pmax, np.diff(bin_ptr)))  # per shot
+            # `magic_walk` stays faster for a small model with one or two bins and more than one candidate per shot.
+            fits = len(bin_pmax) > 2 or self._model.num_mechanisms > 64 or candidates <= 1
+            if isa == "avx2":
+                # And here also for models without axes, and where its tables of at most 128 chain positions apply
+                # unless candidates are rare.
+                fits = (fits and len(bin_pmax) <= 8 and not self._axis_free
+                        and (candidates < 0.5 or len(self._arrays.axes[3]) > 128))
+            elif isa != "avx512":
+                fits = False
+            plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None
+            self._lanes = False if plan is None else plan
+        return self._lanes or None
+
+    def _make_kept_plan(self, mask):
+        """The `MagicKeptPlan` of these masked detectors, or None when the extension does not draw the model."""
+        a = self._arrays
+        native = _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4])
+        if native is None or not self._has_mechanisms or not hasattr(native, "magic_kept_plan"):
+            return None
+        bin_ptr, bin_pmax, bin_log_keep, info, _, always_off = a.bins
+        walk = _native_walk_plan(native, info, a.walk[0], a.walk[4], always_off, bin_ptr, a.walk[1], True)
+        if walk is None:
+            return None
+        return native.magic_kept_plan(walk, bin_ptr, bin_pmax, bin_log_keep, always_off, a.axes, mask)
+
     def _kept_plan(self, mask):
         """
         How to draw the kept shots of these masked detectors, kept for the next call with this mask.
@@ -4842,12 +4890,9 @@ class MagicSampler:
         a = self._arrays
         native = _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4])
         plan = None
-        if native is not None and self._has_mechanisms and hasattr(native, "magic_kept_plan"):
-            bin_ptr, bin_pmax, bin_log_keep, info, _, always_off = a.bins
-            walk = _native_walk_plan(native, info, a.walk[0], a.walk[4], always_off, bin_ptr, a.walk[1], True)
-            if walk is not None:
-                plan = native.magic_kept_plan(walk, bin_ptr, bin_pmax, bin_log_keep, always_off, a.axes, mask)
-        elif native is None and self._has_mechanisms and not self._axis_free:
+        if native is not None:
+            plan = self._make_kept_plan(mask)
+        elif self._has_mechanisms and not self._axis_free:
             img_tgt = a.axes[12]  # the targets of the rows img of the runs
             fixed = np.setdiff1d(mask, img_tgt)
             plan = fixed.astype(np.int64) if len(fixed) else None

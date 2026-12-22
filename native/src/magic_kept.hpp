@@ -1,13 +1,13 @@
-// The shots of a post-selected call of sdim.magic.MagicSampler at q = 2, without the rejected ones.
+// The shots of sdim.magic.MagicSampler at q = 2, eight or sixteen blocks at a time: all of them (RowsOut), or those
+// that a post-selected call keeps (KeptOut).
 //
 // Included by dem_walk.cpp, inside its unnamed namespace, after the lanes and magic_walk.hpp.
 //
-// The rows are those of magic_walk with the rejected shots left out: the stream of a block is read in
-// the same order, so a rejected shot still takes its draws. It saves the rest of its work. The
-// detectors that no axis touches have the sum of the shot's faults as their value, whatever the gauge
-// coins are. When one of them is masked and not zero the shot is rejected, and all that is left of it is
-// the number of coins it would have drawn, which the stream skips. A shot that no such detector rejects
-// is rotated in full and then tested on the whole mask.
+// The rows are those of magic_walk, since the stream of a block is read in the same order. A post-selected call
+// saves the work of the rejected shots, not their draws. The detectors that no axis touches have the sum of the
+// shot's faults as their value, whatever the gauge coins are. When one of them is masked and not zero the shot is
+// rejected, and all that is left of it is the number of coins it would have drawn, which the stream skips. A shot
+// that no such detector rejects is rotated in full and then tested on the whole mask.
 #pragma once
 
 // dem_walk.cpp has these already, so they add nothing inside the namespace.
@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 // The shots of a block (sdim.dem._SAMPLE_CHUNK).
@@ -136,13 +137,99 @@ struct CoinMap {
 };
 
 // The faults of a mechanism are entries of `words`, one per value of its generators' coefficients: entry
-// offsets[k] + mask, of KeptPlan::kStride<Words> words. First the words that add up, the image (2) and the
-// values on the chain positions (Words). Then the words that collect, the touched positions (Words), the
-// gauge columns whose coins a shot with this fault alone draws, and its chains (chain c is bit c mod 64).
-// Entry 0 of a mechanism is empty.
+// offsets[k] + mask, of KeptPlan::kStride<Words> words, in groups of eight. The first four words of a group add up
+// over the faults of a shot, and the last four collect. The first group holds the image (2 words), the values and
+// the touched positions of the first 128 chain positions (2 each), the gauge columns whose coins a shot with this
+// fault alone draws, and its chains (chain c is bit c mod 64), in this order. With Words = 4 a second group holds
+// the values (2), two zeros, and the touched positions (2) of the other chain positions. Entry 0 of a mechanism is empty.
+struct EntryView {
+    uint64_t value[4]{}, touched[4]{};
+    template <int Words>
+    static EntryView of(const uint64_t* e) {
+        EntryView v;
+        for (int w = 0; w < Words; ++w) {
+            v.value[w] = e[4 * (w & ~1) + 2 * (w < 2) + (w & 1)];
+            v.touched[w] = e[4 * (w & ~1) + 4 + (w & 1)];
+        }
+        return v;
+    }
+};
+
+// The rotation of a set of touched positions and values: the image as a function of the coins, in their order.
+struct Turn {
+    uint64_t value[4]{}, touched[4]{};
+    sdim_magic::Affine<16, sdim_magic::Image> map;
+
+    bool free() const { return !(touched[0] | touched[1] | touched[2] | touched[3]); }
+
+    bool is(const EntryView& v) const {
+        uint64_t off = 0;
+        for (int w = 0; w < 4; ++w) off |= (value[w] ^ v.value[w]) | (touched[w] ^ v.touched[w]);
+        return !off;
+    }
+
+    // False when it takes more coins than the map holds.
+    bool make(const sdim_magic::Axes& axes, const EntryView& v) {
+        sdim_magic::Shot shot;
+        std::copy(v.value, v.value + 4, shot.value);
+        std::copy(v.touched, v.touched + 4, shot.touched);
+        std::copy(v.value, v.value + 4, value);
+        std::copy(v.touched, v.touched + 4, touched);
+        return map.prepare(axes, shot);
+    }
+
+    static uint64_t hash(const EntryView& v) {
+        uint64_t h = 0;
+        for (int w = 0; w < 4; ++w)
+            h = (std::rotl(h, 29) ^ v.value[w] ^ std::rotl(v.touched[w], 23)) * 0x9e3779b97f4a7c15ull;
+        return h ^ h >> 32;
+    }
+};
+
+// The rotations of shots with several faults that came up lately. One thread uses it at a time. What it holds
+// changes the time of a shot, never its image or its draws.
+class TurnCache {
+    static constexpr size_t kPlaces = 4096, kSeen = 65536;
+    struct Place {
+        Turn turn;
+        int credit = 0;  // the misses it outlives
+        bool fits = false;
+    };
+    std::vector<Place> places;
+    std::vector<uint32_t> seen;  // hashes of rotations that came up once
+
+public:
+    // The rotation, or null when the shot has to work it out.
+    const Turn* find(const sdim_magic::Axes& axes, const EntryView& v, uint64_t hash) {
+        if (places.empty()) {
+            places.resize(kPlaces);
+            seen.resize(kSeen);
+        }
+        Place& at = places[hash % kPlaces];
+        if (at.turn.is(v)) {
+            at.credit = std::min(at.credit + 1, 3);
+            return at.fits ? &at.turn : nullptr;
+        }
+        if (at.credit) {
+            --at.credit;
+            return nullptr;
+        }
+        // A map costs a few rotations, so only the second time is worth it.
+        uint32_t& last = seen[hash % kSeen];
+        const uint32_t tag = static_cast<uint32_t>(hash >> 32) | 1;
+        if (last != tag) {
+            last = tag;
+            return nullptr;
+        }
+        at.fits = at.turn.make(axes, v);
+        at.credit = 1;
+        return at.fits ? &at.turn : nullptr;
+    }
+};
+
 struct KeptPlan {
     template <int Words>
-    static constexpr int kStride = 4 + 2 * Words;
+    static constexpr int kStride = 4 * Words;
     int n_bins = 0;
     int width = 0;
     int pos_words = 2;
@@ -155,8 +242,45 @@ struct KeptPlan {
     const uint64_t* words = nullptr;  // in `store`, on a cache line
     sdim_magic::Axes axes;
     CoinMap coins;  // with Words = 2
+    std::vector<Turn> turns;  // those of single faults, by turn_slot. A free place touches nothing
+
+    // The place of these positions, or the free one where they belong.
+    const Turn& turn(const EntryView& v, uint64_t hash) const {
+        for (size_t at = hash;; ++at) {
+            const Turn& t = turns[at & (turns.size() - 1)];
+            if (t.free() || t.is(v)) return t;
+        }
+    }
+
     sdim_magic::Image masked;  // the detectors that must be 0
     sdim_magic::Image fixed;   // those of them that no axis touches
+
+    // The caches that no walk uses now.
+    mutable std::mutex lock;
+    mutable std::vector<std::unique_ptr<TurnCache>> caches;
+};
+
+// Takes a cache of the plan for a walk, and gives it back.
+struct TurnLease {
+    const KeptPlan& p;
+    std::unique_ptr<TurnCache> cache;
+
+    explicit TurnLease(const KeptPlan& plan) : p(plan) {
+        const std::lock_guard<std::mutex> guard(p.lock);
+        if (p.caches.empty()) {
+            p.caches.reserve(p.caches.capacity() + 1);
+            cache = std::make_unique<TurnCache>();
+        } else {
+            cache = std::move(p.caches.back());
+            p.caches.pop_back();
+        }
+    }
+    TurnLease(const TurnLease&) = delete;
+    TurnLease& operator=(const TurnLease&) = delete;
+    ~TurnLease() {
+        const std::lock_guard<std::mutex> guard(p.lock);
+        p.caches.push_back(std::move(cache));
+    }
 };
 
 // The kept rows of a block that are not zero, each with its place among the kept rows of the block.
@@ -332,35 +456,133 @@ struct KeptStreams {
     }
 };
 
-// Ends a shot of lane l with the sums `acc` (the words of an entry): takes its coins from the stream and
-// keeps or rejects it. `mixed`: two of its faults share a chain, so their coins are not the union of the coins
-// of each. `kept` counts the kept shots of the block.
+// The image of a shot of lane l with the sums `acc` (the words of an entry). Takes its coins from the stream.
 template <int Words>
-inline void finish_kept(const GeoTables& g, const KeptPlan& p, KeptStreams& st, int l, const uint64_t* acc, bool mixed,
-                        int64_t& kept, std::vector<KeptRow>& rows) {
-    const uint64_t *value = acc + 2, *touched = value + Words;
-    if ((acc[0] & p.fixed.word[0]) | (acc[1] & p.fixed.word[1])) {
-        uint64_t seen = touched[Words];
-        if (mixed) {
-            if constexpr (Words == 2) seen = p.coins.columns(value, touched);
-            else seen = coin_columns(p.axes, value, touched, Words);
-        }
-        st.i[l] += std::popcount(seen);
-        return;
-    }
+inline sdim_magic::Image shot_image(const GeoTables& g, const KeptPlan& p, TurnCache& cache, KeptStreams& st, int l,
+                                    const uint64_t* acc) {
     sdim_magic::Image image{{acc[0], acc[1]}};
-    if (touched[Words + 1]) {
-        sdim_magic::Shot shot;
-        shot.image = image;
-        std::copy(value, value + Words, shot.value);
-        std::copy(touched, touched + Words, shot.touched);
-        shot.rotate(p.axes, [&]() { return st.draw(g, l); });
-        image = shot.image;
+    if (!acc[7]) return image;
+    const EntryView v = EntryView::of<Words>(acc);
+    const uint64_t hash = Turn::hash(v);
+    const Turn* t = &p.turn(v, hash);
+    if (t->free()) t = cache.find(p.axes, v, hash);
+    if (t) {
+        image ^= t->map.base;
+        for (int j = 0; j < t->map.draws; ++j) {
+            const uint64_t coin = uint64_t{0} - (st.draw(g, l) >> 63);
+            image.word[0] ^= coin & t->map.flip[j].word[0];
+            image.word[1] ^= coin & t->map.flip[j].word[1];
+        }
+        return image;
     }
-    if ((image.word[0] & p.masked.word[0]) | (image.word[1] & p.masked.word[1])) return;
-    if (image) rows.push_back({kept, image});
-    ++kept;
+    sdim_magic::Shot shot;
+    shot.image = image;
+    std::copy(v.value, v.value + 4, shot.value);
+    std::copy(v.touched, v.touched + 4, shot.touched);
+    shot.rotate(p.axes, [&]() { return st.draw(g, l); });
+    return shot.image;
 }
+
+// What a walk does with the end of a shot. KeptOut lists the rows of the kept shots that are not zero.
+struct KeptOut {
+    static constexpr bool kAll = false;
+    std::vector<KeptRow>* rows;
+    KeptBlock* blocks;
+    TurnCache* cache;
+
+    void start(int64_t c, int lane) const { blocks[c] = {lane, rows[lane].size(), 0, 0}; }
+
+    void stop(int64_t c, int lane, int64_t kept) const {
+        blocks[c].to = rows[lane].size();
+        blocks[c].kept = kept;
+    }
+
+    // `mixed`: two faults of the shot share a chain, so its coins are not the union of the coins of each.
+    // `kept` counts the kept shots of the block.
+    template <int Level, int Words>
+    void end(const GeoTables& g, const KeptPlan& p, KeptStreams& st, int l, int lane, int64_t, int64_t, const uint64_t* acc,
+             bool mixed, int64_t& kept) const {
+        if ((acc[0] & p.fixed.word[0]) | (acc[1] & p.fixed.word[1])) {
+            uint64_t seen = acc[6];
+            if (mixed) {
+                if constexpr (Words == 2) {
+                    seen = p.coins.columns(acc + 2, acc + 4);
+                } else {
+                    const EntryView v = EntryView::of<Words>(acc);
+                    seen = coin_columns(p.axes, v.value, v.touched, Words);
+                }
+            }
+            st.i[l] += std::popcount(seen);
+            return;
+        }
+        const auto image = shot_image<Words>(g, p, *cache, st, l, acc);
+        if ((image.word[0] & p.masked.word[0]) | (image.word[1] & p.masked.word[1])) return;
+        if (image) rows[lane].push_back({kept, image});
+        ++kept;
+    }
+};
+
+// RowsOut writes every shot into zero arrays: rows of one integer per target, or bit-packed ones (item = 0).
+struct RowsOut {
+    static constexpr bool kAll = true;
+    uint8_t *det, *obs;
+    int nd, width, item;
+    int64_t ds, os;  // the bytes of a row
+    TurnCache* cache;
+
+    void start(int64_t, int) const {}
+    void stop(int64_t, int, int64_t) const {}
+
+#if SDIM_WALK_X86
+    // One byte per target.
+    SDIM_WALK_TARGET("avx512f,avx512bw") void put_bytes(int64_t row, const sdim_magic::Image& image) const {
+        const __m512i ones = _mm512_set1_epi8(1);
+        uint64_t low = image.word[0], high = image.word[1];
+        const uint64_t below = nd >= 64 ? ~uint64_t{0} : (uint64_t{1} << nd) - 1;
+        if (low & below) _mm512_mask_storeu_epi8(det + row * ds, low & below, ones);
+        if (high) [[unlikely]] {
+            const uint64_t rest = nd >= 128 ? ~uint64_t{0} : nd <= 64 ? 0 : (uint64_t{1} << (nd - 64)) - 1;
+            if (high & rest) _mm512_mask_storeu_epi8(det + row * ds + 64, high & rest, ones);
+        }
+        // The observables, moved down to bit 0.
+        if (nd >= 64) {
+            low = nd >= 128 ? 0 : high >> (nd - 64);
+            high = 0;
+        } else if (nd) {
+            low = low >> nd | high << (64 - nd);
+            high >>= nd;
+        }
+        if (low) _mm512_mask_storeu_epi8(obs + row * os, low, ones);
+        if (high) [[unlikely]] _mm512_mask_storeu_epi8(obs + row * os + 64, high, ones);
+    }
+#endif
+
+    void put(int64_t row, const sdim_magic::Image& image) const {
+        for (int w = 0; w < 2; ++w) {
+            for (uint64_t v = image.word[w]; v; v &= v - 1) {
+                const int t = 64 * w + std::countr_zero(v);
+                uint8_t* to = t < nd ? det + row * ds : obs + row * os;
+                const int at = t < nd ? t : t - nd;
+                // The low byte of an integer comes first (the plan requires it).
+                if (item) to[at * item] = 1;
+                else to[at / 8] |= static_cast<uint8_t>(1 << (at % 8));
+            }
+        }
+    }
+
+    template <int Level, int Words>
+    void end(const GeoTables& g, const KeptPlan& p, KeptStreams& st, int l, int, int64_t c, int64_t shot, const uint64_t* acc,
+             bool, int64_t&) const {
+        const auto image = shot_image<Words>(g, p, *cache, st, l, acc);
+        const int64_t row = c * kKeptChunk + shot;
+#if SDIM_WALK_X86
+        if constexpr (Level == kLevelAvx512) {
+            if (item == 1) return put_bytes(row, image);
+        }
+#endif
+        put(row, image);
+    }
+};
 
 // The first candidate of every bin in a new block of lane l, as keys (see LaneBin).
 template <typename Put>
@@ -377,11 +599,10 @@ inline void first_kept(const GeoTables& g, const KeptPlan& p, KeptStreams& st, i
     }
 }
 
-template <int Level, int Words>
+template <int Level, int Words, typename Out>
 [[gnu::always_inline]] inline void walk_kept_body(const GeoTables& g, const KeptPlan& p, int64_t chunk,
-                                                  const uint64_t* states, int64_t n_blocks,
-                                                  std::vector<KeptRow>* rows, KeptBlock* blocks) {
-    constexpr int kSums = 2 + Words, kStride = KeptPlan::kStride<Words>;
+                                                  const uint64_t* states, int64_t n_blocks, const Out& out) {
+    constexpr int kStride = KeptPlan::kStride<Words>;
     struct alignas(64) State {
         uint64_t acc[kStride];  // the words of the entries of the shot's faults, added and collected
         uint64_t mixed;        // not 0 when two faults of the shot share a chain
@@ -419,7 +640,7 @@ template <int Level, int Words>
         L.kept = 0;
         L.shot = 0;
         clear(L);
-        blocks[L.c] = {l, rows[l].size(), 0, 0};
+        out.start(L.c, l);
     };
     const uint64_t fixed0 = p.fixed.word[0], fixed1 = p.fixed.word[1];
     for (int l = 0; l < busy; ++l) start(l);
@@ -430,18 +651,17 @@ template <int Level, int Words>
             const uint64_t key = L.key;
             const int64_t s = static_cast<int64_t>(key >> 40);
             const bool next = s != L.shot;
-            const bool open = !((L.acc[0] & fixed0) | (L.acc[1] & fixed1));
+            const bool open = Out::kAll || !((L.acc[0] & fixed0) | (L.acc[1] & fixed1));
             // Shots between two shots with a candidate have no fault, and stay.
             int64_t clean = s - L.shot - 1;
             uint64_t past = -static_cast<uint64_t>(next);
             if (next & (open | (L.mixed != 0) | (s >= chunk))) [[unlikely]] {
-                finish_kept<Words>(g, p, st, l, L.acc, L.mixed != 0, L.kept, rows[l]);
+                out.template end<Level, Words>(g, p, st, l, l, L.c, L.shot, L.acc, L.mixed != 0, L.kept);
                 clear(L);
                 L.kept += std::min(s, chunk) - L.shot - 1;
                 L.shot = s;
                 if (s >= chunk) [[unlikely]] {
-                    blocks[L.c].to = rows[l].size();
-                    blocks[L.c].kept = L.kept;
+                    out.stop(L.c, l, L.kept);
                     --live;
                     start(l);
                     continue;
@@ -449,7 +669,7 @@ template <int Level, int Words>
                 past = 0;
             }
             // A shot that ended here is rejected, and no two of its faults share a chain.
-            int64_t i = st.i[l] + static_cast<int64_t>(std::popcount(L.acc[kSums + Words] & past));
+            int64_t i = st.i[l] + static_cast<int64_t>(std::popcount(L.acc[6] & past));
             L.kept += clean & static_cast<int64_t>(past);
             L.shot = s;
             if (i + 2 > st.n[l]) [[unlikely]] {
@@ -472,9 +692,11 @@ template <int Level, int Words>
             st.i[l] = at + 1;
             const uint32_t mask = static_cast<uint32_t>(buf[at]) & ((uint32_t{1} << (meta & kMetaSlow)) - 1);
             const uint64_t* const e = p.words + kStride * static_cast<size_t>(p.offsets[k] + (mask & fires));
-            L.mixed = (L.mixed & ~past) | (L.acc[kStride - 1] & ~past & e[kStride - 1]);
-            for (int w = 0; w < kSums; ++w) L.acc[w] = (L.acc[w] & ~past) ^ e[w];
-            for (int w = kSums; w < kStride; ++w) L.acc[w] = (L.acc[w] & ~past) | e[w];
+            L.mixed = (L.mixed & ~past) | (L.acc[7] & ~past & e[7]);
+            for (int a = 0; a < kStride; a += 8) {
+                for (int w = a; w < a + 4; ++w) L.acc[w] = (L.acc[w] & ~past) ^ e[w];
+                for (int w = a + 4; w < a + 8; ++w) L.acc[w] = (L.acc[w] & ~past) | e[w];
+            }
             const int64_t left = L.tot[b] - 1 - pos;
             const double x = st.ln[l][at] * B.inv;
             const double delta = (x + B.abs_inv) * kMargin;
@@ -497,14 +719,14 @@ template <int Level, int Words>
 }
 
 #if SDIM_WALK_X86
-// walk_kept_body with Words = 2, the eight lanes in one register. Each step takes the next candidate of every
+// walk_kept_body with the eight lanes in one register. Each step takes the next candidate of every
 // lane. The end of a shot that is not rejected on `fixed` alone, or whose faults share a chain, is left to
-// finish_kept.
+// Out::end.
+template <int Words, typename Out>
 SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd,avx512bw,avx2,bmi,bmi2,lzcnt,popcnt,sse4.1") SDIM_WALK_ALIGN
 void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states, int64_t n_blocks,
-                     std::vector<KeptRow>* rows, KeptBlock* blocks) {
-    constexpr int kStride = KeptPlan::kStride<2>;
-    static_assert(kStride == 8);
+                     const Out& out) {
+    constexpr int kStride = KeptPlan::kStride<Words>;
     struct Group {
         alignas(64) uint64_t K[kKeptBins][8];
         alignas(64) uint64_t acc[8][kStride];
@@ -512,7 +734,7 @@ void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const
         alignas(64) int64_t coins[8];  // of the shot, unless its faults share a chain
         __m512i key;
         int64_t c[8];
-        int first_lane;  // of the group, in rows
+        int first_lane;  // of the group
         unsigned live = 0, open = 0, mixed = 0;
         KeptStreams st;
         explicit Group(double candidates) : st(candidates, kLevelAvx512, false) {}
@@ -557,7 +779,7 @@ void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const
         G.c[l] = next_c++;
         st.start(l, states + 4 * G.c[l]);
         first_kept(g, p, st, l, chunk, [&](int b, uint64_t key) { G.K[b][l] = key; });
-        blocks[G.c[l]] = {G.first_lane + l, rows[G.first_lane + l].size(), 0, 0};
+        out.start(G.c[l], G.first_lane + l);
     };
     const __m512i one = _mm512_set1_epi64(1), low32 = _mm512_set1_epi64(0xFFFFFFFFll);
     const __m512i lane_base = _mm512_set_epi64(7 * KeptStreams::kCap, 6 * KeptStreams::kCap, 5 * KeptStreams::kCap,
@@ -605,12 +827,12 @@ void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const
             for (; slow; slow &= slow - 1) {
                 const int l = std::countr_zero(slow);
                 const unsigned bit = 1u << l;
-                finish_kept<2>(g, p, st, l, G.acc[l], (G.mixed & bit) != 0, G.kept[l], rows[G.first_lane + l]);
+                out.template end<kLevelAvx512, Words>(g, p, st, l, G.first_lane + l, G.c[l], G.shot[l], G.acc[l],
+                                                      (G.mixed & bit) != 0, G.kept[l]);
                 // Shots between two shots with a candidate have no fault, and stay.
                 G.kept[l] += std::min(to[l], chunk) - G.shot[l] - 1;
                 if (over & bit) {
-                    blocks[G.c[l]].to = rows[G.first_lane + l].size();
-                    blocks[G.c[l]].kept = G.kept[l];
+                    out.stop(G.c[l], G.first_lane + l, G.kept[l]);
                     start(G, l);
                     continue;
                 }
@@ -658,7 +880,7 @@ void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const
         const __m512i entry = _mm512_add_epi64(_mm512_srli_epi64(info, 32),
                                                _mm512_maskz_and_epi64(fires, _mm512_and_si512(r, info), _mm512_set1_epi64(63)));
         alignas(64) uint64_t entries[8];
-        _mm512_store_si512(entries, _mm512_slli_epi64(entry, 3));
+        _mm512_store_si512(entries, _mm512_slli_epi64(entry, Words == 2 ? 3 : 4));
         unsigned open = 0, mixed = 0;
         SDIM_WALK_UNROLL(8)
         for (int l = 0; l < 8; ++l) {
@@ -669,9 +891,13 @@ void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const
             const __m512i sum = _mm512_mask_xor_epi64(_mm512_or_si512(a, e), 15, a, e);
             open |= static_cast<unsigned>(_mm512_test_epi64_mask(sum, fixed) == 0) << l;
             _mm512_store_si512(G.acc[l], sum);
+            if constexpr (Words == 4) {
+                const __m512i a2 = _mm512_maskz_load_epi64(keep, G.acc[l] + 8), e2 = _mm512_load_si512(p.words + entries[l] + 8);
+                _mm512_store_si512(G.acc[l] + 8, _mm512_mask_xor_epi64(_mm512_or_si512(a2, e2), 15, a2, e2));
+            }
             G.coins[l] = std::popcount(G.acc[l][6]);
         }
-        G.open = open & G.live;
+        G.open = (Out::kAll ? 255u : open) & G.live;
         G.mixed = ((G.mixed & ~next) | mixed) & G.live;
         // The next candidate of the bin.
         const __m512d ln = ln_avx512(g, r);
@@ -715,37 +941,32 @@ void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const
 }
 #endif
 
-template <int Words>
+template <int Words, typename Out>
 SDIM_WALK_ALIGN void walk_kept_scalar(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states,
-                                      int64_t n_blocks, std::vector<KeptRow>* rows, KeptBlock* blocks) {
-    walk_kept_body<kLevelScalar, Words>(g, p, chunk, states, n_blocks, rows, blocks);
+                                      int64_t n_blocks, const Out& out) {
+    walk_kept_body<kLevelScalar, Words>(g, p, chunk, states, n_blocks, out);
 }
 
 #if SDIM_WALK_X86
-template <int Words>
-SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd,avx512bw,avx2,bmi,bmi2,lzcnt,popcnt,sse4.1") SDIM_WALK_ALIGN
-void walk_kept_avx512(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states,
-                      int64_t n_blocks, std::vector<KeptRow>* rows, KeptBlock* blocks) {
-    walk_kept_body<kLevelAvx512, Words>(g, p, chunk, states, n_blocks, rows, blocks);
-}
-
-template <int Words>
+template <int Words, typename Out>
 SDIM_WALK_TARGET("avx2") SDIM_WALK_ALIGN
 void walk_kept_avx2(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states, int64_t n_blocks,
-                    std::vector<KeptRow>* rows, KeptBlock* blocks) {
-    walk_kept_body<kLevelAvx2, Words>(g, p, chunk, states, n_blocks, rows, blocks);
+                    const Out& out) {
+    walk_kept_body<kLevelAvx2, Words>(g, p, chunk, states, n_blocks, out);
 }
 #endif
 
-template <int Words>
-void walk_kept(const KeptPlan& p, int64_t chunk, const uint64_t* states, int64_t n_blocks, std::vector<KeptRow>* rows,
-               KeptBlock* blocks, int level) {
+template <int Words, typename Out>
+void walk_kept_words(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level) {
 #if SDIM_WALK_X86
-    if (level == kLevelAvx512) {
-        if constexpr (Words == 2) return walk_kept_lanes(g_tables, p, chunk, states, n_blocks, rows, blocks);
-        else return walk_kept_avx512<Words>(g_tables, p, chunk, states, n_blocks, rows, blocks);
-    }
-    if (level == kLevelAvx2) return walk_kept_avx2<Words>(g_tables, p, chunk, states, n_blocks, rows, blocks);
+    if (level == kLevelAvx512) return walk_kept_lanes<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
+    if (level == kLevelAvx2) return walk_kept_avx2<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
 #endif
-    walk_kept_scalar<Words>(g_tables, p, chunk, states, n_blocks, rows, blocks);
+    walk_kept_scalar<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
+}
+
+template <typename Out>
+void walk_kept(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level) {
+    if (p.pos_words == 2) walk_kept_words<2>(p, states, n_blocks, out, level);
+    else walk_kept_words<4>(p, states, n_blocks, out, level);
 }

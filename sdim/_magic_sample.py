@@ -263,6 +263,38 @@ def fired_hypothesis(model, fired: FiredMechanisms):
     return Hypothesis(ptr, row, c)
 
 
+def _lane_tasks(n_blocks: int, cost: float, threads) -> tuple:
+    """(bounds, n_threads): the first block of every task, and the number of blocks after the last."""
+    n_threads = 1
+    if n_blocks > 1 and n_blocks * _SAMPLE_CHUNK * cost > _SAMPLE_PARALLEL_WORK:
+        n_threads = thread_count() if threads is None else threads
+    n_tasks = min(n_blocks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    return [n_blocks * i // n_tasks for i in range(n_tasks + 1)], n_threads
+
+
+def draw_lanes(plan, cost: float, states, det, obs, threads, bits: int = -1) -> None:
+    """
+    Fills det and obs, zero arrays of whole blocks, with the shots of the blocks with these random states.
+
+    Args:
+        plan: The `MagicKeptPlan` of the sampler with no masked detector.
+        cost (float): The work of a shot, as `sdim.dem._draw_blocks` counts it.
+        states (np.ndarray): The random states of the blocks, uint64, shape (blocks, 4).
+        det, obs (np.ndarray): 256 rows per block, dense or bit-packed.
+        threads (int | None): The number of threads, or None for numba's thread count.
+        bits (int): The number of detectors when the rows are bit-packed, else -1.
+    """
+    from . import _backend
+    native, isa = _backend._native(), _backend.native_isa()
+    bounds, n_threads = _lane_tasks(len(states), cost, threads)
+
+    def task(i):
+        if not native.magic_lane_rows(plan, states, bounds[i], bounds[i + 1], det, obs, isa, bits):
+            raise RuntimeError("the rows do not fit the sampler's arrays")
+
+    _run_tasks(task, len(bounds) - 1, n_threads)
+
+
 def draw_kept(plan, cost: float, states, n_blocks: int, threads):
     """
     The kept shots of `n_blocks` whole blocks with the random states `states`, from a `MagicKeptPlan`.
@@ -281,13 +313,10 @@ def draw_kept(plan, cost: float, states, n_blocks: int, threads):
     """
     from . import _backend
     native, isa = _backend._native(), _backend.native_isa()
-    n_threads = 1
-    if n_blocks > 1 and n_blocks * _SAMPLE_CHUNK * cost > _SAMPLE_PARALLEL_WORK:
-        n_threads = thread_count() if threads is None else threads
-    if n_threads == 1:
+    bounds, n_threads = _lane_tasks(n_blocks, cost, threads)
+    n_tasks = len(bounds) - 1
+    if n_tasks == 1:
         return native.magic_kept_draw(plan, states, 0, n_blocks, isa)
-    n_tasks = min(n_blocks, n_threads * _SAMPLE_TASKS_PER_THREAD)
-    bounds = [n_blocks * i // n_tasks for i in range(n_tasks + 1)]
     parts = [None] * n_tasks
 
     def task(i):
