@@ -42,12 +42,17 @@ class _gc_paused:
     def __exit__(self, *exc):
         global _paused_by
         if self.was_enabled:
+            # Switch the collector on first. A fork between the two steps then still finds who
+            # paused it, and its child switches it on.
             try:
                 with _lock:
-                    _paused_by = None
                     gc.enable()
+                    _paused_by = None
             except BaseException:
-                gc.enable()
+                with _lock:
+                    gc.enable()
+                    if _paused_by == get_ident():
+                        _paused_by = None
                 raise
         return False
 

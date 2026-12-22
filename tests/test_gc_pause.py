@@ -125,5 +125,46 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) or (0 if gc.isenabled(
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_child_forked_during_the_pause_of_another_thread_works():
     """The child has neither the lock nor the paused collector of a thread that it does not have."""
-    run = subprocess.run([sys.executable, "-W", "ignore", "-c", FORK], capture_output=True, text=True, timeout=60)
+    run = subprocess.run([sys.executable, "-P", "-W", "ignore", "-c", FORK], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+
+
+FORK_AT_EACH_LINE = """
+import gc, inspect, os, sys, threading
+from sdim._gc import _gc_paused
+failed = []
+for step in (_gc_paused.__enter__, _gc_paused.__exit__):
+    source, first = inspect.getsourcelines(step)
+    for line in range(first + 1, first + len(source)):
+        reached, go = threading.Event(), threading.Event()
+        def trace(frame, event, arg):
+            if event == "line" and frame.f_code is step.__code__ and frame.f_lineno == line and not go.is_set():
+                reached.set(); go.wait(30)
+            return trace
+        def build():
+            sys.settrace(trace)
+            with _gc_paused():
+                pass
+            sys.settrace(None); go.set(); reached.set()
+        other = threading.Thread(target=build); other.start(); reached.wait(30)
+        pid = os.fork()
+        if pid == 0:
+            states = [gc.isenabled()]
+            with _gc_paused():
+                states.append(gc.isenabled())
+            os._exit(0 if states + [gc.isenabled()] == [True, False, True] else 3)
+        if os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]):
+            failed.append(source[line - first].strip())
+        go.set(); other.join()
+        if not gc.isenabled():
+            failed.append("parent, " + source[line - first].strip())
+sys.exit(str(failed) if failed else 0)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_child_forked_at_any_line_of_a_pause_has_its_collector_on():
+    """Another thread stops before each line of the pause's begin and end in turn, and the process forks."""
+    run = subprocess.run([sys.executable, "-P", "-W", "ignore", "-c", FORK_AT_EACH_LINE], capture_output=True,
+                         text=True, timeout=120)
     assert run.returncode == 0, run.stderr
