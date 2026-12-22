@@ -2,7 +2,7 @@
 
 Last updated 2026-12-21 23:05 UTC. q is the qudit dimension, d the code distance.
 
-2.0.0 ships commit `e64218d7` (PR #6). This page holds everything left for later. Rules, correctness
+2.0.0 ships commit `90e319de` (PR #6). This page holds everything left for later. Rules, correctness
 gates and commit rules are those of `plans/release-2.0.md`.
 
 ## Where 2.0.0 stands

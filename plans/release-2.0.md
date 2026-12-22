@@ -88,7 +88,7 @@ owns the base branch reviews and merges them.
 
 Scope, set by the owner on 2026-12-21: push what we have now to the pull request, leave the other
 upgrades for later, and speed up the merge. This replaces the hold of 2026-12-17. PR #6 points to
-`e64218d7`, which is frozen: only a fix for a wrong result, a crash or a failed check goes in. It is
+`90e319de`, which is frozen: only a fix for a wrong result, a crash or a failed check goes in. It is
 `2be44b2b` plus the fixes of everything the final reviews found, the small points included, as the
 owner asked on 2026-12-21. The
 chain streams, the xdem gate and the setup gate against Stim no longer hold 2.0.0. They are in
@@ -99,7 +99,7 @@ PR #6 stays open and no second PR is opened. How #6 lands is the owner's choice,
 fast-forward of `main` to #6's head (step 5 below, which marks #6 merged and keeps every commit by
 Sohan100) or GitHub's merge of #6 (which adds a merge commit made by GitHub).
 
-1. Done: `e64218d7` holds `magic-parity` (`5f31503d`), `speed-xtim` (`a3daa109`) and the later fixes.
+1. Done: `90e319de` holds `magic-parity` (`5f31503d`), `speed-xtim` (`a3daa109`) and the later fixes.
 2. The planner runs the final check on that head: three independent reviews, both suites, fingerprints.
    The reviews did not all run on the final head. The native C++ review ran on `2be44b2b`, and one line
    of native source changed after it (`.noconvert()` in the `dem_mechanisms` binding). The packaging
