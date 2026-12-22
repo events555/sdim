@@ -8,7 +8,8 @@ The cases are:
   at d = 3, 5, 7 and 2, 5 and 10 rounds, p = 1e-3 on every Clifford, reset, measurement and data
   qubit, with a T layer between rounds: `T` on every data qubit, `DEPOLARIZE1(p)` on them, `T_DAG` on
   them, at the start of each repeated round.
-- `xtim`: the circuits of tests/testdata/xtim/qubit_laws.json and the `.stim` examples of xtim.
+- `xtim`: the circuits of tests/testdata/xtim/qubit_laws.json, the `.stim` examples of xtim, and the
+  circuits of xtim's examples/xdem that are not copies of those examples (`xdem ...`).
 - `gates`: the CS and CCZ, CH, TPP, SPP and feedback (`CX rec[-1] 1`) circuits of
   tests/testdata/xtim/gate_laws.json, each tiled 10, 100 and 1000 times on disjoint qubits.
 
@@ -116,8 +117,13 @@ def cases(quick: bool) -> list:
     for entry in laws["circuits"][:1 if quick else None]:
         out.append(("xtim", entry["name"], entry["text"]))
     if not quick and XTIM_EXAMPLES.is_dir():
-        for path in sorted(XTIM_EXAMPLES.glob("*.stim")):
+        bundled = sorted(XTIM_EXAMPLES.glob("*.stim"))
+        for path in bundled:
             out.append(("xtim", f"example {path.stem}", path.read_text("utf-8")))
+        # The circuits of xtim's examples/xdem that are not copies of the bundled examples.
+        for path in sorted((XTIM_EXAMPLES / "xdem").glob("*.stim")):
+            if path.stem not in {other.stem for other in bundled}:
+                out.append(("xtim", f"xdem {path.stem}", path.read_text("utf-8")))
     gates = json.loads((ROOT / "tests" / "testdata" / "xtim" / "gate_laws.json").read_text("utf-8"))
     for name, width in GATE_CASES:
         text = gates["circuits"][name]["stim"]
@@ -286,50 +292,65 @@ NOTES = """
 
 Where sdim is slower:
 
-1. `parse` (6 to 15 times xtim). `sdim.stim_io.from_stim` is Python. It reads each Stim line and calls
-   `Circuit.add_gate` once per gate instance: 8,896 calls for the d = 7, 10-round memory, about half
-   of the 12.7 ms. xtim parses in C++. One `add_gate` call per Stim line with lists of targets
-   would remove most of the calls.
-2. `compile (cold)` (2 to 48 times on the small circuits). The first `sdim.magic` call in a process
-   imports numba and llvmlite and loads the cached kernels, about 150 ms. xtim's extension is
-   compiled ahead of time. The warm `compile` is 0.3 to 3 times xtim on circuits up to 100 copies,
-   and sdim is faster from d = 5 with 5 rounds up and on every circuit with 1000 copies.
-3. `sample` on small circuits (1.5 to 4 times). A shot runs the walk of `sdim.dem`'s sampler and,
-   when a fired fault rotates an axis, the rotation terms of the chain form (terms per chain, binary
-   searches, coin draws). sdim writes one byte per detector, xtim one bit. Without rotations the walk
-   alone is close to xtim: on `cs_ccz x10` with its CS and CCZ gates removed, `sdim.magic` takes
-   4.4 ms, `sdim.dem` 2.5 ms and xtim 2.5 ms per 10^5 shots. With them, sdim takes 75 ms and xtim
-   5.7 ms.
-4. `sample` on `cs_ccz x10`, `ch x10` and `tpp x10` (3.5 to 11 times) is the rotation path at q = 2:
-   about 1.1 us per rotating fault per shot, against about 0.08 us in xtim's twirl sampler. The q = 2
-   path also grows faster than linear with the number of odd terms in a shot: `_rotate_qubit` in
-   `sdim/dem.py` hands all the odd terms of a shot to `_odd_term_flips`, three eliminations on one
-   matrix. From 300 to 1000 copies of `cs_ccz` the cost per shot goes from 37 to 382 us at q = 2,
-   while the same circuits at q = 3 go from 12.5 to 54 us. Splitting the odd terms into groups that
-   share gauge columns before the elimination, as `ExactCorrector` does, would make it linear.
-5. `sample` on the SPP circuits (1.8 to 2.7 times), which have no rotation at all. `MagicSampler`
-   passes its axes to `sdim.dem._draw_blocks` even when no axis is live, so every shot runs the numba
-   kernel `_sample_chunks_magic` and never the native walk of `sdim.dem`. On `spp x1000` the native
-   walk takes 141 ms per 10^5 shots on the same arrays, against 287 ms for the magic kernel (xtim:
-   102 ms). It draws other rows from the same seed, so switching to it would change seeded samples.
-6. `dem` (1 to 7 times). Python string building in `MagicDetectorErrorModel._text` (one f-string
-   per entry), one name per mechanism (`MagicModel.source`), and `_Sweep` making `CircuitInstruction`
-   objects from the operation store. xtim writes the text in C++.
+1. `parse` (7 to 16 times xtim, 20 on one case). `sdim.stim_io.from_stim` is Python. It reads each
+   Stim line and calls `Circuit.add_gate` once per gate instance: 8,896 calls for the d = 7, 10-round
+   memory, about half of its time. xtim parses in C++. One `add_gate` call per Stim line with lists
+   of targets would remove most of the calls.
+2. `compile (cold)` (2 to 53 times on circuits up to 100 copies). The first `sdim.magic` call in a
+   process imports numba and llvmlite and loads the cached kernels, about 150 ms. xtim's extension is
+   compiled ahead of time.
+3. `compile` on small circuits (1.8 to 3.3 times). A compile costs sdim about 1.3 to 1.5 ms of Python
+   whatever the circuit (`xdem ccz_toy` 1.45 ms, `spp x10` 1.28 ms): `_Sweep.__init__` takes 25 to 35 %
+   of it, and the rest is `_analyze` (`_build_chains`, `determinism`, `_gauge_shifts`,
+   `_build_model`) with a few hundred small NumPy calls (`diff`, `cumsum`, `insert`). xtim compiles
+   these circuits in about 0.5 ms. sdim compiles faster on every memory but d = 3 with 2 or 5 rounds
+   and d = 5 with 2 rounds (0.44 to 0.86), on `cultivation_d5` and `color5_cultivation` (0.41 and
+   0.42), on `cs_ccz x100` and `ch x100`, and on every circuit with 1000 copies of CS and CCZ, CH or
+   TPP (0.01 to 0.81).
+4. `sample` on small circuits with rotations (1.4 to 11 times: `xdem ccz_toy_obs_p5` 10.5,
+   `cs_ccz x10` 8.7 to 11, `xdem ccz_toy` 4.8, `cultivation_d3_faithful` 4.1, `ch x10` 4,
+   `tpp x10` 3.6, `xdem rm15rep` 3.3, `cultivation_d5` 2.8 to 4.1, the circuits of qubit_laws.json
+   1.6 to 2.6, the memories with 2 rounds and d = 3 with 5 rounds 1.4 to 2.1).
+   The rotations are what costs. With the CS, CCZ, T and T_DAG lines removed, sdim samples faster
+   than xtim: per 10^5 shots, `cs_ccz x10` takes 1.6 ms in sdim and 2.6 ms in xtim,
+   `xdem ccz_toy_obs_p5` 0.5 and 1.6 ms, `xdem rm15rep` 0.6 and 1.8 ms. The rotations add 76, 27 and
+   8 ms to sdim and 3.3, 0.9 and 0.9 ms to xtim, 9 to 30 times more in sdim. That time is spent in
+   the numba kernel `_sample_chunks_magic` and the rotation terms of the chain form (`_rotate_qubit`
+   at q = 2). Since the per-component solve, the cost per shot is linear in the size of the circuit:
+   on the tiled CS and CCZ circuit at 10, 30, 100, 300 and 1000 copies sdim takes 0.84, 1.98, 5.58,
+   16.6 and 55.3 us per shot (it took 0.76, 2.05, 8.65, 37 and 382 us before).
+5. `sample` on the Clifford circuits with 100 and 1000 copies of SPP or feedback (1.5 to 1.85).
+   These models have no live axis and go through the native walk of `sdim.dem`. What remains is the
+   output: sdim writes one byte per detector, xtim one bit. On `spp x1000` the walk takes 138 ms per
+   10^5 shots writing bytes and 108 ms writing the bit-packed rows of `sdim.dem` (`bits` in
+   `_draw_blocks`), against 103 ms for xtim. On `feedback x1000`, 122 and 79 ms against 86 ms. The
+   200 MB of output at 1000 copies also costs its page faults.
+6. `dem` (1.3 to 7.7 times, except at 1000 copies). Python string building in
+   `MagicDetectorErrorModel._text` (one f-string per entry), one name per mechanism
+   (`MagicModel.source`), and `_Sweep` making `CircuitInstruction` objects from the operation store.
+   xtim writes the text in C++.
 
 Where sdim is faster:
 
-1. Sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.22, d = 7 with 10 rounds: 0.04 to
-   0.06) and the circuits with 100 or 1000 copies of CS and CCZ, CH or TPP (0.07 to 0.57). xtim's
-   twirl sampler costs more per shot than linear in the size of the circuit. Per shot on the tiled CS
-   and CCZ circuit at 10, 30, 100, 300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us,
-   and sdim 0.76, 2.05, 8.65, 37 and 382 us (10^4 shots, one core).
+1. Sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.20, d = 7 with 10 rounds: 0.04 to
+   0.06) and the circuits with 100 or 1000 copies of CS and CCZ, CH or TPP (0.04 to 0.49).
+   `cs_ccz x1000` takes 5.5 s per 10^5 shots in sdim and 128 s in xtim. xtim's twirl sampler costs
+   more per shot than linear in the size of the circuit: per shot on the tiled CS and CCZ circuit at
+   10, 30, 100, 300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us (10^4 shots, one
+   core), against sdim's 0.84 to 55.3 us above.
 2. `sample_1e6` on `ch x100` and `tpp x100` (0.02 and 0.01). xtim's cost per shot grows with the
    number of shots one sampler has drawn on these circuits: on `ch x100`, successive calls of 10^5
    shots take 1.0, 3.4, 7.4 and 6.5 s, while the process grows by about 35 MB per call (the returned
-   arrays are 2.5 MB). A fresh sampler is back at 1.0 s. `sample(10**6)` takes 97 to 112 s, against
-   10 times the 10^5 time on the other circuits. sdim's cost per shot does not change between calls.
-3. `compile` and `dem` with 1000 copies of CS and CCZ or CH: xtim compiles `cs_ccz x1000` in 9.5 s and
-   `ch x1000` in 6.7 s, sdim in 0.17 and 0.06 s.
+   arrays are 2.5 MB). A fresh sampler is back at 1.0 s. `sample(10**6)` takes about 100 s there,
+   against 10 times the 10^5 time on the other circuits. sdim's cost per shot does not change between
+   calls.
+3. `compile` and `dem` with 1000 copies of CS and CCZ or CH: xtim compiles `cs_ccz x1000` in 9.6 s and
+   `ch x1000` in 6.9 s, sdim in 0.17 and 0.06 s.
+
+`example cube_ccz` (0.01 and 0.00) is not a like-for-like case: the circuit has no detector and no
+observable, so sdim returns empty rows without drawing. The two `code_switching` examples are refused
+by both tools (their observable L0 is random without noise). `xdem code_switching_*_noobs` are the
+same circuits without their observables, which both tools accept.
 """
 
 

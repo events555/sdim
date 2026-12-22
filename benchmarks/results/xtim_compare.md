@@ -1,298 +1,396 @@
 # sdim.magic against xtim at q = 2
 
-Made by `benchmarks/xtim_compare.py` with sdim 2.0.0 (native extension) and xtim 4.4.0 xtim-engine-19. sdim ran at commit 0e8e939, and a99a63f for cs_ccz x1000, ch x10, ch x100, ch x1000, tpp x10, tpp x100, tpp x1000, spp x10, spp x100, spp x1000. There were 5 runs of each tool, alternating, every run pinned to core 3 with `taskset`, on Intel(R) Xeon(R) Processor. Each cell is the median of the warm runs. The ratio is sdim / xtim: above 1, sdim is slower. See the docstring of the script for what each step times. `compile (cold)` is the first compile in a fresh process, numba's on-disk cache and xtim's first allocations included.
+Made by `benchmarks/xtim_compare.py` with sdim 2.0.0 (native extension) and xtim 4.4.0 xtim-engine-19. sdim ran at commit 6c1ea14. There were 5 runs of each tool, alternating, every run pinned to core 3 with `taskset`, on Intel(R) Xeon(R) Processor. Each cell is the median of the warm runs. The ratio is sdim / xtim: above 1, sdim is slower. See the docstring of the script for what each step times. `compile (cold)` is the first compile in a fresh process, numba's on-disk cache and xtim's first allocations included.
 
 ## memory
 
 | case | step | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
-| surface d=3 rounds=2 | parse | 0.7 ms | 0.1 ms | 7.95 |
-| surface d=3 rounds=2 | compile | 2.0 ms | 1.5 ms | 1.40 |
-| surface d=3 rounds=2 | sample_1e5 | 3.3 ms | 1.8 ms | 1.82 |
-| surface d=3 rounds=2 | sample_1e6 | 26.2 ms | 17.8 ms | 1.48 |
-| surface d=3 rounds=2 | dem | 2.6 ms | 0.7 ms | 3.50 |
-| surface d=3 rounds=2 | compile (cold) | 147.1 ms | 4.2 ms | 35.16 |
-| surface d=3 rounds=5 | parse | 1.5 ms | 0.1 ms | 9.74 |
-| surface d=3 rounds=5 | compile | 3.0 ms | 2.8 ms | 1.06 |
-| surface d=3 rounds=5 | sample_1e5 | 7.9 ms | 4.2 ms | 1.89 |
-| surface d=3 rounds=5 | sample_1e6 | 60.1 ms | 33.8 ms | 1.78 |
-| surface d=3 rounds=5 | dem | 4.4 ms | 1.7 ms | 2.65 |
-| surface d=3 rounds=5 | compile (cold) | 148.0 ms | 5.7 ms | 26.06 |
-| surface d=3 rounds=10 | parse | 2.8 ms | 0.3 ms | 10.82 |
-| surface d=3 rounds=10 | compile | 4.6 ms | 5.7 ms | 0.80 |
-| surface d=3 rounds=10 | sample_1e5 | 12.3 ms | 18.0 ms | 0.68 |
-| surface d=3 rounds=10 | sample_1e6 | 117.8 ms | 125.1 ms | 0.94 |
-| surface d=3 rounds=10 | dem | 7.6 ms | 4.0 ms | 1.88 |
-| surface d=3 rounds=10 | compile (cold) | 151.6 ms | 9.4 ms | 16.14 |
-| surface d=5 rounds=2 | parse | 1.5 ms | 0.2 ms | 10.18 |
-| surface d=5 rounds=2 | compile | 3.2 ms | 3.0 ms | 1.04 |
-| surface d=5 rounds=2 | sample_1e5 | 6.7 ms | 3.6 ms | 1.87 |
-| surface d=5 rounds=2 | sample_1e6 | 65.2 ms | 31.5 ms | 2.07 |
-| surface d=5 rounds=2 | dem | 4.9 ms | 1.7 ms | 2.93 |
-| surface d=5 rounds=2 | compile (cold) | 149.9 ms | 6.0 ms | 24.94 |
-| surface d=5 rounds=5 | parse | 3.6 ms | 0.3 ms | 12.46 |
-| surface d=5 rounds=5 | compile | 5.9 ms | 7.8 ms | 0.76 |
-| surface d=5 rounds=5 | sample_1e5 | 16.3 ms | 25.8 ms | 0.63 |
-| surface d=5 rounds=5 | sample_1e6 | 160.7 ms | 188.7 ms | 0.85 |
-| surface d=5 rounds=5 | dem | 10.1 ms | 4.8 ms | 2.11 |
-| surface d=5 rounds=5 | compile (cold) | 149.8 ms | 12.5 ms | 11.94 |
-| surface d=5 rounds=10 | parse | 7.8 ms | 0.6 ms | 13.96 |
-| surface d=5 rounds=10 | compile | 11.1 ms | 18.4 ms | 0.60 |
-| surface d=5 rounds=10 | sample_1e5 | 31.7 ms | 242.3 ms | 0.13 |
-| surface d=5 rounds=10 | sample_1e6 | 402.5 ms | 1.80 s | 0.22 |
-| surface d=5 rounds=10 | dem | 18.7 ms | 18.3 ms | 1.02 |
-| surface d=5 rounds=10 | compile (cold) | 187.7 ms | 28.8 ms | 6.51 |
-| surface d=7 rounds=2 | parse | 2.9 ms | 0.3 ms | 11.55 |
-| surface d=7 rounds=2 | compile | 5.0 ms | 5.8 ms | 0.86 |
-| surface d=7 rounds=2 | sample_1e5 | 12.5 ms | 7.9 ms | 1.58 |
-| surface d=7 rounds=2 | sample_1e6 | 121.1 ms | 61.3 ms | 1.98 |
-| surface d=7 rounds=2 | dem | 8.2 ms | 2.9 ms | 2.83 |
-| surface d=7 rounds=2 | compile (cold) | 152.4 ms | 9.9 ms | 15.35 |
-| surface d=7 rounds=5 | parse | 7.5 ms | 0.6 ms | 11.96 |
-| surface d=7 rounds=5 | compile | 10.6 ms | 17.5 ms | 0.60 |
-| surface d=7 rounds=5 | sample_1e5 | 30.5 ms | 123.5 ms | 0.25 |
-| surface d=7 rounds=5 | sample_1e6 | 373.2 ms | 1.05 s | 0.36 |
-| surface d=7 rounds=5 | dem | 22.1 ms | 8.7 ms | 2.55 |
-| surface d=7 rounds=5 | compile (cold) | 163.2 ms | 28.1 ms | 5.80 |
-| surface d=7 rounds=10 | parse | 15.8 ms | 1.1 ms | 13.70 |
-| surface d=7 rounds=10 | compile | 22.1 ms | 54.8 ms | 0.40 |
-| surface d=7 rounds=10 | sample_1e5 | 54.4 ms | 1.29 s | 0.04 |
-| surface d=7 rounds=10 | sample_1e6 | 686.2 ms | 10.70 s | 0.06 |
-| surface d=7 rounds=10 | dem | 37.9 ms | 38.3 ms | 0.99 |
-| surface d=7 rounds=10 | compile (cold) | 198.5 ms | 80.7 ms | 2.46 |
+| surface d=3 rounds=2 | parse | 0.7 ms | 0.1 ms | 9.15 |
+| surface d=3 rounds=2 | compile | 2.0 ms | 1.5 ms | 1.37 |
+| surface d=3 rounds=2 | sample_1e5 | 3.2 ms | 1.8 ms | 1.78 |
+| surface d=3 rounds=2 | sample_1e6 | 25.4 ms | 17.7 ms | 1.43 |
+| surface d=3 rounds=2 | dem | 2.7 ms | 0.8 ms | 3.51 |
+| surface d=3 rounds=2 | compile (cold) | 149.5 ms | 4.3 ms | 34.71 |
+| surface d=3 rounds=5 | parse | 1.5 ms | 0.1 ms | 9.95 |
+| surface d=3 rounds=5 | compile | 3.0 ms | 2.7 ms | 1.09 |
+| surface d=3 rounds=5 | sample_1e5 | 7.7 ms | 4.2 ms | 1.84 |
+| surface d=3 rounds=5 | sample_1e6 | 59.8 ms | 33.8 ms | 1.77 |
+| surface d=3 rounds=5 | dem | 4.5 ms | 1.8 ms | 2.52 |
+| surface d=3 rounds=5 | compile (cold) | 145.5 ms | 5.6 ms | 25.79 |
+| surface d=3 rounds=10 | parse | 2.9 ms | 0.3 ms | 11.30 |
+| surface d=3 rounds=10 | compile | 4.6 ms | 5.5 ms | 0.84 |
+| surface d=3 rounds=10 | sample_1e5 | 12.2 ms | 17.5 ms | 0.70 |
+| surface d=3 rounds=10 | sample_1e6 | 111.8 ms | 118.9 ms | 0.94 |
+| surface d=3 rounds=10 | dem | 7.4 ms | 3.9 ms | 1.89 |
+| surface d=3 rounds=10 | compile (cold) | 147.4 ms | 9.5 ms | 15.54 |
+| surface d=5 rounds=2 | parse | 3.1 ms | 0.2 ms | 20.48 |
+| surface d=5 rounds=2 | compile | 3.2 ms | 2.9 ms | 1.11 |
+| surface d=5 rounds=2 | sample_1e5 | 6.7 ms | 3.5 ms | 1.92 |
+| surface d=5 rounds=2 | sample_1e6 | 64.1 ms | 30.6 ms | 2.10 |
+| surface d=5 rounds=2 | dem | 4.9 ms | 1.7 ms | 2.94 |
+| surface d=5 rounds=2 | compile (cold) | 146.5 ms | 5.8 ms | 25.13 |
+| surface d=5 rounds=5 | parse | 3.7 ms | 0.3 ms | 12.35 |
+| surface d=5 rounds=5 | compile | 6.0 ms | 7.6 ms | 0.80 |
+| surface d=5 rounds=5 | sample_1e5 | 16.5 ms | 25.1 ms | 0.66 |
+| surface d=5 rounds=5 | sample_1e6 | 160.3 ms | 188.9 ms | 0.85 |
+| surface d=5 rounds=5 | dem | 10.1 ms | 4.8 ms | 2.12 |
+| surface d=5 rounds=5 | compile (cold) | 151.2 ms | 12.4 ms | 12.15 |
+| surface d=5 rounds=10 | parse | 7.7 ms | 0.6 ms | 13.91 |
+| surface d=5 rounds=10 | compile | 10.9 ms | 18.7 ms | 0.58 |
+| surface d=5 rounds=10 | sample_1e5 | 30.7 ms | 241.7 ms | 0.13 |
+| surface d=5 rounds=10 | sample_1e6 | 338.4 ms | 1.72 s | 0.20 |
+| surface d=5 rounds=10 | dem | 19.0 ms | 15.2 ms | 1.25 |
+| surface d=5 rounds=10 | compile (cold) | 170.7 ms | 29.6 ms | 5.76 |
+| surface d=7 rounds=2 | parse | 2.9 ms | 0.3 ms | 11.59 |
+| surface d=7 rounds=2 | compile | 4.9 ms | 5.7 ms | 0.86 |
+| surface d=7 rounds=2 | sample_1e5 | 12.3 ms | 7.6 ms | 1.61 |
+| surface d=7 rounds=2 | sample_1e6 | 118.7 ms | 60.4 ms | 1.97 |
+| surface d=7 rounds=2 | dem | 8.1 ms | 2.8 ms | 2.88 |
+| surface d=7 rounds=2 | compile (cold) | 150.9 ms | 9.6 ms | 15.64 |
+| surface d=7 rounds=5 | parse | 7.3 ms | 0.6 ms | 11.38 |
+| surface d=7 rounds=5 | compile | 10.4 ms | 16.9 ms | 0.61 |
+| surface d=7 rounds=5 | sample_1e5 | 29.7 ms | 123.5 ms | 0.24 |
+| surface d=7 rounds=5 | sample_1e6 | 330.4 ms | 1.06 s | 0.31 |
+| surface d=7 rounds=5 | dem | 18.3 ms | 10.6 ms | 1.72 |
+| surface d=7 rounds=5 | compile (cold) | 167.0 ms | 26.7 ms | 6.24 |
+| surface d=7 rounds=10 | parse | 14.4 ms | 1.1 ms | 13.10 |
+| surface d=7 rounds=10 | compile | 21.4 ms | 48.6 ms | 0.44 |
+| surface d=7 rounds=10 | sample_1e5 | 52.5 ms | 1.26 s | 0.04 |
+| surface d=7 rounds=10 | sample_1e6 | 628.7 ms | 10.33 s | 0.06 |
+| surface d=7 rounds=10 | dem | 36.6 ms | 27.8 ms | 1.32 |
+| surface d=7 rounds=10 | compile (cold) | 172.3 ms | 79.6 ms | 2.16 |
 
 ## xtim
 
 | case | step | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
-| worked_example | parse | 0.2 ms | 0.0 ms | 8.83 |
-| worked_example | compile | 1.5 ms | 0.8 ms | 1.88 |
-| worked_example | sample_1e5 | 1.7 ms | 1.8 ms | 0.96 |
-| worked_example | sample_1e6 | 18.5 ms | 19.1 ms | 0.97 |
-| worked_example | dem | 1.8 ms | 0.4 ms | 4.37 |
-| worked_example | compile (cold) | 160.7 ms | 3.7 ms | 42.96 |
-| magic_protocol | parse | 0.5 ms | 0.1 ms | 9.09 |
-| magic_protocol | compile | 1.7 ms | 1.0 ms | 1.78 |
-| magic_protocol | sample_1e5 | 8.4 ms | 3.8 ms | 2.21 |
-| magic_protocol | sample_1e6 | 84.5 ms | 38.0 ms | 2.22 |
-| magic_protocol | dem | 2.2 ms | 0.6 ms | 3.56 |
-| magic_protocol | compile (cold) | 158.0 ms | 3.9 ms | 40.79 |
-| hidden | parse | 0.3 ms | 0.0 ms | 7.26 |
-| hidden | compile | 1.6 ms | 0.8 ms | 1.91 |
-| hidden | sample_1e5 | 5.2 ms | 2.5 ms | 2.12 |
-| hidden | sample_1e6 | 51.8 ms | 24.3 ms | 2.13 |
-| hidden | dem | 2.0 ms | 0.5 ms | 4.14 |
-| hidden | compile (cold) | 153.1 ms | 3.5 ms | 43.69 |
-| shared_gauge | parse | 0.3 ms | 0.0 ms | 7.32 |
-| shared_gauge | compile | 1.6 ms | 0.8 ms | 1.88 |
-| shared_gauge | sample_1e5 | 8.4 ms | 3.3 ms | 2.55 |
-| shared_gauge | sample_1e6 | 83.5 ms | 32.0 ms | 2.61 |
-| shared_gauge | dem | 2.1 ms | 0.5 ms | 4.21 |
-| shared_gauge | compile (cold) | 151.9 ms | 3.5 ms | 43.51 |
-| mid_measure | parse | 0.5 ms | 0.1 ms | 7.13 |
-| mid_measure | compile | 1.7 ms | 1.0 ms | 1.78 |
-| mid_measure | sample_1e5 | 10.4 ms | 4.5 ms | 2.29 |
-| mid_measure | sample_1e6 | 104.4 ms | 42.4 ms | 2.46 |
-| mid_measure | dem | 2.3 ms | 0.8 ms | 2.99 |
-| mid_measure | compile (cold) | 153.6 ms | 3.7 ms | 40.98 |
-| reset_reuse | parse | 0.5 ms | 0.1 ms | 7.65 |
-| reset_reuse | compile | 1.7 ms | 1.0 ms | 1.75 |
+| worked_example | parse | 0.2 ms | 0.0 ms | 8.40 |
+| worked_example | compile | 1.4 ms | 0.7 ms | 2.03 |
+| worked_example | sample_1e5 | 1.7 ms | 1.8 ms | 0.98 |
+| worked_example | sample_1e6 | 17.6 ms | 17.4 ms | 1.01 |
+| worked_example | dem | 1.5 ms | 0.3 ms | 4.86 |
+| worked_example | compile (cold) | 145.9 ms | 3.2 ms | 46.21 |
+| magic_protocol | parse | 0.5 ms | 0.1 ms | 9.50 |
+| magic_protocol | compile | 1.6 ms | 0.9 ms | 1.87 |
+| magic_protocol | sample_1e5 | 8.2 ms | 3.8 ms | 2.18 |
+| magic_protocol | sample_1e6 | 83.9 ms | 36.7 ms | 2.29 |
+| magic_protocol | dem | 2.2 ms | 0.5 ms | 3.96 |
+| magic_protocol | compile (cold) | 142.8 ms | 3.4 ms | 41.40 |
+| hidden | parse | 0.3 ms | 0.0 ms | 7.89 |
+| hidden | compile | 1.5 ms | 0.8 ms | 1.92 |
+| hidden | sample_1e5 | 5.1 ms | 2.5 ms | 2.09 |
+| hidden | sample_1e6 | 51.0 ms | 24.1 ms | 2.12 |
+| hidden | dem | 1.9 ms | 0.4 ms | 4.27 |
+| hidden | compile (cold) | 143.7 ms | 3.3 ms | 43.80 |
+| shared_gauge | parse | 0.4 ms | 0.0 ms | 8.85 |
+| shared_gauge | compile | 1.6 ms | 0.8 ms | 1.93 |
+| shared_gauge | sample_1e5 | 8.4 ms | 3.3 ms | 2.58 |
+| shared_gauge | sample_1e6 | 82.6 ms | 31.8 ms | 2.60 |
+| shared_gauge | dem | 2.1 ms | 0.5 ms | 4.46 |
+| shared_gauge | compile (cold) | 145.3 ms | 3.4 ms | 43.06 |
+| mid_measure | parse | 0.6 ms | 0.1 ms | 8.69 |
+| mid_measure | compile | 1.7 ms | 0.9 ms | 1.83 |
+| mid_measure | sample_1e5 | 10.2 ms | 4.5 ms | 2.27 |
+| mid_measure | sample_1e6 | 100.9 ms | 42.4 ms | 2.38 |
+| mid_measure | dem | 2.2 ms | 0.7 ms | 3.05 |
+| mid_measure | compile (cold) | 146.7 ms | 3.6 ms | 40.68 |
+| reset_reuse | parse | 0.5 ms | 0.1 ms | 8.74 |
+| reset_reuse | compile | 1.6 ms | 0.9 ms | 1.83 |
 | reset_reuse | sample_1e5 | 10.5 ms | 4.3 ms | 2.43 |
-| reset_reuse | sample_1e6 | 105.4 ms | 41.2 ms | 2.56 |
-| reset_reuse | dem | 2.3 ms | 0.7 ms | 3.43 |
-| reset_reuse | compile (cold) | 159.1 ms | 3.7 ms | 42.66 |
-| x_repetition_gadget | parse | 1.1 ms | 0.1 ms | 7.14 |
-| x_repetition_gadget | compile | 2.3 ms | 1.4 ms | 1.64 |
-| x_repetition_gadget | sample_1e5 | 10.0 ms | 6.2 ms | 1.63 |
-| x_repetition_gadget | sample_1e6 | 96.8 ms | 60.5 ms | 1.60 |
-| x_repetition_gadget | dem | 2.7 ms | 1.2 ms | 2.21 |
-| x_repetition_gadget | compile (cold) | 151.7 ms | 4.2 ms | 36.16 |
-| ccz_twice | parse | 0.2 ms | 0.0 ms | 10.21 |
-| ccz_twice | compile | 1.6 ms | 0.7 ms | 2.20 |
-| ccz_twice | sample_1e5 | 3.0 ms | 1.6 ms | 1.89 |
-| ccz_twice | sample_1e6 | 30.5 ms | 15.9 ms | 1.92 |
-| ccz_twice | dem | 1.8 ms | 0.3 ms | 6.96 |
-| ccz_twice | compile (cold) | 144.3 ms | 3.1 ms | 46.64 |
-| cultivation_d3_faithful | parse | 2.5 ms | 0.4 ms | 6.19 |
-| cultivation_d3_faithful | compile | 3.2 ms | 3.5 ms | 0.91 |
-| cultivation_d3_faithful | sample_1e5 | 15.5 ms | 3.8 ms | 4.11 |
-| cultivation_d3_faithful | sample_1e6 | 142.0 ms | 34.7 ms | 4.09 |
-| cultivation_d3_faithful | dem | 5.1 ms | 2.5 ms | 2.03 |
-| cultivation_d3_faithful | compile (cold) | 147.5 ms | 6.5 ms | 22.75 |
-| ch_cultivation | parse | 0.2 ms | 0.0 ms | 6.65 |
-| ch_cultivation | compile | 1.6 ms | 0.7 ms | 2.19 |
-| ch_cultivation | sample_1e5 | 0.8 ms | 1.1 ms | 0.70 |
-| ch_cultivation | sample_1e6 | 7.3 ms | 11.2 ms | 0.65 |
-| ch_cultivation | dem | 1.6 ms | 0.4 ms | 4.22 |
-| ch_cultivation | compile (cold) | 150.4 ms | 3.3 ms | 46.27 |
-| example ch_cultivation | parse | 0.2 ms | 0.0 ms | 9.03 |
-| example ch_cultivation | compile | 1.6 ms | 0.7 ms | 2.19 |
-| example ch_cultivation | sample_1e5 | 0.8 ms | 1.1 ms | 0.71 |
-| example ch_cultivation | sample_1e6 | 7.3 ms | 11.2 ms | 0.65 |
-| example ch_cultivation | dem | 1.7 ms | 0.4 ms | 4.46 |
-| example ch_cultivation | compile (cold) | 150.2 ms | 3.2 ms | 46.69 |
-| example code_switching_faithful | all | MagicCircuitError: UNSUPPORTED_GATE: FEEDBACK (instruction 411) is not supported by sdim.magic yet. | XtimDemError: not DEM-expressible: non-deterministic observable L0 (noiseless parity expectation 0.000000, not +-1) | - |
-| example code_switching_rate | all | MagicCircuitError: UNSUPPORTED_GATE: FEEDBACK (instruction 411) is not supported by sdim.magic yet. | XtimDemError: not DEM-expressible: non-deterministic observable L0 (noiseless parity expectation 0.000000, not +-1) | - |
-| example color5_cultivation | parse | MagicCircuitError: UNSUPPORTED_GATE: FEEDBACK (instruction 2599) is not supported by sdim.magic yet. | 0.5 ms | - |
-| example color5_cultivation | compile | - | 32.4 ms | - |
-| example color5_cultivation | sample_1e5 | - | 106.0 ms | - |
-| example color5_cultivation | sample_1e6 | - | 1.38 s | - |
-| example color5_cultivation | dem | - | 10.1 ms | - |
-| example cube_ccz | parse | MagicCircuitError: UNSUPPORTED_GATE: FEEDBACK (instruction 40) is not supported by sdim.magic yet. | 0.0 ms | - |
-| example cube_ccz | compile | - | 0.7 ms | - |
-| example cube_ccz | sample_1e5 | - | 0.7 ms | - |
-| example cube_ccz | sample_1e6 | - | 6.5 ms | - |
-| example cube_ccz | dem | - | 0.3 ms | - |
-| example cultivation_d3_faithful | parse | 1.4 ms | 0.2 ms | 8.12 |
-| example cultivation_d3_faithful | compile | 3.3 ms | 3.2 ms | 1.01 |
-| example cultivation_d3_faithful | sample_1e5 | 15.5 ms | 3.8 ms | 4.14 |
-| example cultivation_d3_faithful | sample_1e6 | 144.1 ms | 35.0 ms | 4.12 |
-| example cultivation_d3_faithful | dem | 5.3 ms | 1.8 ms | 2.90 |
-| example cultivation_d3_faithful | compile (cold) | 153.8 ms | 6.1 ms | 25.14 |
-| example cultivation_d3_rate | parse | 1.4 ms | 0.2 ms | 8.67 |
-| example cultivation_d3_rate | compile | 2.5 ms | 1.5 ms | 1.64 |
-| example cultivation_d3_rate | sample_1e5 | 4.8 ms | 2.4 ms | 2.01 |
-| example cultivation_d3_rate | sample_1e6 | 38.0 ms | 23.2 ms | 1.64 |
-| example cultivation_d3_rate | dem | 4.4 ms | 1.2 ms | 3.66 |
-| example cultivation_d3_rate | compile (cold) | 149.7 ms | 4.0 ms | 37.01 |
-| example cultivation_d5 | parse | MagicCircuitError: UNSUPPORTED_GATE: FEEDBACK (instruction 2653) is not supported by sdim.magic yet. | 0.5 ms | - |
-| example cultivation_d5 | compile | - | 33.4 ms | - |
-| example cultivation_d5 | sample_1e5 | - | 86.8 ms | - |
-| example cultivation_d5 | sample_1e6 | - | 581.0 ms | - |
-| example cultivation_d5 | dem | - | 10.7 ms | - |
-| example distillation_15_1_3 | parse | MagicCircuitError: UNSUPPORTED_GATE: FEEDBACK (instruction 106) is not supported by sdim.magic yet. | 0.0 ms | - |
-| example distillation_15_1_3 | compile | - | 0.9 ms | - |
-| example distillation_15_1_3 | sample_1e5 | - | 1.1 ms | - |
-| example distillation_15_1_3 | sample_1e6 | - | 11.1 ms | - |
-| example distillation_15_1_3 | dem | - | 0.6 ms | - |
-| example miniature_oracle | parse | MagicCircuitError: UNSUPPORTED_GATE: FEEDBACK (instruction 63) is not supported by sdim.magic yet. | 0.1 ms | - |
-| example miniature_oracle | compile | - | 0.8 ms | - |
-| example miniature_oracle | sample_1e5 | - | 1.2 ms | - |
-| example miniature_oracle | sample_1e6 | - | 11.6 ms | - |
-| example miniature_oracle | dem | - | 0.4 ms | - |
+| reset_reuse | sample_1e6 | 103.9 ms | 40.2 ms | 2.59 |
+| reset_reuse | dem | 2.2 ms | 0.6 ms | 3.67 |
+| reset_reuse | compile (cold) | 146.3 ms | 3.5 ms | 42.33 |
+| x_repetition_gadget | parse | 1.1 ms | 0.1 ms | 7.99 |
+| x_repetition_gadget | compile | 2.0 ms | 1.4 ms | 1.45 |
+| x_repetition_gadget | sample_1e5 | 10.0 ms | 6.1 ms | 1.63 |
+| x_repetition_gadget | sample_1e6 | 95.3 ms | 59.4 ms | 1.60 |
+| x_repetition_gadget | dem | 2.6 ms | 1.1 ms | 2.28 |
+| x_repetition_gadget | compile (cold) | 144.8 ms | 3.9 ms | 36.77 |
+| ccz_twice | parse | 0.2 ms | 0.0 ms | 10.67 |
+| ccz_twice | compile | 1.6 ms | 0.7 ms | 2.37 |
+| ccz_twice | sample_1e5 | 3.2 ms | 1.6 ms | 2.01 |
+| ccz_twice | sample_1e6 | 32.7 ms | 15.7 ms | 2.08 |
+| ccz_twice | dem | 2.0 ms | 0.3 ms | 6.57 |
+| ccz_twice | compile (cold) | 147.2 ms | 3.1 ms | 47.97 |
+| cultivation_d3_faithful | parse | 4.3 ms | 0.4 ms | 11.37 |
+| cultivation_d3_faithful | compile | 3.2 ms | 3.4 ms | 0.93 |
+| cultivation_d3_faithful | sample_1e5 | 15.5 ms | 3.7 ms | 4.14 |
+| cultivation_d3_faithful | sample_1e6 | 142.0 ms | 34.4 ms | 4.13 |
+| cultivation_d3_faithful | dem | 5.0 ms | 2.6 ms | 1.91 |
+| cultivation_d3_faithful | compile (cold) | 146.4 ms | 6.3 ms | 23.24 |
+| ch_cultivation | parse | 0.2 ms | 0.0 ms | 8.53 |
+| ch_cultivation | compile | 1.5 ms | 0.7 ms | 2.29 |
+| ch_cultivation | sample_1e5 | 0.8 ms | 1.1 ms | 0.68 |
+| ch_cultivation | sample_1e6 | 7.2 ms | 11.0 ms | 0.65 |
+| ch_cultivation | dem | 1.6 ms | 0.4 ms | 4.23 |
+| ch_cultivation | compile (cold) | 144.5 ms | 3.2 ms | 45.72 |
+| example ch_cultivation | parse | 0.2 ms | 0.0 ms | 9.80 |
+| example ch_cultivation | compile | 1.6 ms | 0.7 ms | 2.33 |
+| example ch_cultivation | sample_1e5 | 0.9 ms | 1.1 ms | 0.77 |
+| example ch_cultivation | sample_1e6 | 7.1 ms | 10.9 ms | 0.65 |
+| example ch_cultivation | dem | 1.7 ms | 0.4 ms | 4.29 |
+| example ch_cultivation | compile (cold) | 146.8 ms | 3.1 ms | 47.97 |
+| example code_switching_faithful | all | MagicCircuitError: NONDETERMINISTIC_DETECTOR: These detectors / observables are random without noise, so the circuit has no extended detector error model: L0. The test is on the c | XtimDemError: not DEM-expressible: non-deterministic observable L0 (noiseless parity expectation 0.000000, not +-1) | - |
+| example code_switching_rate | all | MagicCircuitError: NONDETERMINISTIC_DETECTOR: These detectors / observables are random without noise, so the circuit has no extended detector error model: L0. The test is on the c | XtimDemError: not DEM-expressible: non-deterministic observable L0 (noiseless parity expectation 0.000000, not +-1) | - |
+| example color5_cultivation | parse | 7.8 ms | 0.5 ms | 15.75 |
+| example color5_cultivation | compile | 13.5 ms | 32.3 ms | 0.42 |
+| example color5_cultivation | sample_1e5 | 224.1 ms | 104.5 ms | 2.14 |
+| example color5_cultivation | sample_1e6 | 2.27 s | 1.36 s | 1.67 |
+| example color5_cultivation | dem | 21.3 ms | 10.0 ms | 2.13 |
+| example color5_cultivation | compile (cold) | 173.9 ms | 39.0 ms | 4.46 |
+| example cube_ccz | parse | 0.3 ms | 0.0 ms | 13.88 |
+| example cube_ccz | compile | 1.3 ms | 0.7 ms | 2.00 |
+| example cube_ccz | sample_1e5 | 0.0 ms | 0.7 ms | 0.01 |
+| example cube_ccz | sample_1e6 | 0.0 ms | 6.5 ms | 0.00 |
+| example cube_ccz | dem | 1.3 ms | 0.3 ms | 4.06 |
+| example cube_ccz | compile (cold) | 146.1 ms | 3.4 ms | 43.12 |
+| example cultivation_d3_faithful | parse | 1.5 ms | 0.2 ms | 8.76 |
+| example cultivation_d3_faithful | compile | 3.1 ms | 3.2 ms | 0.98 |
+| example cultivation_d3_faithful | sample_1e5 | 15.5 ms | 3.7 ms | 4.16 |
+| example cultivation_d3_faithful | sample_1e6 | 142.7 ms | 34.7 ms | 4.11 |
+| example cultivation_d3_faithful | dem | 5.2 ms | 1.8 ms | 2.92 |
+| example cultivation_d3_faithful | compile (cold) | 148.8 ms | 6.0 ms | 24.93 |
+| example cultivation_d3_rate | parse | 1.5 ms | 0.2 ms | 9.38 |
+| example cultivation_d3_rate | compile | 2.4 ms | 1.4 ms | 1.76 |
+| example cultivation_d3_rate | sample_1e5 | 3.7 ms | 2.4 ms | 1.55 |
+| example cultivation_d3_rate | sample_1e6 | 30.3 ms | 23.3 ms | 1.30 |
+| example cultivation_d3_rate | dem | 4.3 ms | 1.3 ms | 3.44 |
+| example cultivation_d3_rate | compile (cold) | 148.9 ms | 3.9 ms | 37.82 |
+| example cultivation_d5 | parse | 7.7 ms | 0.6 ms | 12.96 |
+| example cultivation_d5 | compile | 13.4 ms | 32.7 ms | 0.41 |
+| example cultivation_d5 | sample_1e5 | 240.4 ms | 85.8 ms | 2.80 |
+| example cultivation_d5 | sample_1e6 | 2.36 s | 576.0 ms | 4.10 |
+| example cultivation_d5 | dem | 23.6 ms | 10.7 ms | 2.21 |
+| example cultivation_d5 | compile (cold) | 164.0 ms | 39.5 ms | 4.15 |
+| example distillation_15_1_3 | parse | 0.7 ms | 0.0 ms | 15.84 |
+| example distillation_15_1_3 | compile | 1.9 ms | 0.9 ms | 2.05 |
+| example distillation_15_1_3 | sample_1e5 | 0.4 ms | 1.1 ms | 0.34 |
+| example distillation_15_1_3 | sample_1e6 | 2.4 ms | 11.4 ms | 0.21 |
+| example distillation_15_1_3 | dem | 2.0 ms | 0.6 ms | 3.45 |
+| example distillation_15_1_3 | compile (cold) | 148.1 ms | 3.7 ms | 39.82 |
+| example miniature_oracle | parse | 0.3 ms | 0.0 ms | 8.90 |
+| example miniature_oracle | compile | 1.6 ms | 0.8 ms | 2.00 |
+| example miniature_oracle | sample_1e5 | 0.8 ms | 1.2 ms | 0.71 |
+| example miniature_oracle | sample_1e6 | 8.6 ms | 11.6 ms | 0.74 |
+| example miniature_oracle | dem | 1.7 ms | 0.4 ms | 4.26 |
+| example miniature_oracle | compile (cold) | 147.6 ms | 3.4 ms | 43.79 |
+| xdem ccz_toy | parse | 0.2 ms | 0.0 ms | 11.20 |
+| xdem ccz_toy | compile | 1.6 ms | 0.7 ms | 2.29 |
+| xdem ccz_toy | sample_1e5 | 6.6 ms | 1.4 ms | 4.80 |
+| xdem ccz_toy | sample_1e6 | 63.5 ms | 13.2 ms | 4.81 |
+| xdem ccz_toy | dem | 2.1 ms | 0.3 ms | 7.41 |
+| xdem ccz_toy | compile (cold) | 146.8 ms | 3.2 ms | 45.24 |
+| xdem ccz_toy_obs | parse | 0.2 ms | 0.0 ms | 10.60 |
+| xdem ccz_toy_obs | compile | 1.6 ms | 0.7 ms | 2.41 |
+| xdem ccz_toy_obs | sample_1e5 | 6.3 ms | 1.5 ms | 4.31 |
+| xdem ccz_toy_obs | sample_1e6 | 63.1 ms | 14.3 ms | 4.42 |
+| xdem ccz_toy_obs | dem | 2.0 ms | 0.3 ms | 7.69 |
+| xdem ccz_toy_obs | compile (cold) | 145.0 ms | 3.2 ms | 45.88 |
+| xdem ccz_toy_obs_p5 | parse | 0.2 ms | 0.0 ms | 12.60 |
+| xdem ccz_toy_obs_p5 | compile | 1.6 ms | 0.7 ms | 2.32 |
+| xdem ccz_toy_obs_p5 | sample_1e5 | 27.4 ms | 2.6 ms | 10.46 |
+| xdem ccz_toy_obs_p5 | sample_1e6 | 274.5 ms | 25.5 ms | 10.77 |
+| xdem ccz_toy_obs_p5 | dem | 2.0 ms | 0.3 ms | 6.20 |
+| xdem ccz_toy_obs_p5 | compile (cold) | 146.3 ms | 3.2 ms | 45.28 |
+| xdem code_switching_faithful_noobs | parse | 1.5 ms | 0.2 ms | 8.56 |
+| xdem code_switching_faithful_noobs | compile | 2.7 ms | 2.6 ms | 1.04 |
+| xdem code_switching_faithful_noobs | sample_1e5 | 6.7 ms | 2.2 ms | 3.03 |
+| xdem code_switching_faithful_noobs | sample_1e6 | 53.1 ms | 20.6 ms | 2.57 |
+| xdem code_switching_faithful_noobs | dem | 3.8 ms | 1.6 ms | 2.36 |
+| xdem code_switching_faithful_noobs | compile (cold) | 150.9 ms | 5.4 ms | 27.89 |
+| xdem code_switching_rate_noobs | parse | 1.5 ms | 0.2 ms | 9.09 |
+| xdem code_switching_rate_noobs | compile | 2.4 ms | 2.1 ms | 1.15 |
+| xdem code_switching_rate_noobs | sample_1e5 | 1.5 ms | 1.8 ms | 0.85 |
+| xdem code_switching_rate_noobs | sample_1e6 | 9.7 ms | 17.5 ms | 0.55 |
+| xdem code_switching_rate_noobs | dem | 3.2 ms | 1.3 ms | 2.49 |
+| xdem code_switching_rate_noobs | compile (cold) | 149.8 ms | 5.0 ms | 29.92 |
+| xdem distillation_15_1_3_gatenoise | parse | 0.8 ms | 0.1 ms | 13.59 |
+| xdem distillation_15_1_3_gatenoise | compile | 2.3 ms | 1.3 ms | 1.79 |
+| xdem distillation_15_1_3_gatenoise | sample_1e5 | 4.1 ms | 1.7 ms | 2.41 |
+| xdem distillation_15_1_3_gatenoise | sample_1e6 | 39.4 ms | 16.2 ms | 2.43 |
+| xdem distillation_15_1_3_gatenoise | dem | 2.9 ms | 0.8 ms | 3.78 |
+| xdem distillation_15_1_3_gatenoise | compile (cold) | 150.1 ms | 4.2 ms | 35.88 |
+| xdem ex422_obs | parse | 0.5 ms | 0.0 ms | 9.74 |
+| xdem ex422_obs | compile | 1.6 ms | 0.8 ms | 2.16 |
+| xdem ex422_obs | sample_1e5 | 0.8 ms | 1.2 ms | 0.66 |
+| xdem ex422_obs | sample_1e6 | 8.4 ms | 13.0 ms | 0.65 |
+| xdem ex422_obs | dem | 1.6 ms | 0.6 ms | 2.84 |
+| xdem ex422_obs | compile (cold) | 149.2 ms | 3.4 ms | 43.85 |
+| xdem rm15rep | parse | 0.9 ms | 0.1 ms | 12.99 |
+| xdem rm15rep | compile | 2.4 ms | 1.2 ms | 2.02 |
+| xdem rm15rep | sample_1e5 | 9.9 ms | 3.0 ms | 3.29 |
+| xdem rm15rep | sample_1e6 | 91.0 ms | 28.1 ms | 3.23 |
+| xdem rm15rep | dem | 2.9 ms | 0.9 ms | 3.37 |
+| xdem rm15rep | compile (cold) | 148.2 ms | 4.1 ms | 35.72 |
+| xdem tdag_cycle | parse | 0.1 ms | 0.0 ms | 9.58 |
+| xdem tdag_cycle | compile | 1.4 ms | 0.6 ms | 2.25 |
+| xdem tdag_cycle | sample_1e5 | 10.7 ms | 3.4 ms | 3.15 |
+| xdem tdag_cycle | sample_1e6 | 106.6 ms | 34.2 ms | 3.12 |
+| xdem tdag_cycle | dem | 1.8 ms | 0.3 ms | 5.53 |
+| xdem tdag_cycle | compile (cold) | 150.3 ms | 3.2 ms | 46.46 |
+| xdem toy2obs | parse | 0.5 ms | 0.0 ms | 11.12 |
+| xdem toy2obs | compile | 1.7 ms | 0.8 ms | 2.01 |
+| xdem toy2obs | sample_1e5 | 6.1 ms | 2.5 ms | 2.42 |
+| xdem toy2obs | sample_1e6 | 55.2 ms | 25.1 ms | 2.19 |
+| xdem toy2obs | dem | 2.1 ms | 0.5 ms | 4.52 |
+| xdem toy2obs | compile (cold) | 147.6 ms | 4.2 ms | 35.16 |
 
 ## gates
 
 | case | step | sdim | xtim | sdim / xtim |
 |---|---|---|---|---|
-| cs_ccz x10 | parse | 0.7 ms | 0.1 ms | 12.12 |
-| cs_ccz x10 | compile | 3.0 ms | 1.3 ms | 2.35 |
-| cs_ccz x10 | sample_1e5 | 76.5 ms | 9.4 ms | 8.15 |
-| cs_ccz x10 | sample_1e6 | 758.9 ms | 69.8 ms | 10.88 |
-| cs_ccz x10 | dem | 3.8 ms | 0.8 ms | 4.85 |
-| cs_ccz x10 | compile (cold) | 155.5 ms | 4.2 ms | 37.11 |
-| cs_ccz x100 | parse | 5.8 ms | 0.4 ms | 13.23 |
-| cs_ccz x100 | compile | 16.9 ms | 26.5 ms | 0.64 |
-| cs_ccz x100 | sample_1e5 | 816.4 ms | 1.61 s | 0.51 |
-| cs_ccz x100 | sample_1e6 | 8.37 s | 14.58 s | 0.57 |
-| cs_ccz x100 | dem | 28.2 ms | 12.0 ms | 2.35 |
-| cs_ccz x100 | compile (cold) | 213.2 ms | 41.1 ms | 5.19 |
-| cs_ccz x1000 | parse | 60.7 ms | 4.6 ms | 13.07 |
-| cs_ccz x1000 | compile | 166.0 ms | 9.52 s | 0.02 |
-| cs_ccz x1000 | sample_1e5 | 38.15 s | 128.51 s | 0.30 |
+| cs_ccz x10 | parse | 0.7 ms | 0.1 ms | 11.79 |
+| cs_ccz x10 | compile | 3.1 ms | 1.3 ms | 2.44 |
+| cs_ccz x10 | sample_1e5 | 77.2 ms | 8.9 ms | 8.65 |
+| cs_ccz x10 | sample_1e6 | 756.3 ms | 68.1 ms | 11.11 |
+| cs_ccz x10 | dem | 3.9 ms | 0.8 ms | 5.07 |
+| cs_ccz x10 | compile (cold) | 150.0 ms | 4.2 ms | 35.43 |
+| cs_ccz x100 | parse | 5.8 ms | 0.4 ms | 13.29 |
+| cs_ccz x100 | compile | 17.2 ms | 21.2 ms | 0.81 |
+| cs_ccz x100 | sample_1e5 | 540.9 ms | 1.55 s | 0.35 |
+| cs_ccz x100 | sample_1e6 | 5.44 s | 14.17 s | 0.38 |
+| cs_ccz x100 | dem | 23.9 ms | 8.0 ms | 3.00 |
+| cs_ccz x100 | compile (cold) | 176.3 ms | 39.0 ms | 4.52 |
+| cs_ccz x1000 | parse | 59.7 ms | 4.5 ms | 13.14 |
+| cs_ccz x1000 | compile | 171.6 ms | 9.61 s | 0.02 |
+| cs_ccz x1000 | sample_1e5 | 5.49 s | 128.14 s | 0.04 |
 | cs_ccz x1000 | sample_1e6 | skipped | skipped | - |
-| cs_ccz x1000 | dem | 207.4 ms | 320.4 ms | 0.65 |
-| cs_ccz x1000 | compile (cold) | 332.4 ms | 23.06 s | 0.01 |
-| ch x10 | parse | 0.6 ms | 0.1 ms | 11.06 |
-| ch x10 | compile | 2.0 ms | 1.0 ms | 1.94 |
-| ch x10 | sample_1e5 | 28.5 ms | 7.1 ms | 4.02 |
-| ch x10 | sample_1e6 | 275.2 ms | 65.5 ms | 4.20 |
-| ch x10 | dem | 2.5 ms | 1.0 ms | 2.52 |
-| ch x10 | compile (cold) | 141.8 ms | 3.4 ms | 41.63 |
-| ch x100 | parse | 4.9 ms | 0.4 ms | 12.32 |
-| ch x100 | compile | 6.7 ms | 25.8 ms | 0.26 |
-| ch x100 | sample_1e5 | 151.4 ms | 951.5 ms | 0.16 |
-| ch x100 | sample_1e6 | 1.52 s | 97.06 s | 0.02 |
-| ch x100 | dem | 8.8 ms | 8.8 ms | 1.00 |
-| ch x100 | compile (cold) | 148.1 ms | 28.9 ms | 5.12 |
-| ch x1000 | parse | 65.2 ms | 4.3 ms | 15.31 |
-| ch x1000 | compile | 56.0 ms | 6.68 s | 0.01 |
-| ch x1000 | sample_1e5 | 1.09 s | 3.22 s | 0.34 |
+| cs_ccz x1000 | dem | 223.1 ms | 341.8 ms | 0.65 |
+| cs_ccz x1000 | compile (cold) | 349.5 ms | 23.29 s | 0.02 |
+| ch x10 | parse | 0.6 ms | 0.1 ms | 11.81 |
+| ch x10 | compile | 2.0 ms | 1.0 ms | 1.93 |
+| ch x10 | sample_1e5 | 28.3 ms | 7.2 ms | 3.95 |
+| ch x10 | sample_1e6 | 270.8 ms | 66.4 ms | 4.08 |
+| ch x10 | dem | 2.5 ms | 1.0 ms | 2.45 |
+| ch x10 | compile (cold) | 141.4 ms | 3.5 ms | 40.06 |
+| ch x100 | parse | 3.7 ms | 0.4 ms | 9.06 |
+| ch x100 | compile | 6.9 ms | 26.1 ms | 0.27 |
+| ch x100 | sample_1e5 | 152.5 ms | 962.6 ms | 0.16 |
+| ch x100 | sample_1e6 | 1.54 s | 89.94 s | 0.02 |
+| ch x100 | dem | 9.8 ms | 10.5 ms | 0.93 |
+| ch x100 | compile (cold) | 164.8 ms | 30.1 ms | 5.47 |
+| ch x1000 | parse | 69.1 ms | 4.6 ms | 14.95 |
+| ch x1000 | compile | 58.7 ms | 6.93 s | 0.01 |
+| ch x1000 | sample_1e5 | 1.05 s | 3.32 s | 0.32 |
 | ch x1000 | sample_1e6 | skipped | skipped | - |
-| ch x1000 | dem | 70.1 ms | 633.6 ms | 0.11 |
-| ch x1000 | compile (cold) | 206.7 ms | 6.99 s | 0.03 |
-| tpp x10 | parse | 0.6 ms | 0.1 ms | 7.39 |
-| tpp x10 | compile | 2.1 ms | 1.0 ms | 2.14 |
-| tpp x10 | sample_1e5 | 17.3 ms | 4.8 ms | 3.59 |
-| tpp x10 | sample_1e6 | 167.6 ms | 47.9 ms | 3.50 |
-| tpp x10 | dem | 2.5 ms | 0.6 ms | 4.01 |
-| tpp x10 | compile (cold) | 141.1 ms | 3.6 ms | 38.88 |
-| tpp x100 | parse | 4.7 ms | 0.7 ms | 7.16 |
-| tpp x100 | compile | 7.9 ms | 7.0 ms | 1.12 |
-| tpp x100 | sample_1e5 | 74.0 ms | 1.14 s | 0.07 |
-| tpp x100 | sample_1e6 | 740.1 ms | 112.43 s | 0.01 |
-| tpp x100 | dem | 9.0 ms | 4.3 ms | 2.10 |
-| tpp x100 | compile (cold) | 150.4 ms | 12.2 ms | 12.36 |
-| tpp x1000 | parse | 49.3 ms | 6.7 ms | 7.31 |
-| tpp x1000 | compile | 76.7 ms | 104.8 ms | 0.73 |
-| tpp x1000 | sample_1e5 | 751.8 ms | 1.44 s | 0.52 |
+| ch x1000 | dem | 73.5 ms | 689.7 ms | 0.11 |
+| ch x1000 | compile (cold) | 227.4 ms | 6.97 s | 0.03 |
+| tpp x10 | parse | 0.6 ms | 0.1 ms | 7.55 |
+| tpp x10 | compile | 2.2 ms | 1.0 ms | 2.07 |
+| tpp x10 | sample_1e5 | 17.9 ms | 4.9 ms | 3.66 |
+| tpp x10 | sample_1e6 | 173.6 ms | 48.5 ms | 3.58 |
+| tpp x10 | dem | 2.6 ms | 0.8 ms | 3.25 |
+| tpp x10 | compile (cold) | 148.8 ms | 3.9 ms | 38.05 |
+| tpp x100 | parse | 4.9 ms | 0.7 ms | 7.31 |
+| tpp x100 | compile | 8.3 ms | 7.3 ms | 1.15 |
+| tpp x100 | sample_1e5 | 77.0 ms | 1.15 s | 0.07 |
+| tpp x100 | sample_1e6 | 763.9 ms | 112.62 s | 0.01 |
+| tpp x100 | dem | 9.7 ms | 6.3 ms | 1.53 |
+| tpp x100 | compile (cold) | 171.6 ms | 12.9 ms | 13.25 |
+| tpp x1000 | parse | 54.9 ms | 7.4 ms | 7.39 |
+| tpp x1000 | compile | 85.8 ms | 113.0 ms | 0.76 |
+| tpp x1000 | sample_1e5 | 761.2 ms | 1.55 s | 0.49 |
 | tpp x1000 | sample_1e6 | skipped | skipped | - |
-| tpp x1000 | dem | 87.8 ms | 58.5 ms | 1.50 |
-| tpp x1000 | compile (cold) | 234.6 ms | 454.6 ms | 0.52 |
-| spp x10 | parse | 0.6 ms | 0.1 ms | 11.44 |
-| spp x10 | compile | 1.4 ms | 0.5 ms | 2.99 |
-| spp x10 | sample_1e5 | 5.2 ms | 2.6 ms | 2.01 |
-| spp x10 | sample_1e6 | 44.8 ms | 24.8 ms | 1.81 |
-| spp x10 | dem | 1.7 ms | 0.4 ms | 4.68 |
-| spp x10 | compile (cold) | 140.9 ms | 2.9 ms | 48.05 |
-| spp x100 | parse | 5.7 ms | 0.5 ms | 12.09 |
-| spp x100 | compile | 4.5 ms | 1.9 ms | 2.37 |
-| spp x100 | sample_1e5 | 27.9 ms | 11.3 ms | 2.48 |
-| spp x100 | sample_1e6 | 276.5 ms | 107.7 ms | 2.57 |
-| spp x100 | dem | 5.1 ms | 2.5 ms | 2.04 |
-| spp x100 | compile (cold) | 148.7 ms | 4.9 ms | 30.42 |
-| spp x1000 | parse | 68.8 ms | 5.8 ms | 11.93 |
-| spp x1000 | compile | 35.4 ms | 16.6 ms | 2.13 |
-| spp x1000 | sample_1e5 | 274.5 ms | 101.5 ms | 2.70 |
+| tpp x1000 | dem | 116.8 ms | 66.6 ms | 1.75 |
+| tpp x1000 | compile (cold) | 271.6 ms | 464.8 ms | 0.58 |
+| spp x10 | parse | 0.6 ms | 0.1 ms | 10.85 |
+| spp x10 | compile | 1.5 ms | 0.4 ms | 3.25 |
+| spp x10 | sample_1e5 | 2.2 ms | 2.5 ms | 0.88 |
+| spp x10 | sample_1e6 | 17.6 ms | 25.3 ms | 0.70 |
+| spp x10 | dem | 1.8 ms | 0.5 ms | 3.82 |
+| spp x10 | compile (cold) | 162.3 ms | 3.1 ms | 53.12 |
+| spp x100 | parse | 4.0 ms | 0.5 ms | 8.49 |
+| spp x100 | compile | 4.7 ms | 2.0 ms | 2.39 |
+| spp x100 | sample_1e5 | 17.2 ms | 11.4 ms | 1.51 |
+| spp x100 | sample_1e6 | 164.1 ms | 108.2 ms | 1.52 |
+| spp x100 | dem | 5.4 ms | 2.5 ms | 2.18 |
+| spp x100 | compile (cold) | 156.6 ms | 5.1 ms | 30.87 |
+| spp x1000 | parse | 45.5 ms | 6.3 ms | 7.21 |
+| spp x1000 | compile | 37.1 ms | 18.1 ms | 2.05 |
+| spp x1000 | sample_1e5 | 177.7 ms | 103.1 ms | 1.72 |
 | spp x1000 | sample_1e6 | skipped | skipped | - |
-| spp x1000 | dem | 38.8 ms | 25.0 ms | 1.55 |
-| spp x1000 | compile (cold) | 183.6 ms | 23.6 ms | 7.79 |
+| spp x1000 | dem | 44.0 ms | 26.1 ms | 1.68 |
+| spp x1000 | compile (cold) | 220.3 ms | 25.3 ms | 8.72 |
+| feedback x10 | parse | 0.6 ms | 0.0 ms | 12.50 |
+| feedback x10 | compile | 1.3 ms | 0.5 ms | 2.79 |
+| feedback x10 | sample_1e5 | 2.1 ms | 2.4 ms | 0.88 |
+| feedback x10 | sample_1e6 | 15.0 ms | 23.1 ms | 0.65 |
+| feedback x10 | dem | 1.6 ms | 0.5 ms | 3.43 |
+| feedback x10 | compile (cold) | 158.8 ms | 3.2 ms | 50.11 |
+| feedback x100 | parse | 4.2 ms | 0.3 ms | 12.94 |
+| feedback x100 | compile | 3.1 ms | 1.6 ms | 1.92 |
+| feedback x100 | sample_1e5 | 15.3 ms | 9.6 ms | 1.60 |
+| feedback x100 | sample_1e6 | 158.7 ms | 90.0 ms | 1.76 |
+| feedback x100 | dem | 4.0 ms | 2.0 ms | 2.00 |
+| feedback x100 | compile (cold) | 172.4 ms | 5.0 ms | 34.59 |
+| feedback x1000 | parse | 43.3 ms | 3.1 ms | 13.83 |
+| feedback x1000 | compile | 19.9 ms | 12.0 ms | 1.66 |
+| feedback x1000 | sample_1e5 | 159.6 ms | 86.2 ms | 1.85 |
+| feedback x1000 | sample_1e6 | skipped | skipped | - |
+| feedback x1000 | dem | 29.0 ms | 17.7 ms | 1.64 |
+| feedback x1000 | compile (cold) | 187.7 ms | 20.6 ms | 9.12 |
 
 ## Where the time goes
 
 Where sdim is slower:
 
-1. `parse` (6 to 15 times xtim). `sdim.stim_io.from_stim` is Python. It reads each Stim line and calls
-   `Circuit.add_gate` once per gate instance: 8,896 calls for the d = 7, 10-round memory, about half
-   of the 12.7 ms. xtim parses in C++. One `add_gate` call per Stim line with lists of targets
-   would remove most of the calls.
-2. `compile (cold)` (2 to 48 times on the small circuits). The first `sdim.magic` call in a process
-   imports numba and llvmlite and loads the cached kernels, about 150 ms. xtim's extension is
-   compiled ahead of time. The warm `compile` is 0.3 to 3 times xtim on circuits up to 100 copies,
-   and sdim is faster from d = 5 with 5 rounds up and on every circuit with 1000 copies.
-3. `sample` on small circuits (1.5 to 4 times). A shot runs the walk of `sdim.dem`'s sampler and,
-   when a fired fault rotates an axis, the rotation terms of the chain form (terms per chain, binary
-   searches, coin draws). sdim writes one byte per detector, xtim one bit. Without rotations the walk
-   alone is close to xtim: on `cs_ccz x10` with its CS and CCZ gates removed, `sdim.magic` takes
-   4.4 ms, `sdim.dem` 2.5 ms and xtim 2.5 ms per 10^5 shots. With them, sdim takes 75 ms and xtim
-   5.7 ms.
-4. `sample` on `cs_ccz x10`, `ch x10` and `tpp x10` (3.5 to 11 times) is the rotation path at q = 2:
-   about 1.1 us per rotating fault per shot, against about 0.08 us in xtim's twirl sampler. The q = 2
-   path also grows faster than linear with the number of odd terms in a shot: `_rotate_qubit` in
-   `sdim/dem.py` hands all the odd terms of a shot to `_odd_term_flips`, three eliminations on one
-   matrix. From 300 to 1000 copies of `cs_ccz` the cost per shot goes from 37 to 382 us at q = 2,
-   while the same circuits at q = 3 go from 12.5 to 54 us. Splitting the odd terms into groups that
-   share gauge columns before the elimination, as `ExactCorrector` does, would make it linear.
-5. `sample` on the SPP circuits (1.8 to 2.7 times), which have no rotation at all. `MagicSampler`
-   passes its axes to `sdim.dem._draw_blocks` even when no axis is live, so every shot runs the numba
-   kernel `_sample_chunks_magic` and never the native walk of `sdim.dem`. On `spp x1000` the native
-   walk takes 141 ms per 10^5 shots on the same arrays, against 287 ms for the magic kernel (xtim:
-   102 ms). It draws other rows from the same seed, so switching to it would change seeded samples.
-6. `dem` (1 to 7 times). Python string building in `MagicDetectorErrorModel._text` (one f-string
-   per entry), one name per mechanism (`MagicModel.source`), and `_Sweep` making `CircuitInstruction`
-   objects from the operation store. xtim writes the text in C++.
+1. `parse` (7 to 16 times xtim, 20 on one case). `sdim.stim_io.from_stim` is Python. It reads each
+   Stim line and calls `Circuit.add_gate` once per gate instance: 8,896 calls for the d = 7, 10-round
+   memory, about half of its time. xtim parses in C++. One `add_gate` call per Stim line with lists
+   of targets would remove most of the calls.
+2. `compile (cold)` (2 to 53 times on circuits up to 100 copies). The first `sdim.magic` call in a
+   process imports numba and llvmlite and loads the cached kernels, about 150 ms. xtim's extension is
+   compiled ahead of time.
+3. `compile` on small circuits (1.8 to 3.3 times). A compile costs sdim about 1.3 to 1.5 ms of Python
+   whatever the circuit (`xdem ccz_toy` 1.45 ms, `spp x10` 1.28 ms): `_Sweep.__init__` takes 25 to 35 %
+   of it, and the rest is `_analyze` (`_build_chains`, `determinism`, `_gauge_shifts`,
+   `_build_model`) with a few hundred small NumPy calls (`diff`, `cumsum`, `insert`). xtim compiles
+   these circuits in about 0.5 ms. sdim compiles faster on every memory but d = 3 with 2 or 5 rounds
+   and d = 5 with 2 rounds (0.44 to 0.86), on `cultivation_d5` and `color5_cultivation` (0.41 and
+   0.42), on `cs_ccz x100` and `ch x100`, and on every circuit with 1000 copies of CS and CCZ, CH or
+   TPP (0.01 to 0.81).
+4. `sample` on small circuits with rotations (1.4 to 11 times: `xdem ccz_toy_obs_p5` 10.5,
+   `cs_ccz x10` 8.7 to 11, `xdem ccz_toy` 4.8, `cultivation_d3_faithful` 4.1, `ch x10` 4,
+   `tpp x10` 3.6, `xdem rm15rep` 3.3, `cultivation_d5` 2.8 to 4.1, the circuits of qubit_laws.json
+   1.6 to 2.6, the memories with 2 rounds and d = 3 with 5 rounds 1.4 to 2.1).
+   The rotations are what costs. With the CS, CCZ, T and T_DAG lines removed, sdim samples faster
+   than xtim: per 10^5 shots, `cs_ccz x10` takes 1.6 ms in sdim and 2.6 ms in xtim,
+   `xdem ccz_toy_obs_p5` 0.5 and 1.6 ms, `xdem rm15rep` 0.6 and 1.8 ms. The rotations add 76, 27 and
+   8 ms to sdim and 3.3, 0.9 and 0.9 ms to xtim, 9 to 30 times more in sdim. That time is spent in
+   the numba kernel `_sample_chunks_magic` and the rotation terms of the chain form (`_rotate_qubit`
+   at q = 2). Since the per-component solve, the cost per shot is linear in the size of the circuit:
+   on the tiled CS and CCZ circuit at 10, 30, 100, 300 and 1000 copies sdim takes 0.84, 1.98, 5.58,
+   16.6 and 55.3 us per shot (it took 0.76, 2.05, 8.65, 37 and 382 us before).
+5. `sample` on the Clifford circuits with 100 and 1000 copies of SPP or feedback (1.5 to 1.85).
+   These models have no live axis and go through the native walk of `sdim.dem`. What remains is the
+   output: sdim writes one byte per detector, xtim one bit. On `spp x1000` the walk takes 138 ms per
+   10^5 shots writing bytes and 108 ms writing the bit-packed rows of `sdim.dem` (`bits` in
+   `_draw_blocks`), against 103 ms for xtim. On `feedback x1000`, 122 and 79 ms against 86 ms. The
+   200 MB of output at 1000 copies also costs its page faults.
+6. `dem` (1.3 to 7.7 times, except at 1000 copies). Python string building in
+   `MagicDetectorErrorModel._text` (one f-string per entry), one name per mechanism
+   (`MagicModel.source`), and `_Sweep` making `CircuitInstruction` objects from the operation store.
+   xtim writes the text in C++.
 
 Where sdim is faster:
 
-1. Sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.22, d = 7 with 10 rounds: 0.04 to
-   0.06) and the circuits with 100 or 1000 copies of CS and CCZ, CH or TPP (0.07 to 0.57). xtim's
-   twirl sampler costs more per shot than linear in the size of the circuit. Per shot on the tiled CS
-   and CCZ circuit at 10, 30, 100, 300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us,
-   and sdim 0.76, 2.05, 8.65, 37 and 382 us (10^4 shots, one core).
+1. Sampling the larger memories (d = 5 with 10 rounds: 0.13 to 0.20, d = 7 with 10 rounds: 0.04 to
+   0.06) and the circuits with 100 or 1000 copies of CS and CCZ, CH or TPP (0.04 to 0.49).
+   `cs_ccz x1000` takes 5.5 s per 10^5 shots in sdim and 128 s in xtim. xtim's twirl sampler costs
+   more per shot than linear in the size of the circuit: per shot on the tiled CS and CCZ circuit at
+   10, 30, 100, 300 and 1000 copies, xtim takes 0.14, 1.6, 15.6, 119 and 1355 us (10^4 shots, one
+   core), against sdim's 0.84 to 55.3 us above.
 2. `sample_1e6` on `ch x100` and `tpp x100` (0.02 and 0.01). xtim's cost per shot grows with the
    number of shots one sampler has drawn on these circuits: on `ch x100`, successive calls of 10^5
    shots take 1.0, 3.4, 7.4 and 6.5 s, while the process grows by about 35 MB per call (the returned
-   arrays are 2.5 MB). A fresh sampler is back at 1.0 s. `sample(10**6)` takes 97 to 112 s, against
-   10 times the 10^5 time on the other circuits. sdim's cost per shot does not change between calls.
-3. `compile` and `dem` with 1000 copies of CS and CCZ or CH: xtim compiles `cs_ccz x1000` in 9.5 s and
-   `ch x1000` in 6.7 s, sdim in 0.17 and 0.06 s.
+   arrays are 2.5 MB). A fresh sampler is back at 1.0 s. `sample(10**6)` takes about 100 s there,
+   against 10 times the 10^5 time on the other circuits. sdim's cost per shot does not change between
+   calls.
+3. `compile` and `dem` with 1000 copies of CS and CCZ or CH: xtim compiles `cs_ccz x1000` in 9.6 s and
+   `ch x1000` in 6.9 s, sdim in 0.17 and 0.06 s.
+
+`example cube_ccz` (0.01 and 0.00) is not a like-for-like case: the circuit has no detector and no
+observable, so sdim returns empty rows without drawing. The two `code_switching` examples are refused
+by both tools (their observable L0 is random without noise). `xdem code_switching_*_noobs` are the
+same circuits without their observables, which both tools accept.
