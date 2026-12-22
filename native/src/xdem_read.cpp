@@ -575,9 +575,63 @@ nb::object xdem_lines(Weights p, Indices ptr, Indices idx, nb::object special, n
     return some;
 }
 
+// (e_ptr, e_axis, e_val, x_ptr, x) of XdemModel._kernel_tables from the special arrays of
+// xdem_read: the nonzero E_a = rot + late mod 4 of each of the n lines, by increasing axis, and
+// the x fields of every line.
+nb::object xdem_exponents(size_t n, nb::tuple special) {
+    const Indices where = nb::cast<Indices>(special[0]), x_ptr = nb::cast<Indices>(special[1]),
+                  x = nb::cast<Indices>(special[2]), rot_ptr = nb::cast<Indices>(special[3]),
+                  rot = nb::cast<Indices>(special[4]), late_ptr = nb::cast<Indices>(special[5]),
+                  late = nb::cast<Indices>(special[6]);
+    const size_t count = where.shape(0);
+    if (x_ptr.shape(0) != count + 1 || rot_ptr.shape(0) != count + 1 || late_ptr.shape(0) != count + 1)
+        throw nb::value_error("xdem_exponents: inconsistent buffer sizes");
+    auto check = [](const Indices& ptr, const Indices& values, size_t s) {
+        const int64_t first = ptr.data()[s], last = ptr.data()[s + 1];
+        if (first < 0 || last < first || static_cast<uint64_t>(last) > values.shape(0))
+            throw nb::value_error("xdem_exponents: invalid range");
+    };
+    std::vector<int64_t> e_ptr(n + 1), e_axis, e_val, flips(n + 1);
+    int64_t previous = -1;
+    for (size_t s = 0; s < count; ++s) {
+        const int64_t line = where.data()[s];
+        if (line <= previous || static_cast<uint64_t>(line) >= n)
+            throw nb::value_error("xdem_exponents: invalid line");
+        previous = line;
+        check(x_ptr, x, s);
+        check(rot_ptr, rot, s);
+        check(late_ptr, late, s);
+        flips[line + 1] = x_ptr.data()[s + 1] - x_ptr.data()[s];
+        int64_t i = rot_ptr.data()[s], k = late_ptr.data()[s];
+        const int64_t i_end = rot_ptr.data()[s + 1], k_end = late_ptr.data()[s + 1];
+        const size_t before = e_axis.size();
+        while (i < i_end || k < k_end) {
+            const int64_t a = i < i_end ? rot.data()[i] >> 1 : INT64_MAX;
+            const int64_t b = k < k_end ? late.data()[k] >> 1 : INT64_MAX;
+            const int64_t axis = std::min(a, b);
+            int64_t total = 0;
+            if (a == axis) total += rot.data()[i++] & 1 ? -1 : 1;
+            if (b == axis) total += late.data()[k++] & 1 ? -1 : 1;
+            total &= 3;
+            if (total) {
+                e_axis.push_back(axis);
+                e_val.push_back(total);
+            }
+        }
+        e_ptr[line + 1] = static_cast<int64_t>(e_axis.size() - before);
+    }
+    for (size_t i = 0; i < n; ++i) {
+        e_ptr[i + 1] += e_ptr[i];
+        flips[i + 1] += flips[i];
+    }
+    std::vector<int64_t> x_copy(x.data(), x.data() + x.shape(0));
+    return nb::make_tuple(array(e_ptr), array(e_axis), array(e_val), array(flips), array(x_copy));
+}
+
 }  // namespace
 
 void register_xdem_read(nb::module_& m) {
+    m.def("xdem_exponents", &xdem_exponents);
     m.def("xdem_read", &xdem_read);
     m.def("xdem_axes", &xdem_axes);
     m.def("xdem_lines", &xdem_lines, nb::arg("p").noconvert(), nb::arg("ptr").noconvert(), nb::arg("idx").noconvert(),

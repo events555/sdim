@@ -411,7 +411,8 @@ class XdemModel:
         compact = isinstance(lines, _LineTable)
         if cached is not None and compact and cached[0] is lines:
             return targets + cached[1]
-        raw = lines._fields() if compact else None
+        exponents = getattr(_native(), "xdem_exponents", None) if compact else None
+        raw = lines._fields() if exponents is not None else None
         fields = [] if raw is not None else self._special_lines()
         if cached is not None and not compact and isinstance(cached[0], list):
             previous = cached[0]
@@ -452,7 +453,7 @@ class XdemModel:
             columns = (e_ptr, np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
                        np.array(x_axis, dtype=np.int64))
         else:
-            columns = _exponent_tables(n_lines, raw)
+            columns = exponents(n_lines, raw)
         tables = (*columns, img, gauge, sign)
         snapshot = lines if compact else [
             (i, frozenset(line.x), dict(line.rot), dict(line.late)) for i, line in fields]
@@ -466,6 +467,7 @@ class XdemModel:
         compact = type(lines) is _LineTable
         use_table = isinstance(lines, _LineTable)
         raw = lines._fields() if use_table else None
+        view = lines if use_table else None   # held: another thread may make the list meanwhile
         del lines
         fields = [] if raw is not None else self._special_lines()
         special = None
@@ -476,7 +478,6 @@ class XdemModel:
             for i, _ in fields:
                 special[i] = True
         if use_table:
-            view = self._line_view()
             columns = view._p, special, view._ptr, view._idx
             if compact and omit_empty_mask and special is not None and 64 < n <= 1023:
                 return _CompactColumns(columns)
@@ -542,7 +543,7 @@ class XdemModel:
             self.__dict__["_memo"] = memo
         return memo
 
-    def _composite(self, ids) -> tuple:
+    def _composite(self, ids, alone: bool = False) -> tuple:
         """(F, tau, eta) of the fired lines: repeats cancel, composed in file order (23.3)."""
         lines = self._line_view()
         n = len(lines)
@@ -555,7 +556,7 @@ class XdemModel:
         F = 0
         tau: set = set()
         eta: dict = {}
-        raw = lines._fields() if type(lines) in (_LineTable, _FullView) else None
+        raw = lines._fields() if alone and type(lines) in (_LineTable, _FullView) else None
         for i in sorted(k for k, c in count.items() if c):
             line = lines[i] if raw is None else lines._from_arrays(i, raw)
             F ^= _bits(line.targets)
@@ -571,8 +572,11 @@ class XdemModel:
 
     def _law_bits(self, ids) -> tuple:
         """(offset, coins) as int bitsets over the readout: Theorem 19.1 on the axes of the file."""
-        F, _, eta = self._composite(ids)
+        memo = self.__dict__.get("_memo")
+        # One question makes only its own lines. A second one makes them all, once.
+        F, _, eta = self._composite(ids, alone=memo is None or "asked" not in memo)
         memo = self._bitsets()
+        memo["asked"] = True
         img_of, gauge_of = memo["img"], memo["gauge"]
         axes = self.axes
         offset = F
@@ -2359,30 +2363,6 @@ def _from_bytes(read, data: bytes, sampler_only: bool):
     state["extended"] = extended
     state["absorbed"], state["detector_coords"] = absorbed if extended else None, coords
     return model
-
-
-def _exponent_tables(n_lines: int, raw: tuple) -> tuple:
-    """(e_ptr, e_axis, e_val, x_ptr, x_axis) of `XdemModel._kernel_tables` from `_LineTable._fields`."""
-    where, x_ptr, x, rot_ptr, rot, late_ptr, late = raw
-    line = np.concatenate([np.repeat(where, np.diff(rot_ptr)), np.repeat(where, np.diff(late_ptr))])
-    signed = np.concatenate([rot, late])
-    span = int(signed.max() >> 1) + 1 if len(signed) else 1
-    # E_a = rot + late mod 4, per line and axis
-    keys, inverse = np.unique(line * span + (signed >> 1), return_inverse=True)
-    total = np.zeros(len(keys), dtype=np.int64)
-    np.add.at(total, inverse, 1 - 2 * (signed & 1))
-    total %= 4
-    keep = total != 0
-    keys = keys[keep]
-
-    def offsets(counts):
-        ptr = np.zeros(n_lines + 1, dtype=np.int64)
-        np.cumsum(counts, out=ptr[1:])
-        return ptr
-
-    flips = np.zeros(n_lines, dtype=np.int64)
-    flips[where] = np.diff(x_ptr)
-    return offsets(np.bincount(keys // span, minlength=n_lines)), keys % span, total[keep], offsets(flips), x.copy()
 
 
 def _make_axes(make, packed):
