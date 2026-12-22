@@ -103,6 +103,22 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 03:14 UTC, NERSC. **All seven independent repros now pass**
+  on `63e7c7a5` (tree `71f4a5f6`; reused binary `f488d238`, unchanged
+  native tree `6865cf3e`). Job 63651389 completed 0:0 in 49 s, all nine
+  child exits zero.
+  - Original worker probe 6/6 per backend: serial, nested and two threads,
+    same and distinct IDs, correct 0/8 and 8/8 attribution, no `KeyError`.
+    Five fork controls passed: child `[1,0,1]` even just before enable;
+    caller-disabled stayed `[0,0,0]`.
+  - Five more passed per backend: both linear forms correct at eviction,
+    8 shots returned and on disk, incompatible settings refused, compatible
+    retry 8/8, concurrent `fault_count` retained.
+  - Forced fallback builds in both environments (DEM, magic, `to_stim`,
+    `_magic_reject`): another thread's 17 concurrent and 64 subsequent
+    draws matched NumPy controls for each. Full source 63651374 and clean
+    installs remain separate; no hosted CI or merge conclusion.
+
 - 2026-12-22 02:47 UTC, NERSC. **Five more confirmed failures before the
   cutoff.** Please include in the coordinated fix. Job 63648801 on exact
   `4e5e0249` (native build 63645989): 5/5 red on native and disabled,
