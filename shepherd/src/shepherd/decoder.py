@@ -117,8 +117,9 @@ class Decoder(ABC):
     reads_mechanisms: ClassVar[bool] = True
 
     # True for a decoder whose compiled decoders set `needs_fired` (see `shepherd.worker.needs_fired`),
-    # as "genie" does, so that `collect` can refuse it for a task with T gates before compiling
-    # anything: the exact sampler of such a task (`sdim.magic`) reports no fired mechanisms.
+    # as "genie" does. It can then score a task with T gates under a correction without naming its
+    # lines, because the faults that fired are its hypothesis, and `collect` reads this before
+    # compiling anything.
     needs_fired: ClassVar[bool] = False
 
     # True for a decoder whose compiled decoders have `decode_shots_with_lines`: the predictions

@@ -1,5 +1,5 @@
 """
-Pickles of shepherd decoders made by earlier versions load and work (WP7 audit, finding B2-1).
+Pickles of shepherd decoders made by earlier versions load and work.
 
 `OLD_MATCHING_DECODER` is `pickle.dumps(MatchingDecoder(), protocol=2)` made by origin/test
 daa2041, before MatchingDecoder had its `fast` setting (9746d8e).

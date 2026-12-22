@@ -3,12 +3,13 @@ genie.py -- the "genie" decoder, which is told the true errors of every shot.
 
 The genie predicts the observable shift of each shot from the mechanisms that fired in it, by
 replaying that shot's fired list with `CompiledDemSampler.apply_fired` on the task's own sampler.
-So its logical error rate is exactly 0, and any error it makes means that the pipeline handed it
-the wrong shot or the wrong list. It exists to test the pipeline and other decoders:
+So without T gates its logical error rate is exactly 0, and any error it makes means that the
+pipeline handed it the wrong shot or the wrong list. T gates are described below. It exists to
+test the pipeline and other decoders:
 
     collect(tasks=[Task(circuit, "genie"), Task(circuit, "union_find")], ...)
 
-runs a real decoder next to one that cannot fail on the same tasks, and `shepherd.debug` uses
+runs a real decoder next to one that knows the true errors on the same tasks, and `shepherd.debug` uses
 the same fired lists to show what went wrong in a failed shot.
 
 The genie sets `needs_fired = True`, so the worker draws the fired lists for its tasks and calls

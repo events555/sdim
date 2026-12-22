@@ -139,7 +139,7 @@ Every refusal is a `ValueError` (`MagicCircuitError` is a subclass whose message
 | `compile_corrector(dem, lines=...)` | first-order lines of a model of another dimension or size | `ValueError` |
 | `ExactCorrector.read_lines` | lines of the right sizes that do not belong to the model: a line that is not in the span of the outcomes of its mechanism | `ValueError` |
 | shepherd `collect` | `sampling="fault_count"` for a task with T gates: the exact sampler draws no shots of a fixed fault count | `ValueError` |
-| `shepherd.debug.failed_shots` | a task with T gates, for the same reason | `ValueError` |
+| `shepherd.debug.failed_shots` | a task with T gates, which it does not support | `ValueError` |
 | shepherd `Task` | `correction` other than `"first_order"`, `"exact"`, `"r2b"` or `"optimal"`, and a correction other than `"first_order"` for a circuit without T gates, whose first-order prediction is already exact | `ValueError` |
 | shepherd `collect` and worker | a correction other than `"first_order"` with a decoder that does not name the lines of its correction: every registered decoder but `union_find`, `pymatching` and `genie` (`none`, `pymatching_keppens`, ...), or a custom decoder without `decode_shots_with_lines` | `ValueError` |
 | `compile_corrector`, `MagicLoop.score`, shepherd `collect` | `correction="r2b"` on a circuit where it is not defined (a fault after t_c that shifts a detector or rotates the T gates after t_c, see `MagicOperatorModel.r2b_available`), and `"r2b"` or `"optimal"` from a model without its circuit | `ValueError` |

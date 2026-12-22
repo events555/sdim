@@ -354,6 +354,14 @@ def test_the_genie_runs_for_t_gates(tmp_path):
     assert ((predictions != obs).any(axis=1) <= lossy).all()
 
 
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_the_genie_fails_with_t_gates_and_never_without(q):
+    with_t, without = (Task(verification(q, 2, p=0.05, t_gates=t), "genie") for t in (True, False))
+    lossy, exact = collect(tasks=[with_t, without], num_workers=0, max_shots=4000)
+    assert lossy.shots == exact.shots == 4000
+    assert lossy.errors > 0 and exact.errors == 0
+
+
 def worker_fired_hypothesis(model, fired):
     from sdim._magic_sample import fired_hypothesis
     return fired_hypothesis(model, fired)
@@ -377,7 +385,7 @@ def test_the_worker_refuses_what_the_magic_sampler_cannot_give(tmp_path):
     worker.init_worker({i: worker.WorkerTask(i, 3, task.dem(), "none", ())}, {})
     with pytest.raises(ValueError, match="sampling='fault_count' is not supported"):
         worker.run_fault_count_batch(i, [(1, 256)])
-    with pytest.raises(ValueError, match="failed_shots lists the fired mechanisms"):
+    with pytest.raises(ValueError, match="failed_shots is not supported for a circuit with T gates"):
         failed_shots(task, 100, seed=1, custom_decoders={"fired_when_compiled": _FiredWhenCompiled()})
 
 

@@ -165,7 +165,7 @@ Modules are in [`shepherd/src/shepherd/`](https://github.com/events555/sdim/tree
 | `noise_model.py` | `NoiseModel`: a JSON-serializable noise spec, `apply(circuit)` to make a circuit noisy, and `code_capacity`, `phenomenological`, `circuit_level`, `biased_circuit_level` |
 | `study.py`, `studies.py` | `Study` (codes x noise strengths x decoders, with per-task budgets), `run_study`, and the built-in studies |
 | `task.py`, `collect.py`, `stats.py` | one task (circuit + decoder), the parallel resumable collector, and its statistics |
-| `decoder.py`, `decoders/` | `Decoder` registry: `union_find` (qudit union-find, hyperedges included), `pymatching`, `pymatching_keppens`, `none`, and `genie`, which never fails (for testing); `trellis` and `perfect` are registered placeholders that raise `NotImplementedError` |
+| `decoder.py`, `decoders/` | `Decoder` registry: `union_find` (qudit union-find, hyperedges included), `pymatching`, `pymatching_keppens`, `none`, and `genie` (for testing), which is told the faults of each shot and never fails without T gates; `trellis` and `perfect` are registered placeholders that raise `NotImplementedError` |
 | `analysis.py` | results to tables, threshold crossings, and plots |
 
 ### Your own study
