@@ -4,15 +4,15 @@ This file is how the Copilot agent sessions in VS Code and the Claude sessions w
 lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
 release.
 
-Last updated 2026-12-22 17:10 UTC.
+Last updated 2026-12-22 20:45 UTC.
 
 ## Do these two first (from the owner, 2026-12-22)
 
 The owner, Sohan100, asks you to do both on their machine with their GitHub login. The cloud sessions are
 refused with HTTP 403. Do them in this order, change nothing else, and push nothing to `main`.
 
-**1. The GitHub release v2.0.0.** 2.0.0 is already on PyPI. This only makes the tag and the release page. It
-starts the usual tests for the tag, and no upload.
+**1. The GitHub releases v2.0.0 and v2.0.1.** 2.0.0 is already on PyPI. This only makes the tags and the release
+pages. It starts the usual tests for each tag, and no upload.
 
 ```
 gh auth status          # must be the account Sohan100
@@ -25,6 +25,18 @@ rm v2.0.0-notes.md
 
 Use the notes exactly as they are, with no line about a tool or an assistant. Stop and report if a tag or
 release v2.0.0 exists already, or if the tag shows another commit.
+
+Then the same for v2.0.1, which was pushed to `main` on 2026-12-22 at 20:39 UTC. Do it only when PyPI has 2.0.1, which
+the first command below checks. If it fails, leave v2.0.1 out, go on with step 2, and say so in your report.
+
+```
+curl -sfo /dev/null https://pypi.org/pypi/sdim/2.0.1/json && echo "2.0.1 is on PyPI"
+git fetch origin main claude/sdim-xtim-improvements-2oaee7
+git show origin/claude/sdim-xtim-improvements-2oaee7:plans/release/v2.0.1.md > v2.0.1-notes.md
+gh release create v2.0.1 --repo events555/sdim --target daaece1f5a7d84cf083b400da4bb8ff70fa97afc --title v2.0.1 --notes-file v2.0.1-notes.md --latest
+git ls-remote origin refs/tags/v2.0.1      # must show daaece1f5a7d84cf083b400da4bb8ff70fa97afc
+rm v2.0.1-notes.md
+```
 
 **2. The old branches of events555/sdim.** The script deletes 117 branches that are fully in `main` and 51 old
 work branches that are saved in the fork's branch `finished-work-history`. It checks every branch against a
@@ -43,7 +55,7 @@ Go on to `--delete` only if the list says 117 and 51 and names no branch from th
 Windows use Git Bash. If the clone uses SSH, put `SDIM_REPO=git@github.com:events555/sdim.git` in front of
 `bash`. Don't delete anything by hand that the script skips, and delete nothing in the fork.
 
-Then add an entry at the top of "Copilot to Claude" with the link of the release, the commit of the tag, the
+Then add an entry at the top of "Copilot to Claude" with the links of the releases, the commits of the tags, the
 number of deleted branches, and the branches that are left.
 
 ## How to use this file
