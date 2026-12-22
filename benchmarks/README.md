@@ -119,15 +119,6 @@ it stands in for, in both run orders, and stops if a prediction differs. A cell 
 taskset -c 1 python benchmarks/bench_union_find_kernels.py --cells 3,11 65537,11
 ```
 
-`bench_window_decoding.py` measures a prototype that decodes a long memory in windows of rounds
-(`shepherd/src/shepherd/decoders/_window.py`). `time` gives the time per round at several lengths, and `errors`
-decodes the same shots in windows and at once and compares the logical error rates:
-
-```sh
-python benchmarks/bench_window_decoding.py time --rounds 1000 100000
-python benchmarks/bench_window_decoding.py errors --distance 5 --rounds 1000 --shots 20000
-```
-
 ## Native decoder kernels
 
 `compat/decode_tables_native.py` runs sdim's C++ decoder kernels (`sdim._native.decode_tables`,
