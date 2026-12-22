@@ -394,6 +394,7 @@ from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
 from . import _backend
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
+from ._random import unread_draws
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
 from .circuit import Circuit, _OperationStore
@@ -6860,22 +6861,17 @@ def _split_build(circuit: Circuit, operations, n_qudits: int, d: int) -> tuple:
     split = _split_noise(operations, n_qudits, d)
     kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)
 
-    # _build_ir also samples one shot of noise; keep the caller's global RNG state untouched.
-    rng_state = np.random.get_state()
-    try:
-        if plain:
-            if is_store(kept):
-                # copy.copy would make the circuit's instructions (see Circuit.__getstate__).
-                stripped = object.__new__(type(circuit))
-                stripped.__dict__.update(circuit.__dict__)
-            else:
-                stripped = copy.copy(circuit)
-            stripped.operations = kept
-            ir_array, _, detector_info = Program._build_ir([stripped], 1)
+    built = circuit
+    if plain:
+        if is_store(kept):
+            # copy.copy would make the circuit's instructions (see Circuit.__getstate__).
+            built = object.__new__(type(circuit))
+            built.__dict__.update(circuit.__dict__)
         else:
-            ir_array, _, detector_info = Program._build_ir([circuit], 1)
-    finally:
-        np.random.set_state(rng_state)
+            built = copy.copy(circuit)
+        built.operations = kept
+    # _build_ir also samples one shot of noise, which is not used.
+    ir_array, _, detector_info = Program._build_ir([built], 1, rng=unread_draws())
     return ir_array, detector_info, noise, plain
 
 

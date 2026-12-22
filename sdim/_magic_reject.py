@@ -189,15 +189,12 @@ def _sdim_instructions(circuit: Circuit) -> tuple:
     """The operations of an sdim circuit as instructions, and its detectors and observables as record sets."""
     from .dem import _detector_coefficients
     from .gatedata import NON_CLIFFORD_GATE_IDS
+    from ._random import unread_draws
     from .program import Program
     from .stim_io import _without_magic
 
     d = int(circuit.dimension)
-    state = np.random.get_state()
-    try:
-        _, _, detector_info = Program._build_ir([_without_magic(circuit)], 1)
-    finally:
-        np.random.set_state(state)
+    _, _, detector_info = Program._build_ir([_without_magic(circuit)], 1, rng=unread_draws())
     dets, obs, _, _ = _detector_coefficients(detector_info, d)
     instrs = []
     records = 0

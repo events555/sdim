@@ -3098,7 +3098,7 @@ def _cached_linear_form(source: str, d: int):
         form = _linear_form(source, d)
         if len(_LINEAR_FORMS) >= _LINEAR_FORMS_LIMIT:
             for old in list(_LINEAR_FORMS)[:_LINEAR_FORMS_LIMIT // 2]:
-                del _LINEAR_FORMS[old]
+                _LINEAR_FORMS.pop(old, None)  # another thread may have forgotten it already
         _LINEAR_FORMS[key] = form
     return form
 
@@ -6830,7 +6830,7 @@ class Program:
         
     @staticmethod
     def _build_ir(circuits: list[Circuit], extra_shots: int, 
-    building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits : int | None = None) -> tuple[np.ndarray, np.ndarray, DetectorData] | tuple[np.ndarray, None, DetectorData, NoiseModel]:
+    building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits : int | None = None, rng=None) -> tuple[np.ndarray, np.ndarray, DetectorData] | tuple[np.ndarray, None, DetectorData, NoiseModel]:
         """
         Builds an intermediate representation (IR) for the given circuits and also precomputes
         an array of sampled Pauli noise outcomes for noise gates (if applicable)
@@ -6845,6 +6845,8 @@ class Program:
                 parameters, is returned so that simulate_frame can sample the noise as it runs.
             num_qudits (int, optional): The program's number of qudits, which negative qudit indices
                 count back from.  Defaults to the number of qudits of the widest circuit.
+            rng (np.random.RandomState, optional): Where the pre-sampled noise is drawn from.  Defaults to
+                NumPy's global generator.
         
         Returns:
             tuple:
@@ -6863,7 +6865,7 @@ class Program:
             ValueError: If a circuit holds T or T_INV, which the frame simulator cannot simulate
                 (see sdim.magic), or a gate or detector is invalid.
         """
-        return _program_ir._build_ir(circuits, extra_shots, building_error_mechanism=building_error_mechanism, sample_noise=sample_noise, num_qudits=num_qudits)
+        return _program_ir._build_ir(circuits, extra_shots, building_error_mechanism=building_error_mechanism, sample_noise=sample_noise, num_qudits=num_qudits, rng=rng)
 
     @_serialized
     def append_circuit(self, circuit: Circuit):

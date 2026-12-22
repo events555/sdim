@@ -213,6 +213,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._lazy_jit import _kernel, njit
+from ._random import unread_draws
 from . import _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
 from .gatedata import signed_t_weight, t_phase_order
@@ -632,14 +633,10 @@ class _Sweep:
                 kept.append(instr)
                 kept_instr.append(index)
 
-        # _build_ir draws one noise sample. Keep the caller's global random state untouched.
         stripped = copy.copy(circuit)
         stripped.operations = kept
-        rng_state = np.random.get_state()
-        try:
-            ir_array, _, detector_info = Program._build_ir([stripped], 1)
-        finally:
-            np.random.set_state(rng_state)
+        # _build_ir also draws one noise sample, which is not used.
+        ir_array, _, detector_info = Program._build_ir([stripped], 1, rng=unread_draws())
         gid = np.ascontiguousarray(ir_array["gate_id"], dtype=np.int64)
         qa = np.ascontiguousarray(ir_array["qudit_index"], dtype=np.int64)
         qb = np.ascontiguousarray(ir_array["target_index"], dtype=np.int64)
@@ -2111,11 +2108,7 @@ def _read_noise(circuit: Circuit, sweep: _Sweep) -> _Noise:
             if not _plain_noise_gate(instr):
                 only = copy.copy(circuit)
                 only.operations = [gate for gate, _ in gates]
-                rng_state = np.random.get_state()
-                try:
-                    Program._build_ir([only], 1)
-                finally:
-                    np.random.set_state(rng_state)
+                Program._build_ir([only], 1, rng=unread_draws())
                 break
             checked, checked_gate = instr.params, instr.gate_id
     rows = _noise_rows(gates, sweep.dimension, sweep.num_qudits)

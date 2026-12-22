@@ -37,7 +37,7 @@ from .program import (
 
 
 def _build_ir(circuits: list[Circuit], extra_shots: int,
-building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits : int | None = None) -> tuple[np.ndarray, np.ndarray, DetectorData] | tuple[np.ndarray, None, DetectorData, NoiseModel]:
+building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits : int | None = None, rng=None) -> tuple[np.ndarray, np.ndarray, DetectorData] | tuple[np.ndarray, None, DetectorData, NoiseModel]:
     """
     Builds an intermediate representation (IR) for the given circuits and also precomputes
     an array of sampled Pauli noise outcomes for noise gates (if applicable)
@@ -52,6 +52,8 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
             parameters, is returned so that simulate_frame can sample the noise as it runs.
         num_qudits (int, optional): The program's number of qudits, which negative qudit indices
             count back from.  Defaults to the number of qudits of the widest circuit.
+        rng (np.random.RandomState, optional): Where the pre-sampled noise is drawn from.  Defaults to
+            NumPy's global generator.
 
     Returns:
         tuple:
@@ -70,6 +72,8 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
         ValueError: If a circuit holds T or T_INV, which the frame simulator cannot simulate
             (see sdim.magic), or a gate or detector is invalid.
     """
+    if rng is None:
+        rng = np.random
     # Before any other work: the frame simulator cannot run T or T_INV (see sdim.magic).
     _refuse_non_clifford_gates(circuits, "The Pauli frame simulator")
     from ._backend import compile_operations, is_store
@@ -195,7 +199,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
         elif not building_error_mechanism:
             # One uniform draw per shot picks the entry, or the identity when it is at least
             # the table's total.
-            draws = np.random.uniform(0.0, 1.0, size=extra_shots)
+            draws = rng.uniform(0.0, 1.0, size=extra_shots)
             index = np.searchsorted(sampler.cumulative, draws, side='right')
             fired = index < len(sampler)
             rows = sampler.exponents[index[fired]]
@@ -204,7 +208,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                 # 1 .. q - 1, column by column (NumPy's randint is exact).
                 for column in range(width):
                     starred = np.flatnonzero(rows[:, column])
-                    rows[starred, column] = _randint(1, dimension, size=starred.shape[0])
+                    rows[starred, column] = _randint(1, dimension, size=starred.shape[0], rng=rng)
             noise_array[noise_counter][fired, :width] = rows
         elif sampler.uniform:
             # One shot for each Pauli of each class, in the table's order, and within a class
@@ -414,18 +418,18 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                 elif not building_error_mechanism:
                     if channel == 'd':
                         # Sample integer r from 1 to dimension**2 - 1 for each extra shot.
-                        r = _randint(1, dimension**2, size=extra_shots)
+                        r = _randint(1, dimension**2, size=extra_shots, rng=rng)
                         a = r % dimension
                         b = r // dimension
                     elif channel == 'f':
-                        a = _randint(1, dimension, size=extra_shots)
+                        a = _randint(1, dimension, size=extra_shots, rng=rng)
                         b = np.zeros(extra_shots, dtype=np.int64)
                     elif channel == 'p':
                         a = np.zeros(extra_shots, dtype=np.int64)
-                        b = _randint(1, dimension, size=extra_shots)
+                        b = _randint(1, dimension, size=extra_shots, rng=rng)
 
                     # Roll to see if the channel applies on this each shot
-                    shot_dice_rolls = np.random.uniform(0.0, 1.0, size=extra_shots)
+                    shot_dice_rolls = rng.uniform(0.0, 1.0, size=extra_shots)
                     # Mask that checks for failure to clear threshold, aka applying I = X^0 Z^0
                     probability = float(instruction.params['prob'])
                     mask = shot_dice_rolls < 1.0 - probability
@@ -501,15 +505,15 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                         # the shots where no error happens.
                         probability = float(instruction.params.get('prob', 0.0))
                         noise = noise_array[noise_counter]
-                        noise[:] = _randint(0, dimension, size=(extra_shots, 4))
+                        noise[:] = _randint(0, dimension, size=(extra_shots, 4), rng=rng)
                         zero_rows = ~noise.any(axis=1)
                         while zero_rows.any():
                             noise[zero_rows] = _randint(0, dimension, size=(int(zero_rows.sum()), 4))
                             zero_rows = ~noise.any(axis=1)
-                        noise[np.random.uniform(0.0, 1.0, size=extra_shots) >= probability] = 0
+                        noise[rng.uniform(0.0, 1.0, size=extra_shots) >= probability] = 0
                     elif len(distribution) == (dimension ** 4):
                         _check_two_qudit_powers()
-                        noise_indices = np.random.choice(a=dimension ** 4, size=extra_shots, p=distribution)
+                        noise_indices = rng.choice(a=dimension ** 4, size=extra_shots, p=distribution)
                         # Index i is the i-th tuple (x1, z1, x2, z2) of np.ndindex((q,) * 4), z2 fastest.
                         noise = noise_array[noise_counter]
                         for column in (3, 2, 1, 0):

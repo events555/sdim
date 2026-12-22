@@ -1017,18 +1017,14 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
         ValueError: If q is not 2, or for a gate with no Stim form (`N2` with `prob_dist` other than a
             Pauli channel is written as `PAULI_CHANNEL_2`, so every noise gate has one).
     """
+    from ._random import unread_draws
     from .program import Program
     from .dem import _detector_coefficients
-    import numpy as np
 
     if int(circuit.dimension) != 2:
         raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
     n = circuit.num_qudits
-    rng = np.random.get_state()
-    try:
-        _, _, detector_info = Program._build_ir([_without_magic(circuit)], 1)
-    finally:
-        np.random.set_state(rng)
+    _, _, detector_info = Program._build_ir([_without_magic(circuit)], 1, rng=unread_draws())
     dets, obs, _, _ = _detector_coefficients(detector_info, 2)
     lines = []
     if info is not None:
