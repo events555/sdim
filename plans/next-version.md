@@ -236,10 +236,10 @@ exact tests of section 7.
 - [ ] A8 `[O]` Fold in the frame and DEM chain streams, each behind a switch that is off. The frame line
       turns its stream on by default today, and the DEM line has no switch. Gate: with the switches off,
       every fingerprint of 2.0.0 is unchanged. With them on, the lines' own tests pass.
-- [ ] A2 `[S]` One grid script for every step: build, read, DEM, setup, sampling, decoding, one shot,
+- [x] A2 `[S]` One grid script for every step: build, read, DEM, setup, sampling, decoding, one shot,
       with `REPEAT` kept, batches of 1, 64, 1,024, 65,536 and 1,048,576 shots, and first calls apart.
       Gate: it reproduces section 1 within 10 percent.
-- [ ] A3 `[S]` A win table made from the grid, with the rule of section 3 and every loss listed. Gate: a
+- [x] A3 `[S]` A win table made from the grid, with the rule of section 3 and every loss listed. Gate: a
       test with made-up timings.
 - [ ] A4 `[S]` Peak memory and thread scaling columns. Gate: numbers for Linux, and a clear "not
       measured" elsewhere.
@@ -284,14 +284,14 @@ exact tests of section 7.
 
 - [x] C1 `[O]` The note with the affine map of every sdim gate at odd q, with sdim's phase conventions,
       measurement in X and Z, reset, noise and feedback. Gate: checked against matrices at q = 3, 5, 7.
-- [ ] C2 `[O]` The native engine and its numba twin. Gate: law on 1,000 random circuits, and section 3.
-- [ ] C3 `[O]` The reference shot of the frame sampler at odd q comes from it. The tableau is built only
+- [x] C2 `[O]` The native engine and its numba twin. Gate: law on 1,000 random circuits, and section 3.
+- [x] C3 `[O]` The reference shot of the frame sampler at odd q comes from it. The tableau is built only
       when someone reads `stabilizer_tableau` or the `deterministic` flags. Gate: same API and types.
-- [ ] C4 `[O]` Batches of raw records at odd q, many shots side by side. Gate: section 3.
+- [x] C4 `[O]` Batches of raw records at odd q, many shots side by side. Gate: section 3.
 - [ ] C5 `[S]` Feedback circuits (`conditional` gates) at odd q routed here. Gate: law against the
       tableau, and at least 50 times faster at d = 11.
 - [ ] C6 `[S]` Documentation, and credit to the papers the method comes from. Gate: docs build.
-- [ ] C7 `[O]` The same engine at odd composite q, where today's Weyl tableau is far slower. Tested with
+- [x] C7 `[O]` The same engine at odd composite q, where today's Weyl tableau is far slower. Tested with
       exact laws at q = 9 and 15 (`plans/prototypes/next/phase_space_composite.py`, largest difference
       1e-14). Done together with C2. Gate: laws against `Program` at q = 9, 15, 21, 25, 27.
 
@@ -389,7 +389,7 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 
 - [x] J1 `[O]` Many fired detectors. Find why PyMatching wins at r = 1,000, r = 5,000, biased noise and
       p = 0.01, then fix it. Gate: wins those four cells and loses none.
-- [ ] J2 `[O]` q > 2 decoding, 39 times slower than q = 2 today. Gate: section 3.
+- [x] J2 `[O]` q > 2 decoding, 39 times slower than q = 2 today. Gate: section 3.
 - [ ] J3 `[O]` Decoding in windows for long circuits. Needs E6. Gate: time per round flat to r = 100,000,
       and logical error rate equal to full decoding within error bars.
 - [ ] J4 `[S]` Decoder setup in small cells. Gate: wins repetition d = 9.
