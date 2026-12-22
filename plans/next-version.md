@@ -245,7 +245,7 @@ exact tests of section 7.
       measured" elsewhere.
 - [x] A5 `[S]` A speed check for CI that compares sdim with a pinned Stim on the same runner, so a slow
       machine cannot fail it. Advisory at first. Gate: it catches a planted 1.5 times slowdown.
-- [ ] A6 `[S]` Fix two known costs of the test tools. `fingerprints.py --check` needs 5.9 GB because of
+- [x] A6 `[S]` Fix two known costs of the test tools. `fingerprints.py --check` needs 5.9 GB because of
       one `to_lines` call at q = 65537, and the linear-time tests need a fitted exponent and not one
       ratio. Gate: under 2 GB, and a planted quadratic step fails.
 - [ ] A7 `[S]` Clifft, Tsim, lagsim, ultsim and QuaSARQ in the grid. The owner approved installing Clifft,
