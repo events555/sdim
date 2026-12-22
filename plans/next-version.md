@@ -243,7 +243,7 @@ exact tests of section 7.
       test with made-up timings.
 - [x] A4 `[S]` Peak memory and thread scaling columns. Gate: numbers for Linux, and a clear "not
       measured" elsewhere.
-- [ ] A5 `[S]` A speed check for CI that compares sdim with a pinned Stim on the same runner, so a slow
+- [x] A5 `[S]` A speed check for CI that compares sdim with a pinned Stim on the same runner, so a slow
       machine cannot fail it. Advisory at first. Gate: it catches a planted 1.5 times slowdown.
 - [ ] A6 `[S]` Fix two known costs of the test tools. `fingerprints.py --check` needs 5.9 GB because of
       one `to_lines` call at q = 65537, and the linear-time tests need a fitted exponent and not one
@@ -261,7 +261,7 @@ exact tests of section 7.
       error of every probability below 2^-60, same table bytes on four platforms.
 - [x] B3 `[O]` The seed and stream rules: one stream per tile of shots, the same rows for any thread
       count, chunk size or instruction set. Written down before any kernel. Gate: review by K1.
-- [ ] B4 `[O]` The native kernel at q = 2 with blocks by symptom length and by detector region, in plain
+- [x] B4 `[O]` The native kernel at q = 2 with blocks by symptom length and by detector region, in plain
       C++, AVX2, AVX-512 and NEON. Gate: same bytes from all, and the prototype's speed.
 - [ ] B5 `[O]` The numba twin. Gate: same bytes as native, and no slower than 2.0.0's numba path.
 - [ ] B6 `[O]` The DEM sampler on this engine. Gate: section 3, every cell, biased noise included.
@@ -361,6 +361,8 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 
 ### H. T gates and other non-Clifford circuits
 
+- [ ] G8 `[O]` shepherd's `matching_edges` and the set-up of union find read the flat model. After G7 and
+      the merge of J1 and J2. Gate: decoder set-up faster in every cell, and below PyMatching's.
 - [ ] H1 `[O]` Batches of small rotating circuits in one kernel. Gate: 126 of 126 sampling cells.
 - [ ] H2 `[O]` Native parse, sweep and compile. Gate: 136 of 136 cells against xtim.
 - [ ] H3 `[O]` Noise drawn with the Poisson engine. Needs B4. Gate: law, and no cell slower.
@@ -470,7 +472,7 @@ and never open ultsim's source.
       With it, one docs warning on Python 3.13: `GeneralizedTGateInverse` lives in `sdim/_circuit_io_cirq.py` but
       names `sdim.circuit_io` as its module.
 
-That is 98 tasks, 55 on Opus 5.6 and 43 on Sonnet 5.6.
+That is 99 tasks, 56 on Opus 5.6 and 43 on Sonnet 5.6.
 
 ## 5. One branch for all of it
 
@@ -539,7 +541,7 @@ they don't show on the main repository. Each is deleted after its merge. Names s
 | 9 Loop tests and periods | Sonnet 5.6 | E5, E7, C5, C6, D6 | after E2 and C2 | `tests/` |
 | 10 Tableau | Opus 5.6 | F1, F2, M3, M5, F3, F4 | after A1 | `tableau_run.cpp` |
 | 11 Readers and writers | Sonnet 5.6 | G1, G2, G4, G6 | after A1 | `stim_io.py`, new `native/src/text*` |
-| 12 Flat circuits and models | Opus 5.6 | G3, G7 | after A1 | `circuit.py`, `circuit_append.cpp` |
+| 12 Flat circuits and models | Opus 5.6 | G3, G7, G8 | after A1 | `circuit.py`, `circuit_append.cpp` |
 | 13 T gates | Opus 5.6 | H9, H6, H1 to H5, H7, H8, I3 | after A1 | `magic.py`, `_magic_*.py` |
 | 14 xdem files | Sonnet 5.6 | I1, I2, I4 | after A1 | `_magic_xdem.py` |
 | 15 Decoders | Opus 5.6 | J1, J2, J3 | after A1 | `union_find.py`, matching code |
