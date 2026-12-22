@@ -25,6 +25,9 @@ Tasks and gates are in `next-version.md`. Steps for later waves are written here
 `plans/status/branches.tsv` and `plans/status/branch-verdicts.tsv`. A push of tags was refused with 403 on
 2026-12-22, so there are no tags. An old branch is read by its SHA from `plans/status/branch-verdicts.tsv`.
 
+The GitHub release v2.0.0 is the owner's step too, since cloud sessions may not create releases. The text is in
+`plans/release/v2.0.0.md`.
+
 R7a is done: `finished-work-history` in the fork is `4051b7bf` and holds all 50.
 
 Protected: `main`, `dem`, `quality`, `dev`, `shepherd`, `claude/pyo3-tableau-rust-port-XNBSO`, the Dependabot
