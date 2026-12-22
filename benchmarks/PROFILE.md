@@ -276,6 +276,22 @@ the time before and after that call makes it a loss. The solver fails for three 
 It also asks for more than it needs. It leaves a shot with two best corrections to PyMatching even when both
 move the observables in the same way.
 
+`sdim._native.decode_match` replaces it. It solves the matching exactly, with blossoms and for any number of
+fired detectors, and leaves to PyMatching only the shots where corrections of the same least weight move the
+observables differently. On the same machine and shots:
+
+| Cell | sdim before | sdim | PyMatching | Ratio | Solved by sdim |
+|---|---:|---:|---:|---:|---:|
+| repetition, d = 9 | 0.059 | 0.033 | 0.131 | 0.25 | 100% |
+| d = 3 | 0.029 | 0.019 | 0.061 | 0.31 | 100% |
+| d = 5 | 0.19 | 0.148 | 0.410 | 0.36 | 100% |
+| d = 11 | 2.89 | 2.28 | 5.27 | 0.43 | 100% |
+| d = 21 | 41.5 | 20.0 | 53.2 | 0.38 | 100% |
+| d = 5, r = 1,000 | 194 | 41.5 | 150 | 0.28 | 100% |
+| d = 3, r = 5,000 | 297 | 51.8 | 240 | 0.22 | 100% |
+| d = 11, biased noise | 7.97 | 2.70 | 6.53 | 0.41 | 100% |
+| d = 11, p = 0.01 | 134 | 51.7 | 129 | 0.40 | 99.98% |
+
 ### First calls and imports
 
 `profile_imports.py` times each import alone in 5 fresh processes (median, min - max) and

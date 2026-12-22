@@ -967,3 +967,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - shepherd: the decoder cache records the SHA-256 of each entry's payload in its meta.json and removes an entry only when the entry is damaged: meta.json unreadable or not matching its key, schema and versions, a payload that is missing or does not match the hash, or no hash at all (entries written by earlier versions, which are compiled again once). The hash is checked before anything is unpickled. When a process fails to load an entry whose hash matches, for example because it cannot import a class, it warns, leaves the entry for the processes that can load it and compiles the decoder in memory. Before, any failure removed the entry, so one misconfigured worker could delete an entry the others were using.
 
 [2.0.0]: https://pypi.org/project/sdim/2.0.0/
+
+## [Unreleased]
+
+### Changed
+
+- shepherd: the default `pymatching` decoder is faster at q = 2 with sdim's native module, and predicts the same as before. A new kernel, `sdim._native.decode_match`, solves the minimum-weight matching of a shot's fired detectors exactly, blossoms included, in PyMatching's integer weights. It predicts a shot only when every correction of least weight moves the same observables. Any other shot is decoded by PyMatching as before. It also takes shots of more than 256 fired detectors and circuits whose observables are not a coboundary (biased noise), which the old solver left to PyMatching. On the rotated surface code, per shot and against PyMatching on bit-packed rows on the same core: d = 5 with 1,000 rounds 41 us against 150 (194 before), d = 3 with 5,000 rounds 52 against 240 (297 before), d = 11 with biased noise 2.7 against 6.5 (8.0 before), d = 11 at p = 0.01 52 against 129 (134 before) and d = 21 20 against 53 (41 before). Without the native module nothing changes. Tests are in `shepherd/tests/test_match_kernel.py`, and `benchmarks/bench_decoder_stages.py` gives the timings

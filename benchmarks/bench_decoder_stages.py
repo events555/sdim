@@ -70,7 +70,7 @@ class Stages:
             began = time.perf_counter()
             result = call(*args, **kwargs)
             self.seconds[name] = self.seconds.get(name, 0.0) + time.perf_counter() - began
-            self.shots[name] = self.shots.get(name, 0) + len(args[0])
+            self.shots[name] = self.shots.get(name, 0) + (len(args[0]) if name.startswith("graph") else 0)
             return result
         return timed
 
