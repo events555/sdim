@@ -20,6 +20,7 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Physics",
     "Operating System :: OS Independent",
+    "Typing :: Typed",
 ]
 # Each floor passes the tests on Python 3.11; the floors job in .github/workflows/tests.yml
 # installs exactly these. numpy 1.23.2 is the first release with Python 3.11 wheels, numba 0.57
@@ -36,6 +37,8 @@ dependencies = [
 Homepage = "https://events555.github.io/sdim/sdim.html"
 Repository = "https://github.com/events555/sdim"
 Documentation = "https://events555.github.io/sdim/sdim.html"
+Changelog = "https://github.com/events555/sdim/blob/main/CHANGELOG.md"
+Issues = "https://github.com/events555/sdim/issues"
 
 [tool.poetry.group.dev.dependencies]
 pdoc = "*"

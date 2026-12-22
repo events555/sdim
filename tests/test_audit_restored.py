@@ -1,7 +1,7 @@
 """
-Audit (WP7): the daa2041 form of a test that the integration branch replaced, made exact, the
-accuracy of rank >= 2 line probabilities against mpmath (audit finding A2), and the errors of deleting
-`Circuit.operations` and `Program.initial_tableau`, which became properties (audit finding B4-2).
+The daa2041 form of a test that was replaced later, made exact, the
+accuracy of rank >= 2 line probabilities against mpmath, and the errors of deleting
+`Circuit.operations` and `Program.initial_tableau`, which became properties.
 
 The replacements for the relaxed tests of test_dem_backward.py, test_dem_table_sampler.py and the removed
 gc test of test_circuit_bulk.py are in those files.
@@ -73,8 +73,8 @@ def test_reading_the_reference_shot_does_not_rewind_random_in_another_thread_dra
 
 
 # tests/test_line_probability_rank1.py::test_higher_ranks_keep_the_formula asserted equality with glibc's
-# -expm1(q ** (1 - k) * log1p(-p)) until f9f687b, which made each step of rank >= 2 lines round once
-# (audit finding A2): glibc's log1p and expm1 are not correctly rounded, so on Linux 242 of the 3,018
+# -expm1(q ** (1 - k) * log1p(-p)) until f9f687b, which made each step of rank >= 2 lines round once.
+# glibc's log1p and expm1 are not correctly rounded, so on Linux 242 of the 3,018
 # inputs of benchmarks/compat/line_probability_sweep.py change, by 1 or 2 ulp. The relaxed test only
 # checks 2 ulp from the C library; this pins the new rule against mpmath instead: the result is exactly
 # the stepwise correctly rounded value, within 2 ulp of the exact value on the old test's inputs, and
@@ -302,7 +302,7 @@ def test_merge_lines_with_a_probability_that_cannot_be_ordered_raises_bc3bd5ds_m
     """
     daa2041's merge_lines compared 0.0 < a < 1.0 and 0.0 < b < 1.0 first, so a probability set
     after construction that cannot be compared with a float failed with "'<' not supported ...".
-    b17 compared it with <= first and said "'<=' not supported ...".
+    A later version compared it with <= first and said "'<=' not supported ...".
     """
     from sdim.dem import DetectorErrorModel, ErrorMechanism
 
@@ -320,7 +320,7 @@ def test_a_replaced_gate_lookup_is_asked_for_every_instruction(where, which, mon
     """daa2041's CircuitInstruction.__post_init__ asked gate_data.get_gate_id and get_gate_name for
     every instruction, so a replaced lookup (on GateData or on the table) that answers each call in
     its own way made each instruction of add_gate("X", [0, 1, 2]) from its own answer.  add_gate's
-    full path asked once per call and gave all three the first answer (audit b17, gate_hooks.py)."""
+    full path asked once per call and gave all three the first answer."""
     from sdim.gatedata import GateData
     original = getattr(GateData, which)
     with monkeypatch.context() as m:

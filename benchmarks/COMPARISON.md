@@ -5,14 +5,18 @@ results. stim and xtim are qubit simulators, so they are compared at q = 2. Quic
 prime q, so it is compared at prime q up to 2147483629. For each tool, the report checks that
 it agrees with sdim statistically and times every step under the same rules.
 
-## Final head t31
+Three development builds of sdim 2.0.0 appear below under short names. Build t31 is commit
+`462ab471`, build b17 is `16e71e55` and build b12m is `021b640f`. The newest is t31, and the release
+itself was not timed again on this grid.
+
+## Latest full run, build t31
 
 **Default warm wins:** 156/192 against Stim, 125/228 against xtim and 128/128
 against QuickQudits. The matched packed sampler wins were 48/48 against Stim
 and 15/76 against xtim. No alternate API replaces a default result.
 
-We verified `origin/wp7-merge-t31` at `462ab4719b8c87c3ef101e0bf1f1423d918854c9`
-and the installed native wheel SHA-256
+The code is commit `462ab4719b8c87c3ef101e0bf1f1423d918854c9`, with the installed
+native wheel SHA-256
 `af6148deee200f22c0379294451890c5a0df32baeb75993b8938838c8d714a0b`.
 Same harness (`e1b0c3f`), settings and competitors as b17. We ran each full
 suite once with `--suites NAME --quiet-machine --timeout 600`. First came
@@ -47,11 +51,11 @@ These were separate runs, not interleaved A/B. Across all variants, 62 warm
 and 206 first-call SDIM times rose by more than 2% versus b17. First calls
 are individual observations, not medians.
 
-## b17 16e71e5
+## Earlier full run, build b17
 
 This separate full run used the same harness (`e1b0c3f`), node, commands,
 competitors and settings as b12m below. The installed native wheel was from
-`git rev-parse origin/wp7-merge-b17` = `16e71e5562adfb7b98550295ac0dcc224108724f`,
+commit `16e71e5562adfb7b98550295ac0dcc224108724f`,
 SHA-256 `4a59bdc9ec0c06a3b25bddc186dddfdabe1fbe991c25b5735c0ae062692d7a9f`.
 The four statistical analyses were unchanged. Of 1,951 records, 1,838 were OK,
 101 unsupported and 12 excluded by the memory check. No exclusion counts as a win.
@@ -577,7 +581,7 @@ the runner takes each tool's Python from `--python TOOL=PATH` or `COMPARE_PYTHON
 ### Which code
 
 Shepherd and the installed native wheel are from b12m
-(`git rev-parse origin/wp7-merge-b12`: `021b640fa28e2e01efe05bb4f49e702e98f7b6d4`, wheel SHA-256
+(commit `021b640fa28e2e01efe05bb4f49e702e98f7b6d4`, wheel SHA-256
 `890d4aa6d6fe3908a2847fe4bd38b52007673712b11cb24a17af88cb7d20c250`).
 The comparison harness was taken from `e1b0c3fea40290609d6e71281fef55c7122e3bbb`, not the wheel snapshot.
 The MSVC guard in b12m does not change the Linux x86-64 extension: its SHA-256 in both
