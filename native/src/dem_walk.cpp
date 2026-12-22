@@ -24,6 +24,7 @@
 // do not depend on the order of their terms, so the rows are those of the kernel.
 #include "dem_walk.hpp"
 #include "magic_walk.hpp"
+#include "numpy_out.hpp"
 
 #include "cpu.hpp"
 
@@ -273,9 +274,9 @@ void ln_batch_scalar(const GeoTables& g, const uint64_t* r, double* out, int64_t
 }
 
 #if SDIM_WALK_X86
-// ln_batch_scalar eight lanes at a time: the same operations on each lane, in the same order.
+// ln_fast(unit_n(r)) of eight numbers: the operations of ln_batch_scalar on each lane, in the same order.
 SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd")
-void ln_batch_avx512(const GeoTables& g, const uint64_t* r, double* out, int64_t count) {
+inline __m512d ln_avx512(const GeoTables& g, __m512i rv) {
     const __m512d half = _mm512_set1_pd(0.5);
     const __m512d inv53 = _mm512_set1_pd(1.0 / 9007199254740992.0);
     const __m512d two54 = _mm512_set1_pd(18014398509481984.0);
@@ -287,26 +288,28 @@ void ln_batch_avx512(const GeoTables& g, const uint64_t* r, double* out, int64_t
     const __m512d c_quarter = _mm512_set1_pd(-0.25);
     const __m512d c_fifth = _mm512_set1_pd(0.2);
     const __m512d ln2 = _mm512_set1_pd(g.ln2);
+    const __m512d top = _mm512_cvtepu64_pd(_mm512_srli_epi64(rv, 11));
+    const __m512d u = _mm512_mul_pd(_mm512_add_pd(top, half), inv53);
+    const __m512i n = _mm512_cvttpd_epu64(_mm512_mul_pd(u, two54));
+    const __m512i lz = _mm512_lzcnt_epi64(n);
+    const __m512i x = _mm512_sllv_epi64(n, lz);
+    const __m512i i = _mm512_and_si512(_mm512_srli_epi64(x, 55), mask8);
+    const __m512i centre = _mm512_add_epi64(bias, _mm512_slli_epi64(i, 55));
+    const __m512d inv_c = _mm512_i64gather_pd(i, g.inv_c, 8);
+    const __m512d t = _mm512_mul_pd(_mm512_cvtepi64_pd(_mm512_sub_epi64(x, centre)), inv_c);
+    const __m512d t2 = _mm512_mul_pd(t, t);
+    const __m512d lo = _mm512_add_pd(t, _mm512_mul_pd(t2, c_half));
+    const __m512d hi = _mm512_add_pd(_mm512_add_pd(c_third, _mm512_mul_pd(t, c_quarter)), _mm512_mul_pd(t2, c_fifth));
+    const __m512d p = _mm512_add_pd(lo, _mm512_mul_pd(_mm512_mul_pd(t2, t), hi));
+    const __m512d k = _mm512_cvtepi64_pd(_mm512_sub_epi64(nine, lz));
+    const __m512d ln_c = _mm512_i64gather_pd(i, g.ln_c, 8);
+    return _mm512_add_pd(_mm512_mul_pd(k, ln2), _mm512_add_pd(ln_c, p));
+}
+
+SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd")
+void ln_batch_avx512(const GeoTables& g, const uint64_t* r, double* out, int64_t count) {
     int64_t j = 0;
-    for (; j + 8 <= count; j += 8) {
-        const __m512i rv = _mm512_loadu_si512(r + j);
-        const __m512d top = _mm512_cvtepu64_pd(_mm512_srli_epi64(rv, 11));
-        const __m512d u = _mm512_mul_pd(_mm512_add_pd(top, half), inv53);
-        const __m512i n = _mm512_cvttpd_epu64(_mm512_mul_pd(u, two54));
-        const __m512i lz = _mm512_lzcnt_epi64(n);
-        const __m512i x = _mm512_sllv_epi64(n, lz);
-        const __m512i i = _mm512_and_si512(_mm512_srli_epi64(x, 55), mask8);
-        const __m512i centre = _mm512_add_epi64(bias, _mm512_slli_epi64(i, 55));
-        const __m512d inv_c = _mm512_i64gather_pd(i, g.inv_c, 8);
-        const __m512d t = _mm512_mul_pd(_mm512_cvtepi64_pd(_mm512_sub_epi64(x, centre)), inv_c);
-        const __m512d t2 = _mm512_mul_pd(t, t);
-        const __m512d lo = _mm512_add_pd(t, _mm512_mul_pd(t2, c_half));
-        const __m512d hi = _mm512_add_pd(_mm512_add_pd(c_third, _mm512_mul_pd(t, c_quarter)), _mm512_mul_pd(t2, c_fifth));
-        const __m512d p = _mm512_add_pd(lo, _mm512_mul_pd(_mm512_mul_pd(t2, t), hi));
-        const __m512d k = _mm512_cvtepi64_pd(_mm512_sub_epi64(nine, lz));
-        const __m512d ln_c = _mm512_i64gather_pd(i, g.ln_c, 8);
-        _mm512_storeu_pd(out + j, _mm512_add_pd(_mm512_mul_pd(k, ln2), _mm512_add_pd(ln_c, p)));
-    }
+    for (; j + 8 <= count; j += 8) _mm512_storeu_pd(out + j, ln_avx512(g, _mm512_loadu_si512(r + j)));
     ln_batch_scalar(g, r + j, out + j, count - j);
 }
 
@@ -2380,6 +2383,8 @@ struct MagicOut {
     }
 };
 
+#include "magic_kept.hpp"
+
 template <typename P, bool Masked, typename Out>
 void walk(const GeoTables& g, const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states,
           int64_t c_lo, int64_t c_hi, int level) {
@@ -3266,6 +3271,175 @@ bool magic_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRo
                    sdim_walk::pack_of(pack), 2, 0, 0, {}, {}, {}, {}, -1, isa, &out);
 }
 
+int walk_level(const std::string& isa) {
+#if SDIM_WALK_X86
+    if (isa == "avx512" && cpu_has_avx512_walk()) return kLevelAvx512;
+    if ((isa == "avx2" || isa == "avx512") && sdim_native::isa_supported(sdim_native::Isa::avx2)) return kLevelAvx2;
+#endif
+    return kLevelScalar;
+}
+
+// The KeptPlan of a magic sampler's arrays and the masked detectors, or None when the walk does not
+// take them: a table, an always-on mechanism, more than kKeptBins bins, more than 6 generators in a
+// mechanism, more than 2**16 faults, or a model outside the bounds of magic_walk.
+nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
+                           ConstI64_1 always_off, nb::tuple axes, ConstI64_1 mask) {
+    if (!plan.masked || plan.d != 2 || plan.pack_bits != 32 || !plan.tab_info.empty() || plan.has_zero_entry)
+        return nb::none();
+    const int64_t n_bins = static_cast<int64_t>(bin_pmax.shape(0));
+    if (n_bins < 1 || n_bins > kKeptBins || static_cast<int64_t>(bin_ptr.shape(0)) != n_bins + 1 ||
+        static_cast<int64_t>(bin_log_keep.shape(0)) != n_bins || static_cast<int64_t>(plan.bin_ptr.size()) != n_bins + 1 ||
+        !std::equal(plan.bin_ptr.begin(), plan.bin_ptr.end(), bin_ptr.data()))
+        return nb::none();
+    for (int64_t b = 0; b < n_bins; ++b) {
+        const double pmax = bin_pmax.data()[b], lk = bin_log_keep.data()[b];
+        if (!(pmax > 0.0 && pmax < 1.0) || !(lk < 0.0) || !std::isfinite(lk)) return nb::none();
+    }
+    auto kept = std::make_unique<KeptPlan>();
+    int width = 0;
+    if (axes.size() != 18 || !nb::try_cast(axes[0], width, false) || !kept->axes.read(axes, width) ||
+        plan.max_target >= width + kept->axes.size)
+        return nb::none();
+    if (!lane_bins(plan, bin_ptr.data(), bin_pmax.data(), bin_log_keep.data(), n_bins,
+                   static_cast<int64_t>(always_off.shape(0)), kKeptChunk, kept->bins))
+        return nb::none();
+    kept->n_bins = static_cast<int>(n_bins);
+    kept->width = width;
+    kept->meta8 = plan.meta8;
+    for (size_t k = 0; k < mask.shape(0); ++k) {
+        const int64_t t = mask.data()[k];
+        if (t < 0 || t >= width) return nb::none();
+        if (!((kept->masked.word[t >> 6] >> (t & 63)) & 1)) kept->masked.toggle(static_cast<int>(t));
+    }
+    kept->fixed = kept->masked;
+    for (int i = 0; i < kept->axes.size; ++i)
+        for (int w = 0; w < 2; ++w) kept->fixed.word[w] &= ~kept->axes.at[i].img.word[w];
+    kept->pos_words = kept->axes.size <= 128 ? 2 : 4;
+    const int words = kept->pos_words;
+    uint64_t chain_of[256];
+    for (int i = 0, end = 0, c = -1; i < kept->axes.size; ++i) {
+        if (i == end) {
+            end = kept->axes.at[i].chain_end;
+            ++c;
+        }
+        chain_of[i] = uint64_t{1} << (c & 63);
+    }
+    if (words == 2) kept->coins.read(kept->axes);
+    for (int64_t b = 0; b < n_bins; ++b)
+        kept->candidates += bin_pmax.data()[b] * static_cast<double>(kept->bins[b].n_b * kKeptChunk);
+    size_t total = 0;
+    for (int64_t k = 0; k < plan.n_mech; ++k) {
+        const uint32_t n = plan.meta[k] & kMetaSlow;
+        if (n > 6) return nb::none();
+        kept->offsets.push_back(static_cast<uint32_t>(total));
+        total += size_t{1} << n;
+        if (total > (size_t{1} << 16)) return nb::none();
+    }
+    kept->info.resize(static_cast<size_t>(plan.n_mech));
+    for (int64_t b = 0; b < n_bins; ++b) {
+        for (int64_t k = bin_ptr.data()[b]; k < bin_ptr.data()[b + 1]; ++k) {
+            const uint32_t meta = plan.meta8[k], cls = meta >> kMetaShift;
+            const uint64_t coin = static_cast<uint64_t>(kept->bins[b].coin[cls]);
+            kept->info[k] = uint64_t{kept->offsets[k]} << 32 | coin << 16 | cls << 8 | ((1u << (meta & kMetaSlow)) - 1);
+        }
+    }
+    kept->store.resize(total * static_cast<size_t>(4 + 2 * words) + 8);
+    uint64_t* to = kept->store.data();
+    while (reinterpret_cast<uintptr_t>(to) % 64) ++to;
+    kept->words = to;
+    for (int64_t k = 0; k < plan.n_mech; ++k) {
+        const uint32_t limit = 1u << (plan.meta[k] & kMetaSlow);
+        for (uint32_t m = 0; m < limit; ++m) {
+            sdim_magic::Shot shot;
+            shot.fire(plan.flip.data() + plan.foff[k], m, width);
+            uint64_t chains = 0;
+            for (int i = 0; i < kept->axes.size; ++i)
+                if ((shot.touched[i >> 6] >> (i & 63)) & 1) chains |= chain_of[i];
+            to = std::copy(shot.image.word, shot.image.word + 2, to);
+            to = std::copy(shot.value, shot.value + words, to);
+            to = std::copy(shot.touched, shot.touched + words, to);
+            *to++ = coin_columns(kept->axes, shot.value, shot.touched, words);
+            *to++ = chains;
+        }
+    }
+    return nb::cast(kept.release(), nb::rv_policy::take_ownership);
+}
+
+// The kept shots of whole blocks with these random states: (kept, at, rows), the number of kept shots,
+// and those whose row is not zero, in shot order: at[i] the place of the shot among the kept ones, and
+// two words rows[i] (bit t of the row is target t).
+nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi, const std::string& isa) {
+    if (!g_tables_set.load()) throw nb::value_error("magic_kept_draw: call dem_walk_tables first");
+    if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<int64_t>(states.shape(0)) < c_hi)
+        throw nb::value_error("magic_kept_draw: the states do not cover the blocks");
+    const int64_t n = c_hi - c_lo;
+    const int level = walk_level(isa);
+    const uint64_t* st = states.data() + 4 * c_lo;
+    std::vector<int64_t> at;
+    std::vector<uint64_t> images;
+    int64_t kept = 0;
+    {
+        nb::gil_scoped_release release;
+        std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
+        std::vector<KeptBlock> blocks(static_cast<size_t>(n));
+        if (plan.pos_words == 2) walk_kept<2>(plan, kKeptChunk, st, n, rows, blocks.data(), level);
+        else walk_kept<4>(plan, kKeptChunk, st, n, rows, blocks.data(), level);
+        size_t total = 0;
+        for (const auto& r : rows) total += r.size();
+        at.reserve(total);
+        images.reserve(2 * total);
+        for (const auto& b : blocks) {
+            for (size_t i = b.from; i < b.to; ++i) {
+                const auto& row = rows[b.lane][i];
+                at.push_back(kept + row.at);
+                images.push_back(row.image.word[0]);
+                images.push_back(row.image.word[1]);
+            }
+            kept += b.kept;
+        }
+    }
+    const size_t total = at.size();
+    return nb::make_tuple(kept, sdim_native::numpy_array<int64_t>(std::move(at)),
+                          sdim_native::numpy_array<uint64_t>(std::move(images), total, 2));
+}
+
+// Writes the rows of magic_kept_draw into zero arrays of an integer dtype.
+bool magic_kept_rows(ConstI64_1 at, ConstU64_2 rows, nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> det,
+                     nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> obs) {
+    const int64_t n = static_cast<int64_t>(at.shape(0)), kept = static_cast<int64_t>(det.shape(0));
+    const int64_t nd = static_cast<int64_t>(det.shape(1)), no = static_cast<int64_t>(obs.shape(1));
+    if (rows.shape(1) != 2 || static_cast<int64_t>(rows.shape(0)) != n || static_cast<int64_t>(obs.shape(0)) != kept ||
+        nd + no > 128 || det.dtype() != obs.dtype())
+        return false;
+    for (int64_t i = 0; i < n; ++i)
+        if (at.data()[i] < 0 || at.data()[i] >= kept) return false;
+    const auto write = [&](auto zero) {
+        using T = decltype(zero);
+        T *const d = static_cast<T*>(det.data()), *const o = static_cast<T*>(obs.data());
+        for (int64_t i = 0; i < n; ++i) {
+            const int64_t s = at.data()[i];
+            for (int w = 0; w < 2; ++w) {
+                for (uint64_t v = rows.data()[2 * i + w]; v; v &= v - 1) {
+                    const int64_t t = 64 * w + std::countr_zero(v);
+                    if (t < nd) d[s * nd + t] = 1;
+                    else if (t < nd + no) o[s * no + t - nd] = 1;
+                }
+            }
+        }
+        return true;
+    };
+    const auto code = det.dtype().code;
+    if (code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt) && code != static_cast<uint8_t>(nb::dlpack::dtype_code::Int))
+        return false;
+    switch (det.dtype().bits) {
+        case 8: return write(uint8_t{0});
+        case 16: return write(uint16_t{0});
+        case 32: return write(uint32_t{0});
+        case 64: return write(uint64_t{0});
+        default: return false;
+    }
+}
+
 bool dem_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
               ConstU64_2 states, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
               ConstI64_1 always_off, AnyPack pack, int64_t d, uint64_t thresh, uint64_t nprime, ConstI64_2 tab_info,
@@ -3315,6 +3489,15 @@ void register_dem_walk(nb::module_& m) {
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "pack"_a.noconvert(), "axes"_a, "isa"_a,
           "bits_nd"_a = -1,
           "Draw bounded qubit rotations in shot order, or return False without touching either output.");
+    nb::class_<KeptPlan>(m, "MagicKeptPlan", "What magic_kept_draw reads of a sampler's arrays and one mask.");
+    m.def("magic_kept_plan", &magic_kept_plan, "plan"_a, "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(),
+          "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "axes"_a, "mask"_a.noconvert(),
+          "The MagicKeptPlan of the masked detectors, or None when magic_kept_draw does not take the model.");
+    m.def("magic_kept_draw", &magic_kept_draw, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "isa"_a,
+          "The shots of magic_walk on whole blocks of 256 shots in which every masked detector is 0: (their number, "
+          "the places among them of the rows that are not zero, those rows, two words each).");
+    m.def("magic_kept_rows", &magic_kept_rows, "at"_a.noconvert(), "rows"_a.noconvert(), "det"_a.noconvert(), "obs"_a.noconvert(),
+          "Write the rows of magic_kept_draw into zero arrays of detectors and observables.");
     m.def("dem_walk", &dem_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(), "chunk"_a,
           "states"_a.noconvert(), "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(), "bin_log_keep"_a.noconvert(),
           "always_off"_a.noconvert(), "pack"_a.noconvert(), "d"_a, "thresh"_a, "nprime"_a,

@@ -228,7 +228,7 @@ from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES
 from ._magic_feedback import read as _feedback_ops
 from ._magic_feedback import splice as _splice_feedback
 from ._magic_feedback import insert_ops as _insert_ops
-from .dem import _fired_rows, _join_fired, _native_magic_walk, _no_fired
+from .dem import _fired_rows, _join_fired, _native_magic_walk, _native_walk_plan, _no_fired
 from ._sampling import _bit_packed_rows
 from .program import Program
 
@@ -4425,6 +4425,8 @@ class MagicSampler:
         # its plan kept here.
         self._axis_free = not bool((self._arrays.row_tgt >= self._arrays.axes[0]).any())
         self._walk_plan = [None]
+        # (mask, MagicKeptPlan or None) of the last post-selected call.
+        self._kept = None
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -4438,7 +4440,7 @@ class MagicSampler:
         self._model = model
         self._fired_layout = None
         self._counters = {"shots": 0, "fired_shots": 0, "postselected": 0, "discarded": 0}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # `_draw_kept` holds it over its calls of `_draw`
 
     @staticmethod
     def _keep_rows(model):
@@ -4518,10 +4520,10 @@ class MagicSampler:
         `shots` counts the attempted shots: the kept rows are the rows of `sample(shots)` on the
         same stream, without the discarded ones and in the same order, and the stream moves on
         by `shots`, as in a call without the mask. So a seed gives the same kept rows however
-        the shots are split between calls. The filter runs after the shots are drawn and is the
-        one of `sdim.dem`: it reads the masked detectors of a shot in increasing order and stops
-        at the first non-zero one, so it costs at most the masked detectors per shot, whatever
-        q is. The kept rows move up in place and the arrays then shrink to them.
+        the shots are split between calls. A shot with a non-zero masked detector that
+        no axis touches is rejected before its gauge coins are used, and its row is not made
+        (section 26 of `MAGIC.md`). The other shots are drawn in full and then tested on the mask.
+        A call that also returns fired mechanisms, coins or counts draws every shot in full.
 
         With `return_fired` the call also returns, for each shot, the mechanisms that fired and
         what each drew, as a `sdim.dem.FiredMechanisms`. A subgroup mechanism lists one
@@ -4592,7 +4594,8 @@ class MagicSampler:
         if not (return_fired or counts or threads is not None or bit_packed or return_coins or append_observables):
             if postselect is not None:
                 mask = _postselect_indices(postselect, self._num_detectors)
-                return _postselected(self.sample(shots), mask)
+                kept = self._draw_kept(shots, mask, None)
+                return _postselected(self.sample(shots), mask) if kept is None else kept
             return self._draw(shots, False, None)
         from ._magic_sample import check_threads
         threads = check_threads(threads)
@@ -4605,7 +4608,8 @@ class MagicSampler:
         packed = (bit_packed and not fired and mask is None and not append_observables
                   and threads is None and shots >= _SAMPLE_CHUNK
                   and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None)
-        result = self._draw(shots, fired, threads, packed)
+        kept = None if fired or mask is None else self._draw_kept(shots, mask, threads)
+        result = self._draw(shots, fired, threads, packed) if kept is None else kept
         coins = None
         if len(result) == 4:
             coins = result[3]
@@ -4621,10 +4625,11 @@ class MagicSampler:
                 rejected = np.flatnonzero((np.asarray(result[0])[:, mask] != 0).any(axis=1))
                 tally = {"attempts": shots, "passed": shots - len(rejected), "discarded": len(rejected),
                          "early": self._early(result[2], rejected, mask)}
-        if not return_fired and len(result) == 3:
+        if not return_fired and len(result) == 3 and kept is None:
             result = result[:2]
         if mask is not None:
-            result = _postselected(result, mask)
+            if kept is None:
+                result = _postselected(result, mask)
             if tally is not None:
                 result = result[:-1] + (tally,)
         elif tally is not None:
@@ -4823,6 +4828,83 @@ class MagicSampler:
         if fired:
             return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
         return det, obs
+
+    def _kept_plan(self, mask):
+        """
+        How to draw the kept shots of these masked detectors, kept for the next call with this mask.
+
+        It is a `MagicKeptPlan`, or, when the extension does not draw the model's shots, the masked
+        detectors that no axis touches, or None when neither saves work.
+        """
+        key = mask.tobytes()
+        if self._kept is not None and self._kept[0] == key:
+            return self._kept[1]
+        a = self._arrays
+        native = _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4])
+        plan = None
+        if native is not None and self._has_mechanisms and hasattr(native, "magic_kept_plan"):
+            bin_ptr, bin_pmax, bin_log_keep, info, _, always_off = a.bins
+            walk = _native_walk_plan(native, info, a.walk[0], a.walk[4], always_off, bin_ptr, a.walk[1], True)
+            if walk is not None:
+                plan = native.magic_kept_plan(walk, bin_ptr, bin_pmax, bin_log_keep, always_off, a.axes, mask)
+        elif native is None and self._has_mechanisms and not self._axis_free:
+            img_tgt = a.axes[12]  # the targets of the rows img of the runs
+            fixed = np.setdiff1d(mask, img_tgt)
+            plan = fixed.astype(np.int64) if len(fixed) else None
+        self._kept = (key, plan)
+        return plan
+
+    def _draw_kept(self, shots: int, mask, threads):
+        """
+        `_postselected(self._draw(shots, False, threads), mask)`, with the rejected shots of whole blocks not made.
+
+        Returns None, with the stream where it was, when `_kept_plan` is None or there is no whole block
+        to draw.
+        """
+        from ._backend import _native
+        from ._magic_sample import draw_kept, draw_kept_rows
+        with self._lock:
+            used = self._rest[2] if self._rest is not None else _SAMPLE_CHUNK
+            whole = (shots - (_SAMPLE_CHUNK - used)) // _SAMPLE_CHUNK
+            if whole < 1 or not len(mask):
+                return None
+            plan = self._kept_plan(mask)
+            if plan is None:
+                return None
+            before = self._next_block, self._rest, self._rest_fired
+            try:
+                head = self._draw(_SAMPLE_CHUNK - used, False, threads) if used < _SAMPLE_CHUNK else None
+                first = self._next_block
+                if isinstance(plan, np.ndarray):
+                    middle = draw_kept_rows(self._arrays, self._stream, first, plan, mask.astype(np.int64),
+                                            (whole, self._num_detectors, self._num_observables), self._dtype, threads)
+                    inner = len(middle[0])
+                else:
+                    middle = None
+                    inner, at, rows = draw_kept(plan, self._arrays.cost, self._stream.states(first, whole), whole,
+                                                threads)
+                self._next_block = first + whole
+                left = shots - whole * _SAMPLE_CHUNK - (_SAMPLE_CHUNK - used)
+                tail = self._draw(left, False, threads) if left else None
+            except BaseException:
+                self._next_block, self._rest, self._rest_fired = before
+                raise
+        ends = [None if part is None else _postselected(part, mask) for part in (head, tail)]
+        n_head, n_tail = (0 if part is None else len(part[0]) for part in ends)
+        kept = n_head + inner + n_tail
+        if middle is not None:
+            parts = [part[:2] for part in (ends[0], middle, ends[1]) if part is not None]
+            det, obs = parts[0] if len(parts) == 1 else (np.concatenate(rows) for rows in zip(*parts))
+            return det, obs, shots - kept
+        det = np.zeros((kept, self._num_detectors), dtype=self._dtype)
+        obs = np.zeros((kept, self._num_observables), dtype=self._dtype)
+        for part, lo in ((ends[0], 0), (ends[1], kept - n_tail)):
+            if part is not None:
+                det[lo:lo + len(part[0])] = part[0]
+                obs[lo:lo + len(part[1])] = part[1]
+        if not _native().magic_kept_rows(at + n_head, rows, det, obs):
+            raise RuntimeError("the kept rows do not fit the sampler's arrays")
+        return det, obs, shots - kept
 
     def _fault_rows(self, faults) -> tuple:
         """The rows and coefficients of fault pairs (mechanism, coefficients), as `MagicModel.fault` reads them."""

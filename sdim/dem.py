@@ -9043,6 +9043,35 @@ def _rotate_qubit(det, obs, shot, nd, tlist, nt, tval, chain, term_run, term_w, 
 
 
 @njit(inline="always")
+def _skip_coins(shot, d, thresh, tlist, nt, tval, chain, term_run, term_w, term_a, ustamp, s0, s1, s2, s3):
+    """
+    Draws the coins that `_rotate` draws for these arguments, and adds nothing. Returns the random state.
+
+    At q = 2 a term with W = 2 mod 4 reads no coin. The coins of a rejected shot have no use, but the
+    next shot reads the stream after them.
+    """
+    (lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase, img_ptr, img_tgt, img_val,
+     kap_ptr, kap_col, kap_val) = chain
+    d_u = np.uint64(d)
+    low32 = np.uint64(0xFFFFFFFF)
+    n_terms = _chain_terms(tlist, nt, tval, d, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live,
+                           term_run, term_w, term_a)
+    for i in range(n_terms):
+        if d == 2 and term_w[i] == 2:
+            continue
+        r = term_run[i]
+        for e in range(kap_ptr[r], kap_ptr[r + 1]):
+            k = kap_col[e]
+            if ustamp[k] != shot:
+                ustamp[k] = shot
+                while True:
+                    rnd, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                    if d == 2 or ((rnd >> np.uint64(32)) * d_u & low32) >= thresh:
+                        break
+    return s0, s1, s2, s3
+
+
+@njit(inline="always")
 def _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, nt, tval, chain, term_run, term_w, term_a, uval, ustamp, s0,
             s1, s2, s3):
     """
@@ -9300,7 +9329,8 @@ def _sparse_start(nd, n_rows, capacity, value_like, acc, marks, dirty):
     return digit_count, passes, nz_counts, di, dv
 
 
-def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bool = False, bit_rows: bool = False):
+def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bool = False, bit_rows: bool = False,
+                 kept: bool = False):
     """
     Builds one variant of the sampling walk, the kernel behind every sampler of the package.
 
@@ -9331,12 +9361,15 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
     `sdim.magic.MagicSampler` that also lists the mechanisms that fire: it draws the stream of
     `_sample_chunks_magic` and writes the same rows. It also lists the coins that `_rotate` drew
     in each shot (gauge column and value, in the order of the draws) and returns them after the
-    fired lists.
+    fired lists. `kept` goes with `axes` alone. It is `_sample_chunks_magic_kept`, which marks the shots
+    a post-selection keeps and draws no more than the coins of a shot that its faults alone reject.
     """
     if axes and sparse:
         raise ValueError(f"{name}: the walk with axes has no sparse rows")
     if bit_rows and (record or sparse or axes):
         raise ValueError(f"{name}: the bit-packed walk has no other variant")
+    if kept and (record or not axes):
+        raise ValueError(f"{name}: the walk of the kept shots needs axes and lists nothing")
 
     def kernel(c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep, info, info_p, always_off,
                pack, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, *extra):
@@ -9454,6 +9487,11 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
         - `_sample_chunks_magic_fired`: the arguments of `_sample_chunks_magic`
           followed by (info_mech, always_mech), as `_sample_chunks_fired` takes them.
           It returns what `_sample_chunks_fired` returns.
+        - `_sample_chunks_magic_kept`: the arguments of `_sample_chunks_magic` followed by
+          (weight, moving, keep): an int64 per detector, 1 for a masked one that no axis touches,
+          2**32 for another masked one and 0 for the rest, the masked detectors that an axis touches,
+          and a uint8 array that gets 1 for each shot in which every masked detector is 0. The rows
+          of the other shots are not finished.
         - `_sample_chunks_magic`: (n_real, inv2, lam, ch_end, run_of,
           run_start, run_end, sign_prefix, net_runs, run_live, run_phase,
           img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols), the
@@ -9507,6 +9545,8 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
         if axes:
             (n_real, inv2, lam, ch_end, run_of, run_start, run_end, sign_prefix, net_runs, run_live, run_phase,
              img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, n_cols) = extra[:18]
+        if kept:
+            weight, moving, keep = extra[18:]
         n_bins = bin_pmax.shape[0]
         n_always = always_off.shape[0]
         d_u = np.uint64(d)
@@ -9585,6 +9625,9 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                     nt = 0        # detectors touched in this shot
                 if axes:
                     na = 0        # axes touched in this shot
+                if kept:
+                    # The non-zero masked detectors: those no axis touches count 1 each, the others 2**32.
+                    nonzero = np.int64(0)
                 while True:
                     # The block of the next mechanism that fires, or -1 when the shot is done.
                     off = -1
@@ -9730,7 +9773,12 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                                     det[shot, t >> 3] ^= np.uint8(inc << (t & 7))
                                 else:
                                     y = np.int64(det[shot, t]) + inc
-                                    det[shot, t] = y - d if y >= d else y
+                                    if kept:
+                                        y = y - d if y >= d else y
+                                        nonzero += weight[t] * (np.int64(y != 0) - np.int64(det[shot, t] != 0))
+                                        det[shot, t] = y
+                                    else:
+                                        det[shot, t] = y - d if y >= d else y
                             elif axes and t >= n_real:
                                 g = t - n_real
                                 if tstamp[g] != shot:
@@ -9773,6 +9821,15 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                             dv[nz] = v
                             nz += 1
                     nz_counts[shot - row0] = nz - nz0
+                if kept:
+                    # No axis touches the detectors of weight 1, so their values are final here.
+                    stays = nonzero == 0
+                    if (nonzero & np.int64(0xFFFFFFFF)) != 0 and na != 0:
+                        s0, s1, s2, s3 = _skip_coins(shot, d, thresh, tlist, na, tval, chain, term_run, term_w,
+                                                     term_a, ustamp, s0, s1, s2, s3)
+                        na = 0
+                    if na != 0:
+                        stays = True
                 if axes:
                     if na != 0:
                         s0, s1, s2, s3 = _rotate(det, obs, shot, nd, d, thresh, inv2, tlist, na, tval, chain,
@@ -9801,6 +9858,13 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                                         cval[ncoin] = uval[k]
                                         ncoin += 1
                             coin_counts[shot - row0] = ncoin - nc0
+                if kept:
+                    if na != 0:
+                        for t in moving:
+                            if det[shot, t] != 0:
+                                stays = False
+                                break
+                    keep[shot] = stays
         if sparse:
             dirty[0] = 0
             return nz_counts, di[:nz], dv[:nz], counts, fm[:nf].copy(), fc[:nc].copy()
@@ -9819,6 +9883,7 @@ _sample_chunks_sparse = _walk_kernel("_sample_chunks_sparse", sparse=True)
 _sample_chunks_sparse_fired = _walk_kernel("_sample_chunks_sparse_fired", record=True, sparse=True)
 _sample_chunks_magic = _walk_kernel("_sample_chunks_magic", axes=True)
 _sample_chunks_magic_fired = _walk_kernel("_sample_chunks_magic_fired", record=True, axes=True)
+_sample_chunks_magic_kept = _walk_kernel("_sample_chunks_magic_kept", axes=True, kept=True)
 _sample_chunks_bits = _walk_kernel("_sample_chunks_bits", bit_rows=True)
 
 

@@ -2778,6 +2778,22 @@ Compiling attempts costs the model, plus per mechanism with $n$ rows an eliminat
 | Agreement with xtim's `sample_until_accept` at $q = 2$ (stored data, and a live run with `SDIM_XTIM_PYTHON`) | `test_agrees_with_xtim_statistics` | 2 |
 | The record route of the port: equal keys give equal laws, the shots follow the exact law | `tests/test_port.py` | 2, 3, 5, 7 and the three large primes |
 
+### 26. Rejected shots
+
+A call with `postselect` keeps the shots in which every masked detector is 0. Its kept rows are those of the full call for the same seed, filtered on the mask. Most of the work of a rejected shot can still be left out.
+
+Let $M$ be the masked detectors and $Y \subseteq M$ those that no row $\mathrm{img}_g$ of an axis touches. The rotation term of a shot (equation (15.3), and section 19.8 at $q = 2$) is a sum of rows img. So on $Y$ a shot equals the sum of the rows $f$ of its faults, for every value of the gauge coins. If that sum is not 0 somewhere on $Y$, the shot is rejected whatever the coins are. $Y$ depends on the program and the mask alone, and `MagicSampler._kept_plan` computes it once per mask. On xtim's `cultivation_d5` and `color5_cultivation` it holds 93 of the 107 detectors.
+
+We draw a post-selected call as follows:
+
+1. Add up the faults of a shot, as in a full call.
+2. If the sum on $Y$ is not 0, take the shot's coins from the random stream without using their values, and go on to the next shot.
+3. Otherwise rotate the shot in full and test all of $M$.
+
+Step 2 is there for the stream. The coins of a shot come before the candidates of the next one, so a rejected shot that took no coins would change every later row of its block. Two calls with the same seed, with and without a mask, would then no longer agree. At odd $q$ we draw the coins and drop them, since a draw can be repeated. At $q = 2$ each coin is one number of the stream, so their count is enough. It is the number of gauge columns in the union of the rows $\kappa'$ of the shot's odd terms. The union over two faults is the union of the two when no chain holds a position of both. The extension (`native/src/magic_kept.hpp`) keeps that union for every fault and works it out again only for the shots in which two faults share a chain.
+
+The test of this section is `tests/test_magic_postselect.py`. It compares the kept rows with the filtered full call at $q = 2, 3, 5, 7, 65537$ and $2147483629$, for several masks, split calls, thread counts and instruction sets, and the law of the kept shots with the state vector at $q = 2, 3, 5, 7$.
+
 ### References
 
 1. I. H. Kim, "Extended detector error model", arXiv 2612.09313.

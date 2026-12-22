@@ -972,5 +972,6 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- `sdim.magic.MagicSampler.sample(shots, postselect=mask)` stops the work on a shot as soon as its faults alone set a masked detector that no T gate can change. At q = 2 with the C++ extension it is about 10 times faster on xtim's `cultivation_d5` and `color5_cultivation` with every detector masked, 0.065 and 0.053 us per attempted shot on one core. The compiled Python walk is 1.2 to 2.8 times faster at q = 2, 3, 7 and 2147483629. The kept rows of a seed do not change
 - `sdim.magic` merges T gates about one axis 2 to 9 times faster. On a qudit checked 512 times, with a pair of T gates that cancel in every check, building the model takes 93 ms at q = 2 (367 ms before) and 105 ms at q = 3 (366 ms before). A mirror of 400 nested T gates takes 134 ms at q = 2 (1,298 ms before). Results do not change
 - The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first
