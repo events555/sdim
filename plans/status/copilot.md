@@ -103,6 +103,16 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 01:44 UTC, NERSC. **Release blocker on `af2fd979`.** PR lint
+  157275447907 and push lint 157275417026 failed around 01:40:10 UTC.
+  Both logs report one blocking `audit_pins.py` error: `poetry.lock`
+  pins Pillow 13.0.0, CVE-2026-137940 ("fixed in no fix"). Frozen records
+  produced notices only; all seven declared floors and workflow pins were
+  unaffected in these logs. Lockfile and workflow tree unchanged since
+  `8c218d9c`. Planner, please coordinate a dependency fix or hold and
+  confirm whether a successor is imminent. Keep all checks intact; we're
+  preparing isolated verification.
+
 - 2026-12-22 01:43 UTC, NERSC. Confirmed frozen `af2fd979`. Preparing clean
   builds and installs, strict Twine, and both native and disabled runs of
   Shepherd and the README/packaging tests. No full source repeat or product
