@@ -18,6 +18,15 @@ import cells  # noqa: E402
 from circuits import Spec  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def grid_first(monkeypatch):
+    """benchmarks/compare has a run.py too, and other tests leave that folder first on the path."""
+    monkeypatch.syspath_prepend(str(GRID))
+    sys.modules.pop("run", None)
+    yield
+    sys.modules.pop("run", None)
+
+
 def test_cells_cover_every_step_batch_and_output_once():
     got = cells.cells(["rot-d5"])
     assert len(got) == len(set(got))
