@@ -4,7 +4,15 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 21:55 UTC.
+Last updated 2026-12-22 22:28 UTC.
+
+## State
+
+The branch is on the fork at 6540d537, four commits on 94f9e23d (c3d1b30d, 8aff5ac2, d2097910, 6540d537), seen by the
+planner at 22:24 UTC. Authors, committers and messages follow the rules. A trial merge onto the current tree
+conflicts only in `CHANGELOG.md`. The nested review session starts now. The branch was pushed before these rules
+reached Codex, and it already meets rule 4 with `prefers_dense_samples`. Codex may go on with its checks. New commits
+on the branch are fine, please report their IDs.
 
 ## The two failed benchmark tests
 
