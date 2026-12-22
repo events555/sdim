@@ -10,10 +10,11 @@ Read `plans/briefs/next-common.md` on the planning branch first. All its rules h
 
 ## Notes
 
-- The old branches are tags in the owner's fork now (`git fetch https://github.com/Sohan100/sdim 'refs/tags/*:refs/tags/*'`).
-  `plans/status/branch-tags.tsv` gives the tag of each old name used below.
+- The old branches are in the history of one branch in the owner's fork now
+  (`git fetch https://github.com/Sohan100/sdim finished-work-history`). `plans/status/branch-verdicts.tsv` gives the
+  SHA of each old name used below, and what it does.
 - Drop `assist-dem-responses`. All six of its own commits have equal patches in `main`.
-- Look at `kept/reference-record-buffers` (`c8e4ade1`). Its reference buffer part isn't in `main`. Take it if it
+- Look at `assist-frame-reference-records` (`c8e4ade1`). Its reference buffer part isn't in `main`. Take it if it
   still helps and passes, or say why not.
 
 - Frame line: start from `assist-frame-layout`, which holds most of it. It lacks 4 commits of

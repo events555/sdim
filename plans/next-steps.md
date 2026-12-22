@@ -18,11 +18,12 @@ Tasks and gates are in `next-version.md`. Steps for later waves are written here
 | R4 | Sonnet 5.6 | Write every branch name, tip SHA, author and state to a file on the planning branch | 100 percent of `git ls-remote` |
 | R5 | Sonnet 5.6 | Delete branches whose tip is in `main` or whose changes are, from the list of R4 only | none of the protected ones touched |
 | R6 | Opus 5.6 | Say for each of the 49 branches with own work whether it is folded, kept or obsolete, with the reason | the planner agrees |
-| R7a | Sonnet 5.6 | Save 50 of the 51 branches of R6 as tags in the owner's fork, in one push, with the names in `plans/status/branch-tags.tsv` | all 50 tags have the recorded SHA, no CI run started |
+| R7a | Sonnet 5.6 | Save 50 of the 51 branches of R6 in the owner's fork, as one branch `finished-work-history` that has all of them in its history | all 50 recorded SHAs are ancestors, no CI run started |
 | R7b | Sonnet 5.6 | After R1 to R3 pass, delete the 118 merged branches and the 51 of R6 in events555 | page shows `main`, `upgrades-2.1` and the protected ones |
 
-`parity-columns` gets no tag, since its clean copy is in `main`. R4 and R6 are done: `plans/status/branches.tsv` and `plans/status/branch-verdicts.tsv`. Tags are used because
-a push of more than three tags at once starts no CI, and the branch page of the fork stays clean too.
+`parity-columns` isn't saved, since its clean copy is in `main`. R4 and R6 are done:
+`plans/status/branches.tsv` and `plans/status/branch-verdicts.tsv`. A push of tags was refused with 403 on
+2026-12-22, so there are no tags. An old branch is read by its SHA from `plans/status/branch-verdicts.tsv`.
 
 Protected: `main`, `quality`, `dev`, `shepherd`, `claude/pyo3-tableau-rust-port-XNBSO`, the Dependabot
 branch and the planning branch.
