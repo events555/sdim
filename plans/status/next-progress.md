@@ -54,6 +54,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | Native xdem files | `native-xdem-files` 64417d51 | Beats xtim 4.4.0 in both run orders on 18 files, full and lean: read, first shot, law, rotating count 36 of 36 each, late axes 20 of 20, batch 30 of 36. The other 6 batch cells (1.11 to 1.46 times xtim) go to the T gate session. Merge, changelog, all q fingerprints and Windows still open. Next: 128-bit integers for Windows (`native-128-bit-on-windows`), where the first shot now falls back to Python |
 | Dec 22 | T gates | local in session 13 | H9 1.2 to 7.3 times faster merges, H6 beats Clifft 0.15.0 by 1.4 to 6.5 times on the three cultivation circuits, H1 wins with AVX-512 where 2.0.0 lost, up to 7 cells still lose with AVX2, to be timed again. Final suites run |
 | Dec 22 | Speed check in CI | run 51151987677 | 2 of 11 cells flagged on GitHub's runner. The baseline is from another CPU. Session 1 takes a new one from the runners |
+| Dec 22 | Event sampler against the others | 2caafb46, older than the new dense output | One thread, ns per shot, both orders. Packed output beats xtim 4.4.0 in 39 of 39 cells and Stim 1.16.0 in all that ran, up to 20 times faster than 2.0.0 from 64 shots up. Behind 2.0.0 at 1 shot (6 to 52 percent) and in dense output (1.4 to 7.4 times, rewritten since). Dense d = 5 with 1,000 rounds at 65,536 shots was killed for memory. Session 1 repeats these cells on b3a87e14, session 2 looks at the 1 shot cells and the memory |
 
 ## Decisions
 
