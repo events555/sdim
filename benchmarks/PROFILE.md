@@ -292,6 +292,33 @@ observables differently. On the same machine and shots:
 | d = 11, biased noise | 7.97 | 2.70 | 6.53 | 0.41 | 100% |
 | d = 11, p = 0.01 | 134 | 51.7 | 129 | 0.40 | 99.98% |
 
+### union find at q > 2
+
+`bench_union_find_kernels.py` decodes the same shots with the numba kernel and with sdim's native kernel
+(`sdim._native.decode_growth`), in both run orders. The decoder is `union_find` in every row. One core of a 4-core
+Xeon at 2.1 GHz, rotated surface code, p = 0.001 and r = d, median of 5 runs, us per shot:
+
+| q | d | Fired, mean | numba | native | Logical error rate |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 11 | 22.6 | 18.1 | 5.32 | 0 of 6,966 |
+| 3 | 3 | 0.3 | 0.35 | 0.11 | 0.00093 |
+| 3 | 5 | 2.1 | 2.16 | 0.66 | 0.00021 |
+| 3 | 11 | 26.6 | 23.4 | 6.96 | 0 of 7,417 |
+| 3 | 21 | 196.9 | 215 | 64.9 | 0 of 664 |
+| 5 | 11 | 30.2 | 28.2 | 9.17 | 0 of 6,033 |
+| 7 | 11 | 31.8 | 34.4 | 10.1 | 0 of 4,965 |
+| 65537 | 11 | 35.7 | 32.8 | 10.9 | 0 of 4,411 |
+| 2147483629 | 11 | 36.2 | 31.8 | 10.5 | 0 of 4,012 |
+
+At q = 3 and d = 11 the numba kernel spends about 4 us on the validity tests, 5 on the last elimination of each
+cluster and 7 on the choice among its solutions, and 3 more go to the scan for fired detectors. These are the
+differences when a stage runs twice, so they are rough. The first three work on a dense matrix, although an edge
+on two detectors has two entries in its column. The native kernel keeps one factor per detector instead. A
+cluster is then valid when a weighted sum of its values is 0, and a solution is read off a spanning tree.
+
+A larger q costs more only because more detectors fire: the native time per fired detector is 0.26 us at q = 3 and
+0.29 to 0.32 us from q = 5 on.
+
 ### First calls and imports
 
 `profile_imports.py` times each import alone in 5 fresh processes (median, min - max) and

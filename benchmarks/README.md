@@ -112,6 +112,13 @@ run orders, and splits sdim's time by stage. It needs sdim, shepherd, stim and p
 taskset -c 1 python benchmarks/bench_decoder_stages.py d11 r1000 r5000 biased p01
 ```
 
+`bench_union_find_kernels.py` times the union-find decoder with sdim's native kernel and with the numba kernel
+it stands in for, in both run orders, and stops if a prediction differs. A cell is `q,d`:
+
+```sh
+taskset -c 1 python benchmarks/bench_union_find_kernels.py --cells 3,11 65537,11
+```
+
 ## Native decoder kernels
 
 `compat/decode_tables_native.py` runs sdim's C++ decoder kernels (`sdim._native.decode_tables`,
