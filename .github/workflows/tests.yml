@@ -43,7 +43,8 @@ jobs:
       # Every pinned package that something installs (poetry.lock, the workflows' pip installs,
       # the wheels' test requirements, the dependency floors), against PyPI's advisories and OSV.
       # This step needs the network, and a new advisory fails it on every branch until the pin
-      # moves. Frozen records of past runs are reported, not failed.
+      # moves, or until audit_pins.py accepts it with a reason and an end date because no fixed
+      # release exists. Frozen records of past runs are reported, not failed.
       - run: python .github/scripts/audit_pins.py
 
   test:

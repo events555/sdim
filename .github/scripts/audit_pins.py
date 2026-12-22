@@ -8,7 +8,9 @@ environment that Dependabot reads), every `name==version` a workflow installs, t
 requirements of the wheels in pyproject.toml's [tool.cibuildwheel], and the dependency floors of
 pyproject.toml, which the floors job of tests.yml installs exactly. Each is checked with pip-audit
 (`--no-deps --disable-pip`, so nothing is resolved or installed) against both PyPI's advisories
-and OSV, and any finding fails.
+and OSV, and any finding fails, except one listed in ACCEPTED below. An accepted finding has no
+fixed release to move to and does not reach sdim's code. It is reported as a warning, and it fails
+again once the advisory names a fixed version, the pin changes or its date passes.
 
 Frozen records (RECORDS below) document the environment of a past validation or benchmark run and
 are installed by no workflow, build or documented instruction. They are audited too, but a finding
@@ -19,6 +21,7 @@ tests/test_packaging.py fails on a new one that is in neither list.
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import subprocess
@@ -44,6 +47,15 @@ RECORDS = {
     "benchmarks/xplat/pymatrix/reports/b17-pymatrix.d/installed.txt": "pip freeze of a pymatrix run",
     "benchmarks/xplat/pymatrix/reports/b17-pymatrix.d/t31/cinew-3.14-installed.txt": "pip freeze of a pymatrix run",
     "benchmarks/xplat/pymatrix/reports/b17-pymatrix.d/t31/floors-installed.txt": "pip freeze of a pymatrix run",
+}
+
+# Findings on live pins that do not fail: the exact line `audit` returns, the last day it is
+# accepted (UTC) and why. The line holds the version and "no fix", so it stops matching when either changes.
+ACCEPTED = {
+    "pillow 13.0.0 CVE-2026-137940 (fixed in no fix)": (
+        "2027-01-31",
+        "a crash in ImageMath's integer divide and modulo. sdim does not use ImageMath. pillow comes with "
+        "matplotlib, which cirq-core requires, and 13.0.0 is the newest release"),
 }
 
 PIN = re.compile(r"([A-Za-z0-9][\w.-]*)==([\w.+!-]+)")
@@ -118,6 +130,12 @@ def audit(pins: list[str]) -> list[str]:
     return sorted(found)
 
 
+def split_accepted(findings: list[str], today: str) -> tuple[list[str], list[str]]:
+    """The findings that fail and those that ACCEPTED lists and whose date has not passed."""
+    accepted = [f for f in findings if f in ACCEPTED and today <= ACCEPTED[f][0]]
+    return [f for f in findings if f not in accepted], accepted
+
+
 def main(argv: list[str]) -> int:
     live, records = live_pins(), record_pins()
     if "--list" in argv:
@@ -125,11 +143,14 @@ def main(argv: list[str]) -> int:
             print(f"{source}: {' '.join(pins)}")
         return 0
     failed = False
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     for source, pins in live.items():
-        findings = audit(pins)
-        print(f"{source}: {len(pins)} pins, {len(findings)} advisories")
+        findings, accepted = split_accepted(audit(pins), today)
+        print(f"{source}: {len(pins)} pins, {len(findings)} advisories, {len(accepted)} accepted")
         for line in findings:
             print(f"::error::{source}: {line}")
+        for line in accepted:
+            print(f"::warning::{source}: {line}, accepted until {ACCEPTED[line][0]}: {ACCEPTED[line][1]}")
         failed |= bool(findings)
     for source, pins in records.items():
         findings = audit(pins)

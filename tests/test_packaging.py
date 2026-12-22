@@ -374,6 +374,20 @@ def test_the_audit_reads_every_live_pin():
     assert {"pymatching==2.4.0", "numpy==1.23.2", "numba==0.59"} <= set(pins["pyproject.toml"])
 
 
+def test_an_accepted_advisory_fails_again_with_a_fix_a_new_pin_or_a_past_date():
+    audit = _audit_pins()
+    pins = {p.replace("==", " ") for ps in audit.live_pins().values() for p in ps}
+    for line, (until, reason) in audit.ACCEPTED.items():
+        name, version, advisory = line.split(" ")[:3]
+        # Nothing is accepted that has a fix or that no live pin has any more.
+        assert line == f"{name} {version} {advisory} (fixed in no fix)" and f"{name} {version}" in pins
+        assert re.fullmatch(r"\d{4}-\d\d-\d\d", until) and reason
+        assert audit.split_accepted([line], until) == ([], [line])
+        assert audit.split_accepted([line], "9999-12-31") == ([line], [])
+        for other in (line.replace("no fix", "99.0"), line.replace(version, "99.0", 1), line.replace(advisory, "CVE-0")):
+            assert audit.split_accepted([other], until) == ([other], [])
+
+
 def test_lint_job_audits_the_pins():
     lint = _workflow_jobs("tests.yml")["lint"]
     assert "pip-audit==" in lint
