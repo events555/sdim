@@ -53,6 +53,9 @@ ALLOW = [
     (r"^\.github/scripts/bump_version\.sh$", "this script's examples"),
     (r"^sdim/tableau/MAGIC\.md$|^tests/_magic_reference\.py$", "section numbers"),
     (r"^shepherd/src/shepherd/decoders/", "timings and exponents"),
+    (r"^docs/xtim-features\.md$", "the release that a feature had to be in"),
+    (r"^tests/test_frame_values\.py$", "a version of NumPy"),
+    (r"^tests/test_xplat_scripts\.py$", "made-up wheel names"),
 ]
 
 def path(rel):

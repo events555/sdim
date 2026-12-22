@@ -1,6 +1,6 @@
 [project]
 name = "sdim"
-version = "2.0.0"
+version = "2.0.1"
 description = "A fast stabilizer simulator for qudits, with Pauli frame sampling and detector error models"
 # Names without email addresses, since PyPI's page shows only the first of several authors that have one.
 authors = [
