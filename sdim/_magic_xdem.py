@@ -245,16 +245,13 @@ class _LineTable:
             i += len(self._p)
         if not 0 <= i < len(self._p):
             raise IndexError(f"line {i} is out of range: the file has {len(self._p)} lines")
-        raw = self._fields()
-        if raw is not None:
-            return self._from_arrays(i, raw)
         line = self._special.get(i)
         if line is not None:
             return XdemLine(line.p, line.targets, line.x, line.rot.copy(), line.late.copy())
         return XdemLine(float(self._p[i]), frozenset(self._idx[self._ptr[i]:self._ptr[i + 1]].tolist()))
 
     def _from_arrays(self, i: int, raw: tuple) -> "XdemLine":
-        """Line i, made alone."""
+        """Line i, made alone, so that the law makes only the lines it is asked about."""
         where, x_ptr, x, rot_ptr, rot, late_ptr, late = raw
         p, targets = float(self._p[i]), frozenset(self._idx[self._ptr[i]:self._ptr[i + 1]].tolist())
         s = int(where.searchsorted(i))
@@ -558,8 +555,9 @@ class XdemModel:
         F = 0
         tau: set = set()
         eta: dict = {}
+        raw = lines._fields() if type(lines) in (_LineTable, _FullView) else None
         for i in sorted(k for k, c in count.items() if c):
-            line = lines[i]
+            line = lines[i] if raw is None else lines._from_arrays(i, raw)
             F ^= _bits(line.targets)
             if not (line.x or line.rot or line.late):
                 continue

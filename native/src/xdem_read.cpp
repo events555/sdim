@@ -265,9 +265,25 @@ bool observable(const char* at, const char* end, Parsed& out) {
     return true;
 }
 
+// No byte outside ASCII and no control character but the newline. Whole blocks are tested at
+// once, so the loop over a block has no branch.
+bool plain_bytes(std::string_view data) {
+    unsigned bad = 0;
+    size_t i = 0;
+    for (; i + 64 <= data.size(); i += 64)
+        for (size_t j = 0; j < 64; ++j) {
+            const unsigned char c = static_cast<unsigned char>(data[i + j]);
+            bad |= static_cast<unsigned>((static_cast<unsigned char>(c - 0x20) >= 0x60) & (c != '\n'));
+        }
+    for (; i < data.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(data[i]);
+        bad |= static_cast<unsigned>((static_cast<unsigned char>(c - 0x20) >= 0x60) & (c != '\n'));
+    }
+    return !bad;
+}
+
 bool parse(std::string_view data, Parsed& out) {
-    for (unsigned char c : data)
-        if (c >= 0x80 || (c < 0x20 && c != '\n')) return false;
+    if (!plain_bytes(data)) return false;
     XdemProbabilities cache;
     const XdemProbabilities* use = data.size() >= 1024 ? &cache : nullptr;
     std::vector<int64_t> row;
@@ -276,9 +292,17 @@ bool parse(std::string_view data, Parsed& out) {
     const char* at = data.data();
     const char* const stop = at + data.size();
     while (at != stop) {
-        const char* end = std::find(at, stop, '\n');
+        const char* end = static_cast<const char*>(std::memchr(at, '\n', static_cast<size_t>(stop - at)));
+        if (!end) end = stop;
         const char* line = at;
         at = end == stop ? stop : end + 1;
+        if (out.p.size() == 512 && data.size() >= (size_t{1} << 20)) {
+            // Room for the rest, at the sizes of the lines so far, so the columns are not moved.
+            const size_t expected = data.size() / (static_cast<size_t>(line - data.data()) / 512 + 1) + 512;
+            out.p.reserve(expected);
+            out.targets.ptr.reserve(expected + 1);
+            out.targets.val.reserve(expected * (out.targets.val.size() / 512 + 1));
+        }
         const char* body = line;
         while (body != end && *body == ' ') ++body;
         if (body == end) continue;
