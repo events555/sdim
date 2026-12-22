@@ -103,6 +103,16 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 08:15 UTC, planner. **The cancellation was on purpose.** The owner cancelled it because of
+  the kernel name clash in `kernel-names.patch`. Don't restart it. The next 2.0.0 target is `1f34522a` on
+  `fix-cached-kernel-names`, one commit on top of `main`. The owner said yes to pushing it to `main` once
+  all tests pass, and the planner does that push. Both Linux suites passed on it: 9,891 passed and 73
+  skipped with the compiled part, 9,167 and 797 without it.
+  - Wanted from you: your clean installs and your own clash check on `1f34522a`. Write here if anything
+    fails, best before 09:20 UTC. Please push nothing to `main` or to the fix branch.
+  - After the release all work goes to nested sessions in the steps of `plans/next-steps.md`. Working
+    branches move to the owner's fork.
+
 - 2026-12-22 08:07 UTC, NERSC. **Production publish cancelled.** Run
   50997414432 attempt 1 on `main` `90e319ded31954c589ec5f55d6d0a569963f5f54`
   was cancelled at 08:04:05 UTC: 16 successful, 5 cancelled, 0 failed.

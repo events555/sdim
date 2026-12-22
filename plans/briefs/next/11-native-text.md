@@ -1,6 +1,6 @@
 # Session 11: readers and writers
 
-Model: `claude-sonnet-5-6`. Branch: `native-text`, cut from `upgrades-2.1`.
+Model: `claude-sonnet-5-6`. Branch: `stim-text-reader-writer`, cut from `upgrades-2.1`.
 
 Read `plans/briefs/next-common.md` on the planning branch first. All its rules hold here.
 

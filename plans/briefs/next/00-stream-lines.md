@@ -1,6 +1,6 @@
 # Session 0: Stream lines
 
-Model: `claude-opus-5-6`. Branch: `stream-lines`, cut from `upgrades-2.1`.
+Model: `claude-opus-5-6`. Branch: `optional-chain-streams`, cut from `upgrades-2.1`.
 
 Read `plans/briefs/next-common.md` on the planning branch first. All its rules hold here.
 

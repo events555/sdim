@@ -1,9 +1,11 @@
 # After 2.0.0: win every comparison
 
-Last updated 2026-12-22 07:20 UTC. q is the qudit dimension, d the code distance, r the rounds.
+Last updated 2026-12-22 08:15 UTC. q is the qudit dimension, d the code distance, r the rounds.
 
-2.0.0 is commit `90e319de` (PR #6), merged on 2026-12-22 at 07:09 UTC. This page is the checklist for
-2.1. No session starts before 2.0.0 is on PyPI and checked. Correctness gates and commit rules are those of `plans/release-2.0.md`,
+PR #6 was merged on 2026-12-22 at 07:09 UTC as `90e319de`. Its publish run was cancelled, because numba can
+give two saved kernels the same helper names and one then returns wrong values. The fix is `1f34522a`, and
+2.0.0 is published from it. This page is the checklist for 2.1. All of its work runs in nested sessions, in
+the small steps of `next-steps.md`. No session starts before 2.0.0 is on PyPI and checked. Correctness gates and commit rules are those of `plans/release-2.0.md`,
 and the short form that goes into every brief is at the end of this page.
 
 - `[O]` runs on Opus 5.6 (`claude-opus-5-6`), for theory, design, kernels and reviews.
@@ -54,7 +56,7 @@ Copilot's runs on one EPYC 7713 core, on `c60e6555`, cover the parts this grid d
 
 ### Competitors that are new to us
 
-These are the authors' own numbers. We have not run any of these tools.
+These are the authors' own numbers. Our own first runs are below the table.
 
 | Tool | What it claims | What it means for sdim |
 |---|---|---|
@@ -63,6 +65,31 @@ These are the authors' own numbers. We have not run any of these tools.
 | Tsim 1.1, [QuEra blog](https://bloqade.quera.com/blog/introducing-tsim-1-0-0/) | 903k shots/s on end-to-end d = 5 cultivation against 178k for Stim's Clifford stand-in | Lower active width and shared states (H tasks) |
 | QuaSARQ, [arXiv 2603.14641](https://arxiv.org/abs/2603.14641) | up to 105 times faster than Stim on an RTX 4090 | GPU only (item in section 6) |
 | lagsim 0.1, [GitHub](https://github.com/shaupthh/lagsim) | time linear in qubits, gates and measurements at odd prime q. No numbers given | Same idea as the C tasks |
+
+We ran Clifft 0.15.0, Tsim 1.1.0 and lagsim 0.1.0 on 2026-12-22 on the machine above, with the scripts in
+`plans/prototypes/next/competitors/`. Clifft, lagsim and sdim were pinned to one core. Each number is a median of
+five runs of 400,000 shots for Clifft and sdim. The circuits are the three in `tests/testdata/xtim/xdem`.
+
+| Microseconds per shot | sdim | Clifft | Result |
+|---|---:|---:|---|
+| `cultivation_d5`, every shot | 0.743 | 2.187 | wins by 2.9 times |
+| `color5_cultivation`, every shot | 0.700 | 1.035 | wins by 1.5 times |
+| `ch_cultivation`, every shot | 0.002 | 0.035 | wins |
+| `cultivation_d5`, post-selected | 0.836 | 0.147 | **loses by 5.7 times** |
+| `color5_cultivation`, post-selected | 0.808 | 0.125 | **loses by 6.5 times** |
+| `ch_cultivation`, post-selected | 0.008 | 0.015 | wins |
+| Read and compile, `cultivation_d5`, ms | 30.1 | 76.5 | wins |
+| Read and compile, `ch_cultivation`, ms | 2.3 | 0.6 | **loses** |
+
+- sdim is slower with post-selection than without it, so it does not stop a rejected shot early. H6 fixes
+  that and moves to the front of the H tasks.
+- Tsim takes about 2.0 microseconds per shot on `cultivation_d5` on all four cores. It wasn't pinned, so this
+  is no fair row yet. It cannot read `CH`.
+- lagsim against sdim on noiseless qudit surface codes, one shot: 143 ms against 1.2 ms at d = 11, and
+  893 against 179 ms at d = 21, q = 3. For 1,000 shots at d = 21 it is 1,173 against 302 ms. lagsim is pure
+  Python, so the C tasks aim at our own prototype (0.14 ms) and not at lagsim.
+- The laws agree. sdim and Clifft match in all 8 outcomes of `ch_cultivation` at 6,000,000 shots each, and
+  sdim and lagsim match on 12 random circuits at q = 3 and 5 (chi squared 2,369 on 2,454).
 
 ## 2. The six structural changes
 
@@ -167,8 +194,8 @@ exact tests of section 7.
 - [ ] A6 `[S]` Fix two known costs of the test tools. `fingerprints.py --check` needs 5.9 GB because of
       one `to_lines` call at q = 65537, and the linear-time tests need a fitted exponent and not one
       ratio. Gate: under 2 GB, and a planted quadratic step fails.
-- [ ] A7 `[S]` Clifft, Tsim, lagsim, ultsim and QuaSARQ in the grid. Waits for the owner's OK to install
-      them, since the first try to install three of them was refused by the session's safety check.
+- [ ] A7 `[S]` Clifft, Tsim, lagsim, ultsim and QuaSARQ in the grid. The owner approved installing Clifft,
+      Tsim and lagsim on 2026-12-22, and a first round is in section 1. Gate: every row pinned and fair.
 
 ### B. Poisson sampler
 
@@ -276,7 +303,8 @@ exact tests of section 7.
       where Clifft needs 19 on d = 7 cultivation. Gate: our width is no higher than their reported one.
 - [ ] H5 `[O]` Shots with the same signs share one state, and their outcomes are split at the end. Gate:
       2 times faster on d = 5 cultivation at p = 0.001.
-- [ ] H6 `[O]` Stop a shot as soon as post-selection rejects it. Gate: law of the kept shots.
+- [ ] H6 `[O]` Stop a shot as soon as post-selection rejects it. Clifft is 5.7 to 6.5 times faster here, so
+      this comes right after H9. Gate: law of the kept shots, and faster than Clifft on every file.
 - [ ] H7 `[O]` All of it at every prime q. Gate: q = 3, 5 and 7 on the T-gate circuits we ship.
 - [ ] H8 `[O]` Input frames where only one of two merges works (section 6). Gate: the 11 refused frames of
       1,450 in the reviewer's test are served, with the right law.
@@ -371,8 +399,9 @@ and the work after 2.0.0 starts from there.
 
 ## 6. Sessions, order and dates
 
-One session per row. Each works on its own branch cut from `upgrades-2.1`, so two sessions never edit
-the same file at once.
+One session per row, so two sessions never edit the same file at once. `upgrades-2.1` is on
+`events555/sdim`. The working branches are in the owner's fork `Sohan100/sdim`, where Actions are on, so
+they don't show on the main repository. Each is deleted after its merge. Names say what the branch does.
 
 | Session | Model | Tasks | Starts | Main files |
 |---|---|---|---|---|
@@ -389,12 +418,13 @@ the same file at once.
 | 10 Tableau | Opus 5.6 | F1 to F4 | after A1 | `tableau_run.cpp` |
 | 11 Readers and writers | Sonnet 5.6 | G1, G2, G4, G6 | after A1 | `stim_io.py`, new `native/src/text*` |
 | 12 Flat circuits | Opus 5.6 | G3 | after A1 | `circuit.py`, `circuit_append.cpp` |
-| 13 T gates | Opus 5.6 | H9, H1 to H8, I3 | after A1 | `magic.py`, `_magic_*.py` |
+| 13 T gates | Opus 5.6 | H9, H6, H1 to H5, H7, H8, I3 | after A1 | `magic.py`, `_magic_*.py` |
 | 14 xdem files | Sonnet 5.6 | I1, I2, I4 | after A1 | `_magic_xdem.py` |
 | 15 Decoders | Opus 5.6 | J1, J2, J3 | after A1 | `union_find.py`, matching code |
 | 16 Decoder edges | Sonnet 5.6 | J4, J5, J6 | after J1 | decoder entry points |
 | 17 Features and threads | Sonnet 5.6 | L1, L2, F6 | after B7 | new modules |
-| 18 Platforms and documents | Sonnet 5.6 | L3 to L6, A7 | after B13 | `docs/`, CI |
+| 18 Platforms and documents | Sonnet 5.6 | L3 to L6 | after B13 | `docs/`, CI |
+| 18a New competitors | Sonnet 5.6 | A7 | after A2 | `benchmarks/` |
 | 19 Reviewer | Opus 5.6 | K1, K2 | with the first merge | tests only |
 
 At most eight sessions run at once, so that the machines and the usage limit hold. The planner merges,

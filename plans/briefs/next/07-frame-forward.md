@@ -1,6 +1,6 @@
 # Session 7: frame direction
 
-Model: `claude-opus-5-6`. Branch: `frame-forward`, cut from `upgrades-2.1`.
+Model: `claude-opus-5-6`. Branch: `forward-frame-start`, cut from `upgrades-2.1`.
 
 Read `plans/briefs/next-common.md` on the planning branch first. All its rules hold here.
 

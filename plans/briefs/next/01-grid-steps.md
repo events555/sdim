@@ -1,6 +1,6 @@
 # Session 1: grid and gates
 
-Model: `claude-sonnet-5-6`. Branch: `grid-steps`, cut from `upgrades-2.1`.
+Model: `claude-sonnet-5-6`. Branch: `benchmark-grid`, cut from `upgrades-2.1`.
 
 Read `plans/briefs/next-common.md` on the planning branch first. All its rules hold here.
 

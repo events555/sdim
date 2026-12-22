@@ -1,6 +1,6 @@
 # Session 14: xdem files
 
-Model: `claude-sonnet-5-6`. Branch: `xdem-native`, cut from `upgrades-2.1`.
+Model: `claude-sonnet-5-6`. Branch: `native-xdem-files`, cut from `upgrades-2.1`.
 
 Read `plans/briefs/next-common.md` on the planning branch first. All its rules hold here.
 

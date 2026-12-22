@@ -1,6 +1,6 @@
 # Session 6: point engine at odd q
 
-Model: `claude-opus-5-6`. Branch: `odd-q-point`, cut from `upgrades-2.1`.
+Model: `claude-opus-5-6`. Branch: `single-shot-odd-q`, cut from `upgrades-2.1`.
 
 Read `plans/briefs/next-common.md` on the planning branch first. All its rules hold here.
 

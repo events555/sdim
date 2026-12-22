@@ -1,14 +1,17 @@
 # Shared brief for every 2.1 session
 
 You work on sdim, a stabilizer simulator for qudits of prime dimension q, in Python, numba and C++.
-Repository: https://github.com/events555/sdim. The base branch is `upgrades-2.1`.
+The base branch is `upgrades-2.1` of https://github.com/events555/sdim. You work in the owner's fork,
+https://github.com/Sohan100/sdim, which is the `origin` of your checkout.
 
-1. Read the plan: `git fetch origin claude/sdim-xtim-improvements-2oaee7` and then
-   `git show FETCH_HEAD:plans/next-version.md`. Section 7 holds the rules. Prototypes are in
+1. Read the plan: `git fetch https://github.com/events555/sdim claude/sdim-xtim-improvements-2oaee7` and
+   then `git show FETCH_HEAD:plans/next-version.md`. Your steps are in `plans/next-steps.md`. Section 7 holds the rules. Prototypes are in
    `plans/prototypes/next/` on the same branch.
-2. Your tasks are named in your prompt. Do them in order. Split a task into small commits.
-3. Cut your branch from `upgrades-2.1`. The prompt gives its name. Push to that branch only, and often.
-   Never push to `main`, `upgrades-2.1`, `wp7-release-2.0` or another session's branch, never force
+2. Your tasks are named in your prompt. Do their steps in order, one commit or more for each step, and
+   report after each. Split a step again if it takes more than about two hours.
+3. Cut your branch from `upgrades-2.1`: `git fetch https://github.com/events555/sdim upgrades-2.1` and then
+   `git switch -c <name> FETCH_HEAD`. The prompt gives its name. Push it to the fork, that branch only, and
+   often. Never push to `main` of either repository (it starts a release), `upgrades-2.1`, `wp7-release-2.0` or another session's branch, never force
    push, never open a pull request, never comment on GitHub, and file nothing upstream.
 4. Every commit has Sohan100 as author and committer:
    `git -c user.name=Sohan100 -c user.email=57604769+Sohan100@users.noreply.github.com commit`.
@@ -21,7 +24,8 @@ Repository: https://github.com/events555/sdim. The base branch is `upgrades-2.1`
 7. Before you report, run both suites in three modes (native, `SDIM_NO_NATIVE=1`, and numba off where
    the tests allow it), ruff, and the grid cells of your tasks against `upgrades-2.1`, in both run orders.
 8. Do not start other sessions. Small helper agents are fine if they use Sonnet 5.6 or Opus 5.6.
-9. Do not add dependencies or install other simulators beyond Stim, PyMatching, xtim and QuickQudits.
+9. Do not add dependencies or install other simulators beyond Stim, PyMatching, xtim,
+   QuickQudits, Clifft (`clifft`), Tsim (`bloqade-tsim`) and lagsim, wheels only, each in its own environment.
 10. Report to the planner session with `send_message` when a task closes, when you are blocked, and at
     the end. Give the commit, the measured table, the machine, the tests you ran with their counts,
     and everything that failed or that you left out.

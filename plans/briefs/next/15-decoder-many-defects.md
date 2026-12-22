@@ -1,6 +1,6 @@
 # Session 15: decoders
 
-Model: `claude-opus-5-6`. Branch: `decoder-many-defects`, cut from `upgrades-2.1`.
+Model: `claude-opus-5-6`. Branch: `faster-dense-decoding`, cut from `upgrades-2.1`.
 
 Read `plans/briefs/next-common.md` on the planning branch first. All its rules hold here.
 
