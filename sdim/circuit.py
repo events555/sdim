@@ -176,6 +176,7 @@ def _first_append_known(*args):
             _native.circuit_append_configure(_KNOWN_CALLS, GateData, Circuit, _OperationStore, globals(),
                                              _GET_GATE_NAME, _GET_GATE_ID)
             found = _native.append_known
+            _native.store_configure(_EMPTY)
             _NATIVE_STORE[0] = _native
         except (ImportError, AttributeError):
             pass
@@ -507,6 +508,10 @@ _NATIVE_STORE = [None]
 _PARAMS_LOCK = RLock()
 
 
+# The params of every call without any, in what the compile passes read (see _OperationStore._pass_params).
+_EMPTY = {}
+
+
 class _Blocks:
     """
     `_OperationStore.blocks`: one tuple per call, (qudits, targets, gate id, kind, params, gate_data,
@@ -827,6 +832,17 @@ class _OperationStore:
             _ROW.pack_into(self.rows, 32 * row, gate, head, end, len(self.params) - 1, kind, body)
             return made
 
+    def _pass_params(self, count: int) -> list:
+        """
+        The params of the first `count` calls for the compile passes, which only read them: the dicts of
+        _params, but the one dict _EMPTY for the calls without parameters.  Not for a store with odd rows.
+        """
+        native = _NATIVE_STORE[0]
+        if native is not None:
+            return native.store_params_list(self, count)
+        slots = [row[3] for row in _ROW.iter_unpack(bytes(self.rows[:32 * count]))]
+        return [_EMPTY if slot == _NO_PARAMS else self._params(row) for row, slot in enumerate(slots)]
+
     def _tuples(self, start: int = 0, stop: int | None = None) -> list:
         """The calls start to stop as in `blocks`, but the arrays stay in charge: the lists are copies."""
         count = self.count()
@@ -866,12 +882,14 @@ class _OperationStore:
         return self._tuples() if self.odd or _NATIVE_STORE[0] is None else self
 
     def params_list(self, count: int) -> list:
-        """The params of the first `count` calls."""
+        """The params of the first `count` calls, as the compile passes read them (see _pass_params)."""
         cache = self._cache
         if cache is not None and cache[1] is not None and cache[0] >= count and not self.folded and not self.odd:
             return cache[1][3][:count]
         self.count()
         odd = self.odd
+        if not odd:
+            return self._pass_params(count)
         return [odd[row][4] if row in odd else self._params(row) for row in range(count)]
 
     def prefix(self, count: int) -> "_OperationStore":
@@ -949,7 +967,7 @@ class _OperationStore:
             ends = rows["end"].copy()
             size = int(ends[-1]) if count else 0
             result = (ends, rows["gate"].astype(np.int64), rows["kind"].astype(np.int64),
-                      list(map(self._params, range(count))), size,
+                      self._pass_params(count), size,
                       np.frombuffer(self.qudits[:8 * size], dtype=np.int64).copy(),
                       np.frombuffer(self.targets[:8 * size], dtype=np.int64).copy(), ends.tolist())
             self._cache = (count, result)

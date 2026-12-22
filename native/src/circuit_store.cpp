@@ -597,6 +597,39 @@ nb::object store_params(nb::handle store, std::int64_t row) {
     return row_params(store.ptr(), row);
 }
 
+// The params of row b for the compile passes, which only read them: the dict of row_params, or one empty
+// dict, sdim.circuit._EMPTY, for every row without parameters. view is a view of the store as it is.
+PyObject* empty_params = nullptr;
+
+nb::object pass_params(PyObject* store, StoreView& view, std::int64_t b) {
+    if (b < view.count && view.rows[b].param == kNoParams && empty_params != nullptr) return nb::borrow(empty_params);
+    const std::int64_t slot = b < view.count ? view.rows[b].param : -1;
+    if (slot >= 0 && slot < PyList_GET_SIZE(view.params) && PyDict_CheckExact(PyList_GET_ITEM(view.params, slot)))
+        return nb::borrow(PyList_GET_ITEM(view.params, slot));
+    nb::object made = row_params(store, b);
+    if (!view.read(store)) throw nb::python_error();
+    return made;
+}
+
+// The params of the first count rows, a list as in flat_columns. The store has no odd rows.
+nb::object store_params_list(nb::handle store, std::int64_t count) {
+    check_store(store);
+    StoreView view;
+    if (!view.read(store.ptr())) throw nb::python_error();
+    if (count < 0 || count > view.count) throw nb::index_error("row out of range");
+    nb::object out = nb::steal(PyList_New(0));
+    if (!out.is_valid()) throw nb::python_error();
+    for (std::int64_t b = 0; b < count; ++b) {
+        nb::object p = pass_params(store.ptr(), view, b);
+        if (PyList_Append(out.ptr(), p.ptr()) < 0) throw nb::python_error();
+    }
+    return out;
+}
+
+void store_configure(nb::dict empty) {
+    Py_XSETREF(empty_params, Py_NewRef(empty.ptr()));
+}
+
 }  // namespace
 
 nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
@@ -608,7 +641,7 @@ nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vecto
     nb::object params = nb::steal(PyList_New(0));
     if (!params.is_valid()) throw nb::python_error();
     for (std::int64_t b = 0; b < count; ++b) {
-        nb::object p = row_params(store.ptr(), b);
+        nb::object p = pass_params(store.ptr(), view, b);
         if (PyList_Append(params.ptr(), p.ptr()) < 0) throw nb::python_error();
     }
     if (!view.read(store.ptr())) throw nb::python_error();
@@ -682,6 +715,8 @@ void bind_circuit_store(nb::module_& m) {
     m.def("store_append", &store_append, "store"_a, "block"_a);
     m.def("store_tuples", &store_tuples, "store"_a, "start"_a, "stop"_a);
     m.def("store_instructions", &store_instructions, "store"_a, "cls"_a, "start"_a, "stop"_a);
+    m.def("store_configure", &store_configure, "empty"_a, "The dict that stands for the params of rows without any.");
+    m.def("store_params_list", &store_params_list, "store"_a, "count"_a);
     m.def("store_params", &store_params, "store"_a, "row"_a, "The params dict of a row, the same one every time.");
     m.def("store_open_loop", &store_open_loop, "store"_a, "repetitions"_a);
     m.def("store_close_loop", &store_close_loop, "store"_a);

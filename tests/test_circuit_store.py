@@ -128,7 +128,8 @@ def test_the_calls_read_back_as_they_were_made(appends, q):
         some = sorted(rng.sample(range(size), min(size, 20)))
         assert read_instructions([store[i] for i in some]) == [flat[i] for i in some]
         assert read_instructions(store.instructions_at(some)) == [flat[i] for i in some]
-        assert all(store.params_at(np.array(some, dtype=np.int64))[k] is store[i].params for k, i in enumerate(some))
+        at = store.params_at(np.array(some, dtype=np.int64))
+        assert all(p is store[i].params or p is module._EMPTY and not store[i].params for p, i in zip(at, some))
         assert str(circuit) == "\n".join(f"{f[3]} {f[1]} {f[2]}" for f in flat)
         assert read_calls(store.blocks) == want
         assert read_instructions(circuit.operations) == flat
@@ -138,10 +139,16 @@ def test_the_calls_read_back_as_they_were_made(appends, q):
 def test_every_reader_gives_a_call_one_params_dict(appends, q):
     circuit = build(q, random_calls(random.Random(5), q, 60))
     store = operations_of(circuit)
-    first = store.params_list(store.count())
+    passes = store.params_list(store.count())
+    first = [b[4] for b in store._tuples()]
     assert all(type(p) is dict for p in first) and len(set(map(id, first))) == len(first)
+    # The compile passes read one empty dict for all calls without parameters.
+    assert passes == first and all(a is (b if b else module._EMPTY) for a, b in zip(passes, first))
+    assert {} in first and {"expr": "0"} in first
     keep = np.arange(len(store)) % 3 > 0
-    for params in ([b[4] for b in store._tuples()], store.block_arrays()[3], store.params_list(store.count()),
+    for params in (store.block_arrays()[3], store.params_list(store.count())):
+        assert params == passes and all(a is b for a, b in zip(passes, params) if a)
+    for params in ([b[4] for b in store._tuples()], [store._params(row) for row in range(60)],
                    [b[4] for b in store.prefix(30)._tuples()], [b[4] for b in store.blocks]):
         assert all(a is b for a, b in zip(first, params))
     ids = set(map(id, first))
@@ -149,7 +156,7 @@ def test_every_reader_gives_a_call_one_params_dict(appends, q):
     operations = circuit.operations
     assert {id(x.params) for x in operations} == ids
     first[0]["seen"] = 1
-    assert operations[0].params["seen"] == 1
+    assert operations[0].params["seen"] == 1 and module._EMPTY == {}
 
 
 @pytest.mark.parametrize("odd", [False, True])
@@ -203,7 +210,7 @@ def test_params_come_back_with_their_objects(appends):
     values = [{}, {"a": text}, {"a": text, "b": -0.0}, {"a": 0.0}, {"a": -0.0}, {"a": table}, {"a": (1, 2)}, {"a": None},
               {"a": [1]}, {own: 1}, {"a": True}, {"a": 1}, {"a": 1.0}, {"b": 1, "a": 2}, {"a": 1, "b": 2}]
     store = _OperationStore([([0], None, 5, 1, dict(v), gate_data, "H", "H") for v in values])
-    got = store.params_list(len(values))
+    got = [b[4] for b in store._tuples()]
     assert [repr(g) for g in got] == [repr(v) for v in values]
     assert all(x is y for g, v in zip(got, values) for x, y in zip(g.values(), v.values()) if type(y) is not float)
     assert all(x is y for g, v in zip(got, values) for x, y in zip(g, v))
@@ -302,7 +309,7 @@ def test_loops_read_as_their_calls_written_out(appends, seed):
     want = operations_of(plain)
     assert store.count() == want.count() and not store.folded
     assert read_calls(store._tuples()) == read_calls(want._tuples())
-    params = store.params_list(store.count())
+    params = [b[4] for b in store._tuples()]
     assert len(set(map(id, params))) == len(params)     # each round has its own, as calls written out
     for a, b in zip(store.block_arrays(), want.block_arrays()):
         assert np.array_equal(a, b)

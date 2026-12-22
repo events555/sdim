@@ -4361,7 +4361,10 @@ class _FrameCache:
                     blocks = [block[:4] + (params,) + block[5:]
                               for block, params in zip(fields._tuples(0, ids), _listed_params(held))]
                 else:
-                    blocks = [block[:4] + (copies[id(block[4])],) + block[5:] for block in fields._tuples(0, ids)]
+                    # Without a copy: a call without parameters, whose snapshot has the dict that all
+                    # such calls share (see _OperationStore._pass_params).
+                    blocks = [block[:4] + (copies[id(block[4])] if id(block[4]) in copies or block[4] else {},) + block[5:]
+                              for block in fields._tuples(0, ids)]
                 frozen = object.__new__(type(circuit))
                 frozen.__dict__.update(circuit.__dict__)
                 frozen.__dict__.update(num_qudits=num_qudits, dimension=dimension, gate_data=gate_data,
