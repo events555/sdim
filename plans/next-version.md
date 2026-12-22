@@ -253,7 +253,7 @@ exact tests of section 7.
 
 ### B. Poisson sampler
 
-- [ ] B1 `[O]` A short note with the proof, the rate of every noise channel at every q, and the list of
+- [x] B1 `[O]` A short note with the proof, the rate of every noise channel at every q, and the list of
       channels that need the old route. Some biased tables give a negative rate, and p above (q-1)/q for
       a full line has none. Gate: exact enumeration on small models at q = 2, 3 and 5.
 - [ ] B2 `[O]` Poisson counts and alias tables in integers, with no math library, so every platform gets
