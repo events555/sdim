@@ -11,6 +11,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | J1a | `faster-dense-decoding` b5a335fe | In the four lost cells every shot goes to PyMatching. Decides on J1b after the share of ties is known |
 | Dec 22 | G3, step 1 | `flat-circuit-storage` | Array layout approved |
 | Dec 22 | B3, rules | `poisson-sampler-tables` | Tiles, blocks, streams and tables approved with changes. Own checks in `plans/prototypes/next/event_tables_check.py` and `event_streams_check.py` |
+| Dec 22 | I1 | `native-xdem-files` 0a3ee8f3 | Native parser for xdem files, the Python reader still makes every error. 12 of 36 reads beat xtim 4.4.0 by 3 percent, 1 before. The rest waits for I2, lines made on demand |
+| Dec 22 | B2 | `poisson-sampler-tables` 49394f58 | Count and choice tables, exact. Equal bytes on the other platforms still to be shown by the wheel jobs |
 
 ## Decisions
 
