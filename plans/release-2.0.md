@@ -5,14 +5,12 @@ planning branch only and never merges into the release.
 
 Last updated 2026-12-21 22:00 UTC.
 
-## Holding for a fixed pillow
+## The pillow advisory
 
-The lint job fails on `poetry.lock` since 2026-12-22 00:26 UTC. The advisory CVE-2026-137940 covers
-pillow 13.0.0 and older and names no fixed version, and `publish.yml` needs the lint job. The owner was
-asked and decided to wait for a fixed pillow. Add no exception to `audit_pins.py`. When a fixed version
-is on PyPI, raise pillow in `poetry.lock` and add the owner as an author in `pyproject.toml` and
-`CITATION.cff` in the same push, set the release date, then run every check once more and ask the owner
-before the merge.
+CVE-2026-137940 covers pillow 13.0.0 and older and names no fixed version. The owner first chose to wait
+and then, on 2026-12-22 at 02:00 UTC, approved an exception for this one advisory. It is in `ACCEPTED` in
+`.github/scripts/audit_pins.py` and ends when a fix is named, the pin changes or 2027-01-31 passes. When a
+fixed pillow is out, raise the pin and delete the entry.
 
 ## Goal
 
@@ -90,7 +88,7 @@ owns the base branch reviews and merges them.
 
 Scope, set by the owner on 2026-12-21: push what we have now to the pull request, leave the other
 upgrades for later, and speed up the merge. This replaces the hold of 2026-12-17. PR #6 points to
-`af2fd979`, which is frozen: only a fix for a wrong result, a crash or a failed check goes in. It is
+`4e5e0249`, which is frozen: only a fix for a wrong result, a crash or a failed check goes in. It is
 `2be44b2b` plus the fixes of everything the final reviews found, the small points included, as the
 owner asked on 2026-12-21. The
 chain streams, the xdem gate and the setup gate against Stim no longer hold 2.0.0. They are in
@@ -101,7 +99,7 @@ PR #6 stays open and no second PR is opened. How #6 lands is the owner's choice,
 fast-forward of `main` to #6's head (step 5 below, which marks #6 merged and keeps every commit by
 Sohan100) or GitHub's merge of #6 (which adds a merge commit made by GitHub).
 
-1. Done: `af2fd979` holds `magic-parity` (`5f31503d`), `speed-xtim` (`a3daa109`) and the later fixes.
+1. Done: `4e5e0249` holds `magic-parity` (`5f31503d`), `speed-xtim` (`a3daa109`) and the later fixes.
 2. The planner runs the final check on that head: three independent reviews, both suites, fingerprints.
    The reviews did not all run on the final head. The native C++ review ran on `2be44b2b`, and one line
    of native source changed after it (`.noconvert()` in the `dem_mechanisms` binding). The packaging
