@@ -405,3 +405,11 @@ def test_large_distance_circuit_in_seconds(q):
     assert not code._dense
     assert (len(clean.operations), len(noisy.operations)) == (135702, 255728)
     assert elapsed < 20
+
+
+def test_shepherd_uses_sdims_pause_of_the_collector():
+    """One lock for both packages, or their overlapping pauses could leave the collector off."""
+    import sdim._gc
+    from shepherd import noise_model
+    from shepherd.benchmarking import ler
+    assert ler._gc_paused is noise_model._gc_paused is sdim._gc._gc_paused

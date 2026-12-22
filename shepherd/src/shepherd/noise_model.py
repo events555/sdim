@@ -84,8 +84,6 @@ circuit without TICKs gets no idle noise. Zero-probability channels are left out
 
 from __future__ import annotations
 
-import contextlib
-import gc
 import hashlib
 import itertools
 import json
@@ -97,6 +95,7 @@ from typing import Any, Iterable, Mapping
 
 import numpy as np
 from sdim import Circuit
+from sdim._gc import _gc_paused
 from sdim.gatedata import PAULI_PRODUCT_GATES, GateData, parse_pauli_product
 from sdim.dem import _class_split
 from sdim.pauli_channel import STAR, canonical_pauli_probs, format_pauli_key
@@ -443,23 +442,6 @@ def _params_qudits(op, d: int) -> list[int]:
     if op.name == "CCZ":
         return [int(q) for q in op.params["qudits"]]
     return [qudit for qudit, _, _ in parse_pauli_product(op.params["pauli"], d)[0]]
-
-
-@contextlib.contextmanager
-def _gc_paused():
-    """
-    Switches the cyclic garbage collector off for the block and restores its state afterwards.
-
-    Building a circuit allocates millions of instructions and no reference cycle. The collector
-    still runs every few thousand allocations and, at d = 51, takes two thirds of the build time.
-    """
-    collecting = gc.isenabled()
-    gc.disable()
-    try:
-        yield
-    finally:
-        if collecting:
-            gc.enable()
 
 
 def _noise_groups(gate_name: str, noise: GateNoise, controls: list[int],

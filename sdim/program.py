@@ -22,13 +22,13 @@ from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _backend
 from itertools import chain, product, repeat
 from ._primes import isprime
+from ._gc import _gc_paused
 import numpy as np
 import ast
 import contextlib
 import copy
 import dataclasses
 import functools
-import gc
 import math
 import operator
 import random
@@ -166,23 +166,6 @@ class DetectorResults:
 
     __repr__ = _dataclass_repr("DetectorResults", ("detection_events", "logical_operator_shifts"))
     __eq__ = _dataclass_eq("DetectorResults", ("detection_events", "logical_operator_shifts"))
-
-
-@contextlib.contextmanager
-def _gc_paused():
-    """
-    Pauses the cyclic garbage collector while millions of result objects are built.
-
-    The objects hold no reference cycles, but each allocation counts toward the collector's
-    thresholds, and the repeated full collections over a growing heap dominate the build time.
-    """
-    was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        yield
-    finally:
-        if was_enabled:
-            gc.enable()
 
 
 @dataclass(init=False, repr=False, eq=False)

@@ -405,6 +405,8 @@ from . import program as _program_module
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
+# NumPy before 1.24 warns about ragged input to np.array instead of raising ValueError.
+_RAGGED_ONLY_WARNS = tuple(int(x) for x in np.__version__.split(".")[:2]) < (1, 24)
 
 # Gate ids, in the order GateData registers the gates.
 _X, _X_INV, _Z, _Z_INV = 1, 2, 3, 4
@@ -790,9 +792,11 @@ class PauliTable:
             raise ValueError("a PauliTable needs num_coords = 2 (one qudit) or 4 (two qudits), not "
                              f"{self.num_coords!r}")
         try:
-            # NumPy before 1.24 warns about ragged input instead of raising ValueError.
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", _VISIBLE_DEPRECATION_WARNING)
+            if _RAGGED_ONLY_WARNS:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", _VISIBLE_DEPRECATION_WARNING)
+                    coefficients = np.array(self.coefficients)
+            else:       # the warning filters belong to the process, so they are left alone
                 coefficients = np.array(self.coefficients)
         except (ValueError, OverflowError, _VISIBLE_DEPRECATION_WARNING):
             raise ValueError("the coefficients of a PauliTable must be a rectangular array of integers") from None
