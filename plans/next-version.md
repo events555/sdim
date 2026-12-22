@@ -1,6 +1,6 @@
 # After 2.0.0: win every comparison
 
-Last updated 2026-12-22 08:15 UTC. q is the qudit dimension, d the code distance, r the rounds.
+Last updated 2026-12-22 08:45 UTC. q is the qudit dimension, d the code distance, r the rounds.
 
 PR #6 was merged on 2026-12-22 at 07:09 UTC as `90e319de`. Its publish run was cancelled, because numba can
 give two saved kernels the same helper names and one then returns wrong values. The fix is `1f34522a`, and
@@ -170,6 +170,34 @@ are made only when someone looks at them.
 
 Every target also has to hold with cost that does not grow with q.
 
+**The rule for 2.1, set by the owner on 2026-12-22: beat Stim, xtim and ultsim everywhere.** The win table
+has a row for every operation of the three tools that sdim has too, at every size, on one thread and on all
+threads, first calls and memory included. 2.1 is ready when no row is lost on Linux x86. A row that is still
+lost is a task. If one can't be won, it goes to the owner with the number and the reason, and is never left
+out of the table. ultsim is timed by us on the same machine, and its paper is only a guide to sizes.
+
+| Operation | Stim | xtim | ultsim | Tasks |
+|---|---|---|---|---|
+| Read and write circuit text, build, compile | yes | yes | reads Stim circuits | G1 to G4, H2 |
+| Detector error model, folded and flat | yes | yes | no | D3, E2, E3, G6 |
+| Detector sampling, frame and DEM, default and packed | yes | yes | no | B, D, E4 |
+| Raw measurement records, noisy | yes | yes | no | C4, D6 |
+| Raw measurement records, noiseless | yes | yes | yes | M7 |
+| One shot, surface and repetition code | yes | no | yes | F1, F2, M3 |
+| Random circuit, every qubit measured, shallow and scrambled | yes | no | yes | F2, M5 |
+| Stim's random circuits with measurements in every layer | yes | no | yes | M5 |
+| 1,000 measurements on a large state | yes | no | yes | M5 |
+| Gates alone on the full state | yes | no | yes | M3 |
+| One Pauli string through a circuit | yes | no | yes | M2 |
+| Many chosen Pauli strings, or all generators | builds the tableau | no | yes | M4 |
+| All outcome branches in one run | flows only | no | yes | M6 |
+| Detectors found without annotations | through flows | no | yes | M8 |
+| Expectation values without measuring | yes | no | yes | M9 |
+| T gates, xdem files, post-selection | no | yes | no | H, I |
+| Decoder setup and decoding (PyMatching) | none | none | none | J |
+| Error search, regions, flows, diagrams | yes | in part | no | L2, N1 |
+| Threads, memory, import time | one thread | one thread | threads | L1, M10, N2 |
+
 ## 4. The checklist
 
 Every task has an id, a model, what it delivers, and the gate that closes it. "Law" as a gate means the
@@ -272,7 +300,7 @@ exact tests of section 7.
 
 - [ ] F1 `[O]` A native single shot from flat arrays, with no Python per instruction. Gate: d = 21 fresh
       under 5 ms.
-- [ ] F2 `[O]` Measurements in batches. Store columns, never transpose, and apply up to 64 collapses in
+- [ ] F2 `[O]` (first step towards M5) Measurements in batches. Store columns, never transpose, and apply up to 64 collapses in
       one pass, written from the ideas in the ultsim paper and not from its code. Gate: section 3, and
       faster than Stim from 100 to 30,000 qubits.
 - [ ] F3 `[O]` The same for q > 2, for states and stabilizer output. Gate: 10 times 2.0.0 at q = 3.
@@ -337,6 +365,45 @@ exact tests of section 7.
       the law on its own and tries to break it. Gate: written verdict, no open finding.
 - [ ] K2 `[O]` A last review of `upgrades-2.1` as a whole. Gate: as for 2.0.0, three reviewers.
 
+### M. Everything ultsim does
+
+ultsim is exact at q = 2 and has no noise. Its paper reports it ahead of Stim on every task it times. All of
+these tasks work at every prime q, where ultsim has nothing. The sessions that write kernels use the paper
+and never open ultsim's source.
+
+- [ ] M1 `[S]` ultsim in the grid, built from its GitHub source in its own environment, with all eleven
+      tables of its paper as cells, at sizes that fit the machine. Waits for the owner's OK, since it is not
+      on PyPI. Gate: its results agree with Stim, and its margins over Stim are near the paper's.
+- [ ] M2 `[O]` One Pauli string through a circuit, as a loop over flat gates with no object per gate. Gate:
+      faster than ultsim from 100 to 10,000,000 qubits, and equal cost at q = 3 and q = 65537.
+- [ ] M3 `[O]` Gates alone on the full state. Blocks of gates over rows that stay in cache, bit-packed
+      columns, 256 and 512 bits, NEON. Gate: faster than ultsim from 100 to 30,000 qubits, one thread and all.
+- [ ] M4 `[O]` Many chosen Pauli strings at once, so all n generators cost n rows and not 2n and an
+      inversion. Gate: faster than ultsim from 100 to 30,000 qubits.
+- [ ] M5 `[O]` Circuits with many measurements, built on F2. Skip the columns that a collapse leaves alone.
+      Cells: shallow and scrambled random circuits, 1,000 measurements on a large state, and Stim's random
+      circuits. Gate: faster than ultsim on each, one thread and all.
+- [ ] M6 `[O]` One run with the outcomes kept as symbols, which covers every branch. Gate: equal to
+      enumerating the branches on small circuits at q = 2, 3 and 5, and faster than ultsim's symbolic run.
+- [ ] M7 `[S]` Noiseless shots drawn from the record of M6. At odd q compare with C4 and keep the faster.
+      Gate: faster than ultsim at 1,000 and 100,000 shots on every surface code, setup included.
+- [ ] M8 `[S]` `Circuit` can return a complete set of independent detectors that nobody wrote down, from
+      M6. A new function. Gate: the span equals the one from Stim's flows, and brute force at q = 3.
+- [ ] M9 `[S]` Expectation values of Pauli strings and the scalar of a state, on demand, with no change to
+      the state. Gate: dense vectors at q = 2, 3 and 5, and faster than ultsim.
+- [ ] M10 `[S]` Threads inside one tableau run, with the same results for any number. Gate: better scaling
+      than ultsim's own on 4 cores here, and on 64 cores at NERSC through Copilot.
+- [ ] M11 `[S]` Large sizes at NERSC through Copilot. 100,000 qubits with every qubit measured, a
+      surface code at d = 101, and a string on 100,000,000 qubits. Gate: finishes, uses no more memory, wins.
+
+### N. Proof that nothing is left out
+
+- [ ] N1 `[S]` A list of every public function and command of Stim, xtim and ultsim, each with sdim's
+      equal, its test and its row in the win table. What sdim lacks becomes a task. Gate: no empty field.
+- [ ] N2 `[S]` Import time, first calls and peak memory against the three tools. Gate: wins each, or a task.
+- [ ] N3 `[O]` The final win table, run twice by a session that wrote no kernel, on this machine and at
+      NERSC. Gate: no lost row against Stim, xtim or ultsim.
+
 ### L. Threads, features, platforms, documents
 
 - [ ] L1 `[S]` `threads=` for every sampler and for DEM extraction. Default stays as it is. Gate: same rows
@@ -355,7 +422,7 @@ exact tests of section 7.
 - [ ] L7 `[S]` A version mark in the index of sdim's numba cache, so kernels saved by another sdim are never
       loaded, even with equal file times and sizes. Gate: a test with a kernel saved by an older mark.
 
-That is 80 tasks, 47 on Opus 5.6 and 33 on Sonnet 5.6.
+That is 94 tasks, 53 on Opus 5.6 and 41 on Sonnet 5.6.
 
 ## 5. One branch for all of it
 
@@ -418,7 +485,7 @@ they don't show on the main repository. Each is deleted after its merge. Names s
 | 7 Frame direction | Opus 5.6 | D1 to D5 | after A8 | `frame_packed.cpp`, `frame_events.cpp` |
 | 8 Loops | Opus 5.6 | E1 to E4, E6, F5 | after G3 is agreed | `circuit.py`, `dem_core.cpp` |
 | 9 Loop tests and periods | Sonnet 5.6 | E5, E7, C5, C6, D6 | after E2 and C2 | `tests/` |
-| 10 Tableau | Opus 5.6 | F1 to F4 | after A1 | `tableau_run.cpp` |
+| 10 Tableau | Opus 5.6 | F1, F2, M3, M5, F3, F4 | after A1 | `tableau_run.cpp` |
 | 11 Readers and writers | Sonnet 5.6 | G1, G2, G4, G6 | after A1 | `stim_io.py`, new `native/src/text*` |
 | 12 Flat circuits | Opus 5.6 | G3 | after A1 | `circuit.py`, `circuit_append.cpp` |
 | 13 T gates | Opus 5.6 | H9, H6, H1 to H5, H7, H8, I3 | after A1 | `magic.py`, `_magic_*.py` |
@@ -428,6 +495,9 @@ they don't show on the main repository. Each is deleted after its merge. Names s
 | 17 Features and threads | Sonnet 5.6 | L1, L2, F6 | after B7 | new modules |
 | 18 Platforms and documents | Sonnet 5.6 | L3 to L7 | after B13 | `docs/`, CI |
 | 18a New competitors | Sonnet 5.6 | A7 | after A2 | `benchmarks/` |
+| 20 Pauli strings and symbols | Opus 5.6 | M2, M4, M6 | after A1 | new `sdim/_pauli_run.py`, `native/src/pauli_run*` |
+| 21 ultsim grid and features | Sonnet 5.6 | M1, M7 to M11 | M1 after A2, the rest after M6 | `benchmarks/`, new modules |
+| 22 Final proof | Sonnet 5.6, then Opus 5.6 for N3 | N1 to N3 | N1 now, N3 last | `docs/`, `benchmarks/` |
 | 19 Reviewer | Opus 5.6 | K1, K2 | with the first merge | tests only |
 
 At most eight sessions run at once, so that the machines and the usage limit hold. The planner merges,
@@ -444,7 +514,8 @@ runs the grid after every merge, and starts the next session.
 | Jan 1 | Readers, flat circuits, non-Clifford front end (G, H2) |
 | Jan 3 | Folded DEM (E1 to E3), q > 2 decoding (J2) |
 | Jan 5 | Folded sampling (E4), all reviews (K1) |
-| Jan 7 | Proof on every platform, 2.1 ready for the owner's yes |
+| Jan 7 | Everything ultsim does (M), and the list of N1 with no empty field |
+| Jan 9 | Final win table and proof on every platform, 2.1 ready for the owner's yes |
 | Mid January | Rest of L2, H4 to H8, J3 |
 
 The dates move with the merge and with the usage limit. The Poisson sampler and the point engine carry

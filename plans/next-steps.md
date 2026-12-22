@@ -80,4 +80,20 @@ branch and the planning branch.
 2. The d = 3 and d = 7 cultivation circuits of the Clifft paper, read by all tools.
 3. The same with post-selection, at p = 0.001 and 0.0005.
 4. Tsim on one pinned core, first call apart.
-5. ultsim and QuaSARQ only as quoted numbers, since they are not on PyPI or need a GPU.
+5. QuaSARQ only as a quoted number, since it needs a GPU. ultsim is session 21.
+
+### Session 20, Pauli strings and symbolic runs (M2, M4, M6, Opus 5.6)
+1. M2a: flat gate arrays and one string at q = 2. M2b: any prime q. M2c: timing up to 10,000,000 qubits.
+2. M4a: n rows at once, bit-packed. M4b: gate blocks that stay in cache. M4c: threads.
+3. M6a: a note on symbolic outcomes at every prime q. M6b: numba engine. M6c: native engine with equal
+   bytes. M6d: check against all branches of small circuits.
+
+### Session 21, ultsim (M1, M7 to M11, Sonnet 5.6)
+1. M1a: build it and run its own tests. M1b: circuits of its eleven tables as grid cells. M1c: agreement
+   with Stim. M1d: first table of sdim, Stim and ultsim side by side.
+2. M7, M8 and M9 one at a time, after M6.
+3. M10 on 4 cores here. 4. M11 with a request to Copilot for the NERSC runs.
+
+### Session 22, nothing left out (N1 to N3)
+1. N1a: list Stim's functions and commands. N1b: xtim's. N1c: ultsim's. N1d: match each with sdim's.
+2. N2: import, first calls, memory. 3. N3: the final table, run twice.
