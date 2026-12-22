@@ -313,3 +313,81 @@ def test_edited_models_are_written_as_before(edit, monkeypatch):
     model = mx.read_xdem(CANONICAL[1])
     edit(model)
     _texts(model, monkeypatch)
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
+def test_reading_the_arrays_gives_what_the_objects_give(path, monkeypatch):
+    """Sampling, the law and the facts of a model whose lines are not made, against an eager model."""
+    with monkeypatch.context() as patch:
+        patch.setattr(mx, "_native_read", lambda: None)
+        eager = mx.XdemModel.from_file(path)
+    for lean in (False, True):
+        def fresh():
+            return mx.XdemModel.from_file(path, sampler_only=lean)
+
+        rng = random.Random(1)
+        model = fresh()
+        for _ in range(20):
+            ids = [rng.randrange(eager.num_lines) for _ in range(rng.randint(1, 5))]
+            want, got = eager.law(ids), model.law(ids)
+            assert all(np.array_equal(a, b, equal_nan=True) for a, b in zip(want, got))
+        assert model.num_rotating == eager.num_rotating and model.late_axes == eager.late_axes
+        for shots in (1, 300, 20000):
+            for packed in (False, True):
+                want = eager.sample(shots, seed=3, bit_packed=packed)
+                got = fresh().sample(shots, seed=3, bit_packed=packed)
+                assert all(np.array_equal(a, b) for a, b in zip(want, got)), (lean, shots, packed)
+        for a, b in zip(eager._kernel_tables(), fresh()._kernel_tables()):
+            assert a.dtype == b.dtype and np.array_equal(a, b)
+        model = fresh()
+        model.sample(100, seed=1), model.law([0]), model.num_rotating
+        if not model.sampler_only:
+            assert "lines" not in vars(model)
+        lines = model._line_view()
+        if isinstance(lines, mx._LineTable) and any(x.x or x.rot or x.late for x in eager.lines):
+            assert lines._fields() is not None   # no line with a field was made as an object
+            assert [lines[i] for i in range(len(lines))] == eager.lines
+        copied = pickle.loads(pickle.dumps(model))
+        assert "_view" not in vars(copied) and list(copied.lines) == eager.lines and copied.axes == eager.axes
+
+
+def test_threads_that_share_a_new_model_see_finished_axes_and_lines():
+    path = next(p for p in FILES if p.stem == "cultivation_d5")
+    want = mx.XdemModel.from_file(path).sample(2000, seed=5)
+    n_lines = mx.XdemModel.from_file(path).num_lines
+    for round_ in range(10):
+        model = mx.XdemModel.from_file(path, sampler_only=bool(round_ % 2))
+        uses = [lambda: len(model.axes), lambda: model.num_lines, lambda: len(list(model.lines)),
+                lambda: model.sample(2000, seed=5), lambda: model.num_rotating]
+        with ThreadPoolExecutor(len(uses)) as pool:
+            axes, count, listed, drawn, rotating = pool.map(lambda use: use(), uses)
+        assert (axes, count, listed) == (72, n_lines, n_lines) and rotating > 0
+        assert all(np.array_equal(a, b) for a, b in zip(drawn, want))
+
+
+def _read_only(read):
+    """The refusal of a read, or None, without looking at what it gave."""
+    try:
+        read()
+    except Exception as error:
+        return type(error), str(error)
+    return None
+
+
+@pytest.mark.parametrize("seed", range(2))
+def test_a_refused_file_is_refused_by_the_read(seed, tmp_path, monkeypatch):
+    """Nothing is left to the first use: the same error, from the read itself."""
+    rng = random.Random(100 + seed)
+    bases = CANONICAL + [p.read_text() for p in FILES if p.stat().st_size < 4000]
+    path = tmp_path / "file.xdem"
+    refused = 0
+    for text in EDGES + [_edit(rng.choice(bases), rng) for _ in range(500)]:
+        path.write_bytes(text.encode("utf-8"))
+        reads = [lambda: mx.read_xdem(text)]
+        reads += [lambda lean=flag: mx.XdemModel.from_file(path, sampler_only=lean) for flag in (False, True)]
+        native = [_read_only(read) for read in reads]
+        with monkeypatch.context() as patch:
+            patch.setattr(mx, "_native_read", lambda: None)
+            assert native == [_read_only(read) for read in reads], text
+        refused += native[0] is not None
+    assert refused > 100

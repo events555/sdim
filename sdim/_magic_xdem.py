@@ -201,6 +201,14 @@ class _LineTable:
             self._unmade = None
         return object.__getattribute__(self, "_special")
 
+    def _fields(self):
+        """
+        The lines with fields as the reader's arrays (lines, x_ptr, x, rot_ptr, rot, late_ptr,
+        late), while no object was made of them; else None. A rotation is 2 * axis + (1 for minus).
+        """
+        make = getattr(self, "_unmade", None)
+        return None if make is None else make.args[4]
+
     def __getstate__(self):
         # Keep the original slotted pickle layout even though the columns are now private.
         return None, dict(p=self._p, ptr=self._ptr, idx=self._idx, special=self._special)
@@ -237,16 +245,40 @@ class _LineTable:
             i += len(self._p)
         if not 0 <= i < len(self._p):
             raise IndexError(f"line {i} is out of range: the file has {len(self._p)} lines")
+        raw = self._fields()
+        if raw is not None:
+            return self._from_arrays(i, raw)
         line = self._special.get(i)
         if line is not None:
             return XdemLine(line.p, line.targets, line.x, line.rot.copy(), line.late.copy())
         return XdemLine(float(self._p[i]), frozenset(self._idx[self._ptr[i]:self._ptr[i + 1]].tolist()))
+
+    def _from_arrays(self, i: int, raw: tuple) -> "XdemLine":
+        """Line i, made alone."""
+        where, x_ptr, x, rot_ptr, rot, late_ptr, late = raw
+        p, targets = float(self._p[i]), frozenset(self._idx[self._ptr[i]:self._ptr[i + 1]].tolist())
+        s = int(where.searchsorted(i))
+        if s == len(where) or where[s] != i:
+            return XdemLine(p, targets)
+        signs = [{v >> 1: -1 if v & 1 else 1 for v in values[ptr[s]:ptr[s + 1]].tolist()}
+                 for ptr, values in ((rot_ptr, rot), (late_ptr, late))]
+        return XdemLine(p, targets, frozenset(x[x_ptr[s]:x_ptr[s + 1]].tolist()), *signs)
 
     def __iter__(self):
         return (self[i] for i in range(len(self._p)))
 
 
 # ------------------------------------------------------------------------------ the model
+class _FullView(_LineTable):
+    """
+    The reader's arrays as the lines of a full model whose list is not made yet.
+
+    Read it as a `_LineTable`. The model stays a full one, so it takes the full kernels.
+    """
+
+    __slots__ = ()
+
+
 @dataclass
 class XdemModel:
     """
@@ -278,6 +310,10 @@ class XdemModel:
         state = self.__dict__
         state.pop("_unmade_axes", None)
         state.pop("_unmade_lines", None)
+        if (view := state.pop("_view", None)) is not None:
+            kernel = state.get("_memo", {}).get("kernel")
+            if kernel is not None and kernel[0] is view:
+                del state["_memo"]["kernel"]
         return {**{f.name: state[f.name] for f in fields(self) if f.name in state}, **state}
 
     @classmethod
@@ -330,13 +366,33 @@ class XdemModel:
     @property
     def sampler_only(self) -> bool:
         """Whether the plain lines are kept as arrays (`from_file(..., sampler_only=True)` of an xdem file)."""
-        return isinstance(self.lines, _LineTable)
+        lines = self._line_view()
+        return isinstance(lines, _LineTable) and type(lines) is not _FullView
+
+    def _line_view(self):
+        """
+        The lines, to read: `lines`, or a table over the reader's arrays while the list is not made.
+
+        Sampling, the law and the writer go through this, so they make no line object that the
+        answer does not need. A caller must not change what it gets.
+        """
+        state = self.__dict__
+        if "lines" not in state and (unmade := state.get("_unmade_lines")) is not None:
+            view = state.get("_view")
+            if view is None:
+                make, p, ptr, idx, special, _ = unmade[0].args
+                view = state.setdefault("_view", _FullView(p, ptr, idx, {}) if special is None else
+                                        _FullView._deferred(p, ptr, idx,
+                                                             partial(_make_lines, make, p, ptr, idx, special, False)))
+            return view
+        return self.lines
 
     def _special_lines(self):
         """(index, line) of the lines with an `x`, `rot` or `late` field, in file order."""
-        if isinstance(self.lines, _LineTable):
-            return sorted(self.lines._special.items())
-        return [(i, line) for i, line in enumerate(self.lines) if line.x or line.rot or line.late]
+        lines = self._line_view()
+        if isinstance(lines, _LineTable):
+            return sorted(lines._special.items())
+        return [(i, line) for i, line in enumerate(lines) if line.x or line.rot or line.late]
 
     def _readout_sizes(self) -> tuple[int, int]:
         # Counts can be edited after construction. Add and shift them as Python integers.
@@ -354,10 +410,12 @@ class XdemModel:
         # The compact sequence is read-only. An eager list can change even
         # when its length and every line object's identity stay the same.
         cached = memo.get("kernel")
-        compact = isinstance(self.lines, _LineTable)
-        if cached is not None and compact and cached[0] is self.lines:
+        lines = self._line_view()
+        compact = isinstance(lines, _LineTable)
+        if cached is not None and compact and cached[0] is lines:
             return targets + cached[1]
-        fields = self._special_lines()
+        raw = lines._fields() if compact else None
+        fields = [] if raw is not None else self._special_lines()
         if cached is not None and not compact and isinstance(cached[0], list):
             previous = cached[0]
             if len(previous) == len(fields) and all(
@@ -377,7 +435,7 @@ class XdemModel:
             for k in ax.gauge:
                 gauge[a, k >> 6] |= np.uint64(1) << np.uint64(k & 63)
             sign[a] = ax.sign
-        n_lines = len(self.lines)
+        n_lines = len(lines)
         e_ptr = np.zeros(n_lines + 1, dtype=np.int64)
         x_ptr = np.zeros(n_lines + 1, dtype=np.int64)
         e_axis, e_val, x_axis = [], [], []
@@ -393,28 +451,36 @@ class XdemModel:
         # the pointers of the plain lines between the special ones: running maxima
         e_ptr = np.maximum.accumulate(e_ptr)
         x_ptr = np.maximum.accumulate(x_ptr)
-        tables = (e_ptr, np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
-                  np.array(x_axis, dtype=np.int64), img, gauge, sign)
-        snapshot = self.lines if compact else [
+        if raw is None:
+            columns = (e_ptr, np.array(e_axis, dtype=np.int64), np.array(e_val, dtype=np.int64), x_ptr,
+                       np.array(x_axis, dtype=np.int64))
+        else:
+            columns = _exponent_tables(n_lines, raw)
+        tables = (*columns, img, gauge, sign)
+        snapshot = lines if compact else [
             (i, frozenset(line.x), dict(line.rot), dict(line.late)) for i, line in fields]
         memo["kernel"] = snapshot, tables
         return targets + tables
 
     def _arrays(self, *, omit_empty_mask=False, packed_shots=None) -> tuple:
         """Probabilities, special-line mask and CSR targets, or (None, masks) for narrow plain packed rows."""
-        n = len(self.lines)
-        fields = self._special_lines()
-        special = None
-        if fields or not omit_empty_mask:
-            special = np.zeros(n, dtype=bool)
-            for i, _ in fields:
-                special[i] = True
-        lines = self.lines
+        lines = self._line_view()
+        n = len(lines)
         compact = type(lines) is _LineTable
         use_table = isinstance(lines, _LineTable)
+        raw = lines._fields() if use_table else None
         del lines
+        fields = [] if raw is not None else self._special_lines()
+        special = None
+        if fields or raw is not None or not omit_empty_mask:
+            special = np.zeros(n, dtype=bool)
+            if raw is not None:
+                special[raw[0]] = True
+            for i, _ in fields:
+                special[i] = True
         if use_table:
-            columns = self.lines._p, special, self.lines._ptr, self.lines._idx
+            view = self._line_view()
+            columns = view._p, special, view._ptr, view._idx
             if compact and omit_empty_mask and special is not None and 64 < n <= 1023:
                 return _CompactColumns(columns)
             return columns
@@ -450,11 +516,19 @@ class XdemModel:
     @property
     def num_rotating(self) -> int:
         """The lines with a rotation."""
+        lines = self._line_view()
+        raw = lines._fields() if type(lines) in (_LineTable, _FullView) else None
+        if raw is not None:
+            return int(np.count_nonzero((np.diff(raw[3]) > 0) | (np.diff(raw[5]) > 0)))
         return sum(1 for _, line in self._special_lines() if line.rot or line.late)
 
     @property
     def late_axes(self) -> list:
         """The axes with a non-zero late exponent on some line."""
+        lines = self._line_view()
+        raw = lines._fields() if type(lines) in (_LineTable, _FullView) else None
+        if raw is not None:
+            return np.unique(raw[6] >> 1).tolist()
         return sorted({a for _, line in self._special_lines() for a in line.late})
 
     # -------------------------------------------------------------- the law
@@ -462,7 +536,7 @@ class XdemModel:
         """
         The image and gauge bitsets and derived laws depend on the current axis definitions.
         """
-        key = (self.num_detectors, self.num_observables, self.num_gauge, len(self.lines),
+        key = (self.num_detectors, self.num_observables, self.num_gauge, len(self._line_view()),
                tuple((ax.sign, frozenset(ax.img), frozenset(ax.gauge)) for ax in self.axes))
         memo = self.__dict__.get("_memo")
         if memo is None or memo["key"] != key:
@@ -473,7 +547,8 @@ class XdemModel:
 
     def _composite(self, ids) -> tuple:
         """(F, tau, eta) of the fired lines: repeats cancel, composed in file order (23.3)."""
-        n = len(self.lines)
+        lines = self._line_view()
+        n = len(lines)
         count: dict = {}
         for i in ids:
             i = int(i)
@@ -484,7 +559,7 @@ class XdemModel:
         tau: set = set()
         eta: dict = {}
         for i in sorted(k for k, c in count.items() if c):
-            line = self.lines[i]
+            line = lines[i]
             F ^= _bits(line.targets)
             if not (line.x or line.rot or line.late):
                 continue
@@ -819,7 +894,7 @@ class XdemModel:
                     apply(dets, obs, nd, fs, first, idx)
                 elif bit_packed:
                     from ._backend import _native
-                    apply = getattr(_native(), "xor_xdem_ranges", None) if isinstance(self.lines, _LineTable) else None
+                    apply = getattr(_native(), "xor_xdem_ranges", None) if self.sampler_only else None
                     if apply is None:
                         from ._magic_xdem_kernel import xor_plain_ranges as apply
                     apply(dets, obs, nd, fs, first, ptr, idx)
@@ -886,7 +961,7 @@ class XdemModel:
                     and n <= 128 and len(rows) >= 4096 * (threads or 1)):
                 from threading import local
                 reuse = local()
-                if len(self.lines) <= min(len(rows), 16384):
+                if len(self._line_view()) <= min(len(rows), 16384):
                     from ._magic_xdem_kernel import line_masks
                     masks = line_masks(tables)
             blocks = rows >> 8
@@ -1051,19 +1126,12 @@ class XdemModel:
         if write is None or not _unhooked():
             return None
         axes = self.axes if self.extended else []
-        state = self.__dict__
-        lines = None if "lines" in state else state.get("_unmade_lines")
-        if lines is not None:
-            _, p, ptr, idx, special, _ = lines[0].args
-            lines = p, ptr, idx, special
-        else:
-            lines = self.lines
-            if type(lines) is _LineTable:
-                unmade = getattr(lines, "_unmade", None)
-                special = lines._special if unmade is None else unmade.args[4]
-                lines = lines._p, lines._ptr, lines._idx, special
-            elif type(lines) is not list:
-                return None
+        lines = self._line_view()
+        if type(lines) in (_LineTable, _FullView):
+            raw = lines._fields()
+            lines = lines._p, lines._ptr, lines._idx, lines._special if raw is None else raw
+        elif type(lines) is not list:
+            return None
         # A value of another kind, or a number outside 64 bits, is left to `_body`.
         return write(nd, axes, lines, _PLAIN[0], touched) if -2 ** 63 <= nd < 2 ** 63 else None
 
@@ -2293,6 +2361,30 @@ def _from_bytes(read, data: bytes, sampler_only: bool):
     state["extended"] = extended
     state["absorbed"], state["detector_coords"] = absorbed if extended else None, coords
     return model
+
+
+def _exponent_tables(n_lines: int, raw: tuple) -> tuple:
+    """(e_ptr, e_axis, e_val, x_ptr, x_axis) of `XdemModel._kernel_tables` from `_LineTable._fields`."""
+    where, x_ptr, x, rot_ptr, rot, late_ptr, late = raw
+    line = np.concatenate([np.repeat(where, np.diff(rot_ptr)), np.repeat(where, np.diff(late_ptr))])
+    signed = np.concatenate([rot, late])
+    span = int(signed.max() >> 1) + 1 if len(signed) else 1
+    # E_a = rot + late mod 4, per line and axis
+    keys, inverse = np.unique(line * span + (signed >> 1), return_inverse=True)
+    total = np.zeros(len(keys), dtype=np.int64)
+    np.add.at(total, inverse, 1 - 2 * (signed & 1))
+    total %= 4
+    keep = total != 0
+    keys = keys[keep]
+
+    def offsets(counts):
+        ptr = np.zeros(n_lines + 1, dtype=np.int64)
+        np.cumsum(counts, out=ptr[1:])
+        return ptr
+
+    flips = np.zeros(n_lines, dtype=np.int64)
+    flips[where] = np.diff(x_ptr)
+    return offsets(np.bincount(keys // span, minlength=n_lines)), keys % span, total[keep], offsets(flips), x.copy()
 
 
 def _make_axes(make, packed):
