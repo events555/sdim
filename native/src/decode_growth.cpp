@@ -20,8 +20,9 @@
 // kernel rows that share no column are tried apart: the first of the lightest solutions in
 // lexicographic order is the first one of each part.
 //
-// A shot is left to the other kernel when a cluster is larger than `max_cells` there, which
-// counts it, or when a tree would need an edge that closes a loop as its pivot.
+// A shot is marked when a cluster has more than `max_cells` cells there. It is left to the other
+// kernel when a cluster has more than `limit` cells, where that kernel may have to give up with an
+// error, or when a tree would need an edge that closes a loop as its pivot.
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -42,6 +43,7 @@ namespace {
 using I64In1 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using I64In2 = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using I64Out1 = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using BoolOut1 = nb::ndarray<bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using I64Out2 = nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
 uint32_t inverse_mod(uint32_t a, uint32_t q) {
@@ -147,12 +149,13 @@ std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 de
 
 class Grower {
   public:
-    Grower(const GrowthTables& tables, int64_t max_cells, int64_t cap)
-        : T(tables), q_(tables.q), max_cells_(max_cells), cap_(cap),
+    Grower(const GrowthTables& tables, int64_t max_cells, int64_t limit, int64_t cap)
+        : T(tables), q_(tables.q), max_cells_(max_cells), limit_(limit), cap_(cap),
           det_(static_cast<std::size_t>(tables.detectors)), edge_(static_cast<std::size_t>(tables.edges.size())) {}
 
     void begin() {
         created_.clear();
+        large_ = false;
         if (epoch_ >= UINT32_MAX - 2 || stamp_ >= UINT32_MAX / 2) {
             std::fill(det_.begin(), det_.end(), Det{});
             std::fill(edge_.begin(), edge_.end(), State{});
@@ -163,6 +166,9 @@ class Grower {
     }
 
     void fire(int32_t t, uint32_t value) { create(t, value); }
+
+    // Whether a cluster of the shot had more than `max_cells` cells.
+    bool large() const { return large_; }
 
     // Adds the prediction of the fired detectors to `out`, or returns false with `out` untouched.
     bool decode(int64_t* out) {
@@ -208,10 +214,12 @@ class Grower {
     const GrowthTables& T;
     const uint64_t q_;
     const int64_t max_cells_;
+    const int64_t limit_;
     const int64_t cap_;
     std::vector<Det> det_;
     std::vector<State> edge_;
     std::vector<int32_t> next_edge_;
+    bool large_ = false;
     uint32_t epoch_ = 0;
     uint32_t stamp_ = 0;
     std::vector<int32_t> created_, list_;
@@ -355,7 +363,9 @@ class Grower {
             next_edge_[r.last_edge] = e;
         r.last_edge = e;
         ++r.edges;
-        return static_cast<int64_t>(r.size) * (static_cast<int64_t>(r.edges) + 1) <= max_cells_;
+        const int64_t cells = static_cast<int64_t>(r.size) * (static_cast<int64_t>(r.edges) + 1);
+        large_ = large_ || cells > max_cells_;
+        return cells <= max_cells_ || cells <= limit_;
     }
 
     void use(int32_t e, uint64_t x) {
@@ -751,13 +761,15 @@ class Grower {
 };
 
 // Decodes sparse syndromes (`_decode_batch`'s shot_ptr, defect_det, defect_val). The shots it leaves
-// are listed in `rest`, with their rows of `out` untouched, and counted in the result.
+// are listed in `rest`, with their rows of `out` untouched, and counted in the result. `large` says
+// which of the others had a cluster above `max_cells`.
 int64_t decode_growth(const GrowthTables& tables, I64In1 shot_ptr, I64In1 defect_det, I64In1 defect_val,
-                      int64_t max_cells, int64_t cap, I64Out2 out, I64Out1 rest) {
+                      int64_t max_cells, int64_t limit, int64_t cap, I64Out2 out, I64Out1 rest, BoolOut1 large) {
     const int64_t shots = static_cast<int64_t>(shot_ptr.shape(0)) - 1;
     const int64_t size = static_cast<int64_t>(defect_det.shape(0));
     if (shots < 0 || static_cast<int64_t>(defect_val.shape(0)) != size || static_cast<int64_t>(out.shape(0)) != shots ||
-        static_cast<int64_t>(out.shape(1)) != tables.observables || static_cast<int64_t>(rest.shape(0)) < shots)
+        static_cast<int64_t>(out.shape(1)) != tables.observables || static_cast<int64_t>(rest.shape(0)) < shots ||
+        static_cast<int64_t>(large.shape(0)) < shots)
         throw std::invalid_argument("decode_growth: arrays of the wrong shape");
     const int64_t* ptr = shot_ptr.data();
     if (ptr[0] != 0 || ptr[shots] != size) throw std::invalid_argument("decode_growth: shot_ptr does not match");
@@ -767,7 +779,7 @@ int64_t decode_growth(const GrowthTables& tables, I64In1 shot_ptr, I64In1 defect
         if (defect_det.data()[k] < 0 || defect_det.data()[k] >= tables.detectors)
             throw std::invalid_argument("decode_growth: a detector past the tables");
     nb::gil_scoped_release release;
-    Grower grower(tables, max_cells, cap);
+    Grower grower(tables, max_cells, limit, cap);
     const int64_t q = tables.q;
     int64_t left = 0;
     for (int64_t s = 0; s < shots; ++s) {
@@ -777,7 +789,10 @@ int64_t decode_growth(const GrowthTables& tables, I64In1 shot_ptr, I64In1 defect
             if (v < 0 || v >= q) v = (v % q + q) % q;
             if (v != 0) grower.fire(static_cast<int32_t>(defect_det.data()[k]), static_cast<uint32_t>(v));
         }
-        if (!grower.decode(out.data() + s * tables.observables)) rest.data()[left++] = s;
+        if (grower.decode(out.data() + s * tables.observables))
+            large.data()[s] = grower.large();
+        else
+            rest.data()[left++] = s;
     }
     return left;
 }
@@ -868,7 +883,8 @@ void bind_decode_growth(nb::module_& m) {
           "The tables of decode_growth for shepherd's union_find decoder, or None when an edge touches more than "
           "two detectors.");
     m.def("decode_growth", &decode_growth, "tables"_a, "shot_ptr"_a.noconvert(), "defect_det"_a.noconvert(),
-          "defect_val"_a.noconvert(), "max_cells"_a, "cap"_a, "out"_a.noconvert(), "rest"_a.noconvert(),
+          "defect_val"_a.noconvert(), "max_cells"_a, "limit"_a, "cap"_a, "out"_a.noconvert(), "rest"_a.noconvert(),
+          "large"_a.noconvert(),
           "shepherd's union-find kernel `_decode_batch`, with the same predictions; returns the number of shots "
           "left to that kernel.");
     m.def("fired_detectors", &fired_detectors, "rows"_a.noconvert(), "q"_a,

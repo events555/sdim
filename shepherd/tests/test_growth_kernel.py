@@ -75,7 +75,8 @@ def _left(decoder, det):
     ptr, at, value = decoder._fired(det)
     out = np.zeros((len(det), decoder.num_observables), dtype=np.int64)
     return native.decode_growth(decoder._native_growth(), ptr, at, value, decoder.max_cluster_cells,
-                                uf.ENUM_CAP, out, np.empty(len(det), dtype=np.int64))
+                                uf.DENSE_FALLBACK_MAX_CELLS, uf.ENUM_CAP, out, np.empty(len(det), dtype=np.int64),
+                                np.zeros(len(det), dtype=np.bool_))
 
 
 @pytest.mark.parametrize("balanced", (True, False))
@@ -125,10 +126,25 @@ def test_circuits_match_the_numba_kernel(q, code, rounds, p):
     seen = _statistics(decoder)
     kernel, statistics = _by_numba(decoder, det)
     assert np.array_equal(predicted, kernel) and seen == statistics
-    assert _left(decoder, det) < len(det)
+    # No cluster size sends a shot back, and the reports on large clusters stay right.
+    assert _left(decoder, det) == 0
     assert np.array_equal(predicted, pickle.loads(pickle.dumps(decoder)).decode_shots(det))
     lines, _, _, _ = decoder.decode_shots_with_lines(det)
     assert np.array_equal(lines, predicted)
+
+
+def test_clusters_past_the_dense_fallback_are_left(monkeypatch):
+    # The numba kernel may have to refuse those, so it has to see them.
+    rng = np.random.default_rng(12)
+    graph = _random_graph(rng, 3, 30, 60, 0.1, True)
+    graph.max_cluster_cells = 20
+    det = _syndromes(rng, 3, 30, 200)
+    expected, statistics = _by_numba(graph, det)
+    assert _left(graph, det) == 0 and graph.last_sparse_fill == statistics[1]
+    monkeypatch.setattr(uf, "DENSE_FALLBACK_MAX_CELLS", 100)
+    assert 0 < _left(graph, det) < len(det)
+    assert np.array_equal(graph.decode_shots(det), expected)
+    assert _statistics(graph) == _by_numba(graph, det)[1]
 
 
 def test_hyperedges_stay_with_the_numba_kernel():
@@ -191,7 +207,8 @@ def test_arguments_are_checked():
     out, rest = np.zeros((4, 2), dtype=np.int64), np.empty(4, dtype=np.int64)
 
     def run(*args):
-        return native.decode_growth(tables, *args)
+        shot_ptr, det, val, cells, cap, *arrays = args
+        return native.decode_growth(tables, shot_ptr, det, val, cells, cells, cap, *arrays, np.zeros(4, dtype=np.bool_))
 
     assert run(ptr, at, value, 1 << 14, 4096, out, rest) == 0
     for bad in ((ptr[:-1], at, value, 1, 1, out, rest), (ptr, at[:-1], value, 1, 1, out, rest),

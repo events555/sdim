@@ -87,8 +87,10 @@ edges on a surface or repetition code do, `decode_shots` runs a third implementa
 returns the same predictions. The cluster is then a graph with a gain on each edge, so its
 validity is a sum over its detectors and the solution comes from a spanning forest, and no matrix
 is eliminated. It leaves two kinds of shot to `_decode_batch`: one with a cluster above
-`max_cluster_cells`, so that `last_sparse_rows` and `last_sparse_fill` keep their meaning, and one
-whose solution needs a loop with gain other than 1.
+`DENSE_FALLBACK_MAX_CELLS`, which may raise the error below, and one whose solution needs a loop
+with gain other than 1. It marks the shots with a cluster above `max_cluster_cells` in
+`last_sparse_rows`, as `_decode_batch` does, although it eliminates nothing there. What the sparse
+elimination would have held (`last_sparse_fill`) is worked out only when it is read.
 
 Cost
 ----
@@ -1283,9 +1285,12 @@ class CompiledUnionFind(CompiledDecoder):
         # max_cluster_cells and went through the sparse elimination. None before any decode.
         self.last_sparse_rows = None
         # (nodes of E, entries of R): the largest held by one sparse elimination in the last batch.
-        self.last_sparse_fill = (0, 0)
-        # Sparse eliminations of the last batch that gave up and were redone densely.
-        self.last_dense_fallbacks = 0
+        # Sparse eliminations of the last batch that gave up and were redone densely:
+        # `last_dense_fallbacks`. Both are read through properties: `_last_info` holds what the
+        # numba kernel counted, and `_uncounted` the shots with such clusters that the native
+        # kernel solved without an elimination, which are counted when one of the two is read.
+        self._last_info = (0, 0, 0)
+        self._uncounted = None
         det_edges: list[list[int]] = [[] for _ in range(self.num_detectors)]
         for e, dets in enumerate(self.edge_dets):
             for t in dets:
@@ -1309,7 +1314,30 @@ class CompiledUnionFind(CompiledDecoder):
 
     _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
                 "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks",
-                "_growth")
+                "_last_info", "_uncounted", "_growth")
+
+    def _counted(self) -> tuple:
+        """
+        (nodes, entries, dense fallbacks) of the last batch. The native kernel eliminates nothing,
+        so its shots with clusters above max_cluster_cells go through the numba kernel here, once.
+        """
+        if self._uncounted is not None:
+            batch, settings = self._uncounted
+            shots, info = batch[0].size - 1, np.zeros(3, dtype=np.int64)
+            self._run_kernel(*batch, np.zeros((shots, self.num_observables), dtype=np.int64),
+                             np.zeros(shots, dtype=np.bool_), info, settings=settings)
+            nodes, entries, fallbacks = self._last_info
+            self._last_info = (max(nodes, int(info[0])), max(entries, int(info[1])), fallbacks + int(info[2]))
+            self._uncounted = None
+        return self._last_info
+
+    @property
+    def last_sparse_fill(self) -> tuple:
+        return self._counted()[:2]
+
+    @property
+    def last_dense_fallbacks(self) -> int:
+        return self._counted()[2]
 
     def __getstate__(self) -> dict:
         # The pickle carries the edges' lines, not the model they are read from.
@@ -1490,6 +1518,8 @@ class CompiledUnionFind(CompiledDecoder):
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         sparse_rows = np.zeros(shots, dtype=np.bool_)
         info = np.zeros(3, dtype=np.int64)
+        settings = (ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES)
+        uncounted = None
         growth = None if record else self._native_growth()
         if growth is None:
             failed = self._run_kernel(shot_ptr, defect_det, defect_val, out, sparse_rows, info, record)
@@ -1497,7 +1527,11 @@ class CompiledUnionFind(CompiledDecoder):
             failed = -1
             rest = np.empty(shots, dtype=np.int64)
             left = sdim_native().decode_growth(growth, shot_ptr, defect_det, defect_val,
-                                               self.max_cluster_cells, ENUM_CAP, out, rest)
+                                               self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, ENUM_CAP,
+                                               out, rest, sparse_rows)
+            large = np.flatnonzero(sparse_rows)
+            if large.size:
+                uncounted = _take_shots(large, shot_ptr, defect_det, defect_val), settings
             if left:
                 rows = rest[:left]
                 part, part_sparse = np.zeros((left, out.shape[1]), dtype=np.int64), np.zeros(left, dtype=np.bool_)
@@ -1506,8 +1540,8 @@ class CompiledUnionFind(CompiledDecoder):
                 out[rows], sparse_rows[rows] = part, part_sparse
                 failed = failed if failed < 0 else int(rows[failed])
         self.last_sparse_rows = sparse_rows
-        self.last_sparse_fill = (int(info[0]), int(info[1]))
-        self.last_dense_fallbacks = int(info[2])
+        self._last_info = tuple(info.tolist())
+        self._uncounted = uncounted
         if failed >= 0:
             raise ValueError(
                 f"row {failed} of the detections passed to decode_shots: the sparse elimination "
@@ -1517,13 +1551,15 @@ class CompiledUnionFind(CompiledDecoder):
                 f"decoder falls back to. Decode at a lower error rate or a smaller distance.")
         return out
 
-    def _run_kernel(self, shot_ptr, defect_det, defect_val, out, sparse_rows, info, record=()) -> int:
-        """`_decode_batch` with this decoder's tables and settings."""
+    def _run_kernel(self, shot_ptr, defect_det, defect_val, out, sparse_rows, info, record=(),
+                    settings=None) -> int:
+        """`_decode_batch` with this decoder's tables and settings, or with the `settings` of a batch."""
+        if settings is None:
+            settings = ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES
         return _decode_batch(
             shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
             self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
-            ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES, out,
-            sparse_rows, info, *record)
+            *settings, out, sparse_rows, info, *record)
 
     def _native_growth(self):
         """

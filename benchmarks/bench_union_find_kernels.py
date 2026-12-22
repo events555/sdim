@@ -73,7 +73,8 @@ def main() -> None:
             sys.exit(f"the kernels differ at q = {q}, d = {d}")
         ptr, at, value = decoder._fired(detections)
         left = native.decode_growth(decoder._native_growth(), ptr, at, value, decoder.max_cluster_cells,
-                                    union_find.ENUM_CAP, np.zeros_like(got), np.empty(shots, dtype=np.int64))
+                                    union_find.DENSE_FALLBACK_MAX_CELLS, union_find.ENUM_CAP, np.zeros_like(got),
+                                    np.empty(shots, dtype=np.int64), np.zeros(shots, dtype=np.bool_))
         times = []
         for order in ((by_native, by_numba), (by_numba, by_native)):
             runs = [[seconds(run, decoder, detections) for run in order] for _ in range(args.runs)]

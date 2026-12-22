@@ -316,7 +316,17 @@ differences when a stage runs twice, so they are rough. The first three work on 
 on two detectors has two entries in its column. The native kernel keeps one factor per detector instead. A
 cluster is then valid when a weighted sum of its values is 0, and a solution is read off a spanning tree.
 
-A larger q costs more only because more detectors fire: the native time per fired detector is 0.26 us at q = 3 and
+At higher noise most shots have a cluster above `max_cluster_cells`, which the numba kernel eliminates in sparse
+form and the native kernel treats like any other. d = 11, same machine:
+
+| q | p | Fired, mean | numba | native | Logical error rate |
+|---:|---:|---:|---:|---:|---:|
+| 3 | 0.005 | 123.8 | 370 | 78.2 | 0.0097 (411 shots) |
+| 5 | 0.005 | 141.3 | 529 | 110 | 0.017 (287 shots) |
+| 3 | 0.01 | 231.0 | 1,920 | 318 | 0.37 (200 shots) |
+| 5 | 0.01 | 262.1 | 2,890 | 504 | 0.47 (200 shots) |
+
+At p = 0.001 a larger q costs more mostly because more detectors fire: the native time per fired detector is 0.26 us at q = 3 and
 0.29 to 0.32 us from q = 5 on.
 
 ### First calls and imports
