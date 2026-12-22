@@ -55,6 +55,17 @@ A cell is (circuit, step, batch, output).
 time. sdim's default output is held against the other tool's fastest form. Peak memory has rows of
 its own, from mode `first` only, where a process has run nothing else.
 
+## The speed check
+
+`speedcheck.py` times a few cells of sdim and of Stim (PyMatching for decoding) on the same
+machine and compares the ratios with `speed_baseline.json`, so a slow machine does not fail it.
+A cell is slow at 1.3 times its baseline ratio in both orders, and again when it is timed a
+second time. A job of `canary.yml` runs it, and nothing waits for it. A planted slowdown of
+1.5 times in the frame sampler turned both frame cells slow and no other.
+
+The baseline was written on a Xeon, with sdim held to AVX2. Ratios shift with the CPU, so write
+it again from a run on CI's runners (`--update`) before the check blocks anything.
+
 ## Adding a tool
 
 Add one file, `tools/<name>.py`, as `api.py` describes. Nothing else changes.

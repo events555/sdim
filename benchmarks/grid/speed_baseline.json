@@ -1,0 +1,17 @@
+{
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "isa": "avx2",
+  "ratios": {
+    "rot-d11/build": 0.5897,
+    "rot-d11/dem": 0.1016,
+    "rot-d11/dem_setup": 0.8293,
+    "rot-d11/dem_sample/1024/packed": 0.0662,
+    "rot-d11/dem_sample/65536/default": 0.0383,
+    "rot-d11/frame_sample/1024/packed": 0.2424,
+    "rot-d11/frame_sample/65536/default": 0.0233,
+    "rot-d11/measure_sample/65536/packed": 0.2573,
+    "rot-d5/one_shot_again": 0.6239,
+    "rot-d5/decoder_setup": 0.3133,
+    "rot-d5/decode/65536": 0.4318
+  }
+}

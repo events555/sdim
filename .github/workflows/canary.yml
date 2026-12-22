@@ -4,6 +4,10 @@ name: canary
 # may fail without failing anything else, so it is not part of tests.yml, whose jobs must all
 # pass before publish.yml uploads. stim is left out: it has no wheels there yet and the tests
 # that use it skip without it.
+#
+# The speed job is advisory in the same way. It compares sdim's speed with Stim's on the same
+# runner, against the ratios in benchmarks/grid/speed_baseline.json, so a slow runner does not
+# fail it.
 on:
   push:
   pull_request:
@@ -34,3 +38,19 @@ jobs:
           allow-prereleases: true
       - run: pip install --pre -e . pytest==9.2.0
       - run: python -m pytest -q --ignore=tests/test_tomography.py
+
+  speed:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    env:
+      SDIM_REQUIRE_NATIVE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - run: pip install -e . stim==1.16.0 pymatching==2.4.0 && pip install -e "./shepherd[mwpm]"
+      - run: python benchmarks/grid/speedcheck.py --python stim="$(command -v python)"

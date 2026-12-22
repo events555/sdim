@@ -245,3 +245,30 @@ def test_peak_memory_is_recorded_on_linux(fake_tool):
         assert "peaks" not in records[0]
     else:
         assert records[0]["added"][0] > 25
+
+
+def test_speed_check_flags_a_planted_slowdown():
+    import speedcheck
+    cell = ("rot-d11", "dem_sample", 1024, "packed", "stim")
+    assert speedcheck.name_of(cell) == "rot-d11/dem_sample/1024/packed"
+    data = {"cells": {}}
+    for order in (0, 1):
+        for tool, seconds in (("sdim", 1.5), ("stim", 4.0)):
+            data["cells"][(tool, "rot-d11", "dem_sample", 1024, "packed", "warm", order, 1)] = {
+                "status": "ok", "values": [seconds]}
+    now = speedcheck.ratios(data, cell)
+    assert now == [0.375, 0.375]
+    # The baseline was 0.25: sdim is now 1.5 times slower against the same Stim.
+    assert speedcheck.judge(now, 0.25) == "slow"
+    assert speedcheck.judge(now, 0.35) == "ok"
+    # One order alone is noise, a runner that slows both tools changes no ratio.
+    assert speedcheck.judge([0.375, 0.26], 0.25) == "ok"
+    assert speedcheck.judge([0.25, 0.25], 0.25) == "ok"
+    assert speedcheck.judge([None, 0.375], 0.25) == "not measured"
+    assert speedcheck.judge(now, None) == "new"
+
+
+def test_speed_baseline_covers_the_checked_cells():
+    import speedcheck
+    ratios = json.loads(speedcheck.BASELINE.read_text())["ratios"]
+    assert set(ratios) == {speedcheck.name_of(c) for c in speedcheck.CELLS}
