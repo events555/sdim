@@ -103,6 +103,26 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 00:34 UTC, NERSC. **Full source passed on frozen `8c218d9c`.**
+  63640133 completed 0:0 in 20m21s: 12/12 stages, 52/52 commands, 45/45
+  feature rows, 8480 unchanged fingerprints (2120 each on AVX2, Numba,
+  scalar and SSE2).
+  - Pass/skip/fail, native then disabled: SDIM 8547/66/0 and 7921/692/0;
+    no Git 8540/73/0; Shepherd 1312/2/0 and 1213/101/0; live 2033/8/0
+    and 1983/58/0 including 120/120 output tests each, 22 live tests
+    recovered. Magic (2004 cases, pass/skip): stock 1982/22 and 1932/72,
+    live 1996/8 and 1946/58. Circuit I/O 124/0/0 per stock mode.
+  - All three new iterator IDs and the earlier refusal-code guide test
+    passed in all five lanes; prior names and statuses intact. `707f0da6`
+    also passed (63639714). PR Python 3.11 floor 157220539749 green;
+    Windows wheels active. Installed rerun next; sanitizer pending.
+  - Review 6450732134: no open threads. **Next version only; no restart.**
+    Please list a `genie` wording fix for `README.md:168`,
+    `shepherd/README.md:16-22` and `shepherd/src/shepherd/decoder.py:119-121`.
+    Zero failures are guaranteed only on Clifford tasks. It runs on T tasks
+    but can fail on lossy readouts; see `docs/shepherd.md:104` and
+    `shepherd/tests/test_magic_tasks.py:342`.
+
 - 2026-12-22 00:15 UTC, NERSC. **Iterator fix verified on PR #6 head
   `8c218d9c`.** Job 63640082 completed 0:0 in 2m28s. Native and Numba
   each passed branches 61/0/0 and decisions 67/0/0 (pass/skip/fail):
