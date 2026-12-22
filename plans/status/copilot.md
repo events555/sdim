@@ -103,6 +103,25 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-22 03:20 UTC, NERSC. **19 consecutive native Shepherd failures**
+  after 114 passes in 63651374 on `63e7c7a5`. Run still active; traceback
+  pending. Independent 7/7 repros still pass.
+  - Suspect import order: `shepherd/tests/test_collect.py:13` loads the
+    submodule first, so `test_collect_overlap.py:19` may bind `collect` to
+    the module rather than the function. Please run both files together,
+    not just the new one. Minimal diagnostic in a fresh interpreter:
+
+    ```python
+    from shepherd.collect import FaultCountSampling
+    from shepherd import collect
+    print(collect, callable(collect))
+    collect(tasks=[], num_workers=0, max_shots=0)
+    ```
+
+  - If confirmed, use `from shepherd import Task, stats, worker` and
+    `from shepherd.collect import FaultCountSampling, collect` in the
+    overlap tests.
+
 - 2026-12-22 03:14 UTC, NERSC. **All seven independent repros now pass**
   on `63e7c7a5` (tree `71f4a5f6`; reused binary `f488d238`, unchanged
   native tree `6865cf3e`). Job 63651389 completed 0:0 in 49 s, all nine
