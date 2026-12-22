@@ -199,7 +199,7 @@ def main(argv=None) -> None:
                         store(name, circuit, order, threads, records, hello)
                     continue
                 for cell in todo:
-                    values = {name: [] for name in available}
+                    values = {name: {"values": [], "peaks": [], "added": []} for name in available}
                     last = {}
                     for _ in range(args.repeats):
                         for name in run_order(available, order):
@@ -209,12 +209,13 @@ def main(argv=None) -> None:
                             records, hello = run_worker(python_of(module, given), path,
                                                         {**job, "cells": [cell]}, args.timeout)
                             last[name] = records[0]
-                            values[name] += records[0].get("values", [])
+                            for field, found_so_far in values[name].items():
+                                found_so_far += records[0].get(field, [])
                             if hello and name not in hellos:
                                 store(name, circuit, order, threads, [], hello)
                     for name, record in last.items():
                         if record["status"] == "ok":
-                            record["values"] = values[name]
+                            record.update({k: v for k, v in values[name].items() if v})
                         store(name, circuit, order, threads, [record], None)
     out.close()
 

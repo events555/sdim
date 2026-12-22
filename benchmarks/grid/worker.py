@@ -7,6 +7,10 @@ It writes one JSON object per line: "hello", then "start" and "result" for each 
 "done". In mode "warm" each cell is called once before timing and then `repeats` samples are
 taken. In mode "first" each cell is called once, in a process that has not run that step before,
 so a job holds one cell.
+
+On Linux a result also has the peak resident memory of the cell, with its input, in MiB, and how
+much of it the cell added. In mode "warm" a process keeps memory of earlier cells, so only the
+numbers of mode "first" compare tools.
 """
 
 from __future__ import annotations
@@ -59,6 +63,27 @@ def output_bytes(step: str, batch: int, output, ir) -> float:
     """
     width = ir.num_records if step == "measure_sample" else ir.num_detectors + ir.num_observables
     return batch * width / (8 if output == "packed" else 1)
+
+
+def reset_peak() -> float | None:
+    """
+    Sets the peak resident memory of this process back to what it holds now, and returns that
+    in MiB. None where the system does not allow it, which is everywhere but Linux.
+    """
+    try:
+        with open("/proc/self/clear_refs", "w") as f:
+            f.write("5")
+    except OSError:
+        return None
+    return _status_mb("VmRSS")
+
+
+def _status_mb(field: str) -> float | None:
+    with open("/proc/self/status") as f:
+        for line in f:
+            if line.startswith(field + ":"):
+                return int(line.split()[1]) / 1024
+    return None
 
 
 def _timed(run, args):
@@ -156,9 +181,13 @@ def main() -> None:
                     continue
                 record["shots"] = size
             gc.collect()
+            held = reset_peak()
             case = method(size, output)
             values, calls = measure(case, job["repeats"], job["mode"] == "first")
             del case
+            if held is not None:
+                peak = _status_mb("VmHWM")
+                record.update(peaks=[peak], added=[peak - held])
             record.update(status="ok", values=[v / (size or 1) for v in values], calls=calls,
                           unit="s/shot" if size else "s/call")
         except NotSupported as e:

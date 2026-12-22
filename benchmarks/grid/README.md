@@ -43,12 +43,17 @@ A cell is (circuit, step, batch, output).
 - sdim keeps work on its objects, so its setup, error model and one-shot cells build a new input
   before every call. The other tools keep nothing and reuse one input.
 - A call slower than 30 s is sampled once.
+- Peak memory is the resident peak of the process around a cell, on Linux only. Elsewhere it is
+  not measured.
+- `--threads 1,4` also times four threads. Each thread count is a run of its own, and Stim and
+  PyMatching use one thread whatever it says.
 
 ## The win table
 
 `wins.py` holds sdim against each tool, cell by cell. A row is won when sdim's median is at least
 3 percent faster in both orders. Every other row is listed, and so is every sdim cell with no
-time. sdim's default output is held against the other tool's fastest form.
+time. sdim's default output is held against the other tool's fastest form. Peak memory has rows of
+its own, from mode `first` only, where a process has run nothing else.
 
 ## Adding a tool
 

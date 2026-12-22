@@ -8,11 +8,16 @@ A row is one cell of sdim against one other tool. sdim wins it when its median i
 in both, or when sdim has no time where the other tool has one. Anything else is a tie. Every
 row that is not a win is listed. A call that is bit-packed is compared with bit-packed calls,
 and sdim's default output with the fastest form the other tool has.
+
+Peak memory makes rows of its own, of mode "memory", by the same rule, from the cells of mode
+"first", where a process has run nothing else. Runs with more than one thread get rows of their
+own, and a table of how much faster each tool is with them.
 """
 
 from __future__ import annotations
 
 import argparse
+import statistics
 import sys
 from collections import Counter
 
@@ -55,6 +60,16 @@ def _medians(orders: dict) -> list:
     return [median(orders.get(order)) for order in ORDERS]
 
 
+def _peaks(orders: dict) -> list:
+    """For each order the median peak memory in MiB, None where it was not measured."""
+    out = []
+    for order in ORDERS:
+        row = orders.get(order)
+        peaks = row.get("peaks") if row and row.get("status") == "ok" else None
+        out.append(statistics.median(peaks) if peaks else None)
+    return out
+
+
 def _best(forms: list) -> list:
     """For each order the smallest time of several output forms."""
     return [min((t for t in times if t is not None), default=None) for times in zip(*forms)]
@@ -93,6 +108,32 @@ def table(data) -> list[dict]:
             out.append({"circuit": circuit, "step": step, "batch": batch, "output": output, "mode": mode,
                         "threads": threads, "tool": tool, "verdict": result, "ours": ours, "theirs": theirs,
                         "reason": reason})
+            if mode != "first":
+                continue
+            used = _peaks(tools[REFERENCE])
+            other = _best([_peaks(rows.get((circuit, step, batch, form, mode, threads), {}).get(tool, {}))
+                           for form in forms])
+            if all(u is not None for u in used) and any(o is not None for o in other):
+                out.append({"circuit": circuit, "step": step, "batch": batch, "output": output,
+                            "mode": "memory", "threads": threads, "tool": tool, "verdict": verdict(used, other),
+                            "ours": used, "theirs": other, "reason": ""})
+    return out
+
+
+def scaling(data) -> list[tuple]:
+    """(circuit, step, batch, output, mode, tool, threads, how many times faster than on one thread)."""
+    out = []
+    for key, tools in sorted(_by_row(data).items(), key=lambda kv: tuple(str(x) for x in kv[0])):
+        circuit, step, batch, output, mode, threads = key
+        if threads == 1:
+            continue
+        one = _by_row(data).get((circuit, step, batch, output, mode, 1), {})
+        for tool, orders in sorted(tools.items()):
+            many = [t for t in _medians(orders) if t is not None]
+            single = [t for t in _medians(one.get(tool, {})) if t is not None]
+            if many and single:
+                out.append((circuit, step, batch, output, mode, tool, threads,
+                            statistics.mean(single) / statistics.mean(many)))
     return out
 
 
@@ -116,13 +157,20 @@ def _time(seconds, shot: bool) -> str:
     return f"{seconds * 1e3:,.3g} ms" if seconds < 1 else f"{seconds:,.3g} s"
 
 
+def _value(value, shot: bool, memory: bool) -> str:
+    if memory:
+        return "-" if value is None else f"{value:,.0f} MiB"
+    return _time(value, shot)
+
+
 def _line(row) -> str:
+    memory = row["mode"] == "memory"
     shot = row["batch"] is not None
     ratios = [a / b for a, b in zip(row["ours"], row["theirs"]) if a is not None and b is not None]
     cells = [row["circuit"], row["step"], str(row["batch"] or ""), row["output"] or "", row["mode"],
              str(row["threads"]), row["tool"],
-             " / ".join(_time(t, shot) for t in row["ours"]),
-             " / ".join(_time(t, shot) for t in row["theirs"]),
+             " / ".join(_value(t, shot, memory) for t in row["ours"]),
+             " / ".join(_value(t, shot, memory) for t in row["theirs"]),
              " / ".join(f"{r:.2f}" for r in ratios),
              row["verdict"] + (f" ({row['reason'][:80]})" if row["reason"] else "")]
     return "| " + " | ".join(cells) + " |"
@@ -161,6 +209,16 @@ def report(data, *, every_row: bool = False) -> str:
         lines += ["", f"## sdim cells without a time and without a competitor ({len(missing)})", ""]
         lines += [f"- {' '.join(str(x) for x in key if x is not None)}: {status} {reason}"
                   for key, status, reason in missing]
+    if not any(r["mode"] == "memory" for r in rows):
+        lines += ["", "Peak memory: not measured. It needs a run of mode first on Linux."]
+    faster = scaling(data)
+    if faster:
+        lines += ["", "## Thread scaling", "", "| circuit | step | batch | output | mode | tool | threads "
+                  "| times faster than one thread |", "|---|---|---:|---|---|---|---:|---:|"]
+        lines += [f"| {c} | {s} | {b or ''} | {o or ''} | {m} | {t} | {n} | {x:.2f} |"
+                  for c, s, b, o, m, t, n, x in faster]
+    else:
+        lines += ["", "Thread scaling: not measured. It needs a run with --threads 1,N."]
     if every_row:
         lines += ["", "## Every row", "", HEADER] + [_line(r) for r in rows]
     return "\n".join(lines) + "\n"

@@ -87,7 +87,7 @@ class Runner:
     def frame_sample(self, batch, output):
         if output != "default":
             raise NotSupported("one form only")
-        return Case(lambda: bytes(batch))
+        return Case(lambda: b"x" * batch)
 
     def decode(self, batch, output):
         raise ValueError("broken")
@@ -212,3 +212,36 @@ def test_later_lines_replace_earlier_ones(tmp_path):
     rows = [("sdim", "build", None, None, 0, [1.0]), ("sdim", "build", None, None, 0, [2.0])]
     data = results.load(_results(tmp_path / "r.jsonl", rows))
     assert [results.median(c) for c in data["cells"].values()] == [2.0]
+
+
+def test_memory_rows_and_thread_scaling(tmp_path):
+    import results
+    import wins
+    lines = []
+    for tool, mode, threads, seconds, peak in (
+            ("sdim", "first", 1, 1.0, 200.0), ("stim", "first", 1, 2.0, 100.0),
+            ("sdim", "warm", 1, 4.0, 900.0), ("sdim", "warm", 4, 1.0, 900.0)):
+        for order in (0, 1):
+            lines.append({"event": "cell", "tool": tool, "circuit": "rot-d5", "step": "dem", "batch": None,
+                          "output": None, "mode": mode, "order": order, "threads": threads, "status": "ok",
+                          "values": [seconds], "peaks": [peak]})
+    path = tmp_path / "r.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in lines))
+    data = results.load(str(path))
+    got = {(r["mode"], r["tool"]): r["verdict"] for r in wins.table(data)}
+    assert got == {("first", "stim"): "win", ("memory", "stim"): "loss"}
+    assert [row[-2:] for row in wins.scaling(data)] == [(4, 4.0)]
+    text = wins.report(data)
+    assert "200 MiB" in text and "## Thread scaling" in text
+    none = wins.report(results.load(str(_results(tmp_path / "n.jsonl", _both("sdim", "build", [1.0])))))
+    assert "Peak memory: not measured" in none and "Thread scaling: not measured" in none
+
+
+def test_peak_memory_is_recorded_on_linux(fake_tool):
+    import run
+    records, _ = run.run_worker(sys.executable, fake_tool, _job([("frame_sample", 1 << 25, "default")]),
+                                timeout=60)
+    if sys.platform != "linux":
+        assert "peaks" not in records[0]
+    else:
+        assert records[0]["added"][0] > 25
