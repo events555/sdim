@@ -4,7 +4,7 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 23:24 UTC.
+Last updated 2026-12-22 23:26 UTC.
 
 ## State
 
@@ -90,7 +90,7 @@ messages and read the difference.
 | Timing table, 28 cases, by Codex | 6540d537 against 94f9e23d | done |
 | Six repeated timings, by Codex | 35539f49 against 750c0bfe | waits for a compute allocation |
 | Suites on the merge, by Codex | 3931681f | done, but child processes may have used the source tree |
-| Suites with `PYTHONSAFEPATH=1`, by Codex | bdfe4c9d | waits for a compute allocation |
+| Full suites, by Codex, passed / failed / skipped | bdfe4c9d | native 11,085 / 0 / 180, without 9,879 / 0 / 1,386, 11,265 tests each. `tests/test_grid.py` ran without `PYTHONSAFEPATH`, the rest with it. Fingerprints 2,120 equal |
 | `test_matching_sparse.py` and `test_matching_rows.py`, by the planner | bdfe4c9d, numba route | 48 passed |
 | Four of the six repeated timings, by Codex | 35539f49 | done. q = 3, d = 11, p = 0.005, 1,024 shots gives 1.004 and 0.980, so no clear change |
 | 104,544 predictions against the release, by Codex | bdfe4c9d | equal, native and not |
