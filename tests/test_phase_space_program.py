@@ -217,7 +217,7 @@ def test_reference_shot(q):
             first, second = ([r.measurement_value for r in in_order(p)] for p in (ours, theirs))
             assert np.array_equal((a - np.array(first)) % q, (b - np.array(second)) % q)
             assert ((a >= 0) & (a < q)).all()
-            assert np.random.randint(2 ** 40) == _after(repeat, shots, theirs)
+            assert np.random.randint(2 ** 40, dtype=np.int64) == _after(repeat, shots, theirs)
             assert_state_of_reference(ours, c)
 
             np.random.seed(repeat)
@@ -244,7 +244,7 @@ def _after(seed, shots, program):
     """NumPy's next number after a default call from this seed."""
     np.random.seed(seed)
     program.sample_measurements(shots)
-    return np.random.randint(2 ** 40)
+    return np.random.randint(2 ** 40, dtype=np.int64)
 
 
 def assert_state_of_reference(program, circuit):
