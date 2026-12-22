@@ -29,6 +29,8 @@ AMBIGUOUS = -3
 @pytest.fixture(autouse=True)
 def certify_at_once(monkeypatch):
     monkeypatch.setattr(_decoders, "_BUILD_SCALE", 0)
+    # Without numba's JIT the decoder makes no tables, but the solver is native and works there too.
+    monkeypatch.setattr(_decoders, "jit_enabled", lambda: True)
 
 
 def decoder_of(nodes, u, v, weight, obs) -> CompiledMatchingDecoder:
