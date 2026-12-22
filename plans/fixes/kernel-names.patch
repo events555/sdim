@@ -1,4 +1,4 @@
-From 52f5aaed4653e72bb234b84eba8a83fe7a3ddd27 Mon Sep 17 00:00:00 2001
+From 7dbe792dc18e6c73393b4b496f1ede4bfcb1181b Mon Sep 17 00:00:00 2001
 From: Sohan100 <57604769+Sohan100@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 07:42:33 +0000
 Subject: [PATCH] Give every compiled kernel symbol names that no other process
@@ -12,9 +12,9 @@ loaded it, and then return wrong values without an error.
 Function ids are now random, and a kernel that links a helper compiled
 before sdim is not saved.
 ---
- sdim/_jit.py                      | 60 +++++++++++++++++++
- tests/test_kernel_symbol_names.py | 97 +++++++++++++++++++++++++++++++
- 2 files changed, 157 insertions(+)
+ sdim/_jit.py                      |  60 ++++++++++++++++
+ tests/test_kernel_symbol_names.py | 109 ++++++++++++++++++++++++++++++
+ 2 files changed, 169 insertions(+)
  create mode 100644 tests/test_kernel_symbol_names.py
 
 diff --git a/sdim/_jit.py b/sdim/_jit.py
@@ -117,10 +117,10 @@ index 8b8356a9..fbfb8e62 100644
              return super().load_overload(sig, target_context)
 diff --git a/tests/test_kernel_symbol_names.py b/tests/test_kernel_symbol_names.py
 new file mode 100644
-index 00000000..2b2c205d
+index 00000000..5f75ee79
 --- /dev/null
 +++ b/tests/test_kernel_symbol_names.py
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,109 @@
 +"""
 +Kernels saved by one process and loaded by another keep their own helpers (`sdim._jit._RandomIds`).
 +
@@ -133,8 +133,11 @@ index 00000000..2b2c205d
 +import re
 +import subprocess
 +import sys
++from pathlib import Path
 +
 +import pytest
++
++import sdim
 +
 +numba = pytest.importorskip("numba")
 +
@@ -172,10 +175,18 @@ index 00000000..2b2c205d
 +
 +
 +def _run(cache, *parts) -> dict:
-+    env = dict(os.environ, NUMBA_CACHE_DIR=str(cache), NUMBA_NUM_THREADS="1")
-+    done = subprocess.run([sys.executable, "-c", "\n".join(parts)], env=env, capture_output=True, text=True, timeout=300)
++    # The child runs in the empty cache directory, so it imports the package under test and not a
++    # checkout that happens to be the current directory.
++    package = Path(sdim.__file__).resolve().parent
++    path = os.pathsep.join([str(package.parent), *filter(None, [os.environ.get("PYTHONPATH")])])
++    env = dict(os.environ, NUMBA_CACHE_DIR=str(cache), NUMBA_NUM_THREADS="1", PYTHONPATH=path)
++    where = "import sys\nprint('package', getattr(sys.modules.get('sdim'), '__file__', ''))"
++    code = "\n".join([*parts, where])
++    done = subprocess.run([sys.executable, "-c", code], env=env, cwd=cache, capture_output=True, text=True, timeout=300)
 +    assert done.returncode == 0, done.stderr
-+    return dict(line.split(" ", 1) for line in done.stdout.splitlines())
++    got = dict(line.split(" ", 1) for line in done.stdout.splitlines())
++    assert not got["package"] or Path(got["package"]).resolve().parent == package
++    return got
 +
 +
 +def _saved_ids(cache, name="partition") -> set:
@@ -212,7 +223,8 @@ index 00000000..2b2c205d
 +
 +def test_a_kernel_with_a_counted_helper_is_not_saved(tmp_path):
 +    """A kernel that links a helper numba compiled before sdim is right, and is not saved."""
-+    sort = ARGSORT.format(skip=0).replace("np.argsort(a)", "np.sort(a)").replace("list(range(40))[::-1]", "list(range(40))")
++    sort = ARGSORT.format(skip=0).replace("np.argsort(a)", "np.sort(a)").replace("list(range(40))[::-1]",
++                                                                                  "list(range(40))")
 +    got = _run(tmp_path, sort, KERNEL)
 +    assert got["runs"] == "True [0, 80]"
 +    assert int(got["partition"]) < 1 << 62
