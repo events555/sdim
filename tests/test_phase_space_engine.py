@@ -7,6 +7,7 @@ import os
 import random
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -357,9 +358,12 @@ def test_empty_plans():
 
 def test_plain_python_kernels():
     """NUMBA_DISABLE_JIT=1 without the extension: the same records and no overflow warnings."""
-    code = """
-import random, warnings
+    # The checkout goes last on the path, as in the wheel tests, so that an installed sdim is the one tested.
+    root = str(Path(__file__).resolve().parents[1])
+    code = f"""
+import random, sys, warnings
 import numpy as np
+sys.path.append({root!r})
 warnings.simplefilter("error")
 from tests.test_phase_space_engine import compiled, noise_circuit
 for q in (3, 5, 2147483629):
