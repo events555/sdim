@@ -4,7 +4,7 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 22:48 UTC.
+Last updated 2026-12-22 22:55 UTC.
 
 ## State
 
@@ -73,6 +73,26 @@ changelog. The planner verified the IDs, authors and messages. The merge differs
 - Codex's accuracy comparison over 4,528,128 shots used installed wheels with the native module, by its own log.
 - Still to come from Codex are the small commits for points 1 to 4 and six repeated timing cases.
 - The review session runs its suites, sanitizers and timing on 35539f49.
+
+### Tip under review bdfe4c9d, pushed 22:52 UTC
+
+bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa, a fast forward from 35539f49. The planner verified the IDs, authors and
+messages and read the difference.
+
+- c4e34ce49a09d6d652968fb53f8263f1090e7789 answers points 1 and 4, bdfe4c9d answers points 2 and 3. The review session
+  still has to confirm that all four are closed.
+- Compared without docstrings, the only change to code in `sdim/`, `native/` and `shepherd/src` is the class attribute
+  `prefers_dense_samples = False`, which the worker already took as the default. So timings and sanitizer runs on
+  35539f49 stay valid for bdfe4c9d.
+
+| Result | Commit | State |
+|---|---|---|
+| Timing table, 28 cases, by Codex | 6540d537 against 94f9e23d | done |
+| Six repeated timings, by Codex | 35539f49 against 750c0bfe | waits for a compute allocation |
+| Suites on the merge, by Codex | 3931681f | done, but child processes may have used the source tree |
+| Suites with `PYTHONSAFEPATH=1`, by Codex | bdfe4c9d | waits for a compute allocation |
+| `test_matching_sparse.py` and `test_matching_rows.py`, by the planner | bdfe4c9d, numba route | 48 passed |
+| Verdict, suites, sanitizers and timing of the review session | bdfe4c9d | open |
 
 ## The two failed benchmark tests
 
