@@ -76,6 +76,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | 2.0.1 on PyPI | `main` daaece1f, run 51164349934 | All 21 jobs passed, 21 files uploaded at 22:18 UTC. Installed from PyPI and run with the native module. The page lists the three authors without email addresses. Open: the release page v2.0.1 (Copilot) |
 | Dec 22 | Text readers merged, not pushed yet | 45f4327c on top of 750c0bfe | 1,560 random cases (text, damaged text, DEM files, seeded simulations and generator states, seven values of q) equal to 2.0.1, native and not. The branch's changelog held conflict markers, corrected in the merge. `import sdim.program` seems to take longer, session 11 looks at it |
 | Dec 22 | Frame direction, fourth report | `forward-frame-start` 78853588 | 1,943 random circuits equal in every way of running, suites passed on 1e77d46d. Off by default. Open: without the extension 1.3 to 7 times slower than today, d = 5 loses to Stim at 1 and 64 shots (set-up plus one shot 99 to 116 us against 23 to 26) |
+| Dec 22 | 128-bit work on Windows | `native-128-bit-on-windows` 6577b6ec, on 7133f8d8 | Native xdem reading and coins also build without a 128-bit integer. 20 million random products equal to the compiler's own type, suites and 2,120 fingerprints passed in the portable build. On Linux the portable form takes 1.00 to 1.06 times as long. Windows CI is the first build with MSVC, result to come |
+| Dec 22 | Sparse rows for the matching decoder, pushed | `faster-matching-rows` 6540d537, four commits on 94f9e23d | Commit rules met, conflicts only in the changelog. The default decoder stays on the dense route. Review by a nested session |
 
 ## Decisions
 
