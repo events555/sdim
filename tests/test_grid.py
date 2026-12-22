@@ -42,3 +42,101 @@ def test_section1_names_cells_that_exist():
         assert step in cells.CIRCUITS[name]["steps"]
         assert (output is not None) == (step in cells.OUTPUT_STEPS)
         assert value > 0 and all(v > 0 for v in others.values())
+
+
+def test_loop_text_is_the_flat_circuit():
+    stim = pytest.importorskip("stim")
+    from circuits import build, to_stim_text
+    from loops import loop_text
+    for spec in (Spec("surface", 3, rounds=100), Spec("surface", 3, rounds=4, noise="biased"),
+                 Spec("surface", 5, rounds=7, noise="dep1"), Spec("repetition", 9)):
+        text = loop_text(spec)
+        assert "REPEAT" in text
+        assert stim.Circuit(text).flattened() == stim.Circuit(to_stim_text(build(spec))).flattened()
+    assert "REPEAT" not in loop_text(Spec("surface", 3, rounds=3))
+
+
+FAKE_TOOL = '''
+from api import Case, NotSupported
+NAME, PYTHON_ENV, REFERENCE = "fake", ("GRID_PYTHON_FAKE",), False
+
+def versions(args):
+    return {"fake": "1"}
+
+class Runner:
+    def __init__(self, ir, spec, args):
+        self.prepared = 0
+
+    def build(self, batch, output):
+        return Case(lambda: None)
+
+    def dem(self, batch, output):
+        seen = set()
+
+        def prepare():
+            self.prepared += 1
+            return self.prepared
+
+        def run(n):
+            assert n not in seen, "an input was used twice"
+            seen.add(n)
+
+        return Case(run, prepare)
+
+    def frame_sample(self, batch, output):
+        if output != "default":
+            raise NotSupported("one form only")
+        return Case(lambda: bytes(batch))
+
+    def decode(self, batch, output):
+        raise ValueError("broken")
+
+    def one_shot(self, batch, output):
+        import os
+        os._exit(3)
+'''
+
+
+def _job(steps, **kw):
+    spec = cells.CIRCUITS["quick-rot-d3"]["spec"]
+    return {"spec": spec, "mode": "warm", "repeats": 3, "seed": 1, "threads": 1, "max_gb": 1.0,
+            "repo": str(GRID.parents[1]), "cells": steps, **kw}
+
+
+@pytest.fixture
+def fake_tool(tmp_path):
+    path = tmp_path / "fake.py"
+    path.write_text(FAKE_TOOL)
+    return path
+
+
+def test_a_new_tool_is_one_file(fake_tool):
+    import run
+    steps = [("build", None, None), ("dem", None, None), ("frame_sample", 64, "default"),
+             ("frame_sample", 64, "packed"), ("read", None, None), ("decode", 64, None),
+             ("one_shot", None, None), ("build", None, None)]
+    records, hello = run.run_worker(sys.executable, fake_tool, _job(steps), timeout=60)
+    assert hello["versions"] == {"fake": "1"}
+    status = [r["status"] for r in records]
+    assert status == ["ok", "ok", "ok", "not supported", "not supported", "error", "crashed", "ok"]
+    build, dem, sample = records[:3]
+    assert build["unit"] == "s/call" and len(build["values"]) == 3 and build["calls"] > 1
+    assert dem["calls"] > 1
+    assert sample["unit"] == "s/shot" and sample["shots"] == 64
+
+
+def test_first_mode_times_one_call_and_large_outputs_are_left_out(fake_tool):
+    import run
+    steps = [("frame_sample", 1024, "default")]
+    records, _ = run.run_worker(sys.executable, fake_tool, _job(steps, mode="first"), timeout=60)
+    assert records[0]["status"] == "ok" and len(records[0]["values"]) == 1
+    records, _ = run.run_worker(sys.executable, fake_tool, _job(steps, max_gb=1e-9), timeout=60)
+    assert records[0]["status"] == "too large"
+
+
+def test_the_second_order_is_the_reverse():
+    import run
+    names = list(run.tools())
+    assert names[0] == "sdim" and "stim" in names
+    assert run.run_order(names, 0) == names
+    assert run.run_order(names, 1) == names[::-1]
