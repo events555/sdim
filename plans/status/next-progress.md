@@ -51,6 +51,9 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | First merge pushed | `upgrades-2.1` 94f9e23d | Optional streams, faster decoders, phase-space engine, flat circuit storage and the benchmark grid. sdim 9,164 passed native and 8,486 without, shepherd 1,553 and 1,273, tomography 16, stored results 2,120 equal and 0 changed. Two tests failed in the first run because a helper was only found from the checkout, fixed in 55b2cb7b and run again |
 | Dec 22 | xdem files checked by the planner | `native-xdem-files` 8e1a9bce | 3,500 random and edited files give the answers and errors of 2.0.0 in both modes, in a random order of first use, 874 of them valid models (`plans/prototypes/next/xdem_files_compare.py`). Waits for the merge of 94f9e23d and its changelog |
 | Dec 22 | 2.0.1 prepared | local daaece1f on `main` 1f34522a | The owner said yes at "push 2.0.1 to main once all tests pass". Author line, 7bc798ce, 8d18425e and the version. Every suite runs, then the push to `main`, which uploads to PyPI |
+| Dec 22 | Native xdem files | `native-xdem-files` 64417d51 | Beats xtim 4.4.0 in both run orders on 18 files, full and lean: read, first shot, law, rotating count 36 of 36 each, late axes 20 of 20, batch 30 of 36. The other 6 batch cells (1.11 to 1.46 times xtim) go to the T gate session. Merge, changelog, all q fingerprints and Windows still open. Next: 128-bit integers for Windows (`native-128-bit-on-windows`), where the first shot now falls back to Python |
+| Dec 22 | T gates | local in session 13 | H9 1.2 to 7.3 times faster merges, H6 beats Clifft 0.15.0 by 1.4 to 6.5 times on the three cultivation circuits, H1 wins with AVX-512 where 2.0.0 lost, up to 7 cells still lose with AVX2, to be timed again. Final suites run |
+| Dec 22 | Speed check in CI | run 51151987677 | 2 of 11 cells flagged on GitHub's runner. The baseline is from another CPU. Session 1 takes a new one from the runners |
 
 ## Decisions
 
