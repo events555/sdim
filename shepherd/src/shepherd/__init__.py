@@ -12,6 +12,8 @@ See README.md, or `python -m shepherd --help`.
 from __future__ import annotations
 
 import importlib
+import sys
+import types
 
 # public name -> module that defines it
 _EXPORTS = {
@@ -60,3 +62,20 @@ def __getattr__(name: str):
 
 def __dir__() -> list[str]:
     return sorted(set(globals()) | set(__all__))
+
+
+class _Package(types.ModuleType):
+    """
+    The package, in which `collect` is the function whatever was imported before.
+
+    Python puts a submodule under its name in the package once it is imported, here by
+    `shepherd.study` for one. `from shepherd import collect` then gave the module.
+    """
+
+    def __setattr__(self, name: str, value) -> None:
+        if name == "collect" and isinstance(value, types.ModuleType):
+            value = value.collect
+        super().__setattr__(name, value)
+
+
+sys.modules[__name__].__class__ = _Package

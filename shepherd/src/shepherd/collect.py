@@ -658,3 +658,9 @@ def _print_progress(totals: dict[str, TaskStats], max_shots: int, max_errors: in
     errors = sum(s.errors for s in totals.values())
     print(f"[shepherd] {finished}/{len(totals)} tasks done, {shots} shots, {errors} errors",
           file=sys.stderr, flush=True)
+
+
+# In the package, `shepherd.collect` is the function (see shepherd/__init__.py). Code that means this
+# module by that name still finds its public names.
+collect.collect = collect
+collect.FaultCountSampling = FaultCountSampling

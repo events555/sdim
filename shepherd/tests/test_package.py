@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -194,3 +196,33 @@ def test_default_logicals_check_their_input():
     assert Redundant(3).num_logical_qudits == 1
     with pytest.raises(ValueError, match="do not commute"):
         NonCommuting(3).logical_operators()
+
+
+@pytest.mark.parametrize("first", ["", "from shepherd import run_study", "import shepherd.collect",
+                                   "from shepherd.collect import FaultCountSampling", "from shepherd import collect",
+                                   "import shepherd.study, shepherd.worker"])
+def test_collect_is_the_function_after_any_import(first):
+    code = f"""
+import sys
+sys.path[:0] = {sys.path!r}
+{first}
+import pickle, types
+from shepherd import collect
+import shepherd, shepherd.collect
+import shepherd.collect as again
+from shepherd.collect import FaultCountSampling, collect as function
+assert type(collect) is types.FunctionType and collect is function is shepherd.collect is again
+assert pickle.loads(pickle.dumps(collect)) is collect
+assert shepherd.collect.collect is collect and again.FaultCountSampling is FaultCountSampling
+assert isinstance(sys.modules["shepherd.collect"], types.ModuleType)
+"""
+    run = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr
+
+
+def test_every_public_name_of_the_package_is_its_own():
+    """No other public name is also the name of a submodule, which would replace it when imported."""
+    modules = {m.name for m in pkgutil.iter_modules(shepherd.__path__)}
+    assert modules & set(shepherd.__all__) == {"collect"}
+    for name, module in shepherd._EXPORTS.items():
+        assert getattr(shepherd, name) is getattr(sys.modules[module], name)
