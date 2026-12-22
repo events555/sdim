@@ -47,5 +47,6 @@ void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
 void bind_decode_presolve(nanobind::module_& m);  // decode_presolve.cpp
 void bind_decode_tables(nanobind::module_& m);    // decode_tables.cpp
+void bind_phase_space(nanobind::module_& m);     // phase_space.cpp
 
 }  // namespace sdim_native
