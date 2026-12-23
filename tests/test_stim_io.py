@@ -320,7 +320,7 @@ def test_coordinates_output_qubits_decisions_and_repeat():
     assert circuit.num_qudits == 5
     out = [op.params for op in circuit.operations if op.name == "OUTPUT_QUBITS"]
     dec = [op.params for op in circuit.operations if op.name == "DECISION"]
-    assert out == [{"name": "out", "qudits": (1, 4)}] and dec == [{"index": 0, "rec": 1}]
+    assert out == [{"name": "out", "qudits": (1, 4)}] and dec == [{"index": 0, "rec": -2}]
     written = to_stim(circuit)
     assert "OUTPUT_QUBITS out 1 4" in written and "DECISION(0) rec[-2]" in written
     assert to_stim(from_stim(written)) == written
@@ -351,10 +351,10 @@ def test_decimal_record_work(monkeypatch):
     reader = io._Reader(2)
     reader.records = 10000
     for offset in (10000, 501, 10, 9, 1):
-        assert reader.record(f"rec[-{offset}]", 1) == 10000 - offset
-    assert reader.record("rec[-00١٢]", 2) == 9988
+        assert reader.record(f"rec[-{offset}]", 1) == -offset
+    assert reader.record("rec[-00١٢]", 2) == -12
     reader.records = 1
-    assert reader.record("rec[-1]", 3) == 0
+    assert reader.record("rec[-1]", 3) == -1
 
 
 def test_decimal_record_fallback():
@@ -366,8 +366,8 @@ def test_decimal_record_fallback():
 
     reader = _Reader(2)
     reader.records = 12
-    assert reader.record(Token("rec[-12]"), 1) == 0
-    assert reader.record("rec[-12]\n", 1) == 0
+    assert reader.record(Token("rec[-12]"), 1) == -12
+    assert reader.record("rec[-12]\n", 1) == -12
     for token in ("rec[-]", "rec[-²]", "rec[-1_2]", "rec[- 1]", "rec[-1]\n\n"):
         with pytest.raises(ValueError) as exc:
             reader.record(token, 2)
@@ -400,7 +400,7 @@ def test_tiny_detector_work(monkeypatch, d):
     assert calls == [(t, i) for i, line in enumerate(text.splitlines(), 1)
                      for t in line.split() if t.startswith("rec[")]
     assert [op.params["expr"] for op in circuit.operations if op.name == "DETECTOR"] == [
-        "0", "rec[2]", "rec[0] + rec[2]", "0" if d == 2 else "2*rec[1]"]
+        "0", "rec[-1]", "rec[-3] + rec[-1]", "0" if d == 2 else "2*rec[-2]"]
     assert info.num_detectors == 4 and info.detector_coords == [(7.0,), (3.0,), (), ()]
 
 
@@ -460,7 +460,7 @@ def test_detector_custom_target_iterator():
     reader = io._Reader(2)
     reader.records = 2
     reader.instruction("DETECTOR", [], Targets("rec[-1] rec[-2]"), 1)
-    assert reader.ops == [("DETECTOR", None, None, {"expr": "rec[0] + rec[1]"})]
+    assert reader.ops == [("DETECTOR", None, None, {"expr": "rec[-2] + rec[-1]"})]
 
 
 def test_odd_dimension_reads_the_qudit_instructions():
@@ -476,7 +476,7 @@ def test_odd_dimension_reads_the_qudit_instructions():
     circuit = from_stim(text, dimension=5)
     assert circuit.dimension == 5
     detector = [op for op in circuit.operations if op.name == "DETECTOR"][0]
-    assert detector.params["expr"] == "rec[0] + 2*rec[1]"
+    assert detector.params["expr"] == "rec[-2] + 2*rec[-1]"
     with pytest.raises(ValueError, match="qubit instruction"):
         from_stim("SQRT_X 0\n", dimension=5)
 
@@ -504,7 +504,7 @@ DETECTOR rec[-1]
     ccz = [op for op in circuit.operations if op.name == "CCZ"][0]
     assert ccz.params["qudits"] == (0, 1, 2)
     feedback = [op.params for op in circuit.operations if op.name == "FEEDBACK"]
-    assert [f["pauli"] for f in feedback] == ["X", "Z", "Y"] and {f["rec"] for f in feedback} == {0}
+    assert [f["pauli"] for f in feedback] == ["X", "Z", "Y"] and {f["rec"] for f in feedback} == {-1}
     written = to_stim(circuit)
     assert "CX rec[-1] 3" in written and "CCZ 0 1 2" in written and "CS_DAG 1 2" in written
     assert to_stim(from_stim(written)) == written

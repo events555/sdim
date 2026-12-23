@@ -980,3 +980,13 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - shepherd: a task whose circuit has no T gates no longer fails with an AttributeError while another thread imports `sdim.magic`. `is_magic_model` read the model class from the module before the import had defined it.
 
 [2.0.1]: https://pypi.org/project/sdim/2.0.1/
+
+## Unreleased
+
+### Fixed
+
+- Circuits read with `sdim.stim_io.from_stim` or `read_stim` gave wrong results, without an error, once they were repeated or joined in Python: `circuit * n`, `c1 + c2`, `+=`, `*=` and `Program.append_circuit`. The detectors, observables, decisions and feedback of every copy after the first read the records of the first copy. For example `from_stim("X_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]\nR 0") * 3` had one error that set all three detectors, in place of three separate ones. Detector error models, samples and logical error rates of such circuits were wrong. This concerns everyone who has joined circuits from Stim text, at every q, since 2.0.0, the first version with `from_stim`. Not affected are circuits read from one text, `REPEAT` blocks in a text, and circuits built with `add_gate` whose records are written `rec[-k]`.
+  - The reader wrote absolute record numbers. It now writes `rec[-k]`, counted back from the instruction, as Stim does. A circuit that is not joined keeps its error model, its `to_stim` text, its `StimInfo` and its seeded samples. Its instructions and its printed text show, say, `rec[-1]` in place of `rec[14]`.
+  - If you put a measurement into the `operations` of such a circuit by hand, the detectors after it now count back over it, as in Stim. Before, they kept their absolute records.
+  - Circuits that an earlier version pickled or wrote with `write_circuit` still hold absolute numbers. Read them from their Stim text again before you join them.
+  - Every copy still brings its own observables. `from_stim(text) * 2` has two where Stim adds both to one.

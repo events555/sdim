@@ -1571,6 +1571,8 @@ class Circuit:
         """
         Replicates the circuit by the specified number of times.
 
+        Every copy keeps its records rec[-k] and brings its own LOGICAL_OBSERVABLEs, as in `c1 + c2`.
+
         Args:
             repetitions (int): The number of times to replicate the circuit.
 
@@ -1598,6 +1600,11 @@ class Circuit:
     def __add__(self, other):
         """
         Adds two Circuit objects together.
+
+        The operations of `other` follow those of this circuit unchanged, so both use the same qudits.
+        A record rec[-k] counts back from its own place and stays right. An absolute record rec[k],
+        k >= 0, still means record k of the whole new circuit. Each circuit keeps its own
+        LOGICAL_OBSERVABLEs, so the observables of `other` get the next numbers.
 
         Args:
             other (Circuit): The Circuit object to add to this one.

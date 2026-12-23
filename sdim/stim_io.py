@@ -40,14 +40,15 @@ the same measurement records in the same order:
 - `TPP P` and `SPP P` (and `_DAG`) are sdim's gates `TPP`, `SPP` (and `_INV`) about the same product,
   `!` included, so `to_stim` writes them back as they were read and `sdim.magic` names them in its
   refusals.
-- `DETECTOR` and `OBSERVABLE_INCLUDE` read absolute record indices. Each detector is written where it
+- `DETECTOR`, `OBSERVABLE_INCLUDE`, `DECISION` and Pauli feedback keep their records as Stim writes
+  them, `rec[-k]` counted back from the place of the instruction. Each detector is written where it
   stands. The observables are written at the end, observable k as the sum of every record any of its
   `OBSERVABLE_INCLUDE(k)` lines lists (a record listed twice cancels at q = 2), and an observable no
   line touches is written as `0`.
 - `REPEAT` blocks are unrolled. Coordinates (`QUBIT_COORDS`, `SHIFT_COORDS`, the arguments of
   `DETECTOR`) go to the `StimInfo` that `from_stim(..., return_info=True)` returns. xtim's
-  `OUTPUT_QUBITS` and `DECISION` become sdim's annotations of the same names (with the decision's record
-  as an absolute index) and are also listed in the `StimInfo`. `TICK` is kept.
+  `OUTPUT_QUBITS` and `DECISION` become sdim's annotations of the same names and are also listed in the
+  `StimInfo`, there with the decision's record as an absolute index. `TICK` is kept.
 
 Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, heralded noise, `IF`
 blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
@@ -70,6 +71,20 @@ records `!`, which are a qubit notion. An X-basis measurement through the ancill
 the copy and `H` after it, so it gives `M_X`'s record and leaves the state as `M_X` does.
 
 Cost: linear in the unrolled instructions and their targets.
+
+## Repeating and joining the circuits
+
+Every record is counted back from its own line, so `c * n`, `c1 + c2`, `+=`, `*=` and
+`Program.append_circuit` keep the detectors, observables, decisions and feedback of each copy on that
+copy's own records. Two things differ from the joined text:
+
+- Every copy brings its own observables. `from_stim(text) * 2` with one `OBSERVABLE_INCLUDE(0)` has two
+  observables, while Stim adds both lines to observable 0. Write a `REPEAT` block or join the texts to
+  get one observable.
+- The ancilla of a circuit is the qubit after the last one of its own text. When a text that needs an
+  ancilla is joined to a text on more qubits, the ancilla is one of those qubits and is reset, which
+  gives a wrong circuit without an error. Join the texts, or name the last qubit of the wider circuit
+  in both texts (`I 7`), so that the ancilla lies after it. `c * n` is not affected.
 """
 from __future__ import annotations
 
@@ -534,7 +549,7 @@ class _Reader:
                 if not t.startswith("rec["):
                     self.fail(line_no, "OBSERVABLE_INCLUDE with Pauli targets is refused: sdim observables "
                                        "read measurement records")
-                k = self.record(t, line_no)
+                k = self.records + self.record(t, line_no)
                 obs[k] = obs.get(k, 0) + 1
             return
         if name == "OUTPUT_QUBITS":
@@ -548,7 +563,7 @@ class _Reader:
             if len(args) != 1 or len(targets) != 1 or args[0] < 0 or not args[0].is_integer():
                 self.fail(line_no, "DECISION(k) takes a non-negative integer k and one record")
             record = self.record(targets[0], line_no)
-            self.info.decisions[int(args[0])] = record
+            self.info.decisions[int(args[0])] = self.records + record
             self.emit("DECISION", index=int(args[0]), rec=record)
             return
         if name in ("I_ERROR", "II_ERROR"):
@@ -733,6 +748,7 @@ class _Reader:
         return out
 
     def record(self, token, line_no):
+        """The lookback k < 0 of a target rec[k], a record that exists here."""
         if (type(token) is str and token.startswith("rec[-") and token[-1] == "]"
                 and (digits := token[5:-1]).isdecimal()):
             k = -int(digits)
@@ -743,7 +759,7 @@ class _Reader:
             k = int(m.group(1))
         if k >= 0 or -k > self.records:
             self.fail(line_no, f"{token} refers to a record that does not exist ({self.records} so far)")
-        return self.records + k
+        return k
 
     def feedback(self, name, targets, line_no):
         if len(targets) % 2:
@@ -769,7 +785,7 @@ class _Reader:
 
 
 def _expression(terms: dict, d: int) -> str:
-    """An sdim expression for sum_k c_k rec[k] over absolute record indices, or '0'."""
+    """An sdim expression for sum_k c_k rec[k], or '0'."""
     parts = []
     for k in sorted(terms):
         c = terms[k] % d
@@ -940,7 +956,9 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         else:
             circuit.add_gate(name, control, target, **params)
     for k in range(max(reader.observables, default=-1) + 1):
-        circuit.add_gate("LOGICAL_OBSERVABLE", expr=_expression(reader.observables.get(k, {}), int(dimension)))
+        # Collected by absolute index, since the lines stand at different places.
+        terms = {record - reader.records: c for record, c in reader.observables.get(k, {}).items()}
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr=_expression(terms, int(dimension)))
     info = reader.info
     info.num_qubits = n_stim
     info.ancilla = ancilla
@@ -950,7 +968,7 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
 
 
 def _add_feedback(circuit: Circuit, qubit: int, pauli: str, record: int) -> None:
-    """Pauli feedback `C<pauli> rec[k] qubit`, with an absolute record index k."""
+    """Pauli feedback `C<pauli> rec[k] qubit`, k < 0 counting back from the gate."""
     name = {"X": "CNOT", "Z": "CZ", "Y": "CY"}[pauli]
     try:
         circuit.add_gate(name, f"rec[{record}]", qubit)
