@@ -10,6 +10,7 @@ Tests of sdim.stim_io: Stim circuit text in and out of sdim at q = 2.
 4. Refusals, coordinates, OUTPUT_QUBITS, DECISION and REPEAT.
 """
 import random
+import re
 
 import numpy as np
 import pytest
@@ -655,3 +656,68 @@ def test_to_stim_writes_the_coordinates_of_its_info():
         return [str(i) for i in c.detector_error_model() if i.type == "error"]
 
     assert errors(bare) == errors(written) == errors(original)
+
+
+TAGGED = [
+    ("H[tag] 0", "H 0"), ("H[] 0", "H 0"), ("  h[a b]\t0  # H[c]", "H 0"), ("H[t]#c", "H"), ("H[a#b{c}[] 0", "H 0"),
+    ("H[a\\Cb\\B\\n\\r] 0", "H 0"), ("X_ERROR[t](0.1) 0", "X_ERROR(0.1) 0"), ("TICK[100ns]", "TICK"),
+    ("REPEAT[a{] 2 {\nM[}] 0\nDETECTOR[d](1, 2) rec[-1]\n}", "REPEAT 2 {\nM 0\nDETECTOR(1, 2) rec[-1]\n}"),
+    ("M 0\nCX[f] rec[-1] 1\nOBSERVABLE_INCLUDE[o](0) rec[-1]", "M 0\nCX rec[-1] 1\nOBSERVABLE_INCLUDE(0) rec[-1]"),
+    ("MPP[p](0.1) X0*X1", "MPP(0.1) X0*X1"), ("QUBIT_COORDS[q](1) 3\nSHIFT_COORDS[s](1)", "QUBIT_COORDS(1) 3\nSHIFT_COORDS(1)"),
+    ("E[a](0.1) X0\nELSE_CORRELATED_ERROR[b](0.1) Z0", "E(0.1) X0\nELSE_CORRELATED_ERROR(0.1) Z0"),
+]
+
+
+@pytest.mark.parametrize("tagged, plain", TAGGED)
+def test_tags_have_no_effect(tagged, plain):
+    assert stim.Circuit(tagged).without_tags() == stim.Circuit(plain)
+    (circuit, info), (expected, expected_info) = (from_stim(t, return_info=True) for t in (tagged, plain))
+    assert circuit == expected and info == expected_info
+
+
+@pytest.mark.parametrize("text, words", [
+    ("H 0\nH[tag]0", "line 2: expected a space after the tag of H, got '0'"),
+    ("H[a]b] 0", "expected a space after the tag of H"), ("H[t][u] 0", "expected a space after the tag of H"),
+    ("H [tag] 0", "expected a qubit index"), ("H[a\\xb] 0", "backslash"), ("H[a\\] 0", "backslash"),
+    ("X_ERROR(0.1)[t] 0", "expected a qubit index"), ("X_ERROR[t] (0.1) 0", "takes one probability"),
+    ("REPEAT 2 {\nREPEAT[t]2 {\nH 0\n}\n}", "line 2: expected a space after the tag of REPEAT"),
+    ("DETECTOR[t]rec[-1]", "expected a space after the tag of DETECTOR"),
+])
+def test_malformed_tags_are_refused(text, words):
+    with pytest.raises(ValueError):
+        stim.Circuit(text)
+    with pytest.raises(ValueError, match=re.escape(words)):
+        from_stim(text)
+
+
+def test_an_open_tag_is_refused():
+    # Stim 1.16 itself reads on past the end of this text until memory ends, so it is not asked.
+    with pytest.raises(ValueError, match=re.escape("line 1: the tag of H has no closing ']'")):
+        from_stim("H[ab 0")
+
+
+@pytest.mark.parametrize("text", [
+    "I_ERROR(0.1) 0", "I_ERROR 3", "I_ERROR() 2", "I_ERROR(0.1, 0.2, 0.3) 0 4", "I_ERROR(0.1) 1 1", "I_ERROR",
+    "II_ERROR(0.1) 0 1 2 5", "II_ERROR 0 1", "II_ERROR(0.1, 0.2) 6 1", "II_ERROR", "I_ERROR(0.5, 0.5) 0",
+    "R 0\nI_ERROR[t](0.2) 7\nM(0.1) 0",
+])
+@pytest.mark.parametrize("d", [2, 3])
+def test_identity_noise_counts_its_qubits(text, d):
+    circuit, info = from_stim(text, dimension=d, return_info=True)
+    assert info.num_qubits == stim.Circuit(text).num_qubits
+    assert circuit.num_qudits == max(info.num_qubits + (info.ancilla is not None), 1)
+    assert not any(op.name in ("N1", "N2") for op in circuit.operations if info.ancilla is None)
+
+
+@pytest.mark.parametrize("text, words", [
+    ("I_ERROR(2) 0", "must lie in [0, 1]"), ("II_ERROR(-0.1) 0 1", "must lie in [0, 1]"), ("I_ERROR(nan) 0", "[0, 1]"),
+    ("I_ERROR(0.6, 0.6) 0", "more than 1"), ("II_ERROR(0.6, 0.6) 0 1", "more than 1"),
+    ("II_ERROR(0.1) 0", "in pairs"), ("II_ERROR(0.1) 2 2", "twice"), ("I_ERROR(0.1) X0", "expected a qubit index"),
+    ("I_ERROR(0.1) !0", "expected a qubit index"), ("M 0\nI_ERROR(0.1) rec[-1]", "expected a qubit index"),
+    ("I_ERROR(0.1) 16777216", "above 16777215"),
+])
+def test_malformed_identity_noise_is_refused(text, words):
+    with pytest.raises(ValueError):
+        stim.Circuit(text)
+    with pytest.raises(ValueError, match=re.escape(words)):
+        from_stim(text)

@@ -49,6 +49,11 @@ the same measurement records in the same order:
   `DETECTOR`) go to the `StimInfo` that `from_stim(..., return_info=True)` returns. xtim's
   `OUTPUT_QUBITS` and `DECISION` become sdim's annotations of the same names and are also listed in the
   `StimInfo`, there with the decision's record as an absolute index. `TICK` is kept.
+- `I_ERROR` and `II_ERROR` have no effect. Their probabilities and qubits are checked, and the qubits
+  count as qubits of the circuit, as in Stim.
+- A tag, as in `H[tag] 0`, has no effect in Stim. The reader checks it and leaves it out, so
+  `to_stim` does not write it. This holds for every tag, also for one that another program gives a
+  meaning, such as `S[T]` for a T gate: here it is an `S`. Write a T gate as `T`.
 
 Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, heralded noise, `IF`
 blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
@@ -190,6 +195,9 @@ _NO_ARGUMENTS = (ONE_QUBIT.keys() | TWO_QUBIT.keys() | _MAGIC_ONE.keys() | _MAGI
                  | {"R", "RX", "RY", "CCZ", "TPP", "TPP_INV", "SPP", "SPP_INV", "TICK", "OUTPUT_QUBITS"})
 _ONE_PROBABILITY = {"X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2"}
 _MEASUREMENTS = {"M", "MX", "MY", "MR", "MRX", "MRY", "MPP", "MXX", "MYY", "MZZ", "MPAD"}
+# A name with a tag right after it, NAME[tag], and a backslash in a tag that starts none of Stim's escapes.
+_TAGGED = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\[([^\]]*)(\]?)")
+_BAD_ESCAPE = re.compile(r"(?:[^\\]|\\[BCnr])*\\(?![BCnr])")
 _INSTRUCTION = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\(([^)]*)\))?\s*(.*)$")
 
 # Products of one-qubit Paulis: _TIMES[(a, b)] = (k, c) with a b = i^k c, for a, b, c in I, X, Y, Z.
@@ -574,6 +582,17 @@ class _Reader:
             self.emit("DECISION", index=int(args[0]), rec=record)
             return
         if name in ("I_ERROR", "II_ERROR"):
+            for a in args:
+                if not 0 <= a <= 1:
+                    self.fail(line_no, f"{name}: a probability must lie in [0, 1], not {a}")
+            if sum(args) > 1.0000001:       # Stim's tolerance
+                self.fail(line_no, f"{name} probabilities sum to {sum(args)}, more than 1")
+            # Read for their checks, and so that a qubit named only here is still a qubit.
+            if name == "I_ERROR":
+                for t in targets:
+                    self.qubit(t, line_no)
+            else:
+                self.pairs(targets, line_no, name)
             return
         if name in ONE_QUBIT or name in TWO_QUBIT:
             if "rec[" in target_text and any(t.startswith("rec[") for t in targets):
@@ -813,10 +832,28 @@ def _parse_args(text: str | None, line_no: int):
         raise ValueError(f"line {line_no}: bad arguments ({text})") from None
 
 
+def _without_tag(line: str, line_no: int) -> str:
+    """The line without the tag of its instruction, NAME[tag](...) as NAME(...). A tag can hold a '#'."""
+    match = _TAGGED.match(line)
+    if match is None:
+        return line
+    name, tag, closed = match.groups()
+    if not closed:
+        raise ValueError(f"line {line_no}: the tag of {name} has no closing ']'")
+    if _BAD_ESCAPE.match(tag):
+        raise ValueError(f"line {line_no}: the tag of {name} has a backslash that is none of \\B, \\C, \\n and \\r")
+    rest = line[match.end():]
+    if rest and rest[0] not in " \t(#":
+        raise ValueError(f"line {line_no}: expected a space after the tag of {name}, got {rest[0]!r}")
+    return name + rest
+
+
 def _lines(text: str):
     """(line number, instruction text) with REPEAT blocks unrolled."""
     raw = []
     for no, line in enumerate(text.splitlines(), start=1):
+        if "[" in line:
+            line = _without_tag(line, no)
         s = line.split("#", 1)[0].strip()
         if s:
             raw.append((no, s))
@@ -910,6 +947,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     try:
         for no, s in lines:
             if flat:
+                if "[" in s:
+                    s = _without_tag(s, no)
                 if "#" in s:
                     s = s.split("#", 1)[0]
                 s = s.strip()
