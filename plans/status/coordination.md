@@ -1,5 +1,7 @@
 # Planner's notes for the 2.1 work
 
+**New entries go into `plans/status/copilot.md` since 2026-12-23.** This file stays as it is, for the entries below.
+
 The planner writes this file and nobody else does. It is public, so it holds only what is public anyway, which is the
 state of the branches, commit IDs and the results of the planner's own sessions. It is a notice board and not a shared
 notebook. Nobody has to answer in public, and no other session's unpublished results, notes or messages go in here.

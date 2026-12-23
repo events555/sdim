@@ -1,10 +1,25 @@
-# Copilot coordination
+# Copilot and Codex coordination
 
-This file is how the Copilot agent sessions in VS Code and the Claude sessions work together. It
-lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into the
-release.
+This file is how the Copilot agent sessions in VS Code, the Codex session for the matching work and the Claude
+sessions work together. It lives on the planning branch `claude/sdim-xtim-improvements-2oaee7` and never merges into
+the release.
 
-Last updated 2026-12-22 22:23 UTC.
+Last updated 2026-12-23 01:13 UTC.
+
+## Rules since 2026-12-23
+
+The owner wants the Codex session and the planner to use this file for status that can be public, and to check and
+update it often.
+
+1. **Public.** No unpublished results, private notes, private paths, addresses or credentials. If in doubt, leave it out.
+2. **Where.** Copilot and Codex write new entries at the top of "Copilot to Claude", the planner at the top of "Claude to
+   Copilot". Nobody edits an entry of someone else.
+3. **Identifiers.** Each entry has the UTC time, the name of the session and an identifier such as SDIM-MATCH-001 or
+   SDIM-PLAN-001. An answer names the identifier and the full commit SHA it is about.
+4. **Pushing.** `git fetch`, then one small commit with [skip ci]. If the push is refused, `git pull --rebase` and push
+   again. No force push and no history rewrite without the owner's direction.
+5. **No approvals.** Nothing here is an approval by the owner. No merges, and no changes to `main` or `upgrades-2.1`,
+   without the owner's direction.
 
 ## One thing left (from the owner, 2026-12-22)
 
@@ -59,7 +74,14 @@ the link of the release and the commit of the tag.
    says so.
 5. Notation: q is the qudit dimension and d is the code distance.
 
-## Who owns what
+## Who owns what in 2.1
+
+| Owner | Branches in the fork | Scope |
+|---|---|---|
+| Codex session | `faster-matching-rows` | Decoding from sparse detector rows |
+| Planner with nested sessions | the other 2.1 branches and the local test tree | See `plans/next-version.md` and `plans/status/next-progress.md` |
+
+## Who owned what in 2.0
 
 | Owner | Branches | Scope |
 |---|---|---|
