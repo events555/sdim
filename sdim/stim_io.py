@@ -52,8 +52,9 @@ the same measurement records in the same order:
 - `I_ERROR` and `II_ERROR` have no effect. Their probabilities and qubits are checked, and the qubits
   count as qubits of the circuit, as in Stim.
 - A tag, as in `H[tag] 0`, has no effect in Stim. The reader checks it and leaves it out, so
-  `to_stim` does not write it. This holds for every tag, also for one that another program gives a
-  meaning, such as `S[T]` for a T gate: here it is an `S`. Write a T gate as `T`.
+  `to_stim` does not write it. A tag with which Tsim writes a gate that isn't Clifford is refused:
+  `T` on `S`, `S_DAG`, `SPP` and `SPP_DAG`, and on these and `I` a tag that starts with `R_X(`, `R_Y(`,
+  `R_Z(`, `R_PAULI(` or `U3(`. Write a T gate as `T`, `T_DAG`, `TPP` or `TPP_DAG`.
 
 Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, heralded noise, `IF`
 blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
@@ -199,6 +200,9 @@ _MEASUREMENTS = {"M", "MX", "MY", "MR", "MRX", "MRY", "MPP", "MXX", "MYY", "MZZ"
 # A name with a tag right after it, NAME[tag], and a backslash in a tag that starts none of Stim's escapes.
 _TAGGED = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\[([^\]]*)(\]?)")
 _BAD_ESCAPE = re.compile(r"(?:[^\\]|\\[BCnr])*\\(?![BCnr])")
+# The tags with which Tsim writes a gate that isn't Clifford on one of these, and what sdim reads for T.
+_T_NAMES = {"S": "T", "S_DAG": "T_DAG", "SPP": "TPP", "SPP_INV": "TPP_DAG"}
+_ROTATION_TAGS = ("R_X(", "R_Y(", "R_Z(", "R_PAULI(", "U3(")
 _INSTRUCTION = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\(([^)]*)\))?\s*(.*)$")
 
 # Products of one-qubit Paulis: _TIMES[(a, b)] = (k, c) with a b = i^k c, for a, b, c in I, X, Y, Z.
@@ -846,6 +850,13 @@ def _without_tag(line: str, line_no: int) -> str:
     rest = line[match.end():]
     if rest and rest[0] not in " \t(#":
         raise ValueError(f"line {line_no}: expected a space after the tag of {name}, got {rest[0]!r}")
+    gate = _ALIASES.get(name.upper(), name.upper())
+    if tag == "T" and gate in _T_NAMES:
+        raise ValueError(f"line {line_no}: {name}[T] stands for a gate that isn't Clifford, "
+                         f"write {_T_NAMES[gate]} for it")
+    if tag.startswith(_ROTATION_TAGS) and (gate == "I" or gate in _T_NAMES):
+        raise ValueError(f"line {line_no}: {name}[{tag}] stands for a gate that isn't Clifford, and sdim reads no "
+                         "instruction for it")
     return name + rest
 
 

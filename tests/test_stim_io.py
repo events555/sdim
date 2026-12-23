@@ -17,7 +17,7 @@ import pytest
 
 from sdim import Circuit
 from sdim.dem import DetectorErrorModel
-from sdim.stim_io import ONE_QUBIT, TWO_QUBIT, StimInfo, from_stim, to_stim
+from sdim.stim_io import ONE_QUBIT, TWO_QUBIT, StimInfo, from_stim, read_stim, to_stim
 
 stim = pytest.importorskip("stim")
 
@@ -688,6 +688,40 @@ def test_malformed_tags_are_refused(text, words):
         stim.Circuit(text)
     with pytest.raises(ValueError, match=re.escape(words)):
         from_stim(text)
+
+
+@pytest.mark.parametrize("text, words", [
+    ("S[T] 0", "S[T] stands for a gate that isn't Clifford, write T for it"),
+    ("S_DAG[T] 0", "S_DAG[T] stands for a gate that isn't Clifford, write T_DAG for it"),
+    ("SQRT_Z[T] 0", "write T for it"), ("SQRT_Z_DAG[T] 0", "write T_DAG for it"), ("s[T] 0", "write T for it"),
+    ("SPP[T] X0*X1", "write TPP for it"), ("SPP_DAG[T] X0*X1", "write TPP_DAG for it"),
+    ("I[R_Z(theta=0.3*pi)] 0", "I[R_Z(theta=0.3*pi)] stands for a gate that isn't Clifford"),
+    ("I[R_X(theta=0.3*pi)] 0", "sdim reads no instruction for it"),
+    ("I[R_Y(theta=0.3*pi)] 0", "sdim reads no instruction for it"),
+    ("I[U3(theta=0.3*pi, phi=0.2*pi, lambda=0.1*pi)] 0", "sdim reads no instruction for it"),
+    ("SPP[R_PAULI(theta=0.2*pi)] X0*X1", "sdim reads no instruction for it"),
+    ("S[R_Z(theta=0.3*pi)] 0", "sdim reads no instruction for it"),
+])
+def test_a_tag_that_stands_for_another_gate_is_refused(text, words, tmp_path):
+    stim.Circuit(text)
+    for whole in ("H 0\n" + text, "TICK\nREPEAT 2 {\n" + text + "\n}"):
+        line = whole.splitlines().index(text) + 1
+        with pytest.raises(ValueError, match=re.escape(f"line {line}: ")) as error:
+            from_stim(whole)
+        assert words in str(error.value)
+        (tmp_path / "a.stim").write_text(whole)
+        with pytest.raises(ValueError, match=re.escape(f"line {line}: ")):
+            read_stim(tmp_path / "a.stim")
+
+
+@pytest.mark.parametrize("text", ["S[t] 0", "S[TT] 0", "I[T] 0", "H[T] 0", "S[R_Z] 0", "X[R_Z(theta=0.3*pi)] 0"])
+def test_tags_next_to_those_have_no_effect(text):
+    assert from_stim(text) == from_stim(str(stim.Circuit(text).without_tags()))
+
+
+@pytest.mark.parametrize("text", ["T 0", "T_DAG 0", "TPP X0*X1", "TPP_DAG X0*X1"])
+def test_the_gates_that_the_errors_name_are_read(text):
+    assert len(from_stim(text).operations) == 1
 
 
 def test_an_open_tag_is_refused():
