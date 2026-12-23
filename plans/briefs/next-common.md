@@ -36,3 +36,11 @@ https://github.com/Sohan100/sdim, which is the `origin` of your checkout.
     the end. Give the commit, the measured table, the machine, the tests you ran with their counts,
     and everything that failed or that you left out.
 11. Write prose in plain short sentences. q is the qudit dimension and d the code distance.
+12. Set `PYTHONSAFEPATH=1` for every test run on an installed copy, so that child processes don't import the source
+    folder. Until the correction is in your base, `tests/test_grid.py` runs without it. Report each run on its own,
+    as passed / failed / skipped, and don't add up different runs.
+13. After every merge, `git grep -nE "^(<<<<<<< |=======$|>>>>>>> )"` must find nothing. Look at `CHANGELOG.md` first.
+14. While you measure, nothing else runs on the machine, tests and builds included. Take times for reports from
+    `date -u`.
+15. The repositories are public. Commit no unpublished results of other people, no private paths, no addresses and no
+    names of sessions.
