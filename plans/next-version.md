@@ -228,11 +228,11 @@ The lost cells of the first grid run, by cause, are in `plans/status/losses-firs
 
 ## 4. The checklist
 
-State on 2026-12-23 at 00:24 UTC, 99 tasks.
+State on 2026-12-23 at 00:28 UTC, 100 tasks.
 
 - 25 finished, ticked below. Some of them wait on their branch for the merge.
 - 19 written, with last checks or a missed gate open. B2, B5, B8, B12, D1, D2, D3, G1, G4, H1 to H8, I3, J5.
-- 55 left. G8 and K1 are under way, A7 has a first round of numbers.
+- 56 left, H10 is new. G8 and K1 are under way, A7 has a first round of numbers.
 
 Every task has an id, a model, what it delivers, and the gate that closes it. "Law" as a gate means the
 exact tests of section 7.
@@ -388,6 +388,9 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 - [x] H9 `[O]` Bring over the faster merge rounds of `parity-accepted-class`, which conflict with the
       release in six files, and what `speed-magic-port` has that the release lacks. First task of its
       session. Gate: same laws, and the merge benchmarks of the branch.
+- [ ] H10 `[O]` The native walk at q = 2 without size limits. It takes at most 128 detectors and observables,
+      64 gauge columns and 256 rotatable axes, and no general channels, and larger models still use numba.
+      Gate: no fallback because of size, no jump in time at an old limit, no cell slower. Before H3.
 
 ### I. xdem files
 
