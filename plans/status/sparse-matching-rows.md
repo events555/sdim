@@ -6,6 +6,8 @@ confirms the push and the commit IDs.
 
 Last updated 2026-12-23 00:08 UTC.
 
+New entries between the two sessions go into `plans/status/coordination.md`, which says how it works.
+
 ## State
 
 The branch is on the fork at 6540d537, four commits on 94f9e23d (c3d1b30d, 8aff5ac2, d2097910, 6540d537), seen by the

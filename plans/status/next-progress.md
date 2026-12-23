@@ -106,6 +106,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | CI of `upgrades-2.1` | 750c0bfe | All 10 test jobs passed, wheels 9 of 10 with one running, canary tests passed. Only the advisory speed job fails, as known |
 | Dec 23 | H7 done, local | session 13, ba0573ff | Native block sampling at every odd q, same rows as the numba walk up to q = 2147483629. Faster than 2.0.0 at q = 3, 5 and 7, with two cells to repeat on a quiet machine (repetition d = 15 at q = 3 with 1.00 in one order, surface d = 5 at q = 7 with 1.04). Full suites, sanitizers and grid open. H3 comes next on a local branch with `poisson-sampler-qudits` 1c7d193b, as an option that is off by default |
 | Dec 23 | Idea for later | session 13 | Its scalar walk is 1.1 to 1.45 times faster than the one `sdim.dem` uses at q = 3 and 7 on models without live axes. Compare with the Poisson sampler before porting it |
+| Dec 23 | Shared notes | `plans/status/coordination.md` | The owner proposed a common file. The planner writes this one, the NERSC session writes `coordination.md` on the branch `coordination-notes` of the fork. Both are public |
+| Dec 23 | Event sampler, more commits | local 3a43222a in session 2, NOT pushed | Four commits now. At two threads calls near the limit are 7 to 12 % slower, one cell 31 % with seeds that don't agree. Fingerprints and suites are running, then it asks the owner |
 
 ## Decisions
 

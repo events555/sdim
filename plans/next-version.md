@@ -228,12 +228,18 @@ The lost cells of the first grid run, by cause, are in `plans/status/losses-firs
 
 ## 4. The checklist
 
+State on 2026-12-23 at 00:25 UTC, 99 tasks.
+
+- 25 finished, ticked below. Some of them wait on their branch for the merge.
+- 19 written, with last checks or a missed gate open. B2, B5, B8, B12, D1, D2, D3, G1, G4, H1 to H8, I3, J5.
+- 55 left. G8 and K1 are under way, A7 has a first round of numbers.
+
 Every task has an id, a model, what it delivers, and the gate that closes it. "Law" as a gate means the
 exact tests of section 7.
 
 ### A. Base branch and measurements
 
-- [ ] A1 `[O, planner]` Cut `upgrades-2.1` from `main` and fold in every upgrade branch that leaves the
+- [x] A1 `[O, planner]` Cut `upgrades-2.1` from `main` and fold in every upgrade branch that leaves the
       sampler streams alone (section 5). Gate: both suites.
 - [x] A8 `[O]` Fold in the frame and DEM chain streams, each behind a switch that is off. The frame line
       turns its stream on by default today, and the DEM line has no switch. Gate: with the switches off,
@@ -359,7 +365,7 @@ keeps its values, and tables show both routes. Whether the default changes is a 
       is there. Gate: first call of every route under 5 ms after import.
 - [ ] G5 `[S]` DEM sampler setup in small and repetition cells, where Stim is up to 3.4 times faster. Gate: wins all.
 - [x] G6 `[S]` A native DEM text reader. Gate: faster than Stim at d = 21.
-- [ ] G7 `[O]` Models stored as flat arrays, with `mechanisms` made on demand. At d = 21 the objects take
+- [x] G7 `[O]` Models stored as flat arrays, with `mechanisms` made on demand. At d = 21 the objects take
       most of the time of a read and `_flatten` takes 17 of the 25 ms of the sampler's setup. Gate: build,
       read, write and sampler setup faster in every cell, reading at r = 1,000 faster than Stim.
 - [ ] G8 `[O]` shepherd's `matching_edges` and the set-up of union find read the flat model. After G7 and
@@ -577,6 +583,11 @@ runs the grid after every merge, and starts the next session.
 | Jan 7 | Everything ultsim does (M), and the list of N1 with no empty field |
 | Jan 9 | Final win table and proof on every platform, 2.1 ready for the owner's yes |
 | Mid January | Rest of L2, H4 to H8, J3 |
+
+New estimate of 2026-12-23. The first nine hours of the sessions finished 25 tasks and wrote 19 more, so C, I, J1, J2
+and H4 to H8 are days ahead of this table. If the pace holds, the code is done on Dec 25, the last reviews and the full
+grid on Dec 26, and 2.1 is ready for the owner's yes on Dec 27. Loops (E), the tableau (F) and the ultsim tasks (M)
+haven't started and carry most of the risk, so Jan 9 stays as the outer date.
 
 The dates move with the merge and with the usage limit. The Poisson sampler and the point engine carry
 the biggest gains and the lowest risk, so they go first.
