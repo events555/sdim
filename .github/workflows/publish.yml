@@ -38,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      state: ${{ steps.pypi.outputs.state }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -98,3 +100,57 @@ jobs:
         run: |
           python -m twine upload dist/* --non-interactive --skip-existing \
           --username __token__ --password "$TWINE_PASSWORD"
+
+  # The release page and the tag of every published version that has none yet
+  # (.github/scripts/github_releases.py). Only this job may write to the repository.
+  github-release:
+    needs: [publish]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'events555/sdim'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set Up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      # The publish job has passed, so this version counts as published even if PyPI's page does
+      # not show it yet.
+      - name: Make the Missing Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ needs.publish.outputs.state }}
+        run: >-
+          python .github/scripts/github_releases.py --repo "$GITHUB_REPOSITORY" --current-is-published --state "$STATE"
+
+  # The same on a pull request into main, which only prints what a merge would make.
+  github-release-dry-run:
+    needs: [publish]
+    if: github.event_name == 'pull_request' && github.repository == 'events555/sdim'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set Up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Show the Missing Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ needs.publish.outputs.state }}
+        run: >-
+          python .github/scripts/github_releases.py --repo "$GITHUB_REPOSITORY" --current-is-published --state "$STATE"
+          --dry-run

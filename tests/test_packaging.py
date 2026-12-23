@@ -124,14 +124,16 @@ def _steps(job_text):
 @pytest.mark.parametrize("name", _workflow_names())
 def test_workflows_grant_least_privilege(name):
     """Every workflow reads the repository at most, and a job asks for more only where it needs
-    it: the Pages deployment of docs.yml writes Pages with an OIDC token. The uploads to PyPI and
-    TestPyPI use an API token, so no other job gets id-token."""
+    it: the Pages deployment of docs.yml writes Pages with an OIDC token, and the release job of
+    publish.yml makes tags and releases. The uploads to PyPI and TestPyPI use an API token, so no
+    other job gets id-token."""
+    allowed = {("docs.yml", "deploy"): {"pages", "id-token"}, ("publish.yml", "github-release"): {"contents"}}
     text = _workflow(name)
     header = text.split("\njobs:\n", 1)[0]
     assert re.search(r"^permissions:(?: \{\}\n|\n  contents: read\n(?!  ))", header, re.M), name
     for job, body in _workflow_jobs(name).items():
         writes = set(re.findall(r"^\s+([\w-]+): write$", body, re.M))
-        assert writes == ({"pages", "id-token"} if (name, job) == ("docs.yml", "deploy") else set()), (name, job)
+        assert writes == allowed.get((name, job), set()), (name, job)
         block = re.search(r"^    permissions:\n((?:      .*\n)+)", body, re.M)
         if block:
             assert set(re.findall(r"^      [\w-]+: (\w+)$", block.group(1), re.M)) <= {"read", "write"}
@@ -218,6 +220,26 @@ def test_publish_runs_as_a_dry_run_on_pull_requests_into_main():
     assert len(uploads) == 1
     assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && " in uploads[0]
     assert all("if:" not in s for s in steps if "twine upload" not in s)
+
+
+def test_only_the_release_job_of_the_repository_itself_may_write():
+    """A push to main makes the missing GitHub releases once the upload is through, and a pull request
+    only shows them. Forks do neither."""
+    assert re.search(r"^permissions:\n  contents: read$", _workflow("publish.yml"), re.M)
+    jobs = _workflow_jobs("publish.yml")
+    assert [job for job, body in jobs.items() if ": write" in body] == ["github-release"]
+    for job, event in (("github-release", "push"), ("github-release-dry-run", "pull_request")):
+        body = jobs[job]
+        assert re.search(r"^    needs: \[publish\]$", body, re.M)
+        condition = re.search(r"^    if: (.*)$", body, re.M).group(1)
+        assert f"github.event_name == '{event}'" in condition and "github.repository == 'events555/sdim'" in condition
+        assert "persist-credentials: false" in body and "fetch-depth: 0" in body
+        steps = [s for s in _steps(body) if "GH_TOKEN" in s]
+        assert len(steps) == 1 and "github_releases.py" in steps[0] and "--current-is-published" in steps[0]
+        assert "STATE: ${{ needs.publish.outputs.state }}" in steps[0] and '--state "$STATE"' in steps[0]
+        assert ("--dry-run" in steps[0]) == (event == "pull_request")
+    assert "github.ref == 'refs/heads/main'" in jobs["github-release"]
+    assert "      state: ${{ steps.pypi.outputs.state }}\n" in jobs["publish"]
 
 
 def test_testpypi_upload_skips_existing_files():
