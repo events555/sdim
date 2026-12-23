@@ -23,7 +23,7 @@ https://github.com/Sohan100/sdim, which is the `origin` of your checkout.
    get a pass. If a test looks wrong, say so in your report.
 7. Before you report, run both suites in three modes (native, `SDIM_NO_NATIVE=1`, and numba off where
    the tests allow it). Make sure the native run has the native module: use an editable install, or an
-   installed copy with `python -P -m pytest --import-mode=append`. A native run skips about 70 tests, one
+   installed copy with `python -P -m pytest --import-mode=append`. A native run skips about 160 tests, one
    without the module 700 or more. `plans/tools/sdim_guard.py` stops a wrong run. Then ruff, and the grid cells of your tasks against `upgrades-2.1`, in both run orders.
    The grid is `benchmarks/grid` on the fork's branch `benchmark-grid`, see its README. Add a CHANGELOG entry
    under `## Unreleased` for everything a user can notice.
