@@ -228,7 +228,7 @@ The lost cells of the first grid run, by cause, are in `plans/status/losses-firs
 
 ## 4. The checklist
 
-State on 2026-12-23 at 00:25 UTC, 99 tasks.
+State on 2026-12-23 at 00:24 UTC, 99 tasks.
 
 - 25 finished, ticked below. Some of them wait on their branch for the merge.
 - 19 written, with last checks or a missed gate open. B2, B5, B8, B12, D1, D2, D3, G1, G4, H1 to H8, I3, J5.
