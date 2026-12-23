@@ -67,6 +67,38 @@ def test_the_id_covers_the_correction():
     assert len(set(ids.values())) == 3
 
 
+@pytest.mark.parametrize("correction", ["exact", "r2b", "optimal"])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_a_line_that_names_no_fault_keeps_the_decoders_prediction(q, correction):
+    """The detector equals the observable, so the decoder is right on every shot, and no correction may change that."""
+    from sdim import Circuit
+    circuit = Circuit(1, q)
+    for name in ("H", "T"):
+        circuit.add_gate(name, 0)
+    circuit.add_gate("N1", 0, prob=0.2, noise_channel="f")
+    for name in ("T_INV", "M_X"):
+        circuit.add_gate(name, 0)
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[0]")
+    stats, = collect(tasks=[Task(circuit, "union_find", correction=correction)], num_workers=0, max_shots=20_000)
+    assert (stats.shots, stats.errors) == (20_000, 0)
+
+
+def test_the_id_covers_how_lines_are_read(monkeypatch):
+    from shepherd import task as task_module
+    circuit = verification(3, 2)
+
+    def ids():
+        return {c: Task(circuit, "union_find", correction=c).strong_id()
+                for c in ("first_order", "exact", "r2b", "optimal")}
+
+    now = ids()
+    monkeypatch.setattr(task_module, "_LINE_READING", 1)
+    then = ids()
+    assert now["first_order"] == then["first_order"]
+    assert all(now[c] != then[c] for c in ("exact", "r2b", "optimal"))
+
+
 def noisy_readout(q: int):
     """The verification circuit with a noise gate right before its last T_INV, so r2b is not defined."""
     circuit = verification(q, 2)

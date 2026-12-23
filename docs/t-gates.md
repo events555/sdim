@@ -462,7 +462,8 @@ A decoder compiled on these lines ignores how the lines of a rotating fault are 
 
 - `lossy` marks shots whose readout the hypothesis and the syndrome do not determine. Every point of the coset is then equally likely, and the point whose difference from a reference prediction is lexicographically least, observable 0 first, is returned. The reference is `first_order`, the decoder's own prediction, when it is given, so the decoder's prediction is kept whenever it is in the coset.
 - `outside` marks shots whose syndrome the hypothesis cannot produce. The reference prediction is kept there.
-- Without T gates, and on every shot whose hypothesis rotates no axis that reaches a detector or observable, the result is the decoder's prediction, unless the reading drops a part of a fired line (along the quadratic or coin directions B and w of section 14.4 of `MAGIC.md`) that touches an observable. That did not happen on any shot measured.
+- Without T gates, and on every shot whose hypothesis rotates no axis that reaches a detector or observable, the result is the decoder's prediction (Proposition 14.4 of `MAGIC.md`).
+- A fired line can name no fault. On one qutrit with `H`, `T`, `N1` with `noise_channel="f"`, `T_INV` and `M_X`, the fault acts through a coin only, and the line doesn't say which power fired. Such a line is kept as a plain shift of its detectors and observables. The rotation of the fault is then not in the prediction, so the shot is approximate, and `MagicLoop.counters()["lines_approximate"]` counts it. At q = 2 a mechanism with one fault has no such line, because the line names the fault. Up to 2.0.1 these lines were read as no fault, and `"r2b"`, `"optimal"` and `"frame"` without `first_order` predicted 0. On this circuit at p = 0.2 `"optimal"` then failed on 13% of the shots, where the first-order prediction never fails.
 
 shepherd's `union_find` and `pymatching` decoders return their lines with `decode_shots_with_lines`:
 

@@ -54,6 +54,22 @@ def _rows_of(hyp, shot: int) -> dict:
     return out
 
 
+class _Unread:
+    """The unread shifts of a decoder's lines per shot (`_LineHypothesis`), as lists over the detectors and observables."""
+
+    def __init__(self, hypothesis, num_detectors: int, num_observables: int):
+        from .magic import _unread_shift
+        found = _unread_shift(hypothesis, num_detectors, num_observables)
+        self.shots, self.det, self.obs = found if found is not None else (np.zeros(0, dtype=np.int64),) * 3
+        self._at = {shot: i for i, shot in enumerate(self.shots.tolist())}
+        self._none = ([0] * num_detectors, [0] * num_observables)
+
+    def of(self, shot: int) -> tuple:
+        """(detector shifts, observable shifts) of a shot."""
+        i = self._at.get(shot)
+        return self._none if i is None else (self.det[i].tolist(), self.obs[i].tolist())
+
+
 # The per-shot results of the Python code are kept in a dict keyed by the shot's inputs, as xtim keeps
 # its laws. Many shots of a run share their faults, hypothesis and syndrome, and such a shot reads its
 # result back at the cost of the key. The dict is emptied when it holds this many entries.
@@ -197,13 +213,17 @@ class CliffordCorrector:
         outside = base.outside.copy()
         applied = np.zeros(shots, dtype=bool)
         details = [None] * shots
-        hyp_rot = _shot_any(hypothesis, self._rotates)
+        hyp_rot = _shot_any(hypothesis, self._rotates) & ~_keeps_decoder(hypothesis, base.outside)
+        unread = _Unread(hypothesis, self.num_detectors, no)
         for shot in np.flatnonzero(hyp_rot).tolist():
             data = self.data()
+            u_det, u_obs = unread.of(shot)
             hyp = composite(data, _rows_of(hypothesis, shot))
-            s = [int(v) % self.dimension for v in det[shot]]
+            s = [(int(v) - u) % self.dimension for v, u in zip(det[shot], u_det)]
             if self.rule == "optimal":
                 corr = optimal(data, hyp, s)
+                if any(u_obs):
+                    corr = corr._replace(K=_with_shift(data, corr.K, u_obs))
                 predictions[shot] = [(-corr.K.frame.get(data.n_det + k, 0)) % self.dimension for k in range(no)]
                 lossy[shot] = corr.lossy
                 applied[shot] = bool(corr.K.gamma)
@@ -211,7 +231,7 @@ class CliffordCorrector:
                                  "weights": corr.weights, "axes": corr.axes, "phase": corr.phase}
             else:
                 corr = r2b(data, hyp, s, self._late)
-                predictions[shot] = corr.prediction
+                predictions[shot] = [(p + u) % self.dimension for p, u in zip(corr.prediction, u_obs)]
                 applied[shot] = corr.applied
                 details[shot] = {"late": corr.late}
                 T = dict(hyp.T)
@@ -224,6 +244,22 @@ class CliffordCorrector:
                         lossy[shot, k] = True
                 outside[shot] = g.outside
         return CliffordCorrection(self.rule, predictions, lossy, outside, applied, details)
+
+
+def _keeps_decoder(hypothesis, outside) -> np.ndarray:
+    """Per shot, whether the decoder's own prediction stays: a line named a fault that cannot give the syndrome."""
+    out = np.zeros(len(outside), dtype=bool)
+    named = getattr(hypothesis, "_named", None)
+    if named is not None:
+        out[named[0]] = outside[named[0]]
+    return out
+
+
+def _with_shift(data, K, shift):
+    """The correction K with the frame of a plain shift of the observables, which it takes back."""
+    frame = dict(K.frame)
+    _add(frame, {data.n_det + k: y for k, y in enumerate(shift) if y}, -1, data.d)
+    return K._replace(frame=frame)
 
 
 def _shot_any(hypothesis, flags) -> np.ndarray:
@@ -418,7 +454,8 @@ class MagicLoop:
         Counts of the scored shots, as xtim's `counters()`: lines_shots (shots scored with a
         hypothesis), lines_applied and lines_withheld ("r2b": the Pauli at t_c applied, or held
         back by the guard), lines_coin_after (an observable left open after the correction),
-        lines_lossy ("optimal": an observable no detector combination fixes), lines_outside (the
+        lines_lossy ("optimal": an observable no detector combination fixes), lines_approximate (a
+        fired line that names no fault, kept as a plain shift), lines_outside (the
         syndrome has probability 0 under the hypothesis), and the sampler's counters.
         """
         with self._lock:
@@ -526,7 +563,9 @@ class MagicLoop:
         counts["lines_shots"] = shots
         base = self._exact.correct(det, hypothesis, first_order if rule == "frame" else None)
         counts["lines_outside"] = int(base.outside.sum())
-        hyp_rot = _shot_any(hypothesis, self._rotates)
+        unread = _Unread(hypothesis, self.num_detectors, no)
+        counts["lines_approximate"] = len(unread.shots)
+        hyp_rot = _shot_any(hypothesis, self._rotates) & ~_keeps_decoder(hypothesis, base.outside)
         if rule == "frame":
             out = self._flip_scores(status, base.predictions)
             counts["lines_coin_after"] = int((status.rank > 0).sum())
@@ -552,22 +591,25 @@ class MagicLoop:
             def one(shot):
                 """(pass, applied, withheld, lossy, coin after) of one shot."""
                 s = [int(v) for v in det_i[shot]]
+                u_det, u_obs = unread.of(shot)
+                read = [(v - u) % d for v, u in zip(s, u_det)]
                 hyp = composite(data, _rows_of(hypothesis, shot))
                 true = composite(data, _rows_of(status.faults, shot))
                 if rule == "r2b":
-                    corr = r2b(data, hyp, s, late)
+                    corr = r2b(data, hyp, read, late)
                     T = dict(true.T)
                     if corr.applied:
                         for g_, t in corr.late.items():
                             _add(T, {g_: t}, 1, d)
                     g = given(data, law(data, Composite(true.F, T, true.chi)), s)
-                    return passes(data, g, corr.prediction), corr.applied, corr.withheld, False, g.rank > 0
-                corr = optimal(data, hyp, s)
+                    predicted = [(p + u) % d for p, u in zip(corr.prediction, u_obs)]
+                    return passes(data, g, predicted), corr.applied, corr.withheld, False, g.rank > 0
+                corr = optimal(data, hyp, read)
                 g = given(data, law(data, true, corr.K), s)
-                return passes(data, g, [0] * no), False, False, any(corr.lossy), g.rank > 0
+                return passes(data, g, u_obs), False, False, any(corr.lossy), g.rank > 0
 
             for shot in slow:
-                key = (rule, _key_of(hypothesis, shot), _key_of(status.faults, shot), det_i[shot].tobytes())
+                key = (rule, _key_of(hypothesis, shot), _key_of(status.faults, shot), det_i[shot].tobytes(), *map(tuple, unread.of(shot)))
                 value, applied, withheld, lossy, open_after = _cached(cache, key, lambda: one(shot))
                 out[shot] = value
                 counts["lines_applied"] += applied
@@ -668,7 +710,7 @@ class MagicLoop:
 
 def _zero_counters() -> dict:
     return {"lines_shots": 0, "lines_applied": 0, "lines_withheld": 0, "lines_coin_after": 0, "lines_lossy": 0,
-            "lines_outside": 0}
+            "lines_outside": 0, "lines_approximate": 0}
 
 
 def _is_giveup(x, shots: int) -> bool:

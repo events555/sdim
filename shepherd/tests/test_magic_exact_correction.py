@@ -202,7 +202,7 @@ def test_only_an_exact_task_has_the_correction_in_its_id(q):
     assert first.strong_id() == Task(circuit, "union_find", {"q": q}, postselection=(0,),
                                      correction="first_order").strong_id() == _id(first)
     exact = Task(circuit, "union_find", {"q": q}, postselection=(0,), correction="exact")
-    assert exact.strong_id() == _id(first, correction="exact") != first.strong_id()
+    assert exact.strong_id() == _id(first, correction="exact", line_reading=2) != first.strong_id()
 
 
 def test_what_the_correction_does_not_cover_is_refused(tmp_path):

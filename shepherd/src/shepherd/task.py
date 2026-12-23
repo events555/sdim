@@ -42,6 +42,8 @@ STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
 # The values of `Task.correction`. "r2b" and "optimal" are the Clifford corrections of section 20 of
 # sdim/tableau/MAGIC.md, scored in the loop of `sdim.magic.MagicLoop`.
 CORRECTIONS = ("first_order", "exact", "r2b", "optimal")
+# The version of how `sdim.magic` reads a decoder's lines, part of the id of a task with a correction.
+_LINE_READING = 2
 # The corrections that sample and score through `sdim.magic.MagicLoop` on the circuit's operator model.
 LOOP_CORRECTIONS = ("r2b", "optimal")
 
@@ -354,6 +356,8 @@ class Task:
             }
             if self.correction != "first_order":
                 payload["correction"] = self.correction
+                # Up to 2.0.1 a fired line that names no fault was read as no fault at all (version 1).
+                payload["line_reading"] = _LINE_READING
             blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
             object.__setattr__(self, "_strong_id", hashlib.sha256(blob.encode()).hexdigest())
 
