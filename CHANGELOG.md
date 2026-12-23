@@ -981,7 +981,13 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 [2.0.1]: https://pypi.org/project/sdim/2.0.1/
 
-## Unreleased
+## [2.0.2] - 2026-12-23
+
+This release only fixes bugs. Three things to know before you update:
+
+- shepherd starts the stored rows of tasks with `correction="exact"`, `"r2b"` or `"optimal"` again, since these tasks get new ids.
+- A circuit read with `from_stim` that an older version pickled or wrote with `write_circuit` still holds absolute record numbers. Read it again from its Stim text before you repeat or join it, or the results are still wrong.
+- Joining long circuits takes longer when one of them came from `from_stim` with a noisy measurement, a Pauli product or another instruction that uses the ancilla. For a circuit of 335,000 instructions `c + c` took 116 ms on a 2.1 GHz Xeon, and 7 ms with 2.0.1. Other circuits join as fast as before.
 
 ### Fixed
 
@@ -996,3 +1002,5 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `sdim.stim_io.from_stim` reads the tags of Stim, as in `H[tag] 0`, which it refused. A tag has no effect, as in Stim, and `to_stim` does not write it. The tags with which Tsim writes gates that aren't Clifford, such as `S[T] 0` and `I[R_Z(theta=0.3*pi)] 0`, are still refused, with an error that names `T`, `T_DAG`, `TPP` or `TPP_DAG` where one of them is the gate. `I_ERROR` and `II_ERROR` were skipped unread: their qubits now count as qubits of the circuit, and a probability outside [0, 1], a sum above 1 or an odd number of `II_ERROR` targets is refused
 - `to_stim(circuit, info)` gives a UserWarning if `circuit` has more detectors than `info`, as after `circuit * 2`. It wrote the later detectors without coordinates and said nothing. The text it writes is the same
 - Fix the corrections `"r2b"` and `"optimal"`, and `"frame"` without `first_order`, for a decoder that fires a line which names no fault, for example the line of an X fault between a `T` and a `T_INV`. They read it as no fault and predicted 0. Now such a line stays a plain shift of its detectors and observables, and at q = 2 the line of a mechanism with one fault is read as that fault. This changes `MagicLoop.score` and `infidelity` with lines, `MagicLoop.correction`, shepherd tasks with `correction="r2b"` or `"optimal"`, and at q = 2 some shots of `ExactCorrector`. On one qutrit with p = 0.2 shepherd's `"optimal"` made 13,429 errors in 100,000 shots with 2.0.1 and makes none now. shepherd tasks with `correction="exact"`, `"r2b"` or `"optimal"` get new ids, so `collect` starts their stored rows again: rows made under two readings would mix two failure rates. Tasks with `"first_order"` keep their ids and rows. `counters()` has a new key `lines_approximate`
+
+[2.0.2]: https://pypi.org/project/sdim/2.0.2/

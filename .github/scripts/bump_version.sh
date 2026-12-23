@@ -56,6 +56,7 @@ ALLOW = [
     (r"^docs/xtim-features\.md$", "the release that a feature had to be in"),
     (r"^tests/test_frame_values\.py$", "a version of NumPy"),
     (r"^tests/test_xplat_scripts\.py$", "made-up wheel names"),
+    (r"^docs/(shepherd|t-gates)\.md$|^shepherd/src/shepherd/task\.py$", "how an older sdim read a decoder's lines"),
 ]
 
 def path(rel):
