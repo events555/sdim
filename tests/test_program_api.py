@@ -298,6 +298,55 @@ def test_extended_tableau_is_the_tensor_product_with_zero_qudits(d):
 # Circuit repetition
 
 
+# --------------------------------------------------------------------------
+# Gates applied one at a time
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 4, 6, 65537, 2147483629])
+def test_apply_gate_resets(d):
+    """A RESET given to apply_gate used to measure the qudit and leave it as it was."""
+    c = Circuit(2, d)
+    for gate in ("X", "RESET", "M", "H"):
+        c.add_gate(gate, 0)
+    c.add_gate("CNOT", 0, 1)
+    for gate, qudit in (("RESET", 0), ("M", 0), ("RESET", -1), ("M", 1)):
+        c.add_gate(gate, qudit)
+    for seed in range(5):
+        random.seed(seed)
+        program = Program(c)
+        results = [r for r in map(program.apply_gate, c.operations) if r is not None]
+        values = [r.measurement_value for r in results]
+        assert values[:2] == [1, 0] and values[3] == 0 and values[5] == 0
+        assert values[4] == values[2]       # the RESET of one half of the pair fixes the other
+        assert [r.qudit_index for r in results] == [0, 0, 0, 0, 1, 1]
+        # The gate-by-gate simulation draws the same outcomes and ends in the same tableau.
+        random.seed(seed)
+        whole = Program(c)
+        whole.simulate(show_gate=True, force_tableau=True)
+        assert [r.measurement_value for q in whole.measurement_results for rounds in q for r in rounds] == \
+               [values[i] for i in (0, 1, 2, 3, 4, 5)]
+        program.stabilizer_tableau.modulo()
+        for block in ("x_block", "z_block", "phase_vector"):
+            assert np.array_equal(getattr(program.stabilizer_tableau, block), getattr(whole.stabilizer_tableau, block))
+
+
+@pytest.mark.parametrize("d", [2, 3, 4])
+def test_an_overridden_apply_gate_resets_once(d):
+    """A subclass's apply_gate that calls Program's runs inside a simulation, which resets the qudit itself."""
+    class Traced(Program):
+        def apply_gate(self, instruction):
+            return super().apply_gate(instruction)
+
+    c = Circuit(1, d)
+    for gate in ("X", "RESET", "M"):
+        c.add_gate(gate, 0)
+    for options in ({}, {"show_gate": True}, {"record_tableau": True}):
+        assert [r.measurement_value for r in Traced(c).simulate(force_tableau=True, **options)] == [1, 0]
+        plain, traced = (cls(c).simulate(force_tableau=True, record_tableau=True)[0].stabilizer_tableau
+                         for cls in (Program, Traced))
+        assert np.array_equal(plain.phase_vector, traced.phase_vector)      # taken before the shift
+
+
 def test_circuit_repetition_returns_a_new_circuit():
     """c * n used to extend c itself and return it."""
     c = Circuit(2, 3)
