@@ -22,6 +22,7 @@ from sdim.program import Program
 from sdim.tableau.dataclasses import Tableau
 from sdim.tableau import tableau_composite
 from sdim.tableau.tableau_composite import WeylTableau
+from sdim.tableau.tableau_prime import ExtendedTableau
 from sdim.unitary import (generate_cnot_matrix, generate_h_matrix, generate_m_matrix, generate_p_matrix,
                           generate_tau, generate_x_matrix, generate_z_matrix)
 
@@ -615,3 +616,29 @@ def test_sources_compile_with_warnings_as_errors():
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             compile(source, path, "exec")
+
+
+@pytest.mark.parametrize("cls", [Tableau, ExtendedTableau, WeylTableau])
+def test_tableaus_compare_by_their_fields(cls):
+    """== used to raise a ValueError on the truth value of an array."""
+    tableau = cls(2, 2)
+    assert tableau == cls(2, 2) and not tableau != cls(2, 2)
+    assert tableau == copy.deepcopy(tableau) and tableau == tableau
+    assert tableau != cls(3, 2) and tableau != cls(2, 3) and tableau != 1 and tableau != None  # noqa: E711
+    for name, value in vars(tableau).items():
+        if isinstance(value, np.ndarray):
+            other = cls(2, 2)
+            getattr(other, name).flat[-1] += 1
+            assert tableau != other and not tableau == other, name
+    with pytest.raises(TypeError):
+        hash(tableau)
+
+
+def test_tableaus_of_different_classes_differ():
+    assert ExtendedTableau(2, 3) != Tableau(2, 3) and Tableau(2, 3) != ExtendedTableau(2, 3)
+    assert WeylTableau(2, 4) != WeylTableau(2, 4, exact=True)
+    # A result that recorded its tableau compares too.
+    circuit = Circuit(2, 3)
+    circuit.add_gate("M", 0)
+    first, second = (Program(circuit).simulate(record_tableau=True)[0] for _ in range(2))
+    assert first.stabilizer_tableau is not None and first == second

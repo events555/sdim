@@ -991,3 +991,4 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   - Circuits that an earlier version pickled or wrote with `write_circuit` still hold absolute numbers. Read them from their Stim text again before you join them.
   - Every copy still brings its own observables. `from_stim(text) * 2` has two where Stim adds both to one.
 - `Program.apply_gate` with a `RESET` measured the qudit and left it in the measured state. It now leaves it in |0>. `Program.simulate` was right
+- Comparing two `ExtendedTableau` or `WeylTableau` objects with `==` raised a ValueError on more than one entry. All tableau classes now compare the class and every field

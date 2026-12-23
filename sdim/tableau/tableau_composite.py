@@ -77,7 +77,8 @@ def _extended_gcd(a: int, b: int) -> Tuple[int, int, int]:
     return old_r, old_x, old_y
 
 
-@dataclass
+# eq=False keeps Tableau.__eq__, since the one that @dataclass makes fails on arrays.
+@dataclass(eq=False)
 class WeylTableau(Tableau):
     """
     Stabilizer tableau for any qudit dimension (used for composite q).

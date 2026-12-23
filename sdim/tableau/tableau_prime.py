@@ -32,7 +32,8 @@ def _reduced_copy(tableau, memo):
         return tableau
     return copy._reconstruct(tableau, memo, *reduced)
 
-@dataclass
+# eq=False keeps Tableau.__eq__, since the one that @dataclass makes fails on arrays.
+@dataclass(eq=False)
 class ExtendedTableau(Tableau):
     """
     Represents an extended stabilizer tableau for quantum circuit simulation.

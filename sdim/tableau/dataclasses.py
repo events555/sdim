@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, fields as _fields
 from typing import Optional, Tuple
 from functools import cached_property
 import operator
@@ -50,6 +50,17 @@ class Tableau:
             self.z_block = np.eye(self.num_qudits, dtype=np.int64)
         if self.x_block is None:
             self.x_block = np.zeros((self.num_qudits, self.num_qudits), dtype=np.int64)
+
+    def __eq__(self, other):
+        """
+        Whether the other tableau is of the same class and holds the same field values, arrays
+        entry by entry. Two tableaus of one state can hold different generators.
+        """
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        if self is other:
+            return True
+        return all(np.array_equal(getattr(self, f.name), getattr(other, f.name)) for f in _fields(self))
 
     def modulo(self):
         """
