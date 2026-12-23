@@ -101,6 +101,7 @@ from __future__ import annotations
 
 import math
 import re
+import warnings
 from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1073,6 +1074,8 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     detectors have none. With the `StimInfo` that `from_stim(text, return_info=True)` returned, the
     qubit coordinates come first as `QUBIT_COORDS` and each detector carries its coordinates, with
     `SHIFT_COORDS` already applied, so Stim reads the same coordinates as from the original text.
+    A circuit that was joined or repeated after it was read has more detectors than its `info`. Those
+    after the last one of `info` are written without coordinates, with a UserWarning.
 
     Args:
         circuit (Circuit): A circuit of dimension 2.
@@ -1099,6 +1102,9 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
         for qubit in sorted(info.qubit_coords):
             lines.append(f"QUBIT_COORDS({_coords_text(info.qubit_coords[qubit])}) {qubit}")
     det_coords = list(info.detector_coords) if info is not None else []
+    if any(det_coords) and len(dets) > len(det_coords):
+        warnings.warn(f"to_stim: the circuit has {len(dets)} detectors and info describes {len(det_coords)}. "
+                      "The detectors after those are written without coordinates.", UserWarning, stacklevel=2)
     records = 0
     det_i = 0
     for instr in circuit.operations:

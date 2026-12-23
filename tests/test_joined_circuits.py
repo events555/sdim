@@ -5,6 +5,7 @@ observables and controlled Paulis of the text written out, as in Stim.
 import copy
 import pickle
 import random
+import warnings
 import re
 
 import numpy as np
@@ -456,3 +457,17 @@ def test_a_two_qudit_channel_on_the_ancilla_moves_with_it():
     detectors = Program(joined).sample_detectors(4000)[0] % 2
     assert (detectors[:, 0] == detectors[:, 1]).all() and not detectors[:, 2].any()
     assert 800 < detectors[:, 0].sum() < 1200
+
+
+def test_to_stim_warns_of_detectors_without_coordinates():
+    from sdim.stim_io import to_stim
+    circuit, info = from_stim("M 0\nDETECTOR(1, 2) rec[-1]\n", return_info=True)
+    _, plain = from_stim("M 0\nDETECTOR rec[-1]\n", return_info=True)
+    with pytest.warns(UserWarning, match="has 2 detectors and info describes 1"):
+        text = to_stim(circuit * 2, info)
+    assert text.count("DETECTOR(1, 2) rec[-1]") == 1 and text.count("DETECTOR rec[-1]") == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        to_stim(circuit, info)
+        to_stim(circuit * 2)
+        to_stim(circuit * 2, plain)
