@@ -376,6 +376,7 @@ keeps its values, and tables show both routes. Whether the default changes is a 
 - [ ] H1 `[O]` Batches of small rotating circuits in one kernel. Gate: 126 of 126 sampling cells.
 - [ ] H2 `[O]` Native parse, sweep and compile. Gate: 136 of 136 cells against xtim.
 - [ ] H3 `[O]` Noise drawn with the Poisson engine. Needs B4. Gate: law, and no cell slower.
+      Built as the option `events=True`, local. The law holds, the speed gate is not met on small circuits.
 - [ ] H4 `[O]` A lower active width by ordering the rotations and measurements. Tsim reports a width of 8
       where Clifft needs 19 on d = 7 cultivation. Gate: our width is no higher than their reported one.
 - [ ] H5 `[O]` Shots with the same signs share one state, and their outcomes are split at the end. Gate:
