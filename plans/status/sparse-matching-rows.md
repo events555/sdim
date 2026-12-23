@@ -4,7 +4,7 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-22 23:58 UTC.
+Last updated 2026-12-23 00:06 UTC.
 
 ## State
 
@@ -137,6 +137,14 @@ on other cores. The planner recomputed all twelve ratios.
 | 3 | 5 | 0.005 | 65,536 | 1.787 | 1.829 |
 
 Four of six clear 1.03 in both orders. No gain is claimed at q = 3, d = 11. The dense default stays.
+
+### Private diagnostic by Codex, 23:57 UTC, not part of the branch
+
+On rot-d3 the two graphs that Codex compares give different predictions for 8 of 2,024 syndromes with exactly three
+fired detectors, and for none with fewer. The shared weights cause all 8, the extra edges none. For the syndrome
+[1, 2, 5] the two best corrections cost 11.211700 and 11.403025. With the weight of edge (1, 2) at 5.901499 instead of
+6.118513 the second one costs 11.186011 and wins. The planner checked that sum. Codex tests three larger accuracy gaps
+on held-out seeds. A change of default predictions needs the owner's decision.
 
 ## The two failed benchmark tests
 

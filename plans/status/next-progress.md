@@ -104,6 +104,8 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 22 | Test tree | `merged-upgrades`, local in session 4 | The session may push only to its own branch and asks the owner about the new one. It merges and tests locally meanwhile |
 | Dec 22 | H8 done, H4 settled, local | session 13 | Frames that one merge choice refused get their own model through the new `DecisionModel.for_frame`. 0 of 384 frames with a condition are refused wrongly at q = 2 (16 before). H4 has nothing to gain on the files we have, since sdim keeps no state vector for them. The d = 7 circuit comes with the new competitors. Full suites open |
 | Dec 22 | CI of `upgrades-2.1` | 750c0bfe | All 10 test jobs passed, wheels 9 of 10 with one running, canary tests passed. Only the advisory speed job fails, as known |
+| Dec 23 | H7 done, local | session 13, ba0573ff | Native block sampling at every odd q, same rows as the numba walk up to q = 2147483629. Faster than 2.0.0 at q = 3, 5 and 7, with two cells to repeat on a quiet machine (repetition d = 15 at q = 3 with 1.00 in one order, surface d = 5 at q = 7 with 1.04). Full suites, sanitizers and grid open. H3 comes next on a local branch with `poisson-sampler-qudits` 1c7d193b, as an option that is off by default |
+| Dec 23 | Idea for later | session 13 | Its scalar walk is 1.1 to 1.45 times faster than the one `sdim.dem` uses at q = 3 and 7 on models without live axes. Compare with the Poisson sampler before porting it |
 
 ## Decisions
 
