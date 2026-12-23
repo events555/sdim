@@ -109,6 +109,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 23 | Shared notes | `plans/status/coordination.md` | The owner proposed a common file. The planner writes this one, the NERSC session writes `coordination.md` on the branch `coordination-notes` of the fork. Both are public |
 | Dec 23 | Event sampler, more commits | local 3a43222a in session 2, NOT pushed | Four commits now. At two threads calls near the limit are 7 to 12 % slower, one cell 31 % with seeds that don't agree. Fingerprints and suites are running, then it asks the owner |
 | Dec 23 | Review of the sparse matching rows finished (J5) | `faster-matching-rows` bdfe4c9d | Ready to merge, nothing must change. Sanitizers clean, predictions equal 2.0.0. Default route faster in 27 of 28 cells in both orders, the last one a tie in one order. Windows and Mac CI open. Goes into the local test tree of session 4 next |
+| Dec 23 | Forward frames ready to merge, three cells still lose | `forward-frame-start` 2906202c | sdim 9,605 passed native and 8,913 without, shepherd 1,553 and 1,273, no failure. Set-up plus first shot against Stim, six runs in both orders: d = 11 0.81 to 0.89, d = 21 0.78 to 0.81, which replaces the loss reported before. Still lost: d = 3 1.53 to 2.75, d = 5 1.50 to 2.05, repetition d = 9 2.03 to 2.32. Off by default. CI is queued. Next D3d on a local branch with 4c373608, then a plan for the three cells |
 
 ## Decisions
 
