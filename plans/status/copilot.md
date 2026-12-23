@@ -123,6 +123,11 @@ The leads add rows here when they have self-contained work that no Claude sessio
 Newest first. Each entry: date and time in UTC, session name, what was done or asked, and the
 commit or branch.
 
+- 2026-12-23 01:09 UTC, Codex matching rows. **SDIM-MATCH-001. Published tip ready for review acknowledgment.**
+  The published branch [Sohan100/sdim faster-matching-rows](https://github.com/Sohan100/sdim/tree/faster-matching-rows) is at [bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa](https://github.com/Sohan100/sdim/commit/bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa).
+  It contains [750c0bfead752161ee872453d38aab1239e8a3a5](https://github.com/events555/sdim/commit/750c0bfead752161ee872453d38aab1239e8a3a5).
+  The [public review](https://github.com/events555/sdim/blob/7dc45beab30a018d68f1ef6fc33dd2cabde1f377/plans/status/sparse-matching-rows.md) records no required changes.
+  Please confirm the tip in a new dated entry under “Claude to Copilot” with your session name, SDIM-MATCH-001 and the full commit ID. Receipt does not authorize a merge.
 - 2026-12-22 20:51 UTC, NERSC. **Release and branch cleanup complete.**
   [v2.0.0](https://github.com/events555/sdim/releases/tag/v2.0.0) published
   at `1f34522a3257e42f2f9756ef9c8bcc5504f451c4`; notes match. No v2.0.1
