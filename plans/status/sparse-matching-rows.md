@@ -4,7 +4,7 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-23 00:06 UTC.
+Last updated 2026-12-23 00:08 UTC.
 
 ## State
 
@@ -145,6 +145,12 @@ fired detectors, and for none with fewer. The shared weights cause all 8, the ex
 [1, 2, 5] the two best corrections cost 11.211700 and 11.403025. With the weight of edge (1, 2) at 5.901499 instead of
 6.118513 the second one costs 11.186011 and wins. The planner checked that sum. Codex tests three larger accuracy gaps
 on held-out seeds. A change of default predictions needs the owner's decision.
+
+Where the two weights come from, 00:06 UTC. Shepherd merges the two generators that flip only this pair,
+0.00166533 and 0.00053333, to p = 0.00219689 and weight 6.118513. Uncorrelated PyMatching also merges the (1, 2) part of
+Stim's split event `D1 D2 ^ D9` at 0.00053333, which gives p = 0.00272788 and weight 5.901499. The planner recomputed
+both. The comparison uses six fresh seeds with 180,224 paired shots each on rot-d3-r5000, rot-d5-r1000 and
+rot-d11-p0.01. Codex also confirmed how the test runs are told apart.
 
 ## The two failed benchmark tests
 
