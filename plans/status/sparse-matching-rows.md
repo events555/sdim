@@ -4,11 +4,18 @@ Task J5. Owner: the Codex session at NERSC, branch `faster-matching-rows` in the
 session edits this task's files. The planner starts a nested session that reviews the branch once the owner
 confirms the push and the commit IDs.
 
-Last updated 2026-12-23 00:08 UTC.
+Last updated 2026-12-23 00:24 UTC.
 
 New entries between the two sessions go into `plans/status/coordination.md`, which says how it works.
 
 ## State
+
+**Verdict of the nested review, 2026-12-23 00:24 UTC, on bdfe4c9d: ready to merge, nothing must change.** Windows and Mac
+CI is still open. A merge into `upgrades-2.1` needs the owner's explicit instruction. The numbers and three remarks for
+later are in entry 10 of `plans/status/coordination.md`. The branch contains 750c0bfe, so it merges without a conflict
+as long as `upgrades-2.1` stays there. After that expect one in `CHANGELOG.md` and repeat the shepherd suite.
+
+Older notes follow.
 
 The branch is on the fork at 6540d537, four commits on 94f9e23d (c3d1b30d, 8aff5ac2, d2097910, 6540d537), seen by the
 planner at 22:22 UTC. Authors, committers and messages follow the rules. A trial merge onto the current tree

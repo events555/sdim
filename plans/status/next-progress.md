@@ -108,6 +108,7 @@ One line for each finished step. The branches are in the fork `Sohan100/sdim`.
 | Dec 23 | Idea for later | session 13 | Its scalar walk is 1.1 to 1.45 times faster than the one `sdim.dem` uses at q = 3 and 7 on models without live axes. Compare with the Poisson sampler before porting it |
 | Dec 23 | Shared notes | `plans/status/coordination.md` | The owner proposed a common file. The planner writes this one, the NERSC session writes `coordination.md` on the branch `coordination-notes` of the fork. Both are public |
 | Dec 23 | Event sampler, more commits | local 3a43222a in session 2, NOT pushed | Four commits now. At two threads calls near the limit are 7 to 12 % slower, one cell 31 % with seeds that don't agree. Fingerprints and suites are running, then it asks the owner |
+| Dec 23 | Review of the sparse matching rows finished (J5) | `faster-matching-rows` bdfe4c9d | Ready to merge, nothing must change. Sanitizers clean, predictions equal 2.0.0. Default route faster in 27 of 28 cells in both orders, the last one a tie in one order. Windows and Mac CI open. Goes into the local test tree of session 4 next |
 
 ## Decisions
 
