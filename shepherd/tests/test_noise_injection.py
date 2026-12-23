@@ -240,3 +240,15 @@ def test_injected_dem_agrees_with_the_frame_simulator():
     assert np.all(np.abs(fc - fd) < 5 * se + 1e-3)
     oc, od = (obs_c != 0).any(axis=1).mean(), (obs_d % q != 0).any(axis=1).mean()
     assert abs(oc - od) < 5 * np.sqrt(2 * oc * (1 - oc) / shots) + 1e-3
+
+
+def test_a_noisy_circuit_from_stim_text_keeps_its_ancilla():
+    """The ancilla of a noisy copy still moves away from the data of a wider circuit."""
+    from sdim.stim_io import from_stim
+    model = NoiseModel.circuit_level(2, 0.01)
+    noisy = model.apply(from_stim("X 0\nMPP Z0"))
+    assert noisy._ancilla == 1 and len(noisy.operations) > 5
+    joined = noisy + from_stim("M 1")
+    assert joined._ancilla == 2 and joined.operations[-1].qudit_index == 1
+    assert all(op.qudit_index != 1 and op.target_index != 1 for op in joined.operations[:-1])
+    assert not hasattr(model.apply(from_stim("X 0\nM 0")), "_ancilla")

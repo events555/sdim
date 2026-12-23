@@ -19,7 +19,7 @@ from . import _lazy_jit
 from ._lazy_jit import _kernel
 from ._random import randint as _randint
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
-from . import _backend
+from . import _ancilla, _backend
 from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
@@ -6882,6 +6882,9 @@ class Program:
         starts in the tensor product of its initial state and |0...0>.  The circuits are not modified.
         Negative qudit indices count from the end of the program's qudits, as in `c1 + c2`, so in
         the earlier circuits they move to the new last qudits after a wider circuit is appended.
+        The ancilla of a circuit from sdim.stim_io.from_stim moves as in `c1 + c2`.  The program then
+        holds a copy of the circuit whose ancilla has moved, and gates added to the original later
+        are not in the program.
 
         Args:
             circuit (Circuit): The Circuit object to append.
@@ -6894,10 +6897,15 @@ class Program:
             raise ValueError("Circuits must have the same dimension")
         with _circuit_locks(self.circuits + [circuit]):
             _refuse_non_clifford_gates(self.circuits + [circuit], _PROGRAM_REFUSAL)
-        initial_tableau = self._with_zero_qudits(self.initial_tableau, circuit.num_qudits)
-        stabilizer_tableau = self._with_zero_qudits(self.stabilizer_tableau, circuit.num_qudits)
+            circuits, num_qudits = self.circuits + [circuit], circuit.num_qudits
+            placed = _ancilla.place(circuits, strict=len(circuits) - 1, width=self.initial_tableau.num_qudits)
+            if placed is not None:
+                num_qudits = placed[2]
+                circuits = [_ancilla.replaced(c, placed, k) for k, c in enumerate(circuits)]
+        initial_tableau = self._with_zero_qudits(self.initial_tableau, num_qudits)
+        stabilizer_tableau = self._with_zero_qudits(self.stabilizer_tableau, num_qudits)
         self.initial_tableau, self.stabilizer_tableau = initial_tableau, stabilizer_tableau
-        self.circuits.append(circuit)
+        self.circuits[:] = circuits
         
 
     @staticmethod

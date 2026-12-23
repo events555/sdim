@@ -34,6 +34,7 @@ from collections.abc import Iterator, Sequence
 
 import numpy as np
 
+from . import _ancilla
 from ._magic_decisions import DecisionModel, _decision_model
 from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
@@ -94,7 +95,9 @@ class BranchedCircuit:
         num_inputs (int): How many input digits a shot gives.
 
     Segments are sdim Circuits on the same qudits. Record references inside a segment must count
-    back (`rec[-k]`), since the records before a segment depend on the blocks taken.
+    back (`rec[-k]`), since the records before a segment depend on the blocks taken. The ancilla of a
+    segment from `sdim.stim_io.from_stim` moves to one more qudit when another segment has data on its
+    qudit, as in `c1 + c2`.
     """
 
     def __init__(self, num_qudits: int, dimension: int, num_inputs: int):
@@ -156,9 +159,13 @@ class BranchedCircuit:
 
     def resolve(self, pattern) -> Circuit:
         """The ordinary circuit that the input digits `pattern` select."""
-        out = Circuit(self.num_qudits, self.dimension)
-        for take, (_, seg) in zip(self.taken(pattern), self.segments):
+        # Placed over all segments, so that every pattern gives the same qudits.
+        segments = [seg for _, seg in self.segments]
+        placed = _ancilla.place(segments, strict=0) if segments else None
+        out = Circuit(self.num_qudits if placed is None else placed[2], self.dimension)
+        for k, take in enumerate(self.taken(pattern)):
             if take:
+                seg = segments[k] if placed is None else _ancilla.replaced(segments[k], placed, k)
                 out.operations.extend(seg.operations)
         return out
 

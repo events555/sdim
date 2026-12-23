@@ -1011,6 +1011,9 @@ class NoiseModel:
         if segment:
             flush(segment)
         end_layer()
+        if "_ancilla" in getattr(circuit, "__dict__", ()):      # only from an sdim that has the module
+            from sdim import _ancilla
+            _ancilla.carry(circuit, out)
         return out
 
     # -- standard models used by the memory experiments ----------------------------

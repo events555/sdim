@@ -1,6 +1,7 @@
 from .gatedata import (GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
                        _dataclass_eq, _dataclass_repr, parse_pauli_product)
+from . import _ancilla
 from .pauli_channel import _is_bool, _numpy_type, _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -1565,7 +1566,10 @@ class Circuit:
         Returns:
             Circuit: The copy.
         """
-        return Circuit(self.num_qudits, self.dimension, list(self.operations), self.gate_data)
+        new = Circuit(self.num_qudits, self.dimension, list(self.operations), self.gate_data)
+        if "_ancilla" in self.__dict__:
+            new._ancilla, new._ancilla_uses = self._ancilla, self._ancilla_uses
+        return new
 
     def __mul__(self, repetitions:int):
         """
@@ -1580,7 +1584,10 @@ class Circuit:
             Circuit: A new Circuit object with the replicated operations and this circuit's gate data
                 (no operations for repetitions <= 0, as for lists).  This circuit is unchanged.
         """
-        return Circuit(self.num_qudits, self.dimension, self.operations * repetitions, self.gate_data)
+        new = Circuit(self.num_qudits, self.dimension, self.operations * repetitions, self.gate_data)
+        if "_ancilla" in self.__dict__ and new.operations and _ancilla.ancilla_of(self) is not None:
+            _ancilla.mark(new, self._ancilla, self._ancilla_uses[0] * repetitions)
+        return new
     
     __rmul__ = __mul__
 
@@ -1594,7 +1601,12 @@ class Circuit:
         Returns:
             Circuit: This Circuit object, with its operations replicated.
         """
+        marked = "_ancilla" in self.__dict__ and _ancilla.ancilla_of(self, grown=True) is not None
         self.operations *= repetitions
+        if marked and self.operations:
+            self._ancilla_uses = (self._ancilla_uses[0] * repetitions, len(self.operations))
+        else:
+            _ancilla.unmark(self)
         return self
     
     def __add__(self, other):
@@ -1605,6 +1617,10 @@ class Circuit:
         A record rec[-k] counts back from its own place and stays right. An absolute record rec[k],
         k >= 0, still means record k of the whole new circuit. Each circuit keeps its own
         LOGICAL_OBSERVABLEs, so the observables of `other` get the next numbers.
+
+        A circuit that sdim.stim_io.from_stim read can have an ancilla, its last qudit. When that
+        qudit is a data qudit of the other circuit, the ancilla moves to a new last qudit. It is no
+        longer an ancilla, and stays where it is, once you have added a gate of your own on it.
 
         Args:
             other (Circuit): The Circuit object to add to this one.
@@ -1619,6 +1635,9 @@ class Circuit:
             raise ValueError("Cannot add circuits with different dimensions")
 
         new_num_qudits = max(self.num_qudits, other.num_qudits)
+        placed = _ancilla.place((self, other), strict=1)
+        if placed is not None:
+            new_num_qudits = placed[2]
         new_circuit = Circuit(new_num_qudits, self.dimension)
         
         # Copy operations from self
@@ -1626,12 +1645,15 @@ class Circuit:
         
         # Append operations from other
         new_circuit.operations.extend(other.operations)
+        if placed is not None:
+            _ancilla.settle(new_circuit, placed, (0, len(self.operations)))
 
         return new_circuit
 
     def __iadd__(self, other):
         """
-        In-place addition of another Circuit object.
+        In-place addition of another Circuit object. Records, observables and the ancilla of a
+        circuit from sdim.stim_io.from_stim are treated as in `c1 + c2`.
 
         Args:
             other (Circuit): The Circuit object to add to this one.
@@ -1645,10 +1667,16 @@ class Circuit:
         if self.dimension != other.dimension:
             raise ValueError("Cannot add circuits with different dimensions")
 
-        self.num_qudits = max(self.num_qudits, other.num_qudits)
+        placed = _ancilla.place((self, other), strict=1, grown=True)
+        starts = (0, len(self.operations))
+        self.num_qudits = max(self.num_qudits, other.num_qudits) if placed is None else placed[2]
         
         # Append operations from other
         self.operations.extend(other.operations)
+        if placed is not None:
+            _ancilla.settle(self, placed, starts)
+        else:
+            _ancilla.unmark(self)
 
         return self
     

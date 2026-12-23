@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import _ancilla
 from .circuit import Circuit
 
 _NOISE = ("N1", "N2")
@@ -57,6 +58,8 @@ def _rebuild(circuit: Circuit, change) -> Circuit:
             out.add_gate(name, q, **params)
         else:
             out.add_gate(name, q, t, **params)
+    if "_ancilla" in getattr(circuit, "__dict__", ()):
+        _ancilla.carry(circuit, out)
     return out
 
 

@@ -22,7 +22,7 @@ the same measurement records in the same order:
   changes and CNOT gates, a flip `N1(f, p)` acts on it, and the ancilla is measured. This measures the
   same Pauli with the same post-measurement state, and the flip changes the record only, as Stim's
   `M(p)` does. The ancilla is the last qubit of the circuit and is used again by every such
-  instruction.
+  instruction. The circuit remembers it, see "Repeating and joining the circuits".
 - `R`, `RX`, `RY` are `RESET` followed by a basis change. `MR`, `MRX`, `MRY` measure and then reset.
   `MPAD` measures the reset ancilla, after an `X` for the value 1.
 - `X_ERROR`, `Z_ERROR`, `DEPOLARIZE1` and `DEPOLARIZE2` are `N1` with `noise_channel` `'f'`, `'p'`,
@@ -76,15 +76,21 @@ Cost: linear in the unrolled instructions and their targets.
 
 Every record is counted back from its own line, so `c * n`, `c1 + c2`, `+=`, `*=` and
 `Program.append_circuit` keep the detectors, observables, decisions and feedback of each copy on that
-copy's own records. Two things differ from the joined text:
+copy's own records.
 
-- Every copy brings its own observables. `from_stim(text) * 2` with one `OBSERVABLE_INCLUDE(0)` has two
-  observables, while Stim adds both lines to observable 0. Write a `REPEAT` block or join the texts to
-  get one observable.
-- The ancilla of a circuit is the qubit after the last one of its own text. When a text that needs an
-  ancilla is joined to a text on more qubits, the ancilla is one of those qubits and is reset, which
-  gives a wrong circuit without an error. Join the texts, or name the last qubit of the wider circuit
-  in both texts (`I 7`), so that the ancilla lies after it. `c * n` is not affected.
+The observables differ from those of the joined text. Every copy brings its own, so
+`from_stim(text) * 2` with one `OBSERVABLE_INCLUDE(0)` has two observables, while Stim adds both lines to
+observable 0. Write a `REPEAT` block or join the texts to get one observable.
+
+The circuit remembers its ancilla. When another circuit that it is joined to has data on that qubit,
+the ancilla moves to a new last qubit. This holds for `+`, `+=`, `Program.append_circuit` and the
+segments of `sdim.magic.BranchedCircuit`, and copies, pickles, `c * n`, `without_noise`, `scale_noise`
+and shepherd's noise models keep the mark. Two circuits lose it:
+
+- One in which you have added a gate on the ancilla's qubit, or removed one. The number of operations
+  on the qubit tells. The qubit is data from then on and stays where it is, also in the instructions
+  that the reader wrote.
+- One that was written to a file, with `write_circuit` or as `to_stim` text, and read again.
 """
 from __future__ import annotations
 
@@ -94,6 +100,7 @@ from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import _ancilla
 from .circuit import Circuit
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
@@ -933,7 +940,9 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         n_stim = max([n_stim] + [q + 1 for q in qs])
     ancilla = n_stim if reader.uses_ancilla else None
     circuit = Circuit(max(n_stim + (1 if reader.uses_ancilla else 0), 1), int(dimension))
+    ancilla_uses = 0
     for name, control, target, params in reader.ops:
+        ancilla_uses += control == "ANC" or target == "ANC"
         if control == "ANC":
             control = ancilla
         if target == "ANC":
@@ -962,6 +971,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     info = reader.info
     info.num_qubits = n_stim
     info.ancilla = ancilla
+    if ancilla is not None:
+        _ancilla.mark(circuit, ancilla, ancilla_uses)
     info.num_measurements = reader.records
     info.num_observables = max(reader.observables, default=-1) + 1
     return (circuit, info) if return_info else circuit
